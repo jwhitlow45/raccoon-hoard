@@ -35,7 +35,8 @@ const keyOf = (who: KnowsWho) => (who.kind === "party" ? PARTY : who.id);
 const rowOf = (who: KnowsWho, entry: Pick<KnowsEntry, "entry">) => `${keyOf(who)} ${entry.entry}`;
 
 /** The ID of what a list's line opens. */
-const partOf = (who: KnowsWho) => `knows-${keyOf(who)}`;
+const partOfKey = (key: string) => `knows-${key}`;
+const partOf = (who: KnowsWho) => partOfKey(keyOf(who));
 
 /** How many of the party's newest entries stand open before **Show more**, since its line is open from the start, with every Player's under it. */
 const NEWEST = 4;
@@ -79,6 +80,8 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
   const [picking, setPicking] = useState<Picking | null>(null);
   const pickingRef = useRef(picking);
   pickingRef.current = picking;
+  /** What a finger or the mouse's button is down on. */
+  const finger = useRef<Element | null>(null);
   const [lists] = useState(
     () =>
       new KnowsLists({
@@ -97,6 +100,7 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
           }
         },
         kept: (key, entry) => (sharingsRef.current.get(`${key} ${entry}`)?.snapshot().notice?.undo ?? null) !== null,
+        touched: (key) => [finger.current, document.activeElement].some((at) => at?.closest("li") != null && document.getElementById(partOfKey(key))?.contains(at)),
       }),
   );
   const shown = useSyncExternalStore(lists.subscribe, lists.snapshot);
@@ -194,8 +198,13 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
 
   function toggle(who: KnowsWho) {
     const key = keyOf(who);
-    if (!open.has(key)) lists.opened(key);
+    lists.turned(key, !open.has(key));
     setOpen(new Set(open.has(key) ? [...open].filter((o) => o !== key) : [...open, key]));
+  }
+
+  /** Lets the open lists that a change left behind be read, once what goes on now has set the focus and shows its **Undo**. */
+  function rest() {
+    setTimeout(() => lists.rested());
   }
 
   /** The controller that shares an entry of a list again and undoes it. The member is a name it knows, so its line names them once they have left too. */
@@ -248,7 +257,10 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
       },
       audience: read,
       title: () => entry.title,
-      changed: (audience) => lists.changed(key, entry.entry, audience, openRef.current),
+      changed: (audience) => {
+        lists.changed(entry.entry, audience, openRef.current);
+        rest();
+      },
       moved: () => {
         lists.again();
         retry();
@@ -288,8 +300,21 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
       if (now !== null) void sharingsRef.current.get(rowOf(now.who, now.entry))?.readPlayers();
     };
     document.addEventListener("visibilitychange", again);
+    const down = (e: PointerEvent) => {
+      finger.current = e.target as Element;
+    };
+    const up = () => {
+      finger.current = null;
+      rest();
+    };
+    document.addEventListener("pointerdown", down, true);
+    for (const type of ["pointerup", "pointercancel"] as const) document.addEventListener(type, up, true);
+    document.addEventListener("focusin", rest);
     return () => {
       document.removeEventListener("visibilitychange", again);
+      document.removeEventListener("pointerdown", down, true);
+      for (const type of ["pointerup", "pointercancel"] as const) document.removeEventListener(type, up, true);
+      document.removeEventListener("focusin", rest);
       askedMembers.current++;
       lists.end();
       endSharings();

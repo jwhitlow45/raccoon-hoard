@@ -7,7 +7,7 @@ import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, draws, E2E_PORT, holdClock, hurried, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, draws, E2E_PORT, holdClock, hurried, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -323,9 +323,9 @@ describe("Who knows what, end to end", () => {
         assert.equal(await hasFocus(undo), true, "the focus is where it was");
         assert.deepEqual(await entriesOf(bree, "Hidden again"), ["Ledger · Shared with Bree · just now"]);
         assert.deepEqual(await stored(p.ledger.id), { audience: "chosen", readers: 1 });
-        await poll(async () => assert.deepEqual(await linesOf(page), theirs("3 of their own")));
         await draws(page);
         assert.deepEqual(await places(page), before, "nothing moves");
+        assert.deepEqual(await linesOf(page), theirs("2 of their own, 1 hidden again"), "the line counts the rows as they stand under it");
         await layoutOk(page, size, "who-knows-what-shared-again");
         await press(size, undo);
         await page.getByRole("status").filter({ hasText: "Ledger is back as it was." }).waitFor();
@@ -357,6 +357,52 @@ describe("Who knows what, end to end", () => {
       }
     });
   }
+
+  test("what is shared from one open list comes into another with its count, and not before, and leaves the row with Undo where it stands (MFL-SOL-02)", async () => {
+    const w = await campaignWithCast();
+    const [bree] = await Promise.all(w.players.map(accountId));
+    const bells = await newPage(w.dm, w.id, "quest", "The Drowned Bells");
+    await share(w.dm, w.id, bells.id, { audience: "chosen", readers: [bree!] });
+    await share(w.dm, w.id, bells.id, { audience: "dms" });
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/who-knows-what`, w.dm);
+    try {
+      const [party, hers] = [lineOf(page, "The party"), lineOf(page, "Bree")];
+      const lines = async () => (await linesOf(page)).slice(0, 2);
+      const [everybody, nobody] = ["The party | Every player and Viewer reads this | ", "Nothing is shared with the party yet."];
+      await poll(async () => assert.deepEqual(await lines(), [`${everybody}nothing yet`, "Bree | nothing of their own, 1 hidden again"]));
+      await openLine(hers);
+      // The party's list answers slowly, once it is asked for.
+      let answer = () => {};
+      const held = new Promise<void>((go) => (answer = go));
+      await page.route(/who-knows-what\?member=party/, async (route) => {
+        await held;
+        await route.continue();
+      });
+      const picker = await openAgain(page, LAPTOP, hers, "The Drowned Bells");
+      await picker.getByRole("radio", { name: /^The party/ }).check();
+      await press(LAPTOP, picker.getByRole("button", { name: "Share with the party", exact: true }));
+      const undo = hers.getByRole("button", { name: /^Undo: / });
+      await undo.waitFor();
+      await sleep(300);
+      assert.deepEqual(await lines(), [`${everybody}nothing yet`, "Bree | nothing of their own, 1 hidden again"]);
+      assert.equal(await party.getByText(nobody, { exact: true }).count(), 1);
+      answer();
+      await party.getByRole("link", { name: /^The Drowned Bells/ }).waitFor();
+      assert.equal(await party.getByText(nobody, { exact: true }).count(), 0);
+      assert.equal((await lines())[0], `${everybody}1 shared`);
+      assert.equal(await hasFocus(undo), true);
+      // Bree's line shut and opened again keeps the row and its Undo.
+      const line = hers.getByRole("heading", { level: 2 }).getByRole("button");
+      for (const state of ["hidden", "visible"] as const) {
+        await pastDoubleTap(page);
+        await press(LAPTOP, line);
+        await undo.waitFor({ state });
+      }
+      assert.equal((await lines())[1], "Bree | nothing of their own, 1 hidden again");
+    } finally {
+      await done(context);
+    }
+  });
 
   test("the party's list opens with its newest four, and what opens the rest says how much is left and takes the focus to the first of it", async () => {
     const w = await campaignWithCast();

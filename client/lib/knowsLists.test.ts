@@ -20,6 +20,7 @@ const answer = (entries: KnowsEntry[], after: string | null = null): KnowsEntrie
 function lists() {
   const asked: Array<{ of: string; answer: (a: KnowsEntriesAnswer | null) => Promise<void>; refuse: (e: unknown) => Promise<void> }> = [];
   const kept = new Set<string>();
+  const touched = new Set<string>();
   const made = new KnowsLists({
     read: (key, after) =>
       new Promise((resolve, reject) => {
@@ -30,13 +31,14 @@ function lists() {
         asked.push({ of: after === undefined ? key : `${key} after ${after}`, answer: (a) => settled(() => resolve(a)), refuse: (e) => settled(() => reject(e)) });
       }),
     kept: (key, id) => kept.has(`${key} ${id}`),
+    touched: (key) => touched.has(key),
   });
   const ready = (key: string) => {
     const list = made.snapshot().get(key);
     assert.equal(list?.status, "ready", key);
     return list as Extract<KnowsList, { status: "ready" }>;
   };
-  return { made, asked, kept, ready, ids: (key: string) => ready(key).entries.map((e) => e.entry), last: () => asked.at(-1)! };
+  return { made, asked, kept, touched, ready, ids: (key: string) => ready(key).entries.map((e) => e.entry), last: () => asked.at(-1)! };
 }
 
 /** The lists with the party's and two Players' read. */
@@ -54,7 +56,7 @@ test("the lists are read one after another, the party's first, and one that is o
   l.made.start();
   l.made.players(["bree", "corin", "dana"]);
   assert.deepEqual(l.asked.map((a) => a.of), [PARTY], "one at a time");
-  l.made.opened("dana");
+  l.made.turned("dana", true);
   for (const next of ["dana", "bree", "corin"]) {
     await l.last().answer(answer([]));
     assert.equal(l.last().of, next);
@@ -79,22 +81,69 @@ test("a list that couldn't be read says so and lets the next go on, and one read
   assert.deepEqual([l.ids(PARTY), l.ids("bree")], [["a"], ["b"]]);
 });
 
-test("a change counts in every line, moves no row of an open list, and brings a shut one's rows anew", async () => {
-  const l = await read([entry("a", true)], [entry("x", false)], [entry("x", false), entry("y", true)]);
+test("a change brings a shut list's rows anew at once, and an open one's with their count, once no finger, focus or Undo is at one of them (MFL-SOL-02)", async () => {
+  const l = await read([], [entry("x", false), entry("z", true)], [entry("x", false), entry("y", true)]);
+  l.made.turned(PARTY, true);
   l.kept.add("bree x");
-  l.made.changed("bree", "x", theParty, new Set([PARTY, "bree"]));
+  l.made.changed("x", theParty, new Set([PARTY, "bree"]));
   assert.equal(l.made.entry("bree", "x")!.audience, theParty, "what the next change builds on");
   assert.equal(l.ready("corin").given.get("x"), theParty, "in every list that has it");
-  // Its own list first, then the party's, which is open too, and Corin's, which is shut.
-  assert.equal(l.last().of, "bree");
-  await l.last().answer({ ...answer([]), counts: { reads: 0, hidden: 0 } });
-  assert.deepEqual([l.ids("bree"), l.ready("bree").counts], [["x"], { reads: 0, hidden: 0 }]);
-  assert.equal(l.last().of, PARTY);
-  await l.last().answer(answer([entry("x", true), entry("a", true)]));
-  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).counts.reads], [["a"], 2]);
+  // Corin's is shut.
+  assert.deepEqual(l.asked.map((a) => a.of), ["corin"]);
   await l.last().answer(answer([entry("y", true)]));
   assert.deepEqual(l.ids("corin"), ["y"]);
   assert.equal(l.ready("corin").given.size, 0, "read since, so its rows say it themselves");
+  // The party's is open, with a finger on it: it says neither the new row nor the new count.
+  l.touched.add(PARTY);
+  l.made.rested();
+  assert.equal(l.asked.length, 1);
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).counts], [[], { reads: 0, hidden: 0 }]);
+  // The finger went, and is there again before the answer is.
+  l.touched.clear();
+  l.made.rested();
+  assert.equal(l.last().of, PARTY);
+  l.touched.add(PARTY);
+  await l.last().answer(answer([entry("x", true)]));
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).counts], [[], { reads: 0, hidden: 0 }]);
+  l.touched.clear();
+  l.made.rested();
+  await l.last().answer(answer([entry("x", true)]));
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).counts], [["x"], { reads: 1, hidden: 0 }]);
+  // Bree's own holds the Undo, so it waits for its line to shut, and the row stands there still, counted where it stands.
+  l.made.rested();
+  assert.equal(l.asked.length, 3);
+  assert.deepEqual(l.ready("bree").counts, { reads: 1, hidden: 1 });
+  l.made.turned("bree", false);
+  assert.equal(l.last().of, "bree");
+  await l.last().answer(answer([entry("w", true), entry("z", true)]));
+  assert.deepEqual([l.ids("bree"), l.ready("bree").counts], [["w", "z", "x"], { reads: 2, hidden: 1 }]);
+  l.made.turned("bree", true);
+  l.made.rested();
+  assert.equal(l.asked.length, 4, "nothing is behind any more");
+});
+
+test("an open list that a change left behind is read again after a read that failed or came before another change, and keeps the rows that Show more brought (MFL-SOL-02)", async () => {
+  const l = lists();
+  l.made.start();
+  await l.last().answer(answer([entry("a", true), entry("b", true)], "b"));
+  void l.made.more(PARTY);
+  await l.last().answer(answer([entry("c", true), entry("d", true)], "d"));
+  l.asked.length = 0;
+  l.made.changed("x", theParty, new Set([PARTY]));
+  l.made.rested();
+  await l.last().refuse(new Error("away"));
+  assert.deepEqual(l.ids(PARTY), ["a", "b", "c", "d"]);
+  l.made.rested();
+  const early = l.last();
+  l.made.changed("b", dms, new Set([PARTY]));
+  await early.answer(answer([entry("x", true), entry("a", true)], "a"));
+  assert.deepEqual(l.ids(PARTY), ["a", "b", "c", "d"], "it doesn't hold the second change");
+  l.made.rested();
+  await l.last().answer(answer([entry("x", true), entry("a", true)], "a"));
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).after], [["x", "a", "b", "c", "d"], "d"]);
+  assert.equal(l.ready(PARTY).given.get("b"), dms, "a row the answer didn't reach says what was done to it since");
+  l.made.rested();
+  assert.equal(l.asked.length, 3);
 });
 
 test("an answer asked for before a change is thrown away and asked for again, as it may not hold it", async () => {
@@ -102,7 +151,7 @@ test("an answer asked for before a change is thrown away and asked for again, as
   l.made.again();
   const old = l.last();
   assert.equal(old.of, PARTY);
-  l.made.changed("bree", "x", theParty, new Set([PARTY, "bree"]));
+  l.made.changed("x", theParty, new Set([PARTY, "bree"]));
   await old.answer(answer([]));
   assert.deepEqual(l.ids(PARTY), ["a"]);
   // Bree's was still to be read for its rows, and so is the party's now.
@@ -116,7 +165,7 @@ test("an answer asked for before a change is thrown away and asked for again, as
 test("a list read again keeps what was shared from it where it stood, while that can be undone", async () => {
   const l = await read([], [entry("a", true), entry("x", false), entry("y", false), entry("z", false)], []);
   l.kept.add("bree y");
-  l.made.changed("bree", "y", theParty, new Set(["bree"]));
+  l.made.changed("y", theParty, new Set(["bree"]));
   l.made.again();
   while (l.last().of !== "bree" || l.asked.length < 2) await l.last().answer(answer([]));
   await l.last().answer(answer([entry("y", true), entry("a", true), entry("x", false), entry("z", false)]));

@@ -1,5 +1,5 @@
 import type { AudienceIds, PageAudience, RevealItem } from "#shared/pages.ts";
-import type { KnowsEntry } from "#shared/whoKnows.ts";
+import type { KnowsEntriesAnswer, KnowsEntry } from "#shared/whoKnows.ts";
 import { idsOf } from "./sharing.ts";
 import type { KnowsWho } from "./whoKnowsWords.ts";
 
@@ -51,6 +51,17 @@ export function appendEntries(shown: readonly KnowsEntry[], more: readonly Knows
 }
 
 /**
+ * An answer that holds a list's first 100 entries, with those shown after
+ * them, which **Show more** brought: a list that stands open gets no
+ * shorter by itself.
+ */
+export function withFurther(shown: { entries: readonly KnowsEntry[]; after: string | null }, answer: KnowsEntriesAnswer): KnowsEntriesAnswer {
+  const at = answer.after === null ? -1 : shown.entries.findIndex((e) => e.entry === answer.after);
+  if (at < 0 || at === shown.entries.length - 1) return answer;
+  return { ...answer, entries: appendEntries(answer.entries, shown.entries.slice(at + 1)), after: shown.after };
+}
+
+/**
  * A list read again, with the entries of `kept` as they were and where they
  * stood, each after the entry it followed among those no longer read. They
  * were shared again a moment ago, so the new answer has them elsewhere, and
@@ -66,6 +77,23 @@ export function keepEntries(shown: readonly KnowsEntry[], read: readonly KnowsEn
     out.splice(before !== undefined ? place(before.entry) + 1 : first < 0 ? out.length : first, 0, e);
   }
   return out;
+}
+
+/**
+ * What a list read again holds, counted as its rows stand: an entry of
+ * `kept` still stands under **Hidden again**, though the answer has it
+ * among what they read now, or in the party's list alone.
+ */
+export function countsOver(answer: Pick<KnowsEntriesAnswer, "entries" | "counts">, kept: readonly KnowsEntry[]): KnowsEntriesAnswer["counts"] {
+  let { reads, hidden } = answer.counts;
+  for (const { entry } of kept) {
+    // What was shared last comes first in an answer, so one it doesn't hold is in no part of this list.
+    const now = answer.entries.find((e) => e.entry === entry);
+    if (now?.reads === false) continue;
+    if (now !== undefined) reads--;
+    hidden++;
+  }
+  return { reads, hidden };
 }
 
 /**

@@ -1,7 +1,7 @@
 import type { PageAudience } from "#shared/pages.ts";
 import { PARTY, type KnowsEntriesAnswer, type KnowsEntry } from "#shared/whoKnows.ts";
 import { ApiError } from "./api.ts";
-import { appendEntries, keepEntries } from "./whoKnows.ts";
+import { appendEntries, countsOver, keepEntries, withFurther } from "./whoKnows.ts";
 
 /*
  * The lists of **Who knows what** as one page holds them
@@ -20,6 +20,7 @@ export type KnowsList =
       entries: readonly KnowsEntry[];
       /** The last entry's key when more follow. */
       after: string | null;
+      /** How much its rows say there is, which is never newer than they are. */
       counts: KnowsEntriesAnswer["counts"];
       /** The next entries are on their way. */
       asking: boolean;
@@ -32,10 +33,12 @@ export type KnowsListsDeps = {
   read: (key: string, after?: string) => Promise<KnowsEntriesAnswer | null>;
   /** Whether a list's entry was shared again from that list and can still be undone, so it keeps its place with **Undo**. */
   kept: (key: string, entry: string) => boolean;
+  /** Whether a finger or the focus is on a row of the list, which would move under it. */
+  touched: (key: string) => boolean;
 };
 
-/** What a read is for: the rows, or after a change made here the counts alone, since rows that came or went would move the one just pressed. */
-type Wanted = "rows" | "counts";
+/** Whether a list shows what a read brings as it comes, or only while nobody is at its rows. */
+type Wanted = "now" | "atRest";
 
 const NOTHING: ReadonlyMap<string, PageAudience> = new Map();
 
@@ -46,6 +49,8 @@ export class KnowsLists {
   readonly #deps: KnowsListsDeps;
   /** What is still to be read, in its order. */
   #wanted = new Map<string, Wanted>();
+  /** The open lists that a change made here left behind, until nobody is at their rows (`rested()`). */
+  readonly #behind = new Set<string>();
   #reading = false;
   /** Raised as the page starts and ends, so an answer to a page that ended reaches nothing. */
   #life = 0;
@@ -75,23 +80,39 @@ export class KnowsLists {
     this.#ended = true;
     this.#reading = false;
     this.#wanted.clear();
+    this.#behind.clear();
   }
 
   /** The Players there are now: one who is new gets a list, and one who left takes theirs along. */
   players(ids: readonly string[]): void {
     const had = this.#lists;
     this.#show(new Map([PARTY, ...ids].map((key) => [key, had.get(key) ?? { status: "loading" }])));
-    for (const key of [...this.#wanted.keys()]) if (!this.#lists.has(key)) this.#wanted.delete(key);
-    this.#want(ids.filter((id) => !had.has(id)), "rows");
+    for (const waits of [this.#wanted, this.#behind]) for (const key of [...waits.keys()]) if (!this.#lists.has(key)) waits.delete(key);
+    this.#want(ids.filter((id) => !had.has(id)), "now");
   }
 
   /** Reads every list anew, as when the tab is shown again. */
   again(): void {
-    this.#want([...this.#lists.keys()], "rows");
+    this.#want([...this.#lists.keys()], "now");
   }
 
-  /** The DM opened a list, which is read next if it wasn't yet. */
-  opened(key: string): void {
+  /** The DM opened or shut a list, whose rows come or go anyway, so one left behind is read at once. One that opens is read next if it wasn't yet. */
+  turned(key: string, open: boolean): void {
+    if (this.#behind.has(key)) this.#want([key], "now");
+    if (open) this.#first(key);
+  }
+
+  /** Reads the open lists that a change left behind, but for one whose rows somebody is at, or that holds an **Undo**. The screen calls it as a finger or the focus leaves a row. */
+  rested(): void {
+    this.#want([...this.#behind].filter((key) => this.#rests(key)), "atRest");
+  }
+
+  #rests(key: string): boolean {
+    const list = this.#lists.get(key);
+    return !this.#deps.touched(key) && !(list?.status === "ready" && list.entries.some((e) => this.#deps.kept(key, e.entry)));
+  }
+
+  #first(key: string): void {
     const wanted = this.#wanted.get(key);
     if (wanted !== undefined) this.#wanted = new Map([[key, wanted], ...this.#wanted]);
   }
@@ -99,8 +120,8 @@ export class KnowsLists {
   /** Reads a list again that couldn't be read. */
   retry(key: string): void {
     this.#put(key, { status: "loading" });
-    this.#want([key], "rows");
-    this.opened(key);
+    this.#want([key], "now");
+    this.#first(key);
   }
 
   /** Reads the next entries of a list. */
@@ -121,22 +142,25 @@ export class KnowsLists {
     } catch (error) {
       // The last entry shown no longer has a place in the list, as when its page went for good: read it again from the start.
       if (error instanceof ApiError && error.code === "invalid_body" && error.detail.field === "after") {
-        if (life === this.#life) this.#want([key], "rows");
+        if (life === this.#life) this.#want([key], "now");
       } else settle((now) => ({ ...now, asking: false }));
     }
   }
 
   /**
-   * A change made from the list `key` left `entry` with `audience`. It can
-   * move other entries too, a page's items with their page, in any list. So
-   * the counts of all are read again, and the rows of those that are shut,
-   * where nobody's finger is on one.
+   * A change made here left `entry` with `audience`. It can move other
+   * entries too, a page's items with their page, in any list. So the lists
+   * that are shut are read again at once, and those that stand open once
+   * nobody is at their rows, or a row would come or go under a finger. Until
+   * then an open one keeps its count too, which its rows would contradict.
    */
-  changed(key: string, entry: string, audience: PageAudience, open: ReadonlySet<string>): void {
+  changed(entry: string, audience: PageAudience, open: ReadonlySet<string>): void {
     this.#changes++;
     this.#show(new Map([...this.#lists].map(([of, list]) => [of, list.status === "ready" && list.entries.some((e) => e.entry === entry) ? { ...list, given: new Map([...list.given, [entry, audience]]) } : list])));
-    this.#want([key], "counts");
-    for (const of of this.#lists.keys()) if (of !== key) this.#want([of], open.has(of) ? "counts" : "rows");
+    for (const of of this.#lists.keys()) {
+      if (open.has(of)) this.#behind.add(of);
+      else this.#want([of], "now");
+    }
   }
 
   /** An entry as its list holds it now, with the audience a change made here gave it since, or null once the list no longer holds it. */
@@ -158,9 +182,12 @@ export class KnowsLists {
     if (this.#lists.has(key)) this.#show(new Map([...this.#lists].map(([of, was]) => [of, of === key ? list : was])));
   }
 
-  /** Puts reads last in the order, each list once. One already waiting for its rows needs no read for its counts. */
+  /** Puts reads last in the order, each list once. */
   #want(keys: readonly string[], what: Wanted): void {
-    for (const key of keys) this.#wanted.set(key, this.#wanted.get(key) === "rows" ? "rows" : what);
+    for (const key of keys) {
+      this.#wanted.set(key, this.#wanted.get(key) === "now" ? "now" : what);
+      this.#behind.delete(key);
+    }
     this.#next();
   }
 
@@ -174,15 +201,25 @@ export class KnowsLists {
     const settled = (show: () => void) => {
       if (life !== this.#life) return;
       this.#reading = false;
-      // It may not hold what was changed here since it was asked for.
-      if (changes !== this.#changes) this.#want([key], what);
+      // It may not hold what was changed here since it was asked for, and somebody may be at the rows again.
+      if (what === "atRest" && (changes !== this.#changes || !this.#rests(key))) this.#later(key);
+      else if (changes !== this.#changes) this.#want([key], what);
       else show();
       this.#next();
     };
     void this.#deps.read(key).then(
       (answer) => settled(() => (answer === null ? this.#kept(key) : this.#landed(key, what, answer))),
-      (error: unknown) => settled(() => this.#kept(key, { status: "failed", error })),
+      (error: unknown) =>
+        settled(() => {
+          if (what === "atRest") this.#later(key);
+          this.#kept(key, { status: "failed", error });
+        }),
     );
+  }
+
+  /** Leaves a list for `rested()`, unless its next read waits already. */
+  #later(key: string): void {
+    if (this.#lists.has(key) && !this.#wanted.has(key)) this.#behind.add(key);
   }
 
   /** A read that brought nothing keeps the rows already shown, which were right a moment ago. */
@@ -192,11 +229,24 @@ export class KnowsLists {
     else if (otherwise !== undefined) this.#put(key, otherwise);
   }
 
-  #landed(key: string, what: Wanted, answer: KnowsEntriesAnswer): void {
+  #landed(key: string, what: Wanted, read: KnowsEntriesAnswer): void {
     const list = this.#lists.get(key);
-    if (list?.status !== "ready") return this.#put(key, { ...answer, status: "ready", asking: false, given: NOTHING });
-    if (what === "counts") return this.#put(key, { ...list, counts: answer.counts });
+    if (list?.status !== "ready") return this.#put(key, { ...read, status: "ready", asking: false, given: NOTHING });
+    const answer = what === "atRest" ? withFurther(list, read) : read;
     const kept = new Set(list.entries.map((e) => e.entry).filter((entry) => this.#deps.kept(key, entry)));
-    this.#put(key, { ...answer, status: "ready", entries: keepEntries(list.entries, answer.entries, kept), asking: false, given: new Map([...list.given].filter(([entry]) => kept.has(entry))) });
+    const entries = keepEntries(list.entries, answer.entries, kept);
+    /** What the answer didn't bring says what was done to it here since, and so does a row that holds its place. */
+    const older = new Set(entries.filter((e) => kept.has(e.entry) || !read.entries.includes(e)).map((e) => e.entry));
+    this.#put(key, {
+      ...answer,
+      status: "ready",
+      entries,
+      counts: countsOver(
+        answer,
+        list.entries.filter((e) => kept.has(e.entry)),
+      ),
+      asking: false,
+      given: new Map([...list.given].filter(([entry]) => older.has(entry))),
+    });
   }
 }
