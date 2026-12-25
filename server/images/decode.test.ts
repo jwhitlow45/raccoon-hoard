@@ -12,9 +12,10 @@ import { flat, noise } from "./testing.ts";
  * The decoder child as it runs (docs/design/m4b-images.md, section 5.4,
  * section 12's Decoder row): an empty environment, a lower priority than
  * the server and, on Linux, the first place in line for the OOM killer,
- * and a child killed mid-job, one past its time, one that exits at start
- * and a kept one that ends idle, each answered with its code while the
- * next job runs on a new child, and every job in a child of its own. The random sequences of the same events are
+ * and a child killed mid-job, one past its time, whose exit its answer
+ * waits for, one that exits at start, which is not the image's fault, and
+ * a kept one that ends idle, each answered with its code while the next
+ * job runs on a new child, and every job in a child of its own. The random sequences of the same events are
  * server/images/decode.prop.test.ts's.
  */
 
@@ -105,8 +106,7 @@ describe("the decoder child", () => {
     try {
       await assert.rejects(decoder.decode(small, dir), (err: unknown) => err instanceof ImageError && err.status === 503 && err.code === "busy" && err.retryAfter === 5);
       noLeftovers(dir);
-      await new Promise((r) => setTimeout(r, 100));
-      assert.equal(children[0]!.signalCode, "SIGKILL", "the stuck child is killed");
+      assert.equal(children[0]!.signalCode, "SIGKILL", "the stuck child is killed, and gone by the answer");
       decoder.jobMs = 30_000;
       const next = await decoder.decode(small, dir);
       assert.equal(next.height, 48);
@@ -152,7 +152,7 @@ describe("the decoder child", () => {
     }
   });
 
-  test("a child that exits at start answers bad_image, and the next job starts a working one", async () => {
+  test("a child that exits at start answers 503 busy, since the image never reached it, and the next job starts a working one", async () => {
     const quitter = join(dir, "quitter.mjs");
     writeFileSync(quitter, "process.exit(3);\n");
     let first = true;
@@ -166,7 +166,7 @@ describe("the decoder child", () => {
       log: { warn: (fields, msg) => void ended.push([msg, fields]) },
     });
     try {
-      await assert.rejects(decoder.decode(small, dir), (err: unknown) => err instanceof ImageError && err.code === "bad_image");
+      await assert.rejects(decoder.decode(small, dir), (err: unknown) => err instanceof ImageError && err.status === 503 && err.code === "busy");
       assert.deepEqual(ended, [["image decoder ended", { code: 3, signal: null }]]);
       const next = await decoder.decode(small, dir);
       assert.equal(next.width, 64);

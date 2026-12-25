@@ -15,19 +15,25 @@ import { ImageError } from "./errors.ts";
  * section 6's randomized test, section 12's Decoder row): jobs submitted,
  * aborted while they wait, children that start, answer, refuse, crash, exit
  * at start or hang past their time, and idle children ended, in a seeded
- * order, against children and timers this test drives by hand. The decode
- * gate's reads are answered by the test too, open or refused, and a killed
- * child's exit comes at a step of its own or never, so a refusal lands
- * while an idle child lives and the parent waits for that child's exit or
- * its bound, and a close may land during a read or that wait. It holds
- * five invariants. Each job is answered once, with the code its ending
- * calls for. No child holds two jobs at once. No child starts after a
- * close. No temporary file outlives its job. The queue, the timers and the
- * child come back to rest. FC_SEED picks other sequences and FC_RUNS sets
- * how many.
+ * order, against children and timers this test drives by hand. Each run
+ * draws whether the decoder keeps its child between jobs, as the probe's
+ * does, so a child idles there, or ends it after each job, as the
+ * server's does. The decode gate's reads are answered by the test too,
+ * open or refused, and a killed child's exit comes at a step of its own or
+ * never, so a refusal lands while an idle child lives and the parent waits
+ * for that child's exit or its bound, and a close may land during a read
+ * or that wait. It holds seven invariants. Each job is answered once, with
+ * the code its ending calls for. No child holds two jobs at once. At most
+ * one child lives, counted until its exit, not its kill (D-261225-4). No
+ * gate is read while a child the parent killed has not exited. No child
+ * starts after a close. No temporary file outlives its job. The queue, the
+ * timers and the child come back to rest. FC_SEED picks other sequences
+ * and FC_RUNS sets how many.
  */
 
 const { seed, runs } = runSettings(process.env);
+/** Every kill of a child across the runs, so a read of the gate can tell whether one came since the last. */
+let kills = 0;
 const dir = mkdtempSync(join(tmpdir(), "hoard-decode-prop-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -39,6 +45,8 @@ class FakeChild extends EventEmitter implements DecoderChild {
   readonly sent: DecodeRequest[] = [];
   readonly answered = new Set<number>();
   ended = false;
+  /** Whether its `exit` was sent: the process is gone, and only then does it stop counting. */
+  exited = false;
   isReady = false;
   /** The signal of a kill whose `exit` has not been sent yet. */
   dying: NodeJS.Signals | null = null;
@@ -55,6 +63,7 @@ class FakeChild extends EventEmitter implements DecoderChild {
 
   kill(signal?: NodeJS.Signals): boolean {
     if (this.ended) return false;
+    kills++;
     this.ended = true;
     this.dying = signal ?? "SIGTERM";
     return true;
@@ -65,13 +74,19 @@ class FakeChild extends EventEmitter implements DecoderChild {
     const signal = this.dying;
     if (signal === null) return;
     this.dying = null;
-    setImmediate(() => this.emit("exit", null, signal));
+    setImmediate(() => {
+      this.exited = true;
+      this.emit("exit", null, signal);
+    });
   }
 
   end(code: number | null, signal: NodeJS.Signals | null): void {
     if (this.ended) return;
     this.ended = true;
-    setImmediate(() => this.emit("exit", code, signal));
+    setImmediate(() => {
+      this.exited = true;
+      this.emit("exit", code, signal);
+    });
   }
 
   ready(): void {
@@ -158,10 +173,12 @@ const settle = async () => {
 describe("the decoder's parent over random sequences of events", () => {
   test("each job is answered once, no child holds two, none starts after a close, no temporary file outlives its job, and everything comes to rest", async () => {
     let run = 0;
+    /** Reads of the gate after a refusal and a kill since it: an idle child ended for a job the gate refused, read again. */
+    let rereads = 0;
     await fc.assert(
       // Sequences long enough that a job can finish and the next meet a refusal while its child idles. `closeAt` is
       // spread evenly, and past the last step means no close until the end.
-      fc.asyncProperty(fc.array(stepArb, { minLength: 1, maxLength: 60, size: "medium" }), fc.noBias(fc.nat({ max: 90 })), async (steps, closeAt) => {
+      fc.asyncProperty(fc.array(stepArb, { minLength: 1, maxLength: 60, size: "medium" }), fc.noBias(fc.nat({ max: 90 })), fc.boolean(), async (steps, closeAt, keepChild) => {
         const tmp = join(dir, `run${run++}`);
         rmSync(tmp, { recursive: true, force: true });
         mkdirSync(tmp, { recursive: true });
@@ -172,6 +189,10 @@ describe("the decoder's parent over random sequences of events", () => {
         const reads: Array<(open: boolean) => void> = [];
         /** How many children had started when the decoder closed. */
         let startedAtClose: number | null = null;
+        /** Gate reads made while a child the parent killed had not exited, which the cgroup would still count. */
+        let readsBesideDying = 0;
+        let lastRefused = false;
+        let killsAtRead = kills;
         const decoder = new Decoder({
           start: () => {
             const child = new FakeChild();
@@ -183,7 +204,19 @@ describe("the decoder's parent over random sequences of events", () => {
           jobMs: JOB,
           idleMs: IDLE,
           exitMs: EXIT,
-          gate: () => new Promise<void>((resolve, reject) => reads.push((open) => (open ? resolve() : reject(new ImageError(503, "busy", { retryAfter: 5 }))))),
+          keepChild,
+          gate: () => {
+            if (children.some((c) => c.dying !== null)) readsBesideDying++;
+            if (lastRefused && kills > killsAtRead) rereads++;
+            killsAtRead = kills;
+            return new Promise<void>((resolve, reject) =>
+              reads.push((open) => {
+                lastRefused = !open;
+                if (open) resolve();
+                else reject(new ImageError(503, "busy", { retryAfter: 5 }));
+              }),
+            );
+          },
         });
         type Job = { settled: number; outcome: string | null; controller: AbortController; files: string[] };
         const jobs: Job[] = [];
@@ -208,7 +241,8 @@ describe("the decoder's parent over random sequences of events", () => {
         const check = (where: string) => {
           for (const c of children) assert.ok(c.pending().length <= 1, `${where}: a child holds at most one job`);
           assert.ok(decoder.queue.size <= decoder.queue.maxJobs, `${where}: the queue holds at most 8`);
-          assert.ok(children.filter((c) => !c.ended).length <= 1, `${where}: at most one child lives`);
+          assert.ok(children.filter((c) => !c.exited).length <= 1, `${where}: at most one child lives until its exit`);
+          assert.equal(readsBesideDying, 0, `${where}: no gate read while a killed child has not exited`);
           for (const j of jobs) assert.ok(j.settled <= 1, `${where}: a job is answered at most once`);
           if (startedAtClose !== null) assert.equal(children.length, startedAtClose, `${where}: no child starts after a close`);
         };
@@ -270,13 +304,16 @@ describe("the decoder's parent over random sequences of events", () => {
         assert.deepEqual(left, [], "no temporary file outlives its job");
         assert.equal(decoder.queue.size, 0, "the queue is empty");
         while (timers.fire(IDLE));
+        for (const k of children) k.reap();
         await settle();
-        assert.equal(decoder.childAlive, false, "an idle child ends");
+        assert.equal(decoder.childAlive, false, "an idle child ends, and every child told to end is gone");
         assert.equal(timers.live.size, 0, "no timer is left");
         assert.ok(children.every((c) => c.ended), "every child ended");
         await decoder.close();
       }),
       { seed, numRuns: runs ?? 300 },
     );
+    // A few runs replayed by hand can miss it, but the default's 300 must end an idle child and read again.
+    if ((runs ?? 300) >= 100) assert.ok(rereads > 0, "a refusal while a kept child idled ended it and read the gate again");
   });
 });
