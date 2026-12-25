@@ -1,10 +1,13 @@
-import { useEffect, useLayoutEffect, useReducer, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import { menuPlace, type MenuLine } from "../lib/menuPlace.ts";
 import { layoutBox, layoutEdges, layoutSeen, onSeen } from "../lib/scale.ts";
 import { color, fade, radius, space } from "../lib/theme.ts";
 
 /** The frame's own room around its lines. */
 const ROOM = space(1);
+
+/** What lies over an end that more lines go on past. It takes no room of its own, so the menu is as tall with it as without. */
+const fades: CSSProperties = { position: "sticky", height: fade, pointerEvents: "none" };
 
 /**
  * The frame of a menu in the text, `/`'s and `@`'s, at the line where its
@@ -13,12 +16,12 @@ const ROOM = space(1);
  * keyboard comes, so it stands beside the character and over the keyboard
  * (WORDS-04). One with more lines than it has room for ends in the middle
  * of a line, since an end between two looks like the end of the list, and
- * fades out there while more follow. It scrolls to the line that the arrows
- * reach.
+ * fades out there while more follow, and at its top once it is scrolled
+ * (WORDS-FABLE-16). It scrolls to the line that the arrows reach.
  */
 export function CursorMenu({ line, width, tallest, children, ...rest }: { line: () => MenuLine | null; width: number; tallest: number } & Pick<ComponentProps<"div">, "role" | "aria-label" | "children">) {
   const frame = useRef<HTMLDivElement>(null);
-  const [more, setMore] = useState(false);
+  const [more, setMore] = useState({ above: false, under: false });
   const [, placeAgain] = useReducer((n: number) => n + 1, 0);
   useEffect(() => onSeen(placeAgain), []);
   // A line that is not drawn for a moment leaves the menu where it was.
@@ -27,7 +30,8 @@ export function CursorMenu({ line, width, tallest, children, ...rest }: { line: 
   const place = menuPlace(layoutEdges(stood.current), layoutSeen(), { width, tallest, gap: space(1), margin: space(4) });
   const look = () => {
     const el = frame.current!;
-    setMore(el.scrollTop + el.clientHeight < el.scrollHeight - 1);
+    const now = { above: el.scrollTop > 1, under: el.scrollTop + el.clientHeight < el.scrollHeight - 1 };
+    setMore((was) => (was.above === now.above && was.under === now.under ? was : now));
   };
   // The lines come and go without this frame drawn anew, as the pages that match do, so it watches them itself.
   useLayoutEffect(() => {
@@ -61,8 +65,8 @@ export function CursorMenu({ line, width, tallest, children, ...rest }: { line: 
         position: "fixed",
         ...place,
         overflowY: "auto",
-        // The line that the arrows reach stands clear of the fade.
-        scrollPaddingBottom: fade,
+        // The line that the arrows reach stands clear of the fades.
+        scrollPaddingBlock: fade,
         zIndex: 30,
         boxSizing: "border-box",
         padding: ROOM,
@@ -72,8 +76,9 @@ export function CursorMenu({ line, width, tallest, children, ...rest }: { line: 
         boxShadow: "0 8px 24px rgb(0 0 0 / 0.4)",
       }}
     >
+      <div aria-hidden="true" data-more={more.above ? "above" : undefined} style={{ ...fades, top: -ROOM, margin: `-${ROOM}px -${ROOM}px ${ROOM - fade}px`, background: `linear-gradient(to bottom, ${color.surfaceRaised}, transparent)`, visibility: more.above ? "visible" : "hidden" }} />
       {children}
-      <div aria-hidden="true" data-more={more ? "" : undefined} style={{ position: "sticky", bottom: -ROOM, height: fade, margin: `-${fade}px -${ROOM}px 0`, background: `linear-gradient(to top, ${color.surfaceRaised}, transparent)`, pointerEvents: "none", visibility: more ? "visible" : "hidden" }} />
+      <div aria-hidden="true" data-more={more.under ? "under" : undefined} style={{ ...fades, bottom: -ROOM, margin: `-${fade}px -${ROOM}px 0`, background: `linear-gradient(to top, ${color.surfaceRaised}, transparent)`, visibility: more.under ? "visible" : "hidden" }} />
     </div>
   );
 }

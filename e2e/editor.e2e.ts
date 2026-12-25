@@ -1253,8 +1253,8 @@ describe("autosave", () => {
           const lines = [...(list as unknown as El).querySelectorAll('[role="option"]')].map((el) => ({ words: el.textContent, chosen: el.getAttribute("aria-selected") === "true", top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom }));
           return { top, bottom, lines };
         });
-      // Whether the menu fades out at its end.
-      const fades = () => page.locator("[data-more]").count();
+      // Whether the menu fades out at its top, and at its end.
+      const fades = () => Promise.all(["above", "under"].map(async (end) => (await page.locator(`[data-more=${end}]`).count()) === 1));
       /** What an iPhone tells the page as its keyboard comes or goes. */
       const keyboardLeaves = (height: number) =>
         page.evaluate((height) => {
@@ -1271,14 +1271,23 @@ describe("autosave", () => {
         assert.equal(blocks.lines.length, 12);
         assert.equal(blocks.lines[1]!.words, "Secret");
         assert.ok(endsInside(blocks), `more lines follow: ${JSON.stringify(blocks)}`);
-        assert.equal(await fades(), 1);
+        assert.deepEqual(await fades(), [false, true]);
         await shots.take(page, `m3c-slash-ends-inside-${size.width}`, { fullPage: false });
         for (let i = 0; i < 11; i++) await page.keyboard.press("ArrowDown");
         blocks = await seen("Blocks");
         const last = blocks.lines.at(-1)!;
         assert.deepEqual([last.words, last.chosen], ["Divider", true]);
         assert.ok(last.top >= blocks.top && last.bottom <= blocks.bottom, `the arrows' line shows: ${JSON.stringify(blocks)}`);
-        await waitFor("no fade at the end", async () => (await fades()) === 0 || null);
+        await waitFor("a fade at the top alone", async () => (await fades()).join() === "true,false" || null);
+        await shots.take(page, `m3c-slash-scrolled-${size.width}`, { fullPage: false });
+        // Up again to a line that scrolls into view at the top, clear of the fade there (WORDS-FABLE-16).
+        for (let i = 0; i < 6; i++) await page.keyboard.press("ArrowUp");
+        blocks = await seen("Blocks");
+        const reached = blocks.lines.find((line) => line.chosen)!;
+        assert.ok(reached.top >= blocks.top + 24, `clear of the fade: ${JSON.stringify(blocks)}`);
+        assert.deepEqual(await fades(), [true, true]);
+        for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowUp");
+        await waitFor("a fade at the end alone", async () => (await fades()).join() === "false,true" || null);
         // Few enough to show whole, so the menu ends under the last.
         await page.keyboard.type("head");
         blocks = await seen("Blocks");
