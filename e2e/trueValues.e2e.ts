@@ -1207,6 +1207,7 @@ describe("a text whose value more people see than as its typing began (D-261225-
     await answered;
     await draws(page);
   };
+  const says = (page: Page, words: string) => waitFor(`the page to say ${words}`, async () => (await status(page)) === words || null);
   const PARTY = "The party sees this now.";
   const BREE = "Bree sees this now.";
 
@@ -1225,6 +1226,7 @@ describe("a text whose value more people see than as its typing began (D-261225-
         const step = asks(panel, PARTY);
         await step.waitFor();
         assert.deepEqual([await field.inputValue(), (await w.breeReads()).class], ["Duelist 4, the Duke's", "Duelist 3"]);
+        await says(page, "Not saved yet");
         await layoutOk(page, size, "more-see-value");
         // Typed on and left again, it stands and sends nothing more.
         await field.fill("Duelist 4, the Duke's spy");
@@ -1241,6 +1243,7 @@ describe("a text whose value more people see than as its typing began (D-261225-
         await press(size, button(step, "Save for them too"));
         await step.waitFor({ state: "detached" });
         await waitFor("Bree to read it", async () => (await w.breeReads()).class === "Duelist 4, the Duke's spy" || null);
+        await says(page, "Saved");
 
         // Typed for those who see it now, it asks nothing. Hidden and shared with Bree alone while it is typed, it does.
         await field.fill("Duelist 5");
@@ -1255,11 +1258,13 @@ describe("a text whose value more people see than as its typing began (D-261225-
         await field.press("Enter");
         const hers = asks(panel, BREE);
         await hers.waitFor();
+        await says(page, "Not saved yet");
         assert.equal(sent.length, known, "the screen knew, and asked without a request");
         await press(size, button(hers, "Hide it from them"));
         await hers.waitFor({ state: "detached" });
         await waitFor("the value stored", async () => (await w.stored()).class === "Duelist 6, a traitor" || null);
         assert.equal((await w.breeReads()).class, null);
+        await says(page, "Saved");
 
         // **Cancel** drops what was typed.
         await field.fill("Duelist 7");
@@ -1269,6 +1274,7 @@ describe("a text whose value more people see than as its typing began (D-261225-
         await press(size, button(step, "Cancel"));
         await step.waitFor({ state: "detached" });
         assert.equal(await field.inputValue(), "Duelist 6, a traitor");
+        await says(page, "Saved");
         await field.blur();
         await draws(page);
         assert.deepEqual(await w.stored(), { title: "Lio Vell", class: "Duelist 6, a traitor" });
@@ -1290,6 +1296,7 @@ describe("a text whose value more people see than as its typing began (D-261225-
         await step.waitFor();
         assert.deepEqual([await title.inputValue(), (await w.breeReads()).title], ["Lio Vell, the Duke's spy", "Lio Vell"], "Bree reads the name as stored");
         assert.equal(await page.getByRole("link", { name: "1 page not saved" }).count(), 0, "the question is on this very page");
+        await says(page, "Not saved yet");
         await layoutOk(page, size, "more-see-title");
         await title.press("End");
         await title.pressSequentially("!");
@@ -1297,6 +1304,7 @@ describe("a text whose value more people see than as its typing began (D-261225-
         assert.deepEqual([await step.count(), sent.length], [1, 1]);
         await press(size, button(step, "Cancel"));
         assert.equal(await title.inputValue(), "Lio Vell");
+        await says(page, "Saved");
 
         // Left before the server's word, the name waits in the page's copy on this device, which the header says.
         await w.setFor(w.cass, "title", "dms");
@@ -1318,6 +1326,7 @@ describe("a text whose value more people see than as its typing began (D-261225-
         await waitFor("the name stored", async () => (await w.stored()).title === "Lio Vell, the Duke's heir" || null);
         assert.equal((await w.breeReads()).title, "The Lamplighter");
         assert.equal(await waits.count(), 0);
+        await says(page, "Saved");
       } finally {
         await done(context);
       }

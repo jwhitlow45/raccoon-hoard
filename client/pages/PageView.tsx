@@ -599,6 +599,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
               saveBody={(req, signal, after) => store.saveBody(req, signal, after)}
               beforeClose={(run) => store.beforeClose(run)}
               onStatus={setSaveStatus}
+              asks={asked !== null || valueAsks !== null}
               campaignMoved={retry}
               keepKey={keepKey}
               copies={!preview}
