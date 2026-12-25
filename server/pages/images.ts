@@ -142,6 +142,21 @@ async function budgetImages(tx: Queryable, campaignId: string, ownerId: string |
 }
 
 /**
+ * Which of `ids` a page's body may hold (docs/design/m5-coediting.md,
+ * section 5.7): those the page already uses, as a save keeps them, and
+ * those of the page's own budget the writer reads, `ownerId` null for the
+ * DMs'. A room's corrections remove any other.
+ */
+export async function usableImages(tx: Queryable, campaignId: string, pageId: string, ownerId: string | null, ids: readonly string[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const { rows } = await tx.query<{ asset_id: string }>("select u.asset_id from asset_uses u where u.campaign_id = $1 and u.page_id = $2 and u.part = 'body' and u.asset_id = any($3::uuid[])", [campaignId, pageId, ids]);
+  const usable = new Set(rows.map((r) => r.asset_id));
+  const fresh = ids.filter((id) => !usable.has(id));
+  if (fresh.length > 0) for (const id of await budgetImages(tx, campaignId, ownerId, fresh)) usable.add(id);
+  return usable;
+}
+
+/**
  * Applies a plan once the body is updated and its links synced (section
  * 5.7, section 6, rule 1): every image it counts locked in ID order through
  * `hoard_lock_images()`, since the app's role may not lock image rows
