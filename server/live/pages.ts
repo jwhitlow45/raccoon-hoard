@@ -66,7 +66,12 @@ export type Subscription = {
    * while the body it holds has no state, since an anchor says nothing without it (STORED-DOCS-OPUS-11).
    */
   anchors: Map<string, string>;
-  /** The history of each document it holds, `body` or a secret's ID, null for one it holds with no state. */
+  /**
+   * Whether it holds the body's state, which every anchor points into, so it takes anchors. Its history says nothing of
+   * that, since a write gives a document a history with no state (ROOMS-ASTRA-01).
+   */
+  bodyState: boolean;
+  /** The history of each document it holds, `body` or a secret's ID, which names its JSON with a state or without, null for one with none yet. */
   docs: Map<string, string | null>;
 };
 
@@ -366,7 +371,7 @@ export class LivePages {
     // makes every anchor again in a build, and a reader would meet other bytes for a secret no one changed.
     const anchored = body.state !== null;
     const secrets: LiveSecretDoc[] = access.secrets.map((x) => ({ id: x.id, ...(anchored ? { anchor: anchors.get(x.id) ?? x.anchor } : {}), ...docState(room, stored, x.id, have[x.id], writer) }));
-    const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: secrets.map((x) => x.id), anchors: new Map(), docs: new Map() };
+    const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: secrets.map((x) => x.id), anchors: new Map(), bodyState: anchored, docs: new Map() };
     if (anchored) for (const x of access.secrets) sub.anchors.set(x.id, anchors.get(x.id) ?? x.anchor);
     sub.docs.set("body", body.history);
     for (const x of secrets) sub.docs.set(x.id, x.history);
@@ -395,11 +400,12 @@ export class LivePages {
         const held = doc === "body" ? room.body : room.secrets.get(doc);
         if (!held) continue;
         sub.docs.set(doc, held.history);
+        if (doc === "body") sub.bodyState = true;
         this.#send(s, { t: "reset", page: room.page, doc, history: held.history, state: Buffer.from(Y.encodeStateAsUpdate(held.ydoc)).toString("base64"), rebase: false });
       }
       // A body built again or given a history resets every subscription holding it, so each now holds a state its
       // anchors point into.
-      const moved = sub.docs.get("body") ? sub.secrets.filter((id) => anchors.has(id) && sub.anchors.get(id) !== anchors.get(id)) : [];
+      const moved = sub.bodyState ? sub.secrets.filter((id) => anchors.has(id) && sub.anchors.get(id) !== anchors.get(id)) : [];
       for (const id of moved) sub.anchors.set(id, anchors.get(id)!);
       if (moved.length > 0) this.#send(s, { t: "update", page: room.page, secrets: { order: sub.secrets, anchors: Object.fromEntries(moved.map((id) => [id, anchors.get(id)!])) } });
     }
@@ -497,7 +503,7 @@ export class LivePages {
       // Each secret it read before and reads now whose stored anchor is no longer the one it holds, as a save that moves
       // a secret leaves it. Access read at this moment, so an anchor reaches only who reads its secret now, and a save
       // keeps an anchor whose place stays, so a save of secrets it cannot read moves none (DOCSTORE-SOL-04).
-      const anchored = Boolean(sub.docs.get("body"));
+      const anchored = sub.bodyState;
       const moved = access.secrets.filter((x) => sub.anchors.has(x.id) && sub.anchors.get(x.id) !== x.anchor);
       for (const x of moved) sub.anchors.set(x.id, x.anchor);
       const anchors = moved.length > 0 ? { anchors: Object.fromEntries(moved.map((x) => [x.id, x.anchor])) } : {};

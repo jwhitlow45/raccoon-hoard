@@ -499,6 +499,57 @@ describe("a room", () => {
     const last = player.messages.filter((m) => m.page === page).at(-1)!;
     assert.deepEqual(last, { t: "closed", page, o: read.o, why: "busy", retry: BUSY_RETRY_S }, "its tab opens the page again");
     const again = await answer(player, player.open(page));
-    assert.deepEqual({ history: (again.body as Doc).history, state: (again.body as Doc).state }, NO_STATE, "the save left no state, so the reader keeps the JSON it reads");
+    const after = await storedPage(page);
+    assert.ok(after.ydoc_id !== null && after.ydoc_id !== (built.body as Doc).history, "the save gave the body a new history");
+    assert.deepEqual({ history: (again.body as Doc).history, state: (again.body as Doc).state }, { history: after.ydoc_id, state: null }, "the save left no state, so the reader keeps the JSON it reads, under the history that names it");
+  });
+
+  test("a reader of a page no one loaded hears of each write that changes the JSON it reads, a save's and a hide's rewrite, again after it opens the page anew, and of none that changes only a secret it cannot read (ROOMS-ASTRA-01)", async () => {
+    const w = await world();
+    const made = async (title: string) => ((await call(w, w.dm, "POST", "/pages", { type: "person", title })).json<{ page: { id: string } }>().page.id);
+    const person = await made("Mira Vell");
+    const page = await made("The Docks");
+    for (const p of [person, page]) assert.equal((await call(w, w.dm, "POST", `/pages/${p}/audience`, { audience: "party" })).statusCode, 200);
+    const player = await connect(w, w.player);
+    const first = await answer(player, player.open(page));
+    assert.deepEqual({ history: (first.body as Doc).history, state: (first.body as Doc).state }, NO_STATE, "a page no write and no load has touched has no history yet");
+    const closedAt = async (o: unknown, why: string) => {
+      await settled(player);
+      assert.deepEqual(player.messages.filter((m) => m.page === page).at(-1), { t: "closed", page, o, why, retry: BUSY_RETRY_S }, why);
+    };
+    // A save that changes the body: the reader's tab opens the page again, though the body had no history before it.
+    const handle = randomUUID();
+    const saved = await call(w, w.dm, "POST", `/pages/${page}/body`, { baseRev: 0, saveId: randomUUID(), doc: doc(paragraph(text("Ask "), { type: "pageMention", attrs: { link: handle, text: "Mira Vell" } })), newLinks: { [handle]: person } });
+    assert.equal(saved.statusCode, 200, saved.body);
+    await closedAt(first.o, "busy");
+    const second = await answer(player, player.open(page));
+    const named = await storedPage(page);
+    assert.deepEqual({ history: (second.body as Doc).history, state: (second.body as Doc).state }, { history: named.ydoc_id, state: null });
+    assert.ok(named.ydoc_id !== null);
+    // A save that adds a secret only the DMs read leaves the body's JSON and history as they were, and the reader hears nothing.
+    const quiet = player.messages.length;
+    const added = randomUUID();
+    const hidden = await call(w, w.dm, "POST", `/pages/${page}/body`, {
+      baseRev: named.body_rev,
+      saveId: randomUUID(),
+      doc: doc(paragraph(text("Ask "), { type: "pageMention", attrs: { link: handle, text: "Mira Vell" } }), secret(added, paragraph(text("The DMs alone")))),
+    });
+    assert.equal(hidden.statusCode, 200, hidden.body);
+    await settled(player);
+    assert.deepEqual(player.messages.slice(quiet).filter((m) => m.page === page), [], "nothing for a save of a secret it cannot read");
+    assert.equal((await storedPage(page)).ydoc_id, named.ydoc_id);
+    // Shown to the party, the secret reaches the reader with no anchor, since its body has a history and no state
+    // (STORED-DOCS-OPUS-11).
+    assert.equal((await call(w, w.dm, "POST", `/pages/${page}/audience`, { audience: "party", item: { kind: "secret", id: added } })).statusCode, 200);
+    await settled(player);
+    const shown = player.messages.filter((m) => m.page === page && m.t === "update").at(-1) as { secrets: { add?: SecretDoc[] } } | undefined;
+    assert.deepEqual(shown?.secrets.add?.map((x) => [x.id, x.anchor, x.state]), [[added, undefined, null]]);
+    // The hide's rewrite of the name in the body: the reader's tab opens the page again, so it never keeps the old name.
+    assert.equal((await call(w, w.dm, "POST", `/pages/${person}/properties`, { alias: "The Harbormaster" })).statusCode, 200);
+    await closedAt(second.o, "busy");
+    const third = await answer(player, player.open(page));
+    const hid = await storedPage(page);
+    assert.ok(hid.ydoc_id !== null && hid.ydoc_id !== named.ydoc_id, "the rewrite gave the body a new history");
+    assert.equal((third.body as Doc).history, hid.ydoc_id);
   });
 });

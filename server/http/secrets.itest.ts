@@ -218,6 +218,13 @@ async function secretState(page: string, id: string) {
 
 const NO_STATE = { ydoc: null, ydoc_id: null, ydoc_structs: null, ydoc_build_structs: null };
 
+/** A document a write changed: no state and no counts, under a new history, which names the new JSON to a tab holding the old (ROOMS-ASTRA-01). */
+function changed(row: Record<string, unknown>, before: unknown, why: string): void {
+  const { ydoc_id: history, ...rest } = row;
+  assert.deepEqual(rest, Object.fromEntries(Object.keys(rest).map((k) => [k, null])), why);
+  assert.ok(typeof history === "string" && history !== before, `${why}: a new history`);
+}
+
 /** The body's state, history and struct counts, as the owner reads them. */
 async function bodyState(page: string) {
   const { rows } = await owner.query<{ body_ydoc: Buffer | null; ydoc_id: string | null; ydoc_structs: number | null; ydoc_build_structs: number | null }>(
@@ -541,14 +548,14 @@ describe("saving secrets", () => {
     await anchorsHold(page.id);
   });
 
-  test("a save sets to null the state, history and struct counts of each document whose stored JSON it changes and keeps those of each it leaves equal, the body after a change to a secret alone and a secret sent unchanged among them, with every anchor built in a kept body state (docs/design/m5-coediting.md, section 1, D-261225-6)", async () => {
+  test("a save sets to null the state and struct counts of each document whose stored JSON it changes, with a new history, and keeps those of each it leaves equal, the body after a change to a secret alone and a secret sent unchanged among them, with every anchor built in a kept body state (docs/design/m5-coediting.md, section 1, D-261225-6)", async () => {
     const { dm, campaign } = await table();
     const page = await made(dm, campaign);
     const [sent, same, kept] = [randomUUID(), randomUUID(), randomUUID()];
     assert.equal((await save(dm, campaign, page.id, newSave(0, doc(paragraph("a"), secret(sent, paragraph("one")), secret(same, paragraph("three")), secret(kept, paragraph("two")))))).statusCode, 200);
     await plantStates(page.id, [sent, same, kept]);
     const bodyBefore = await bodyState(page.id);
-    const [sameBefore, keptBefore] = [await secretState(page.id, same), await secretState(page.id, kept)];
+    const [sentBefore, sameBefore, keptBefore] = [await secretState(page.id, sent), await secretState(page.id, same), await secretState(page.id, kept)];
     assert.ok(bodyBefore.body_ydoc !== null && sameBefore.ydoc !== null && keptBefore.ydoc !== null);
     const touched = (await storedPage(page.id)).updated_at;
 
@@ -556,7 +563,7 @@ describe("saving secrets", () => {
     assert.equal((await save(dm, campaign, page.id, newSave(1, doc(paragraph("a"), secret(sent, paragraph("one, changed")), secret(same, paragraph("three")))))).statusCode, 200);
     assert.deepEqual(await bodyState(page.id), bodyBefore, "the body, whose JSON stayed, keeps its state, history and counts");
     assert.equal((await storedPage(page.id)).updated_at.getTime(), touched.getTime(), "and its time");
-    assert.deepEqual(await secretState(page.id, sent), NO_STATE, "a secret whose JSON changed loses its own");
+    changed(await secretState(page.id, sent), sentBefore.ydoc_id, "a secret whose JSON changed loses its own");
     assert.deepEqual(await secretState(page.id, same), sameBefore, "one sent unchanged keeps its own");
     assert.deepEqual(await secretState(page.id, kept), keptBefore, "and so does one the document left out");
     // The planted body state was built as another client than a save's build, so an anchor resolves there only if it
@@ -564,7 +571,7 @@ describe("saving secrets", () => {
     await anchorsHold(page.id);
 
     assert.equal((await save(dm, campaign, page.id, newSave(2, doc(paragraph("a, changed"), secret(same, paragraph("three")))))).statusCode, 200);
-    assert.deepEqual(await bodyState(page.id), { body_ydoc: null, ydoc_id: null, ydoc_structs: null, ydoc_build_structs: null }, "a body whose JSON changed loses its state, history and counts");
+    changed(await bodyState(page.id), bodyBefore.ydoc_id, "a body whose JSON changed loses its state and counts");
     assert.deepEqual(await secretState(page.id, same), sameBefore, "while a secret whose JSON stayed keeps its own");
     await anchorsHold(page.id);
   });
@@ -578,14 +585,14 @@ describe("saving secrets", () => {
     const first = doc(paragraph("a"), secret(held, { type: "paragraph", content: [{ type: "text", text: "Met " }, mention(h, "them")] }), secret(other, paragraph("two")));
     assert.equal((await save(dm, campaign, page.id, newSave(0, first, { newLinks: { [h]: target.id } }))).statusCode, 200);
     await plantStates(page.id, [held, other]);
-    const [bodyBefore, otherBefore] = [await bodyState(page.id), await secretState(page.id, other)];
+    const [bodyBefore, otherBefore, heldBefore] = [await bodyState(page.id), await secretState(page.id, other), await secretState(page.id, held)];
 
     // A new secret holds the kept one's handle, so the save renews the handle in the kept one's body.
     const res = await save(dm, campaign, page.id, newSave(1, doc(paragraph("a"), secret(taker, { type: "paragraph", content: [{ type: "text", text: "Saw " }, mention(h, "them")] }))));
     assert.equal(res.statusCode, 200, res.body);
     const heldBody = JSON.stringify((await storedSecrets(page.id)).find((s) => s.id === held)?.body);
     assert.ok(!heldBody.includes(h), "the kept secret's handle was renewed");
-    assert.deepEqual(await secretState(page.id, held), NO_STATE, "so its state goes with its old JSON");
+    changed(await secretState(page.id, held), heldBefore.ydoc_id, "so its state goes with its old JSON");
     assert.deepEqual(await secretState(page.id, other), otherBefore, "another kept secret keeps its own");
     assert.deepEqual(await bodyState(page.id), bodyBefore, "and so does the body, whose JSON stayed");
     await anchorsHold(page.id);

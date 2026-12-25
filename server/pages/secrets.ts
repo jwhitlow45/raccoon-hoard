@@ -421,14 +421,15 @@ export async function writeSecrets(tx: Queryable, campaignId: string, pageId: st
   if (stays.length > 0) {
     // A kept secret's body is null here and stays as stored, but for one whose shared handles the save renewed, whose
     // time stays since its text did not change. The comparison reads the row as it was before this statement, as an
-    // update's expressions do. A secret whose stored body the save changes loses its state, history and counts in the
-    // same statement, so no load takes a state older than its JSON, and one whose body stays equal keeps them, so no
-    // reader of it hears of a save that changed another document (docs/design/m5-coediting.md, section 1, D-261225-6).
+    // update's expressions do. A secret whose stored body the save changes loses its state and counts in the same
+    // statement, so no load takes a state older than its JSON, and takes a new history, so a tab holding its old text
+    // hears that it changed. One whose body stays equal keeps them, so no reader of it hears of a save that changed
+    // another document (docs/design/m5-coediting.md, section 1, D-261225-6).
     const { rowCount } = await tx.query(
       `update page_secrets s
           set body = coalesce(v.b::jsonb, s.body), anchor = decode(v.a, 'hex'), at = v.at, place = v.place,
               ydoc = case when v.b is null or s.body = v.b::jsonb then s.ydoc end,
-              ydoc_id = case when v.b is null or s.body = v.b::jsonb then s.ydoc_id end,
+              ydoc_id = case when v.b is null or s.body = v.b::jsonb then s.ydoc_id else gen_random_uuid() end,
               ydoc_structs = case when v.b is null or s.body = v.b::jsonb then s.ydoc_structs end,
               ydoc_build_structs = case when v.b is null or s.body = v.b::jsonb then s.ydoc_build_structs end,
               updated_at = case when (v.sent and s.body is distinct from v.b::jsonb) or s.at <> v.at then $9::timestamptz else s.updated_at end

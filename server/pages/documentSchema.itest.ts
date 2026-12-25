@@ -157,14 +157,13 @@ describe("milestone 5a's document columns and table", () => {
         }
         assert.equal(shape.columns.filter((c) => c.startsWith("page_deleted_secrets ")).length, 4, `${from}: a deleted secret's row holds its campaign, page, ID and revision alone`);
         for (const constraint of [
-          "pages pages_history_has_state CHECK (((ydoc_id IS NULL) OR (body_ydoc IS NOT NULL)))",
-          "page_secrets secrets_history_has_state CHECK (((ydoc_id IS NULL) OR (ydoc IS NOT NULL)))",
           "page_deleted_secrets page_deleted_secrets_pkey PRIMARY KEY (page_id, id)",
           "page_deleted_secrets page_deleted_secrets_campaign_id_page_id_fkey FOREIGN KEY (campaign_id, page_id) REFERENCES pages(campaign_id, id) ON DELETE CASCADE",
         ]) {
           assert.ok(shape.constraints.includes(constraint), `${from}: ${constraint}`);
         }
         for (const name of ["pages pages_count_has_state ", "page_secrets secrets_count_has_state "]) assert.equal(shape.constraints.filter((c) => c.startsWith(name)).length, 1, `${from}: ${name}`);
+        assert.deepEqual(shape.constraints.filter((c) => c.includes("_history_has_state ")), [], `${from}: a history stands without its state (ROOMS-ASTRA-01)`);
         assert.deepEqual(shape.policies, ["page_deleted_secrets deleted_make INSERT", "page_deleted_secrets deleted_read SELECT"], `${from}: read and put in, and no policy changes or deletes a row`);
         const secured = await pool.query<{ on: boolean }>("select relrowsecurity as on from pg_class where oid = 'public.page_deleted_secrets'::regclass");
         assert.equal(secured.rows[0]?.on, true, `${from}: under row level security`);
@@ -175,7 +174,7 @@ describe("milestone 5a's document columns and table", () => {
     }
   });
 
-  test("refuses a history without its state, a count without its state, a build count without its history, and a count below the unreadable mark", async () => {
+  test("takes a history without its state, refuses a count without its state, a build count without its history, and a count below the unreadable mark, and takes away the first build's check that a history has its state (ROOMS-ASTRA-01)", async () => {
     const db = await scratchDatabase();
     const pool = ownerPool(db.url);
     try {
@@ -187,7 +186,6 @@ describe("milestone 5a's document columns and table", () => {
       const pageRow = (set: string, values: unknown[] = []) => pool.query(`update pages set ${set} where id = $1`, [page, ...values]);
       const secretRow = (set: string, values: unknown[] = []) => pool.query(`update page_secrets set ${set} where page_id = $1 and id = $2`, [page, secret, ...values]);
       for (const [set, values, constraint] of [
-        ["ydoc_id = $2", [randomUUID()], "pages_history_has_state"],
         ["ydoc_structs = 3", [], "pages_count_has_state"],
         ["body_ydoc = $2, ydoc_structs = 3, ydoc_build_structs = 3", [state], "pages_count_has_state"],
         ["body_ydoc = $2, ydoc_structs = -2", [state], "pages_count_has_state"],
@@ -196,7 +194,6 @@ describe("milestone 5a's document columns and table", () => {
         assert.deepEqual(await errorOf(pageRow(set, [...values])).then((e) => [e.code, e.constraint]), [CHECK, constraint], set);
       }
       for (const [set, values, constraint] of [
-        ["ydoc_id = $3", [randomUUID()], "secrets_history_has_state"],
         ["ydoc_structs = 3", [], "secrets_count_has_state"],
         ["ydoc = $3, ydoc_structs = 3, ydoc_build_structs = 3", [state], "secrets_count_has_state"],
         ["ydoc = $3, ydoc_structs = -2", [state], "secrets_count_has_state"],
@@ -207,8 +204,19 @@ describe("milestone 5a's document columns and table", () => {
       await pageRow("body_ydoc = $2, ydoc_id = $3, ydoc_structs = 3, ydoc_build_structs = 3", [state, randomUUID()]);
       await pageRow("body_ydoc = $2, ydoc_id = null, ydoc_structs = $3, ydoc_build_structs = null", [UNREADABLE, UNREADABLE_STRUCTS]);
       await pageRow("body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null");
+      await pageRow("body_ydoc = null, ydoc_id = $2, ydoc_structs = null, ydoc_build_structs = null", [randomUUID()]);
       await secretRow("ydoc = $3, ydoc_id = $4, ydoc_structs = 3, ydoc_build_structs = 3", [state, randomUUID()]);
       await secretRow("ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null");
+      await secretRow("ydoc = null, ydoc_id = $3, ydoc_structs = null, ydoc_build_structs = null", [randomUUID()]);
+      // A database the first build of these columns ran on holds the checks a history without its state breaks, and the
+      // next run takes them away.
+      await pageRow("ydoc_id = null");
+      await secretRow("ydoc_id = null");
+      await pool.query("alter table pages add constraint pages_history_has_state check (ydoc_id is null or body_ydoc is not null)");
+      await pool.query("alter table page_secrets add constraint secrets_history_has_state check (ydoc_id is null or ydoc is not null)");
+      await runSchemaOn(pool, TEST_APP_ROLE);
+      await pageRow("ydoc_id = $2", [randomUUID()]);
+      await secretRow("ydoc_id = $3", [randomUUID()]);
     } finally {
       await pool.end();
       await db.drop();

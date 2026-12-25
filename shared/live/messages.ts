@@ -80,9 +80,12 @@ export type LiveSecret = { id: string; anchor: string };
  * state vector of what the server holds, for a writer the state vector of
  * what is stored, which a device copy takes as its first base and no
  * reader receives (D-261222-24), and the state, base64, or with `diff`
- * only what the tab's `have` lacked. A document with no state or no
- * history yet has both null, and its reader keeps the JSON it read until
- * a writer's open loads it and sends `reset`.
+ * only what the tab's `have` lacked. A document with no usable state has
+ * its state null, and its reader keeps the JSON it read until a writer's
+ * open loads it and sends `reset`. Its history, null for one no write has
+ * changed since its history last went, names the JSON a write last gave
+ * it, so a recheck that reads another closes the subscription `busy`
+ * (ROOMS-ASTRA-01).
  */
 export type LiveDocState = { history: string | null; sv: string; storedSv?: string; state: string | null; diff?: true };
 

@@ -112,7 +112,7 @@ describe("a document as a subscription takes it", () => {
     r.body.ydoc.destroy();
   });
 
-  test("from what is stored: nothing for a document with no state, no history or an unreadable count", () => {
+  test("from what is stored: no state for a document with no state, no history or an unreadable count, and its history all the same", () => {
     const ydoc = buildDocument(BODY, 42);
     const state = Buffer.from(Y.encodeStateAsUpdate(ydoc));
     ydoc.destroy();
@@ -120,7 +120,8 @@ describe("a document as a subscription takes it", () => {
     assert.ok(storedState(stored, undefined).state !== null);
     for (const unusable of [{ ...stored, state: null }, { ...stored, history: null }, { ...stored, structs: -1 }, { ...stored, structs: null }]) {
       const got = storedState(unusable, undefined);
-      assert.deepEqual([got.history, got.state], [null, null]);
+      // The history names the JSON with no state as well, so a recheck that reads another tells the tab (ROOMS-ASTRA-01).
+      assert.deepEqual([got.history, got.state], [unusable.history, null]);
     }
     const sv = storedState(stored, undefined).sv;
     assert.equal(storedState(stored, { history: "h1", sv }).diff, true);

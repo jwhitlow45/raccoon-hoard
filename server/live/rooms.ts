@@ -206,10 +206,12 @@ const EMPTY_SV = b64(Y.encodeStateVector(new Y.Doc()));
 
 /**
  * A stored document as a reader takes it with no room loaded: its state, or with no history or no usable state yet
- * nothing, so the reader keeps the JSON it read until a writer's open loads the document (section 5.3, Appendix J).
+ * none, so the reader keeps the JSON it read until a writer's open loads the document (section 5.3, Appendix J). Its
+ * history goes all the same, since it names the JSON a write last gave the document, so a recheck that reads another
+ * tells the subscription its JSON changed, and the recheck and the open read one value (ROOMS-ASTRA-01, ROOMS-OPUS-12).
  */
 export function storedState(doc: StoredDocument, have: Have | undefined): LiveDocState {
-  if (doc.state === null || doc.history === null || doc.structs === null || doc.structs < 0) return { history: null, sv: EMPTY_SV, state: null };
+  if (doc.state === null || doc.history === null || doc.structs === null || doc.structs < 0) return { history: doc.history, sv: EMPTY_SV, state: null };
   const sv = Y.encodeStateVectorFromUpdate(doc.state);
   if (have !== undefined && have.history === doc.history) return { history: doc.history, sv: b64(sv), state: b64(Y.diffUpdate(doc.state, Buffer.from(have.sv, "base64"))), diff: true };
   return { history: doc.history, sv: b64(sv), state: b64(doc.state) };

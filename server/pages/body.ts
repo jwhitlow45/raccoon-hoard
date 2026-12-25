@@ -29,8 +29,9 @@ import { lockWriterRole, writerRole } from "./writer.ts";
  * both. The route has split it, and the save stores the public body, each
  * secret by server/pages/secrets.ts with its anchor, and the links and uses
  * of each source. It stores no Yjs state: each document whose stored JSON
- * it changes loses its state, history and counts, and each it leaves equal
- * keeps them (docs/design/m5-coediting.md, section 1, D-261225-6).
+ * it changes loses its state and counts and takes a new history, which
+ * names its new text to every tab that holds the old, and each it leaves
+ * equal keeps them (docs/design/m5-coediting.md, section 1, D-261225-6).
  */
 
 type Actor = { account: string; campaign: string };
@@ -182,7 +183,7 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   // section 1, D-261225-6).
   const saved = await tx.query<{ body_rev: number; text_bytes: number }>(
     `update pages set body = $3::jsonb, body_rev = body_rev + 1, body_save = $4,
-                      body_ydoc = case when body = $3::jsonb then body_ydoc end, ydoc_id = case when body = $3::jsonb then ydoc_id end,
+                      body_ydoc = case when body = $3::jsonb then body_ydoc end, ydoc_id = case when body = $3::jsonb then ydoc_id else gen_random_uuid() end,
                       ydoc_structs = case when body = $3::jsonb then ydoc_structs end,
                       ydoc_build_structs = case when body = $3::jsonb then ydoc_build_structs end,
                       updated_at = case when body = $3::jsonb then updated_at else $6::timestamptz end

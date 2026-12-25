@@ -277,8 +277,10 @@ function sourceSentences(
 
 /**
  * Writes a batch's rewritten bodies, secrets, fields and sentences in one
- * statement, touching no time and no revision, sets the Yjs state, history
- * and struct counts of each body and secret it writes to null, and moves
+ * statement, touching no time and no revision, sets the Yjs state and
+ * struct counts of each body and secret it writes to null and gives each a
+ * new history, so a tab holding the old text, a name the hide covers
+ * among it, hears that it changed (ROOMS-ASTRA-01), and moves
  * each page's counted bytes by what it changed, by `hoard_page_bytes()`'s
  * own rule, so the page and the DMs' total agree with it after. A state
  * follows its document's JSON, and building it again for every source was
@@ -304,7 +306,7 @@ async function writeBatch(tx: Queryable, campaignId: string, ids: readonly strin
   // out of one on the server.
   const { rows } = await tx.query<{ id: string; d: string }>(
     `with s as (
-       update page_secrets s set body = v.j, ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null
+       update page_secrets s set body = v.j, ydoc = null, ydoc_id = gen_random_uuid(), ydoc_structs = null, ydoc_build_structs = null
          from (select u.page_id, u.id, e.j, u.g, case when u.g is null then octet_length(o.body::text) end as was,
                       coalesce(octet_length(o.ydoc), 0) as state
                  from unnest($6::uuid[], $7::uuid[], $9::bigint[]) with ordinality as u (page_id, id, g, n)
@@ -345,7 +347,7 @@ async function writeBatch(tx: Queryable, campaignId: string, ids: readonly strin
                 - case when u.j is null then 0 else coalesce(octet_length(o.body_ydoc), 0) end as delta
          from u join pages o on o.campaign_id = $1 and o.id = u.id left join moved on moved.id = u.id)
      update pages p set body = coalesce(v.j, p.body), body_ydoc = case when v.j is null then p.body_ydoc end,
-                        ydoc_id = case when v.j is null then p.ydoc_id end, ydoc_structs = case when v.j is null then p.ydoc_structs end,
+                        ydoc_id = case when v.j is null then p.ydoc_id else gen_random_uuid() end, ydoc_structs = case when v.j is null then p.ydoc_structs end,
                         ydoc_build_structs = case when v.j is null then p.ydoc_build_structs end, text_bytes = p.text_bytes + v.delta
        from v
       where p.campaign_id = $1 and p.id = v.id and (v.j is not null or v.delta <> 0)

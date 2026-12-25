@@ -277,7 +277,18 @@ async function documents(page: string) {
   return { body: body.rows[0], secrets: Object.fromEntries(secrets.rows.map(({ id, ...facts }) => [id, facts])) };
 }
 
-const GONE = { ydoc: null, ydoc_id: null, ydoc_structs: null, ydoc_build_structs: null };
+/** A rewritten document: no state or counts, and a history that is new, which names its new text to a tab holding the old (ROOMS-ASTRA-01). */
+const GONE = { ydoc: null, ydoc_id: "new", ydoc_structs: null, ydoc_build_structs: null };
+
+/** A page's documents with each history that is not `before`'s, and not null, read as `new`. */
+function newHistories(after: Awaited<ReturnType<typeof documents>>, before: Awaited<ReturnType<typeof documents>> | null) {
+  type Row = { ydoc_id: string | null };
+  const named = <T extends Row>(row: T, was: Row | undefined): T => ({ ...row, ydoc_id: row.ydoc_id !== null && row.ydoc_id !== was?.ydoc_id ? "new" : row.ydoc_id });
+  return {
+    body: after.body ? named(after.body, before?.body) : after.body,
+    secrets: Object.fromEntries(Object.entries(after.secrets).map(([id, row]) => [id, named(row, before?.secrets[id])])),
+  };
+}
 
 /**
  * A pool whose connections hold the first statement `match` finds until
@@ -402,6 +413,7 @@ describe("an alias", () => {
     await written(t.dm, t.campaign, letter.id, { fields: { from: [{ pageId: t.mira.id }] } });
     const sources = [t.docks.id, notes.id, letter.id];
     const before = await Promise.all(sources.map((id) => stored(id)));
+    const docksBefore = await documents(t.docks.id);
     const secretBefore = (await storedSecrets(t.docks.id))[0]!;
     const fieldBefore = (await owner.query<{ updated_at: Date }>("select updated_at from page_fields where page_id = $1", [letter.id])).rows[0]!;
     const answer = await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
@@ -423,7 +435,7 @@ describe("an alias", () => {
     assert.deepEqual(all.filter((r) => r.id !== typed).map((r) => r.label), [ALIAS, ALIAS, ALIAS, ALIAS], "every generated label is the alias");
     assert.equal(all.find((r) => r.id === typed)?.label, null, "a page link's stays null");
     assert.ok(all.every((r) => !r.sentence.includes(t.real) || r.id === typed || r.id === h), "no stored sentence holds the real name but the typed link's own words");
-    assert.deepEqual(await documents(t.docks.id), { body: GONE, secrets: { [t.s]: GONE } }, "each rewritten document's state goes with its old text, history and counts, and a room's next load builds it again from the JSON");
+    assert.deepEqual(newHistories(await documents(t.docks.id), docksBefore), { body: GONE, secrets: { [t.s]: GONE } }, "each rewritten document's state goes with its old text and counts, under a new history, and a room's next load builds it again from the JSON");
     for (const reader of [t.bree, t.corin, t.vale]) assert.ok(!JSON.stringify(await read(reader, t.campaign, t.docks.id)).includes(t.real));
     await bytesHold(t.campaign);
   });
@@ -580,17 +592,19 @@ describe("an alias", () => {
     const [quietBefore, harborBefore] = [await documents(quiet.id), await documents(harbor.id)];
     const [quietAnchors, harborAnchors] = [await anchors(quiet.id), await anchors(harbor.id)];
     await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
-    assert.deepEqual(await documents(quiet.id), { body: quietBefore.body, secrets: { [s]: GONE } }, "the secret's mention changed, so its state goes, and the public text did not, so the body's stays");
+    assert.deepEqual(newHistories(await documents(quiet.id), quietBefore), { body: quietBefore.body, secrets: { [s]: GONE } }, "the secret's mention changed, so its state goes, and the public text did not, so the body's stays");
     assert.deepEqual(await anchors(quiet.id), quietAnchors);
     assert.deepEqual(names((await storedSecrets(quiet.id))[0]!.body), [["mention", ALIAS]]);
-    assert.deepEqual(await documents(harbor.id), { body: GONE, secrets: { [sx]: GONE, [sy]: GONE } }, "the public text changed, so the body's state goes, and each rewritten secret's");
+    const harborRewritten = await documents(harbor.id);
+    assert.deepEqual(newHistories(harborRewritten, harborBefore), { body: GONE, secrets: { [sx]: GONE, [sy]: GONE } }, "the public text changed, so the body's state goes, and each rewritten secret's");
     assert.deepEqual(await anchors(harbor.id), harborAnchors, "each secret keeps its place and anchor");
     assert.notDeepEqual(harborBefore.body, GONE);
     assert.equal((await stored(t.docks.id)).body_ydoc, null);
     await bytesHold(t.campaign);
     // The next save stores no state, and builds each anchor from the body as stored, with each secret where it was.
     await saved(t.dm, t.campaign, harbor.id, newSave(1, harborBody(ALIAS, "noon")));
-    assert.deepEqual(await documents(harbor.id), { body: GONE, secrets: { [sx]: GONE, [sy]: GONE } });
+    // The body's text changed again, so it takes another history. The secrets' did not, so they keep theirs.
+    assert.deepEqual(newHistories(await documents(harbor.id), harborRewritten), { body: GONE, secrets: harborRewritten.secrets });
     assert.deepEqual((await storedSecrets(harbor.id)).map((r) => [r.id, r.at]), [[sx, 1], [sy, 2]]);
     await anchorsHold(harbor.id);
     await bytesHold(t.campaign);

@@ -555,9 +555,10 @@ create index if not exists page_secrets_unshared on page_secrets (campaign_id) w
 -- A page's body and each secret as documents the server checks and stores (docs/design/m5-coediting.md, section 1
 -- and Appendix E). Each document's state sits beside its history, a new ID each time the server builds the state from
 -- JSON, so nothing made against another history merges into it, and beside its struct counts, read from the state's
--- bytes, so a room's heap is known before it loads. A history needs its state: no load takes a history whose state
--- is gone. Any write that changes a document's stored JSON outside a store sets its state, history and counts to null
--- together, and a write that leaves it equal keeps them.
+-- bytes, so a room's heap is known before it loads. A history names the document's text: any write that changes a
+-- document's stored JSON outside a store sets its state and counts to null and gives it a new history in the same
+-- statement, so a tab holding the old text hears that it changed, and a load builds a document with no state under a
+-- history of its own. A write that leaves the JSON equal keeps all three.
 alter table pages add column if not exists ydoc_id uuid;                      -- the body's history
 alter table pages add column if not exists secret_rev integer not null default 0;  -- the body_rev of the store whose secret action last took blocks from the body
 alter table pages add column if not exists ydoc_structs integer;              -- the struct count of body_ydoc
@@ -570,15 +571,12 @@ alter table page_secrets add column if not exists ydoc_build_structs integer; --
 -- A count sits only beside the state it counts, and a build count only beside the history it began, so no write
 -- that drops a state or a history can leave a count that names it. -1 marks a state the counting step could not
 -- decode (D-261225-7).
--- `add constraint` has no `if not exists`, so each check goes in once, by its name.
+-- `add constraint` has no `if not exists`, so each check goes in once, by its name. The first build of these columns
+-- had a history need its state, and a history now stands without one, so those two checks go (ROOMS-ASTRA-01).
+alter table pages drop constraint if exists pages_history_has_state;
+alter table page_secrets drop constraint if exists secrets_history_has_state;
 do $$
 begin
-  if not exists (select 1 from pg_constraint where conrelid = 'public.pages'::regclass and conname = 'pages_history_has_state') then
-    alter table pages add constraint pages_history_has_state check (ydoc_id is null or body_ydoc is not null);
-  end if;
-  if not exists (select 1 from pg_constraint where conrelid = 'public.page_secrets'::regclass and conname = 'secrets_history_has_state') then
-    alter table page_secrets add constraint secrets_history_has_state check (ydoc_id is null or ydoc is not null);
-  end if;
   if not exists (select 1 from pg_constraint where conrelid = 'public.pages'::regclass and conname = 'pages_count_has_state') then
     alter table pages add constraint pages_count_has_state
       check ((ydoc_structs is null or body_ydoc is not null) and ydoc_structs >= -1 and (ydoc_build_structs is null or ydoc_id is not null) and ydoc_build_structs >= 0);
