@@ -13,7 +13,7 @@ import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signedOut } from "../lib/session.ts";
 import { notYetRoom, notYetWords, REVEAL_WORDS } from "../lib/revealWords.ts";
 import { choiceOn, historyOf, idsOf, namesFrom, pickerPlace, readsHistory, sameAudience, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
-import { color, font, gap, leading, lineHeight, radius, space, touch, weight, wholeLine } from "../lib/theme.ts";
+import { color, fade, font, gap, leading, lineHeight, radius, space, touch, weight, wholeLine } from "../lib/theme.ts";
 import { watchSize } from "../lib/watchSize.ts";
 import { AudienceBox, AudienceWord } from "./Audience.tsx";
 import { Button } from "./Button.tsx";
@@ -510,12 +510,21 @@ export function AudiencePicker({
   // one line of them and the buttons would leave less than 180 px, as on a phone held sideways, the foot `flows` after the
   // list.
   const [footIs, setFootIs] = useState<"held" | "over" | "flows">("held");
-  /** What the foot covers, which a row that the keyboard reaches stands clear of. */
+  /** What the foot and the fade over it cover, which a row that the keyboard reaches stands clear of. */
   const [covered, setCovered] = useState(0);
+  /** Whether more of the list comes under the foot, whose line would else look like the list's end. */
+  const [more, setMore] = useState(false);
   const choices = useRef<HTMLFieldSetElement>(null);
   const footWords = useRef<HTMLDivElement>(null);
   const footRoom = useRef<HTMLDivElement>(null);
   const footButtons = useRef<HTMLDivElement>(null);
+  const lookFurther = () => {
+    const [words, room] = [footWords.current, footRoom.current];
+    if (words === null) return;
+    // All but the foot itself, and the room that its words may hold at the list's end.
+    const last = Array.from(content.current?.children ?? []).findLast((part) => !part.contains(words) && !part.contains(room));
+    setMore(last !== undefined && layoutBox(last.getBoundingClientRect()).bottom - layoutBox(words.getBoundingClientRect()).top >= 1);
+  };
   /** Reads the sheet, its choices, the buttons and the room, none of which is another size for where the words stand. */
   const placeFoot = () => {
     const [dialog, words, room, buttons] = [ref.current, footWords.current, footRoom.current, footButtons.current];
@@ -525,7 +534,8 @@ export function AudiencePicker({
     const left = dialog.clientHeight - buttons.offsetHeight - WORDS_EDGE;
     const is = left - room.offsetHeight >= Math.max(choicesEnd, 180) ? "held" : left - lineHeight >= 180 ? "over" : "flows";
     setFootIs(is);
-    setCovered(is === "flows" ? 0 : buttons.offsetHeight + words.offsetHeight);
+    setCovered(is === "flows" ? 0 : buttons.offsetHeight + words.offsetHeight + fade);
+    lookFurther();
   };
   // As it is drawn, or the foot would show once at the end of a list that has just come, past the screen's edge.
   useLayoutEffect(placeFoot);
@@ -557,6 +567,7 @@ export function AudiencePicker({
       data-hoard-sheet=""
       {...guard}
       onClose={onClose}
+      onScroll={lookFurther}
       onClick={(e) => {
         // A click on the dialog's own box rather than its content is the backdrop.
         if (e.target === e.currentTarget) onClose();
@@ -623,8 +634,9 @@ export function AudiencePicker({
         <div style={{ position: footIs === "flows" ? "relative" : "sticky", bottom: 0, zIndex: 1, margin: `0 -${space(5)}px ${under(-1)}`, background: color.surface }}>
           <div
             ref={footWords}
-            style={{ ...lines, padding: `${gap.between}px ${space(5)}px`, borderTop: `1px solid ${color.border}`, background: color.surface, ...(footIs === "over" ? { position: "absolute", right: 0, bottom: "100%", left: 0 } : {}) }}
+            style={{ ...lines, padding: `${gap.between}px ${space(5)}px`, borderTop: `1px solid ${color.border}`, background: color.surface, ...(footIs === "over" ? { position: "absolute", right: 0, bottom: "100%", left: 0 } : { position: "relative" }) }}
           >
+            {more && <div aria-hidden="true" data-more="" style={{ position: "absolute", right: 0, bottom: "calc(100% + 1px)", left: 0, height: fade, background: `linear-gradient(to top, ${color.surface}, transparent)`, pointerEvents: "none" }} />}
             <div ref={footIs === "over" ? undefined : footRoom} style={lines}>
               {footLines(true, footIs !== "over")}
             </div>

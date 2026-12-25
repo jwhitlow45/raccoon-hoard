@@ -1007,7 +1007,7 @@ test("once a picker closes, the keyboard's focus is back on the label that opene
   }
 });
 
-test("on a small phone with larger letters two whole choices show over the picker's words and buttons, and picking one changes no height (OPUS, MEMBERS-FIRST-FABLE-12)", async () => {
+test("on a small phone with larger letters two whole choices show over the picker's words and buttons, and picking one changes no height (OPUS, MEMBERS-FIRST-FABLE-12), and the list fades out over them while more of it comes (MFL-SOL-10)", async () => {
   const size = { width: 320, height: 640, phone: true };
   const w = await world(size);
   const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
@@ -1026,6 +1026,8 @@ test("on a small phone with larger letters two whole choices show over the picke
         const said = Array.from(el.querySelectorAll("p[id]")).at(-1)!;
         return { choice: rows[1]!.getBoundingClientRect().bottom, words: said.getBoundingClientRect().top, said: said.getBoundingClientRect().bottom, holds: el.scrollHeight, shows: el.clientHeight };
       });
+    const fades = picker.locator("[data-more]");
+    await fades.waitFor();
     const before = await stands();
     assert.ok(before.choice <= before.words - 16, `two whole choices: ${JSON.stringify(before)}`);
     const cancel = (await picker.getByRole("button", { name: "Cancel", exact: true }).boundingBox())!;
@@ -1039,9 +1041,11 @@ test("on a small phone with larger letters two whole choices show over the picke
     const after = await stands();
     assert.deepEqual([after.holds, after.shows], [before.holds, before.shows], "a longer line changes no height, so the next press counts at once");
     assert.ok(after.said <= (await share.boundingBox())!.y, `the line stands whole over the buttons: ${JSON.stringify(after)}`);
-    // At its end the list stands clear of the longest words a choice can bring.
+    // At its end the list stands clear of the longest words a choice can bring, and fades no more.
     await press(size, picker.getByRole("checkbox", { name: LONG_NAME, exact: true }));
+    await fades.waitFor();
     await picker.evaluate((dialog) => void ((dialog as unknown as { scrollTop: number }).scrollTop = 10_000));
+    await fades.waitFor({ state: "detached" });
     const last = (await picker.getByRole("checkbox", { name: "Corin", exact: true }).boundingBox())!;
     const longest = await stands();
     assert.ok(last.y + last.height <= longest.words, `Corin's row ends at ${last.y + last.height}, the words begin at ${longest.words}`);
