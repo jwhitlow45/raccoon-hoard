@@ -20,12 +20,14 @@ function harness(answer: (body: PropertiesInput) => Promise<unknown> = async () 
   const calls = { changed: 0, moved: 0, signedOut: 0 };
   let standing = true;
   let title = "Mira Vell";
+  let page: Page | null = null;
   const deps: TrueValuesDeps = {
     write: (body) => {
       sent.push(body);
       return answer(body);
     },
     title: () => title,
+    page: () => page,
     changed: () => void calls.changed++,
     moved: () => void calls.moved++,
     stands: () => standing,
@@ -38,6 +40,7 @@ function harness(answer: (body: PropertiesInput) => Promise<unknown> = async () 
     calls,
     fall: () => (standing = false),
     rename: (next: string) => (title = next),
+    shows: (next: Page | null) => (page = next),
   };
 }
 
@@ -49,7 +52,7 @@ test("Use alias, Remove alias and a value only you see each send one properties 
   assert.equal(await h.values.setValue("status", null), true);
   assert.deepEqual(h.sent, [{ alias: "The Harbormaster" }, { alias: null }, { trueValues: { status: "dead" } }, { trueValues: { status: null } }]);
   assert.equal(h.calls.changed, 4);
-  assert.deepEqual(h.values.snapshot(), { busy: false, error: null });
+  assert.deepEqual(h.values.snapshot(), { busy: false, error: null, problems: {} });
 });
 
 test("a value written while another write is out waits for its answer and then goes, the newest of each field alone, so a second field's blur is never dropped (M4C3-ASTRA-02, B3-FABLE-6)", async () => {
@@ -133,14 +136,14 @@ test("an alias too long for a page that mentions it, and no room for the links, 
     throw new ApiError(400, "page_too_big", null, { part: "links" });
   });
   assert.equal(await tooLong.values.setAlias("A very long name"), false);
-  assert.deepEqual(tooLong.values.snapshot(), { busy: false, error: { part: TITLE_PART, words: valueWords.aliasTooLong } });
+  assert.deepEqual(tooLong.values.snapshot(), { busy: false, error: { part: TITLE_PART, words: valueWords.aliasTooLong, alias: "A very long name" }, problems: {} });
   let fail!: (err: unknown) => void;
   const full = harness(() => new Promise<unknown>((_resolve, reject) => (fail = reject)));
   const out = full.values.setAlias("The Harbormaster");
   full.rename("A title read after the write went");
   fail(new ApiError(409, "page_space", null, { max: 1, cap: "campaign", part: "links" }));
   assert.equal(await out, false);
-  assert.deepEqual(full.values.snapshot().error, { part: TITLE_PART, words: valueWords.noRoomForLinks("Mira Vell") });
+  assert.deepEqual(full.values.snapshot().error, { part: TITLE_PART, words: valueWords.noRoomForLinks("Mira Vell"), alias: "The Harbormaster" });
   assert.equal(full.calls.changed, 0);
   // A value's refusal sits under its own field.
   const field = harness(async () => {
@@ -156,7 +159,7 @@ test("an alias too long for a page that mentions it, and no room for the links, 
     throw new ApiError(429, "busy", 2);
   });
   assert.equal(await busy.values.setAlias("The Harbormaster"), false);
-  assert.deepEqual(busy.values.snapshot().error, { part: TITLE_PART, words: "This can't be saved right now. Try again in a moment." });
+  assert.deepEqual(busy.values.snapshot().error, { part: TITLE_PART, words: "This can't be saved right now. Try again in a moment.", alias: "The Harbormaster" });
 });
 
 test("a Remove the free-disk floor stops says the value isn't removed, as the floor's other refusals word it, and a value it stops from being written says the change isn't saved", async () => {
@@ -342,7 +345,7 @@ test("a value written while the read after an older write is out goes after that
   const s = slowServer("alive");
   s.out.shift()!.answer();
   await settled();
-  const values = new TrueValues({ ...storeWrites(s.store), title: () => "Mira Vell", moved: () => undefined, stands: () => true, signedOut: () => undefined });
+  const values = new TrueValues({ ...storeWrites(s.store), title: () => "Mira Vell", page: () => null, moved: () => undefined, stands: () => true, signedOut: () => undefined });
   const draft = new FieldDraft("alive");
   // What the page shows, each time it changes, and the field's control as OnlyYouValue's effect feeds it.
   const shown: unknown[] = [];
@@ -381,7 +384,7 @@ test("a value written while the read after an older write is out goes after that
   assert.deepEqual(shown, ["alive", "dead", "missing"], "once B is stored nothing shows A again");
   assert.equal(draft.text, "missing");
   assert.equal(s.out.length, 0);
-  assert.deepEqual(values.snapshot(), { busy: false, error: null }, "both writes were stored");
+  assert.deepEqual(values.snapshot(), { busy: false, error: null, problems: {} }, "both writes were stored");
 });
 
 test("a value's write in the page's queue settles with its own refusal, which its control acts on, and none is asked while the page cannot be written", async () => {
@@ -410,7 +413,7 @@ test("a value's write in the page's queue settles with its own refusal, which it
   );
   await settled();
   let moved = 0;
-  const values = new TrueValues({ ...storeWrites(store), title: () => "Mira Vell", moved: () => void moved++, stands: () => true, signedOut: () => undefined });
+  const values = new TrueValues({ ...storeWrites(store), title: () => "Mira Vell", page: () => null, moved: () => void moved++, stands: () => true, signedOut: () => undefined });
   assert.equal(await values.setValue("status", "dead"), false);
   assert.deepEqual(values.snapshot().error, { part: "status", words: refusal(refuse, "Mira Vell") }, "the route's own refusal, in its words");
   assert.deepEqual([moved, retried], [0, 0]);
@@ -440,8 +443,8 @@ test("before a widening, the values wait until no write of theirs is queued or o
   const h = harness(() => new Promise<unknown>((resolve, reject) => answers.push({ resolve: () => resolve({}), reject })));
   const status = new FieldDraft("Dead");
   const cls = new FieldDraft("Rogue");
-  const stop = h.values.track(status);
-  h.values.track(cls);
+  const stop = h.values.track("status", status, () => undefined);
+  h.values.track("class", cls, () => undefined);
   const tick = () => new Promise((r) => setTimeout(r, 0));
   assert.equal(await h.values.settle(), true, "nothing typed and nothing out");
 
@@ -495,7 +498,7 @@ test("the values count for Reload's question while a write is out or waits, or a
   const h = harness(() => new Promise<unknown>((resolve, reject) => answers.push({ resolve: () => resolve({}), reject })));
   assert.equal(h.values.unsaved(), false);
   const status = new FieldDraft("Alive");
-  const stop = h.values.track(status);
+  const stop = h.values.track("status", status, () => undefined);
   status.typed("Dead");
   assert.equal(h.values.unsaved(), true, "typed and not sent");
   void h.values.setValue("status", "dead").then(status.sent());
@@ -517,4 +520,84 @@ test("the values count for Reload's question while a write is out or waits, or a
   status.typed("Lost");
   stop();
   assert.equal(h.values.unsaved(), false, "a field no longer on screen counts no more");
+});
+
+test("a text typed and not sent goes out as the screen goes, and what waits behind a write goes after it, before the page's store ends (MEMBERS-FIRST-OPUS-3)", async () => {
+  const s = slowServer("alive");
+  s.out.shift()!.answer();
+  await settled();
+  const sent: PropertiesInput[] = [];
+  const queue = storeWrites(s.store);
+  const write = (body: PropertiesInput) => {
+    sent.push(body);
+    return queue.write(body);
+  };
+  const values = new TrueValues({ ...queue, write, title: () => "Mira Vell", page: () => null, moved: () => undefined, stands: () => true, signedOut: () => undefined });
+  s.store.beforeClose(() => values.leave());
+  const alias = new FieldDraft("");
+  const untouched = new FieldDraft("Rogue");
+  const saves: string[] = [];
+  values.track("alias-new", alias, () => {
+    saves.push(alias.text);
+    void values.setAlias(alias.text).then(alias.sent());
+  });
+  values.track("only-class", untouched, () => saves.push("class"));
+  void values.setValue("species", "Tiefling");
+  const waited = values.setValue("status", "missing");
+  alias.typed("The Harbormaster");
+  // As React ends a page's screen: its store first, then what writes through it.
+  s.store.close();
+  values.leave();
+  values.end();
+  assert.deepEqual(saves, ["The Harbormaster"], "once, and no field nobody typed in");
+  assert.deepEqual(sent, [{ trueValues: { species: "Tiefling" } }, { trueValues: { status: "missing" } }, { alias: "The Harbormaster" }]);
+  const answered: string[] = [];
+  while (s.out.length > 0) {
+    const { kind, answer } = s.out.shift()!;
+    answered.push(kind);
+    answer();
+    await settled();
+  }
+  assert.deepEqual(answered, ["write", "write", "write"], "each in its turn, and no read of a page that closed");
+  assert.equal(await waited, true);
+  assert.deepEqual([s.held(), s.store.snapshot().ended], ["missing", true]);
+});
+
+test("a page that a changed role took from the screen for a moment is read again once what was typed there is stored, and nothing goes under another sign-in (MEMBERS-FIRST-OPUS-3)", async () => {
+  const h = harness();
+  const draft = new FieldDraft("");
+  h.values.track("alias-new", draft, () => void h.values.setAlias(draft.text).then(draft.sent()));
+  draft.typed("The Harbormaster");
+  h.values.leave();
+  h.values.end();
+  await settled();
+  assert.deepEqual([h.sent, h.calls.changed], [[{ alias: "The Harbormaster" }], 1]);
+  const other = harness();
+  other.values.track("alias-new", draft, () => void other.values.setAlias(draft.text));
+  draft.typed("The Lamplighter");
+  other.fall();
+  other.values.leave();
+  assert.deepEqual(other.sent, []);
+});
+
+test("a field taken off the page saves what is typed in it, and one whose text can't be used stays and says why until it can (MEMBERS-FIRST-OPUS-3)", async () => {
+  const h = harness();
+  const draft = new FieldDraft("The Harbormaster");
+  const save = () => {
+    h.values.problem("alias-name", draft.text === "" ? valueWords.aliasMissing : null);
+    if (draft.text !== "") void h.values.setAlias(draft.text).then(draft.sent());
+  };
+  const gone = h.values.track("alias-name", draft, save);
+  assert.equal(h.values.finish("alias-name"), true, "nothing was typed");
+  draft.typed("");
+  assert.equal(h.values.finish("alias-name"), false);
+  assert.deepEqual([h.sent, h.values.snapshot().problems], [[], { "alias-name": "Type the name players see." }]);
+  draft.typed("The Lamplighter");
+  assert.equal(h.values.finish("alias-name"), true);
+  assert.deepEqual([h.sent, h.values.snapshot().problems], [[{ alias: "The Lamplighter" }], {}]);
+  draft.typed("The Ferryman");
+  gone();
+  await settled();
+  assert.deepEqual(h.sent.at(-1), { alias: "The Ferryman" });
+  assert.equal(h.values.finish("alias-name"), true, "no such field any more");
 });

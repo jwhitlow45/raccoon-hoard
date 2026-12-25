@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
-import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
+import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, detailsOf, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { addMember, aliasOf, detailsOf, longCampaignName, newCampaign } from "./campaigns.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -504,6 +504,123 @@ describe("where the alias and value controls show", () => {
       await none(bree.page);
     } finally {
       await done(bree.context);
+    }
+  });
+
+  for (const size of [PHONE, LAPTOP]) {
+    /** What the DM reads of a page's alias and its number, as the server stores them. */
+    const storedOf = async (w: Awaited<ReturnType<typeof world>>, id = w.mira.id) => {
+      const { page } = (await (await api(w.dm, "GET", `/api/campaigns/${w.id}/pages/${id}`)).json()) as { page: { fields: Record<string, unknown>; values: { alias: string | null } } };
+      return { alias: page.values.alias, number: page.fields.number ?? null };
+    };
+    const change = (w: Awaited<ReturnType<typeof world>>, body: object) => api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/properties`, body).then(ok);
+
+    test(`a name and a value only you see go out with Back while they are typed, as the title's text does, at ${size.width} px (MEMBERS-FIRST-OPUS-3)`, async () => {
+      const w = await world(size);
+      await change(w, { alias: ALIAS });
+      const session = await newPage(w.dm, w.id, "session", "The Long Pier");
+      const { context, page } = await open(size, `/c/${w.id}/people`, w.dm);
+      const visit = async (list: string, title: string) => {
+        await page.goto(`${server.origin}/c/${w.id}/${list}`);
+        await press(size, page.getByRole("main").getByRole("link", { name: new RegExp(title) }).first());
+        await editorReady(page);
+      };
+      const back = async (title: string) => {
+        await page.goBack();
+        await page.getByRole("main").getByRole("link", { name: new RegExp(title) }).first().waitFor();
+      };
+      try {
+        await visit("people", w.mira.title);
+        await (await aliasOf(page, (box) => press(size, box))).getByLabel(valueWords.aliasLabel).fill("The Lamplighter");
+        await back(w.mira.title);
+        await waitFor("the name stored", async () => (await storedOf(w)).alias === "The Lamplighter" || null);
+        // An emptied field sends nothing, and the page keeps its name.
+        await visit("people", w.mira.title);
+        await (await aliasOf(page, (box) => press(size, box))).getByLabel(valueWords.aliasLabel).fill("");
+        await back(w.mira.title);
+        await visit("sessions", session.title);
+        const panel = await detailsOf(page, (line) => press(size, line));
+        await press(size, addOnlyYou(panel, "Number"));
+        await panel.getByLabel("Number, only you", { exact: true }).fill("12");
+        await back(session.title);
+        await waitFor("the value stored", async () => (await storedOf(w, session.id)).number === 12 || null);
+        assert.equal((await storedOf(w)).alias, "The Lamplighter");
+      } finally {
+        await done(context);
+      }
+    });
+
+    test(`the alias's card stays open over a name that can't be used, opens again over one the server refuses, and puts no half name back once another DM took the alias away, at ${size.width} px (MEMBERS-FIRST-OPUS-3)`, async () => {
+      const w = await world(size);
+      await change(w, { alias: ALIAS });
+      const { context, page } = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+      try {
+        await editorReady(page);
+        const card = await aliasOf(page, (box) => press(size, box));
+        const name = card.getByLabel(valueWords.aliasLabel);
+        await name.fill("");
+        await press(size, aliasBox(page, ALIAS));
+        await card.getByText(valueWords.aliasMissing, { exact: true }).waitFor();
+        assert.equal(await aliasBox(page, ALIAS).getAttribute("aria-expanded"), "true");
+        await pastDoubleTap(page);
+        await press(size, aliasBox(page, ALIAS));
+        await sleep(100);
+        assert.equal(await card.getByText(valueWords.aliasMissing, { exact: true }).isVisible(), true, "and still, since the page keeps its old name");
+        await layoutOk(page, size, "alias-missing");
+
+        // One the server refuses comes back with its words, though the card was shut by then.
+        const refuse = (route: Route) => (route.request().method() === "POST" ? route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "page_too_big", part: "links" }) }) : route.continue());
+        await page.route("**/properties", refuse);
+        await name.fill("The Lamplighter of the Long Pier");
+        await press(size, aliasBox(page, ALIAS));
+        await card.getByText(valueWords.aliasTooLong, { exact: true }).waitFor();
+        assert.equal(await name.inputValue(), "The Lamplighter of the Long Pier");
+        await layoutOk(page, size, "alias-refused");
+        await page.unroute("**/properties", refuse);
+        await name.fill("The Lamplighter");
+        await pastDoubleTap(page);
+        await press(size, aliasBox(page, ALIAS));
+        await aliasBox(page, "The Lamplighter").waitFor();
+        await card.waitFor({ state: "hidden" });
+
+        // Taken away by another DM while a name was being typed.
+        await pastDoubleTap(page);
+        await press(size, aliasBox(page, "The Lamplighter"));
+        await name.fill("The Ferr");
+        await change(w, { alias: null });
+        await page.evaluate(() => (globalThis as unknown as { document: { dispatchEvent(event: unknown): boolean }; Event: new (type: string) => unknown }).document.dispatchEvent(new (globalThis as unknown as { Event: new (type: string) => unknown }).Event("visibilitychange")));
+        await card.waitFor({ state: "hidden" });
+        await sleep(300);
+        assert.equal((await storedOf(w)).alias, null);
+      } finally {
+        await done(context);
+      }
+    });
+  }
+
+  test("a number only you see that can't be used says which can, on the line over fields out of sight too, as the field's own does (MEMBERS-FIRST-OPUS-3)", async () => {
+    const w = await world(PHONE);
+    const session = await newPage(w.dm, w.id, "session", "The Long Pier");
+    const { context, page } = await open(PHONE, `/c/${w.id}/pages/${session.id}`, w.dm);
+    try {
+      await editorReady(page);
+      const line = page.getByRole("region", { name: "Details", exact: true }).getByRole("button", { name: /^Details/ });
+      const panel = await detailsOf(page, (at) => press(PHONE, at));
+      await press(PHONE, addOnlyYou(panel, "Number"));
+      await panel.getByLabel("Number, only you", { exact: true }).fill("twelve");
+      await press(PHONE, line);
+      const words = "Use a whole number from 0 to 10,000.";
+      await line.getByText(words, { exact: true }).waitFor();
+      await pastDoubleTap(page);
+      await press(PHONE, line);
+      await panel.getByText(words, { exact: true }).waitFor();
+      await layoutOk(page, PHONE, "number-refused");
+      await panel.getByLabel("Number, only you", { exact: true }).fill("12");
+      await panel.getByLabel("Number, only you", { exact: true }).press("Enter");
+      await waitFor("the number stored", async () => (await storedParts(session.id)).includes("number") || null);
+      assert.equal(await panel.getByText(words, { exact: true }).count(), 0);
+    } finally {
+      await done(context);
     }
   });
 

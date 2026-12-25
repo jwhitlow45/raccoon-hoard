@@ -23,7 +23,7 @@ import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
 import { AudienceControl, ChangeHeard, ChangeRefused, useSharing } from "../components/Sharing.tsx";
 import { ItemCounts, ItemHeard, RevealingContext, RevealPicker, useItemReveals, usePicking, type Revealing } from "../components/Reveals.tsx";
 import { guardPage } from "../components/rowsInPlace.ts";
-import { AliasBox, AliasCard, aliasWords, useTrueValues, writesValues } from "../components/TrueValues.tsx";
+import { ALIAS_NAME, AliasBox, AliasCard, aliasWords, useTrueValues, writesValues } from "../components/TrueValues.tsx";
 import { SAVES_ITSELF, useUnsaved } from "../live/reload.ts";
 import { AudienceWord } from "../components/Audience.tsx";
 import { Foot } from "../components/Foot.tsx";
@@ -217,9 +217,22 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
     // The name saves as the focus leaves its field, which a tap in Safari doesn't take away.
     const typing = document.activeElement;
     if (!open && typing instanceof HTMLElement && aliasCard.current?.contains(typing)) typing.blur();
+    // A name that can't be used stays to fix, with why.
+    if (!open && values?.finish(ALIAS_NAME) === false) return;
     values?.dismiss();
+    shutSaving.current = !open && values?.snapshot().busy === true;
     setAliasOpen(open);
   };
+  // One the server refuses once the card is shut opens it again, with the name and why.
+  const shutSaving = useRef(false);
+  useEffect(() => {
+    if (valuesState?.busy !== false) return;
+    if (shutSaving.current && valuesState.error?.part === TITLE_PART) {
+      guardPage();
+      setAliasOpen(true);
+    }
+    shutSaving.current = false;
+  }, [valuesState]);
   const online = useOnline();
   const [coverMenu, setCoverMenu] = useState(false);
   const [sheet, setSheet] = useState<SheetStep | null>(null);
@@ -665,7 +678,8 @@ function TitleField({ store, state }: { store: PageStore; state: PageState }) {
 function refusedIn(state: PageState, values: TrueValuesState | null, aliasOpen: boolean): string | null {
   const field = Object.entries(state.drafts).find(([key, draft]) => key !== TITLE && draft.error !== null)?.[1].error;
   const value = values?.error != null && !(aliasOpen && values.error.part === TITLE_PART) ? values.error.words : null;
-  return state.notice ?? state.readError ?? field ?? state.namesError ?? value;
+  const problem = Object.entries(values?.problems ?? {}).find(([place]) => place !== ALIAS_NAME)?.[1];
+  return state.notice ?? state.readError ?? field ?? state.namesError ?? problem ?? value;
 }
 
 /**

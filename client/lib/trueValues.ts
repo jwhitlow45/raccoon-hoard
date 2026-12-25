@@ -1,4 +1,4 @@
-import { textFieldProblem, type PagesFieldEntry, type PropertiesInput } from "#shared/pages.ts";
+import { textFieldProblem, type Page, type PagesFieldEntry, type PropertiesInput } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { SETTLE_MS, type PageStore } from "./pageStore.ts";
 import { pageRefusal, textProblemWords } from "./pageWords.ts";
@@ -19,8 +19,17 @@ import { valueWords } from "./valueWords.ts";
 export type TrueValuesState = {
   /** A write out now. A write asked for meanwhile waits for its answer, the newest for each part (`#send()`). */
   busy: boolean;
-  /** Why the last write was refused, in words, and which part it was about. */
-  error: { part: string; words: string } | null;
+  /** Why the last write was refused, in words, and which part it was about. An alias's says the name that was refused, for a card that opens again with it. */
+  error: { part: string; words: string; alias?: string } | null;
+  /** Why the text in a field can't be used, in words, by the field's place (`track()`). None of it was sent. */
+  problems: Readonly<Record<string, string>>;
+};
+
+/** A field these are typed into, while it shows. */
+type Field = {
+  draft: FieldDraft;
+  /** Saves its text, as leaving the field does. */
+  save: () => void;
 };
 
 export type TrueValuesDeps = {
@@ -28,6 +37,8 @@ export type TrueValuesDeps = {
   write: (body: PropertiesInput) => Promise<unknown>;
   /** The page's title as the DM reads it, its real name while an alias stands, for the words. */
   title: () => string;
+  /** The page as the screen shows it now, null while it shows none. */
+  page: () => Page | null;
   /** The write was stored: the page reads itself again. */
   changed: () => void;
   /** A refusal that means the page or the campaign changed: both read again and show why. */
@@ -60,14 +71,16 @@ type Waiting = { body: PropertiesInput; settle: Array<(stored: boolean) => void>
 
 /** One page screen's alias and values only the DMs see, as an external store for React. */
 export class TrueValues {
-  #state: TrueValuesState = { busy: false, error: null };
+  #state: TrueValuesState = { busy: false, error: null, problems: {} };
   readonly #listeners = new Set<() => void>();
   readonly #deps: TrueValuesDeps;
   #ended = false;
   /** The writes asked for while one is out, by part, in the order first asked, each the newest for its part. */
   readonly #waiting = new Map<string, Waiting>();
-  /** Each value's field on screen, which `settle()` and `unsaved()` read. */
-  readonly #drafts = new Set<FieldDraft>();
+  /** Each field on screen by its place, which `settle()`, `unsaved()` and `leave()` read. */
+  readonly #fields = new Map<string, Field>();
+  /** The screen went with writes left, and the page is read once they are stored. */
+  #left = false;
   /** The `settle()` calls not yet answered, which the screen's close answers. */
   readonly #settling = new Set<(stored: boolean) => void>();
 
@@ -88,7 +101,35 @@ export class TrueValues {
     for (const listener of this.#listeners) listener();
   }
 
-  /** The screen closed: nothing more shows, and no write that waits goes. */
+  /**
+   * The screen goes, by **Back**, a link or a role that changed: a text
+   * typed and not sent goes out now, as the title's does, and so does each
+   * write that waits, all in the page's queue, whose store still sends
+   * them.
+   */
+  leave(): void {
+    if (!this.#stands()) return;
+    this.#left = true;
+    for (const { draft, save } of this.#fields.values()) if (draft.typing()) save();
+    for (const [part, { body, settle }] of [...this.#waiting]) {
+      this.#waiting.delete(part);
+      const answered = (stored: boolean) => {
+        for (const each of settle) each(stored);
+        if (stored) this.#readLeft();
+      };
+      this.#deps.write(body).then(
+        () => answered(true),
+        () => answered(false),
+      );
+    }
+  }
+
+  /** A page that a changed role took from the screen for a moment shows what was stored as it left. */
+  #readLeft(): void {
+    if (this.#left && this.#deps.stands()) this.#deps.changed();
+  }
+
+  /** The screen closed: nothing more shows, and no write that waits goes, which `leave()` sends first. */
   end(): void {
     this.#ended = true;
     this.#listeners.clear();
@@ -102,15 +143,44 @@ export class TrueValues {
    * **Reload**'s question (client/live/reload.ts).
    */
   unsaved(): boolean {
-    return this.#state.busy || this.#waiting.size > 0 || [...this.#drafts].some((draft) => draft.unsaved());
+    return this.#state.busy || this.#waiting.size > 0 || this.#unsavedField();
   }
 
-  /** Counts a value's field in `settle()` and `unsaved()` while it shows. Answers how to stop. */
-  track(draft: FieldDraft): () => void {
-    this.#drafts.add(draft);
+  #unsavedField(): boolean {
+    return [...this.#fields.values()].some(({ draft }) => draft.unsaved());
+  }
+
+  /**
+   * Counts the field at `place` in `settle()` and `unsaved()` while it
+   * shows. Answers how to stop, as the field goes, which saves what is
+   * typed in it: no blur comes from a field taken off the page.
+   */
+  track(place: string, draft: FieldDraft, save: () => void): () => void {
+    const field = { draft, save };
+    this.#fields.set(place, field);
     return () => {
-      this.#drafts.delete(draft);
+      if (this.#fields.get(place) === field) this.#fields.delete(place);
+      if (!this.#ended && draft.typing()) save();
+      this.problem(place, null);
     };
+  }
+
+  /** Saves what is typed in the field at `place`. False when it can't be used, so the field stays and says why. */
+  finish(place: string): boolean {
+    const field = this.#fields.get(place);
+    if (field?.draft.typing() === true) field.save();
+    return field?.draft.typing() !== true;
+  }
+
+  /** The page as the screen shows it now, for a field that goes: another DM may have taken away what it writes. */
+  page(): Page | null {
+    return this.#deps.page();
+  }
+
+  /** Says why the text in the field at `place` can't be used, or with null that it can. */
+  problem(place: string, words: string | null): void {
+    const { [place]: now = null, ...problems } = this.#state.problems;
+    if (now !== words) this.#set({ problems: words === null ? problems : { ...problems, [place]: words } });
   }
 
   /**
@@ -132,7 +202,7 @@ export class TrueValues {
       const check = () =>
         setTimeout(() => {
           if (this.#ended) finish(false);
-          else if (!this.#state.busy) finish(![...this.#drafts].some((draft) => draft.unsaved()));
+          else if (!this.#state.busy) finish(!this.#unsavedField());
         }, 0);
       const bound = setTimeout(() => finish(false), ms);
       this.#settling.add(finish);
@@ -187,12 +257,15 @@ export class TrueValues {
     let stored = false;
     try {
       await this.#deps.write(body);
-      if (!this.#stands()) return this.#dropWaiting();
+      if (!this.#stands()) {
+        this.#readLeft();
+        return this.#dropWaiting();
+      }
       this.#deps.changed();
       stored = true;
     } catch (err) {
       if (!this.#stands()) return this.#dropWaiting();
-      this.#set({ error: { part, words: refusal(err, title, body) } });
+      this.#set({ error: { part, words: refusal(err, title, body), ...(typeof body.alias === "string" ? { alias: body.alias } : {}) } });
       if (err instanceof ApiError && err.code === "no_session") {
         this.#deps.signedOut();
         this.end();
@@ -245,7 +318,7 @@ export function refusal(err: unknown, title: string, body: PropertiesInput = {})
   if (err instanceof ApiError && err.code === "busy") return valueWords.hideBusy;
   if (err instanceof ApiError && err.code === "storage_full" && Object.values(body.trueValues ?? {}).includes(null)) return valueWords.notRemovedShortOfSpace;
   const field = err instanceof ApiError && err.code === "invalid_body" && typeof err.detail.field === "string" ? err.detail.field : "";
-  // A value only the DMs see is checked by the server alone, where the page-wide field's text is checked as it is typed.
+  // A value's field checks its text first, so this is for what the server counts another way.
   if (field.startsWith("trueValues.")) {
     const text = body.trueValues?.[field.slice("trueValues.".length)];
     const problem = typeof text === "string" ? textFieldProblem(text) : null;
@@ -292,6 +365,17 @@ export class FieldDraft {
   typed(text: string): void {
     this.#text = text;
     this.#typed = true;
+  }
+
+  /** `text` was refused before this field showed, and stays for the DM to fix. */
+  cameRefused(text: string): void {
+    this.#text = text;
+    this.#refused = true;
+  }
+
+  /** Whether the DM typed text that no write took yet. */
+  typing(): boolean {
+    return this.#typed;
   }
 
   /** Whether a write of the text has not answered yet, so the stored value may be older than it. */

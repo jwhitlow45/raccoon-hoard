@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
-import { pageTitleProblem, type PageTitleProblem, type Audience, type FieldValue, type HistoryChange, type Page, type PagesFieldEntry } from "#shared/pages.ts";
+import { pageTitleProblem, type Audience, type FieldValue, type HistoryChange, type Page, type PagesFieldEntry } from "#shared/pages.ts";
 import type { Field as TypeField } from "#shared/pageTypes.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
+import { parseDraft } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
@@ -52,6 +53,7 @@ export function useTrueValues({ campaignId, page, store, session, moved }: { cam
       // In the page's queue, with its reads, so none sent before a write answers after it (M4C3-ASTRA-12).
       ...storeWrites(store),
       title: () => latest.current.page?.title ?? "",
+      page: () => latest.current.page,
       moved: () => {
         store.dispatch({ type: "read" });
         latest.current.moved();
@@ -60,7 +62,11 @@ export function useTrueValues({ campaignId, page, store, session, moved }: { cam
       signedOut: () => signedOut(fence.since),
     });
     setValues(made);
+    // The page's store closes before this does, and sends what its queue holds by then.
+    const stop = store.beforeClose(() => made.leave());
     return () => {
+      stop();
+      made.leave();
       made.end();
       setValues(null);
     };
@@ -79,40 +85,48 @@ export function writesValues(page: Page): boolean {
 
 /**
  * The name players see in place of the title (section 5.10), which saves on
- * Enter and as the field is left. The title saves at a pause too, but
- * players would read half a name here, and each change is one of the few an
- * hour takes. A name that can't be used stays to fix, while the page keeps
+ * Enter and as the field is left, or as its page is. The title saves at a
+ * pause too, but players would read half a name here, and each change is one
+ * of the few an hour takes. A name that can't be used stays to fix, while the page keeps
  * the one it has. `end` stands on the field's line.
  */
 function AliasField({ page, values, state, id, autoFocus = false, quiet = false, end }: { page: Page; values: TrueValues; state: TrueValuesState; id: string; autoFocus?: boolean; /** Something else says why the last write was refused. */ quiet?: boolean; end?: ReactNode }) {
   const alias = page.values?.alias ?? "";
-  const [draft] = useState(() => new FieldDraft(alias));
+  const [draft] = useState(() => {
+    const made = new FieldDraft(alias);
+    if (state.error?.part === TITLE_PART && state.error.alias !== undefined) made.cameRefused(state.error.alias);
+    return made;
+  });
   const [text, setText] = useState(draft.text);
-  const [problem, setProblem] = useState<PageTitleProblem | null>(null);
   useEffect(() => {
     draft.stored(alias);
     setText(draft.text);
   }, [alias]);
-  // A widening waits until the field shows what is stored (B4-FABLE-2).
-  useEffect(() => values.track(draft), [values, draft]);
   const save = () => {
-    const name = text.trim();
+    const now = values.page();
+    // Another DM took the alias away, and this field with it, so half a name doesn't put it back.
+    if (alias !== "" && now !== null && now.values?.alias == null) return;
+    const name = draft.text.trim();
     // The name as stored goes too while an older write waits, since that write may store another first.
     if (name === alias && !draft.waiting()) {
       draft.kept();
-      setProblem(null);
+      values.problem(id, null);
       setText(alias);
       return;
     }
     const why = pageTitleProblem(name);
-    setProblem(why);
+    values.problem(id, why === null ? null : why === "empty" ? valueWords.aliasMissing : titleProblemWords(why));
     if (why !== null) return;
     values.dismiss();
     const settle = draft.sent();
     void values.setAlias(name).then(settle);
   };
+  const latest = useRef(save);
+  latest.current = save;
+  // A widening waits until the field shows what is stored (B4-FABLE-2).
+  useEffect(() => values.track(id, draft, () => latest.current()), [values, draft, id]);
   const refused = quiet || state.error?.part !== TITLE_PART ? null : state.error.words;
-  const words = problem === null ? refused : problem === "empty" ? valueWords.aliasMissing : titleProblemWords(problem);
+  const words = state.problems[id] ?? refused;
   return (
     <div style={{ ...column, gap: gap.line, width: "100%" }}>
       <label htmlFor={id} style={{ fontSize: font.small, color: color.textMuted }}>
@@ -132,7 +146,7 @@ function AliasField({ page, values, state, id, autoFocus = false, quiet = false,
           onChange={(e) => {
             draft.typed(e.target.value);
             setText(e.target.value);
-            setProblem(null);
+            values.problem(id, null);
           }}
           onBlur={save}
           onKeyDown={(e) => {
@@ -166,6 +180,8 @@ export function AliasBox({ page, open, onClick }: { page: Page; open: boolean; o
 }
 
 const ALIAS_CARD = "page-alias";
+/** The field in the alias's card, by its id. */
+export const ALIAS_NAME = "alias-name";
 
 /** Which name players see on a page with an alias: the real one once the whole party reads it, though the alias stands until it is removed (D-261206-40). */
 export function aliasWords(page: Page): string {
@@ -203,7 +219,7 @@ export function AliasCard({ page, values, state }: { page: Page; values: TrueVal
         page={page}
         values={values}
         state={state}
-        id="alias-name"
+        id={ALIAS_NAME}
         quiet={asking}
         end={
           <IconButton
@@ -416,9 +432,11 @@ export function OnlyYouValue({
   // The DM's typing stays through a read that lands meanwhile, the one after their own write included (M4C3-ASTRA-02).
   const [draft] = useState(() => new FieldDraft(asText(stored)));
   const [text, setShown] = useState(draft.text);
+  const id = `only-${field.key}`;
   const setText = (next: string) => {
     draft.typed(next);
     setShown(next);
+    values?.problem(id, null);
   };
   useEffect(() => {
     draft.stored(asText(stored));
@@ -427,26 +445,14 @@ export function OnlyYouValue({
   useEffect(() => {
     if (held) setAdding(false);
     setRemoving(null);
+    values?.problem(id, null);
   }, [held]);
-  // A widening waits until the field shows what is stored (B4-FABLE-2).
-  useEffect(() => values?.track(draft), [values, draft]);
-  if (values === null || state === null) {
-    if (!held || stored === undefined) return null;
-    return (
-      <div style={{ ...column, gap: gap.line }}>
-        <p style={line}>{`${partLead(part)}: ${shown(field, stored)}`}</p>
-        <ItemLines item={{ kind: "field", key: field.key }} page={page} />
-      </div>
-    );
-  }
-  const error = state.error?.part === field.key ? state.error.words : null;
-  if (!held && !adding) return null;
   // Each write settles the draft with its outcome, so an older write's read never replaces newer text and a refused
   // text stays to fix (M4C3-ASTRA-10).
   const write = (value: string | number | null) => {
     if (value === null) outcomeReplacesControl();
     const settle = draft.sent();
-    void values.setValue(field.key, value).then(settle);
+    void values?.setValue(field.key, value).then(settle);
   };
   const asks = part !== undefined && everShared(part, history);
   // Backing out keeps the value, and the field shows it again, emptied as it may have been.
@@ -457,8 +463,12 @@ export function OnlyYouValue({
     setShown(draft.text);
   };
   const send = (raw: string, how: "asked" | "left" = "left") => {
-    const value = parsed(field, raw);
-    if (value === undefined) return;
+    // The type may have changed under the text, and it goes only where the page still has the field.
+    const read = parseDraft(values?.page()?.type ?? page.type, field.key, raw);
+    if ("gone" in read) return;
+    values?.problem(id, "problem" in read ? read.problem : null);
+    if ("problem" in read) return;
+    const value = read.ok;
     if (value === null) {
       // The open step stays as it is while its question takes the focus off the field, which is a blur of the field too.
       if (held && asks) setRemoving((now) => (how === "asked" ? how : (now ?? how)));
@@ -480,7 +490,24 @@ export function OnlyYouValue({
     setRemoving(null);
     write(value);
   };
-  const id = `only-${field.key}`;
+  const save = () => {
+    if (held || adding) send(draft.text);
+  };
+  const latest = useRef(save);
+  latest.current = save;
+  // A widening waits until the field shows what is stored (B4-FABLE-2).
+  useEffect(() => values?.track(id, draft, () => latest.current()), [values, draft, id]);
+  if (values === null || state === null) {
+    if (!held || stored === undefined) return null;
+    return (
+      <div style={{ ...column, gap: gap.line }}>
+        <p style={line}>{`${partLead(part)}: ${shown(field, stored)}`}</p>
+        <ItemLines item={{ kind: "field", key: field.key }} page={page} />
+      </div>
+    );
+  }
+  const error = state.problems[id] ?? (state.error?.part === field.key ? state.error.words : null);
+  if (!held && !adding) return null;
   const question = `${id}-question`;
   // Named for who reads it, "Status, only you" or after a reveal "Status, shared with Bree" (section 5.12), since the label over it says only who sees it.
   const name = `${field.label}, ${part === undefined ? valueWords.onlyYou.toLowerCase() : partWords(part)}`;
@@ -516,7 +543,8 @@ export function OnlyYouValue({
             ref={control}
             id={id}
             aria-label={name}
-            aria-describedby={removing === null ? undefined : question}
+            aria-invalid={error !== null || undefined}
+            aria-describedby={removing !== null ? question : error !== null ? `${id}-why` : undefined}
             {...SAVES_ITSELF}
             type={field.kind === "date" ? "date" : "text"}
             inputMode={field.kind === "number" ? "numeric" : undefined}
@@ -531,7 +559,7 @@ export function OnlyYouValue({
                 send(text, "asked");
               }
             }}
-            style={fieldStyle}
+            style={{ ...fieldStyle, borderColor: error === null ? color.controlBorder : color.dangerText }}
           />
         )}
         {removing !== null && (
@@ -560,7 +588,7 @@ export function OnlyYouValue({
           />
         )}
         {error !== null && (
-          <p role="status" style={{ ...line, color: color.dangerText }}>
+          <p id={`${id}-why`} role="status" style={{ ...line, color: color.dangerText }}>
             {error}
           </p>
         )}
@@ -572,14 +600,6 @@ export function OnlyYouValue({
 
 function asText(value: FieldValue | undefined): string {
   return value === undefined ? "" : String(value);
-}
-
-/** A typed value as the route takes it, null for an emptied one, or undefined while it cannot go, as a number with letters. */
-function parsed(field: TypeField, raw: string): string | number | null | undefined {
-  const text = raw.trim();
-  if (text === "") return null;
-  if (field.kind === "number") return /^-?\d+$/.test(text) ? Number(text) : undefined;
-  return text;
 }
 
 /** A stored value as a reader sees it: a choice's label, the rest as stored. */

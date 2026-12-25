@@ -437,7 +437,7 @@ test("an alias's answer gives the body kept the labels it came with, so with the
       }),
   });
   await tick();
-  const values = new TrueValues({ ...storeWrites(s), title: () => "Mira Vell", moved: quiet, stands: () => true, signedOut: quiet });
+  const values = new TrueValues({ ...storeWrites(s), title: () => "Mira Vell", page: () => null, moved: quiet, stands: () => true, signedOut: quiet });
   assert.equal(await values.setAlias("The Harbormaster"), true);
   await tick();
   assert.deepEqual([reads, s.snapshot().view, s.snapshot().server?.values?.alias, s.snapshot().server?.labels], [2, "ready", "The Harbormaster", { [handle]: "The Harbormaster" }]);
