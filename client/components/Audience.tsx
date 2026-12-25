@@ -39,19 +39,22 @@ const DOT = space(4);
  * Bree: 1 secret". It tells and does nothing, so its weight is that of the
  * text, or it would read as a row of links. A new line starts with a group,
  * whose dot then stands left of the edge, where nothing is drawn, and a
- * group breaks only where it is wider than the column.
+ * group breaks only where it is wider than the column, its sign beside its
+ * first line.
  */
 export function AudienceGroups({ groups }: { groups: ReadonlyArray<{ key: string; look: Audience; words: string }> }) {
   return (
     <div style={{ overflow: "hidden", minWidth: 0, fontSize: font.small }}>
       <div data-hangs="" style={{ display: "flex", flexWrap: "wrap", rowGap: gap.line, marginLeft: -DOT }}>
         {groups.map(({ key, look, words }) => (
-          <span key={key} style={{ display: "inline-flex", alignItems: "center", minWidth: 0, maxWidth: "100%", color: look === "party" ? color.textMuted : audience[look].text }}>
+          <span key={key} style={{ display: "inline-flex", alignItems: "flex-start", minWidth: 0, maxWidth: "100%", color: look === "party" ? color.textMuted : audience[look].text }}>
             <span aria-hidden="true" style={{ flex: `0 0 ${DOT}px`, textAlign: "center", color: color.textMuted }}>
               ·
             </span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), minWidth: 0 }}>
-              <Icon name={audience[look].icon} size={12} />
+            <span style={{ display: "inline-flex", alignItems: "flex-start", gap: space(1.5), minWidth: 0 }}>
+              <span style={{ flex: "0 0 auto", height: "1lh", display: "grid", placeItems: "center" }}>
+                <Icon name={audience[look].icon} size={12} />
+              </span>
               <Words style={{ overflowWrap: "anywhere" }}>{words}</Words>
             </span>
           </span>

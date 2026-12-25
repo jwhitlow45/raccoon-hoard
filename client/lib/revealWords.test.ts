@@ -46,7 +46,9 @@ test("the counts say who reads what, one group for each audience, only you first
 test("a count ends in once they see the page where none of its readers can read the page yet, and says no more than that some of them can (D-261225-9)", () => {
   const items = [[secret("a", "dms"), secret("b", "party"), secret("c", "chosen", [bree]), secret("d", "chosen", [corin])], [part("title", "chosen", [bree]), part("status", "party")]] as const;
   const words = (audience: Page["audience"]) => itemCounts(page([...items[0]], [...items[1]], audience), 1).map((c) => c.words);
-  const waits = ["Only you: 1 secret", "Bree: 1 secret, real name, once they see the page", "Corin: 1 secret, once they see the page", "The party: 1 secret, 1 value, once they see the page"];
+  // The clause breaks nowhere inside (MEMBERS-FIRST-FABLE-21).
+  const once = "once\u00a0they\u00a0see\u00a0the\u00a0page";
+  const waits = ["Only you: 1 secret", `Bree: 1 secret, real name, ${once}`, `Corin: 1 secret, ${once}`, `The party: 1 secret, 1 value, ${once}`];
   assert.deepEqual(words({ kind: "dms", readers: [] }), waits);
   assert.deepEqual(words({ kind: "author", readers: [] }), waits);
   // Bree reads the page, and is of the party.

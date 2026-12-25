@@ -186,8 +186,11 @@ export function itemCounts(page: Pick<Page, "audience" | "secrets" | "values">, 
   const who = (g: { audience: SharedAudience; names: string[] }) => (g.audience === "dms" ? (dmCount > 1 ? "Only the DMs" : AUDIENCE_WORDS.onlyYou) : g.audience === "party" ? AUDIENCE_WORDS.theParty : playersWords(g.names));
   return [...groups.values()]
     .sort((a, b) => order(a.audience) - order(b.audience) || a.names.join().localeCompare(b.names.join()))
-    .map((g) => ({ look: lookOf(g.audience), key: g.key, words: `${who(g)}: ${[many(g.secrets, "secret"), g.title ? "real name" : null, many(g.values, "value"), g.waits ? "once they see the page" : null].filter((part) => part !== null).join(", ")}` }));
+    .map((g) => ({ look: lookOf(g.audience), key: g.key, words: `${who(g)}: ${[many(g.secrets, "secret"), g.title ? "real name" : null, many(g.values, "value"), g.waits ? ONCE_SEEN : null].filter((part) => part !== null).join(", ")}` }));
 }
+
+/** That none of a count's readers can read its page yet. It stays whole, so a count too long for its line breaks before it and leaves no word of it alone. */
+const ONCE_SEEN = "once they see the page".replaceAll(" ", "\u00a0");
 
 /** "1 secret", "2 secrets", or null for none. */
 const many = (n: number, what: string): string | null => (n === 0 ? null : `${n.toLocaleString("en-US")} ${n === 1 ? what : `${what}s`}`);

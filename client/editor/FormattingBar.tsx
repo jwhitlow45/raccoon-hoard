@@ -343,8 +343,8 @@ function IconRow({ narrow, oneRow, children }: { narrow: boolean; oneRow: boolea
  * its end while more come, and no more once the last is there. An arrow in
  * its place would look like a button, and one to the right means Go. The
  * buttons stand `apart`, and so much further that the row ends inside one
- * and never between two, which would look like the end. That one's icon
- * begins only a few px from there, so the fade leaves a quarter of it.
+ * and never between two, which would look like the end. No more than 14 px
+ * of that one's icon show there, so the fade leaves a quarter of it.
  */
 function OneRow({ apart, children }: { apart: number; children: ReactNode }) {
   const row = useRef<HTMLDivElement>(null);

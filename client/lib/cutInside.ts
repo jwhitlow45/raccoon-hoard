@@ -5,7 +5,7 @@ type Placed = { at: number; wide: number };
 
 /**
  * What the row's end leaves of the button it falls in, in px: half a target
- * shown, and `HIDDEN` px hidden. A target's 18 px icon stands 13 px in, so
+ * shown, and `HIDDEN` px hidden. A target's 20 px icon stands 12 px in, so
  * half of it or more shows, enough to tell which it is under the fade, and
  * never all of it, which would look like the row's last.
  */
