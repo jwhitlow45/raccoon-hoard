@@ -12,6 +12,8 @@ import type * as Navigation from "./navigation.ts";
 type State = { came?: boolean; over?: number; lines?: string[]; sheet?: true } | null;
 
 let entries: State[] = [];
+/** The address of each entry that the page gave one, the page's own first address on every other. */
+let paths: string[] = [];
 let at = 0;
 let told: ((event: unknown) => void) | null = null;
 const event = { stopImmediatePropagation: () => {} };
@@ -33,20 +35,31 @@ function settle(): void {
 let loads = 0;
 async function load(lines?: string[]): Promise<typeof Navigation> {
   entries = [{ came: false }, { came: true, ...(lines === undefined ? {} : { lines }) }];
-  [at, asked] = [1, []];
+  [at, asked, paths] = [1, [], []];
   return (await import(`./navigation.ts?load=${loads++}`)) as typeof Navigation;
 }
 
 beforeEach(() => {
   globals.window = { addEventListener: (_: string, listener: (event: unknown) => void) => void (told = listener), removeEventListener: () => void (told = null) };
-  globals.location = { pathname: "/account", search: "" };
+  globals.location = {
+    get pathname() {
+      return paths[at] ?? "/account";
+    },
+    search: "",
+  };
   const copy = (state: State) => JSON.parse(JSON.stringify(state)) as State;
   globals.history = {
     get state() {
       return entries[at] ?? null;
     },
-    pushState: (state: State) => void (entries = [...entries.slice(0, ++at), copy(state)]),
-    replaceState: (state: State) => void (entries[at] = copy(state)),
+    pushState: (state: State, _: string, path = location.pathname) => {
+      entries = [...entries.slice(0, ++at), copy(state)];
+      paths[at] = path;
+    },
+    replaceState: (state: State, _: string, path = location.pathname) => {
+      entries[at] = copy(state);
+      paths[at] = path;
+    },
     go: (by: number) => void asked.push(by),
     back: () => void asked.push(-1),
   };
@@ -188,6 +201,28 @@ test("a page opened from a sheet takes the place of the sheet's step, and a link
   page.goBack("/campaigns");
   settle();
   assert.equal(at, 1, "one step back is the page the sheet was over");
+});
+
+test("a page that replaces one with a sheet open takes the place of both its steps, so one step back leaves it (MEMBERS-FIRST-OPUS-4)", async () => {
+  // Where the session ends by itself, and by Sign out, which knows better where to go and says so after.
+  for (const then of [null, "/signin"]) {
+    const page = await load(["email"]);
+    page.subscribe(() => undefined);
+    const sheet = sheetOn(page);
+    page.navigate("/signin?next=%2Faccount", { replace: true });
+    const now = then ?? location.pathname;
+    assert.equal(location.pathname, "/signin?next=%2Faccount", "at once, so the page that was left isn't drawn again");
+    sheet.shut();
+    if (then !== null) page.navigate(then, { replace: true });
+    settle();
+    assert.deepEqual([at, location.pathname, entries[at]?.over, page.openLines()], [1, now, 0, []]);
+    asked.push(1);
+    settle();
+    assert.deepEqual([at, location.pathname], [1, now], "Forward finds neither the sheet nor its page");
+    asked.push(-1);
+    settle();
+    assert.equal(at, 0);
+  }
 });
 
 test("where the page is asked to go while a sheet's step is still being taken back, it goes once that is done, and one step back is the page it left", async () => {

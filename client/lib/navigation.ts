@@ -31,8 +31,9 @@ const entry = (): Entry => (history.state as Entry | null) ?? {};
  * hand, and what stands open there: the lines `kept`, and those `opened`
  * since. The entry it leaves still says what stood open on it, so each step
  * of the history shows another view, and Forward opens the line again.
+ * `path` is where the page went meanwhile, in the place of that entry.
  */
-let settling: { over: number; kept: readonly string[]; opened: readonly string[] } | null = null;
+let settling: { over: number; kept: readonly string[]; opened: readonly string[]; path?: string } | null = null;
 
 /** Where the page was asked to go meanwhile. It waits, or the step back under way would leave the page it came to. */
 let after: (() => void) | null = null;
@@ -67,9 +68,9 @@ function moved(event: Event): void {
 /** The browser stands where it was on its way to, or goes nowhere, with `over` entries of the page under it: its entry says what is open on it. */
 function settled(over: number): void {
   if (settling === null) return;
-  const { kept, opened } = settling;
+  const { kept, opened, path } = settling;
   settling = null;
-  history.replaceState({ ...withoutSheet(entry()), over, lines: kept }, "");
+  history.replaceState({ ...withoutSheet(entry()), over, lines: kept }, "", path);
   opened.forEach(openLine);
   sheetEntry();
   const go = after;
@@ -103,7 +104,9 @@ export function subscribe(listener: () => void): () => void {
  * open there stays open. `line` stands open when the page shows, as the one
  * that a trip to the sign-in provider began on (lib/ssoTrip.ts). A page
  * opened from a sheet, as from the index on a phone, takes the place of the
- * sheet's entry, or Back would come to one with nothing open.
+ * sheet's entry, or Back would come to one with nothing open. One that
+ * replaces the page, as when a session ends, takes the place of both, or
+ * Back would come to the page that was replaced.
  */
 export function navigate(path: string, options: { replace?: boolean; line?: string | undefined } = {}): void {
   if (settling !== null) {
@@ -113,7 +116,13 @@ export function navigate(path: string, options: { replace?: boolean; line?: stri
   const { came = false, over = 0, lines: open, sheet } = entry();
   const here = path === location.pathname + location.search;
   const lines = options.line !== undefined ? { lines: [options.line] } : here && open !== undefined ? { lines: open } : {};
-  if (options.replace || here) history.replaceState({ came, over, ...lines, ...(here && sheet ? { sheet } : {}) }, "", path);
+  if (options.replace || here) {
+    history.replaceState({ came, over, ...lines, ...(sheet ? { sheet } : {}) }, "", path);
+    if (sheet && !here && !reloading) {
+      settling = { over: over - 1, kept: lines.lines ?? [], opened: [], path };
+      history.back();
+    }
+  }
   else if (sheet) history.replaceState({ came: true, ...lines }, "", path);
   else history.pushState({ came: true, ...lines }, "", path);
   history.scrollRestoration = "auto";
@@ -159,8 +168,8 @@ export function toggleLine(line: string): void {
   const { over = 0, lines = [] } = entry();
   if (settling !== null) {
     const { over: to, kept, opened } = settling;
-    if (kept.includes(line)) settling = { over: Math.max(0, to - 1), kept: others(kept), opened };
-    else settling = { over: to, kept, opened: opened.includes(line) ? others(opened) : [...opened, line] };
+    if (kept.includes(line)) settling = { ...settling, over: Math.max(0, to - 1), kept: others(kept) };
+    else settling = { ...settling, opened: opened.includes(line) ? others(opened) : [...opened, line] };
   } else if (!lines.includes(line)) openLine(line);
   else if (over === 0) history.replaceState({ ...entry(), lines: others(lines) }, "");
   else {
