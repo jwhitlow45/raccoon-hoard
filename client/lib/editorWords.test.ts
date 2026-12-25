@@ -11,7 +11,7 @@ test("the formatting bar says every state of the save but Saved and a plain Savi
   assert.equal(says(statusWords("offline")), "Offline, saved on this device");
   assert.equal(says(statusWords("offline", false)), EDITOR_WORDS.offlineUnkept);
   assert.equal(says(statusWords("unreached")), "Can't reach the server, saved on this device");
-  assert.equal(says(statusWords("unreached", false)), "Can't reach the server, and this device couldn't keep a copy. Keep this page open until you're back online.");
+  assert.equal(says(statusWords("unreached", false)), "Can't reach the server, and this device couldn't keep a copy. Keep this page open until it's saved.");
   assert.equal(says(statusWords("not_saved")), "Not saved. The reason is at the top of the page.");
 });
 

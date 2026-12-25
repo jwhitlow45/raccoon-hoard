@@ -1161,7 +1161,7 @@ describe("unsaved edits kept on the device", () => {
       // Online, with a server that can't be reached, it says that in place of Offline (D-261225-25).
       await page.route("**/body", (route) => route.abort("connectionrefused"));
       await page.keyboard.type(" Still.");
-      await waitFor("the words", async () => (await status(page)) === "Can't reach the server, and this device couldn't keep a copy. Keep this page open until you're back online." || null);
+      await waitFor("the words", async () => (await status(page)) === "Can't reach the server, and this device couldn't keep a copy. Keep this page open until it's saved." || null);
       await layoutOk(page, PHONE, "unreached-not-kept");
       await page.unrouteAll({ behavior: "wait" });
       await waitFor("stored", async () => (await storedText(made.id)).text.includes("Still.") || null);

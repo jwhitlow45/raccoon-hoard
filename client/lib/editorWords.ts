@@ -19,7 +19,7 @@ export const EDITOR_WORDS = {
   offline: "Offline, saved on this device",
   offlineUnkept: "Offline, and this device couldn't keep a copy. Keep this page open until you're back online.",
   unreached: "Can't reach the server, saved on this device",
-  unreachedUnkept: "Can't reach the server, and this device couldn't keep a copy. Keep this page open until you're back online.",
+  unreachedUnkept: "Can't reach the server, and this device couldn't keep a copy. Keep this page open until it's saved.",
   propsUnkept: "This device couldn't keep a copy of your changes. Keep this page open until they're saved.",
   keptDropped: "This page had more values kept apart than this device keeps, so the oldest of them went.",
   notSaved: "Not saved",
