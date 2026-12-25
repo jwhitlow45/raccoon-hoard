@@ -277,9 +277,9 @@ export function deleteAccount(session: string, password: CurrentPassword): Promi
   return request("DELETE", "/api/account", { password }, bound(session));
 }
 
-/** Begins a trip to the sign-in provider, whose address this answers (docs/design/sso.md, section 3). A trip that links or confirms acts for the account, so it names its `session`, and a sign-in has none. */
-export async function startSso(body: SsoStartInput, session?: string): Promise<string> {
-  return (await request<{ url: string }>("POST", "/api/sso/start", body, session === undefined ? {} : bound(session))).url;
+/** Begins a trip to the sign-in provider, whose address this answers (docs/design/sso.md, section 3). A trip that links or confirms acts for the account, so it names its `session`, and a sign-in has none. `signal` gives it up. */
+export async function startSso(body: SsoStartInput, signal: AbortSignal, session?: string): Promise<string> {
+  return (await request<{ url: string }>("POST", "/api/sso/start", body, session === undefined ? {} : bound(session), signal)).url;
 }
 
 /** Ends the trip this browser began, with what the provider sent back. */

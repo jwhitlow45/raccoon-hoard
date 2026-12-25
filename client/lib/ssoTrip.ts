@@ -263,6 +263,33 @@ export function takeBackDeparture(since: number): void {
   if (went) forget();
 }
 
+/** How long a start may wait for its answer, since the next one waits for it. */
+export const START_MS = 20_000;
+
+/** Settles once the last start that was sent has ended, however it ended. */
+let startsEnded: Promise<unknown> = Promise.resolve();
+
+/**
+ * Asks for the provider's address once every start before it has ended, one
+ * taken back too: each answer writes the browser's one trip cookie, so an
+ * older one that came last would name a trip nobody is on. Null, with
+ * nothing sent, when the departure ended while it waited.
+ */
+function afterOlderStarts(since: number, start: (signal: AbortSignal) => Promise<string>): Promise<string | null> {
+  const address = startsEnded.then(async () => {
+    if (since !== stays) return null;
+    const ends = new AbortController();
+    const bound = setTimeout(() => ends.abort(), START_MS);
+    try {
+      return await start(ends.signal);
+    } finally {
+      clearTimeout(bound);
+    }
+  });
+  startsEnded = address.catch(() => {});
+  return address;
+}
+
 /**
  * Goes to the provider, whose address `start` asks for. Throws the server's
  * refusal, with the page as it was. An earlier departure is given up
@@ -270,14 +297,14 @@ export function takeBackDeparture(since: number): void {
  * page or its person stopped that load, since the server has only the
  * newest trip.
  */
-async function leave(trip: Pick<Trip, "what" | "next" | "from" | "invite" | "not">, start: () => Promise<string>): Promise<void> {
+async function leave(trip: Pick<Trip, "what" | "next" | "from" | "invite" | "not">, start: (signal: AbortSignal) => Promise<string>): Promise<void> {
   if (left || starting) stay();
   const since = stays;
   starting = true;
-  const url = await start().finally(() => {
+  const url = await afterOlderStarts(since, start).finally(() => {
     if (since === stays) starting = false;
   });
-  if (since !== stays) return;
+  if (url === null || since !== stays) return;
   keep({ ...trip, state: new URL(url).searchParams.get("state"), at: Date.now(), ended: device().store.endedRaw(), question: null });
   // Back can show this page as it was, from the browser's cache, with the invite in its memory.
   if (trip.invite !== null) noteGiven(trip.invite);
@@ -287,17 +314,17 @@ async function leave(trip: Pick<Trip, "what" | "next" | "from" | "invite" | "not
 
 /** **Sign in with {name}**, from the page at `from`, going on to `next` after it. */
 export function signInAtProvider(from: string, next: string): Promise<void> {
-  return leave({ what: { kind: "sign_in" }, next, from, invite: inviteNow(), not: null }, () => startSso({ kind: "sign_in" }));
+  return leave({ what: { kind: "sign_in" }, next, from, invite: inviteNow(), not: null }, (signal) => startSso({ kind: "sign_in" }, signal));
 }
 
 /** **Link {name}** on the Account page, whose session this is, with the current password. */
 export function linkAtProvider(session: ScreenSession, password: string): Promise<void> {
-  return leave({ what: { kind: "link" }, next: "/account", from: "/account", invite: inviteNow(), not: null }, () => session.run((id) => startSso({ kind: "link", password }, id)));
+  return leave({ what: { kind: "link" }, next: "/account", from: "/account", invite: inviteNow(), not: null }, (signal) => session.run((id) => startSso({ kind: "link", password }, signal, id)));
 }
 
 /** **Confirm with {name}** on the Account page, whose session this is, for one change. */
 export function confirmAtProvider(session: ScreenSession, change: SensitiveChange): Promise<void> {
-  return leave({ what: { kind: "confirm", change }, next: "/account", from: "/account", invite: inviteNow(), not: null }, () => session.run((id) => startSso({ kind: "confirm", change }, id)));
+  return leave({ what: { kind: "confirm", change }, next: "/account", from: "/account", invite: inviteNow(), not: null }, (signal) => session.run((id) => startSso({ kind: "confirm", change }, signal, id)));
 }
 
 /** What a trip leaves for the Account page to say, on the card it was for. `back` says nothing and only returns there. */
@@ -418,7 +445,7 @@ export async function tryAgain(): Promise<void> {
     show({ status: "returned", returned: view.resend, trip: view.trip });
     return finishTrip();
   }
-  if (view.status === "leaving") return leave({ ...view.trip, invite: inviteNow() }, () => startSso({ kind: "sign_in", another: true }));
+  if (view.status === "leaving") return leave({ ...view.trip, invite: inviteNow() }, (signal) => startSso({ kind: "sign_in", another: true }, signal));
   return view.status === "failed" ? signInAtProvider(view.trip.from, view.trip.next) : signInAtProvider("/signin", "/");
 }
 
@@ -519,7 +546,7 @@ export async function useAnotherPerson(): Promise<void> {
   if (now === null) return;
   const { asks, trip } = now;
   const next = { ...trip, question: null, not: { label: asks.label, email: asks.email } };
-  await leave({ ...next, invite: inviteNow() }, () => startSso({ kind: "sign_in", another: true }));
+  await leave({ ...next, invite: inviteNow() }, (signal) => startSso({ kind: "sign_in", another: true }, signal));
   if (!left) return;
   outcomeReplacesControl();
   show({ status: "leaving", trip: next });

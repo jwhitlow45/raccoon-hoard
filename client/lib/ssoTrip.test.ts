@@ -339,6 +339,68 @@ test("a departure taken back goes nowhere, whether the server has yet to answer 
   assert.deepEqual([stopped, store.size, trips.leftForProvider()], [1, 0, false], "the load is stopped, and nothing of its trip stays");
 });
 
+/**
+ * The answers of the starts, each held until its test lets it go, and the
+ * trip the browser's cookie names, which each answer writes as it arrives.
+ */
+function holdStarts(): { sent: () => number; answer: (nth: number) => void; cookie: () => string | null } {
+  const inner = globalThis.fetch;
+  const gates: Array<() => void> = [];
+  let cookie: string | null = null;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const res = await inner(input, init);
+    if (String(input) !== "/api/sso/start") return res;
+    const { state } = row!;
+    await new Promise<void>((resolve, reject) => {
+      gates.push(resolve);
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("given up", "AbortError")));
+    });
+    cookie = state;
+    return res;
+  }) as typeof fetch;
+  return { sent: () => sent.filter(({ path }) => path === "/api/sso/start").length, answer: (nth) => gates[nth]!(), cookie: () => cookie };
+}
+const settled = () => new Promise<void>((resolve) => void setImmediate(resolve));
+
+test("a start waits for the one before it, one taken back too, so the trip that leaves is the one the cookie names", async () => {
+  signedInHere = true;
+  const trips = await load("/account");
+  const starts = holdStarts();
+  const older = trips.confirmAtProvider(screenSession(), "email");
+  await settled();
+  trips.takeBackDeparture(trips.departuresEnded());
+  // Taken back in its turn while it waits, so the server never hears of it.
+  const between = trips.confirmAtProvider(screenSession(), "delete");
+  const newer = trips.confirmAtProvider(screenSession(), "password");
+  await settled();
+  assert.equal(starts.sent(), 1, "the newer one waits");
+  starts.answer(0);
+  await Promise.all([older, between]);
+  await settled();
+  assert.deepEqual([starts.sent(), page.href], [2, `${ORIGIN}/account`]);
+  starts.answer(1);
+  await newer;
+  assert.deepEqual([starts.sent(), page.searchParams.get("state"), sent.at(-1)?.body], [2, starts.cookie(), { kind: "confirm", change: "password" }]);
+});
+
+test("a start with no answer is given up in the end, and the next one goes", async (t) => {
+  const trips = await load("/signin");
+  const starts = holdStarts();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const older = trips.signInAtProvider("/signin", "/");
+  await settled();
+  const newer = trips.signInAtProvider("/signin", "/");
+  t.mock.timers.tick(trips.START_MS - 1);
+  await settled();
+  assert.equal(starts.sent(), 1);
+  t.mock.timers.tick(1);
+  await assert.rejects(older, { code: "network" });
+  await settled();
+  starts.answer(1);
+  await newer;
+  assert.deepEqual([starts.sent(), page.searchParams.get("state")], [2, starts.cookie()]);
+});
+
 test("once Use another account has begun its trip the question is over, and Try again begins one more for the same person and way", async () => {
   await (await joining("link")).signInAtProvider("/signup", "/join");
   let trips = await back(row!.state);
