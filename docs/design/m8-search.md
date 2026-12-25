@@ -3521,6 +3521,7 @@ Each round below measured the SQL of its own time, and its section stays as the 
 - **The read test's form** (round 5): for that search, the owner's right asked by a function once a pin took 432 to 546 ms, written inline 148 to 193 ms, a hashed set over the campaign's own pins 138 to 141 ms, and the hashed set read from the viewer's own pin sources, the form Appendix F keeps, 100 to 162 ms.
 - **Reader keys** (D-261224-1, [after round 5's fixes](#after-round-5s-fixes)): a Player on 20,000 lists of their own searched in 245 to 653 ms against 822 to 1,180 ms with groups, the final form's times beside the first form with reader keys, each with the same answers, about 6 bytes of GIN index a key, one retag at the bound of 100,000 reader keys in 0.25 to 0.35 s, and the Isolation probe of two Players with the same lists.
 - **The read test of the source rows** ([after round 6's fixes](#after-round-6s-fixes)): the read back of 200 passages took 15 to 21 ms, and 29 ms once in a first round, against 9.4 to 13.2 ms with round 5's policy, the read back of 200 pin passages 9.9 to 11.4 ms against 5.3 to 5.7, and `hoard_search_withheld()` at most 9.3 ms with 20,000 withheld sources the DM no longer reads.
+- **The giving back** ([after round 7's fixes](#after-round-7s-fixes)): with 2,000 withheld sources and one marked, 2.8 to 7.1 ms for the marked one alone, and 311 to 749 ms for a walk of all 2,000 once room grows.
 - **Bytes of keys** (round 6): an entry goes without reader keys from 875 readers for an ordinary name card, 1,613 for a passage of 40 words, 459 for 1,000 code points of prose, and 13 or 6 for the longest names, and no entry without reader keys passes 412,794 bytes.
 - **Memory** (round 4): what the heaviest plans hold at 6 MiB and a connection's own memory, which section 7's sum takes. **Temporary files** (round 5's fixes): none in any search measured at the bound.
 - **Rates**: a batch of 2,000 source rows in about 0.15 s (round 3's leave), the build's retag in place at about 2,700 entries a second (round 2), a full rebuild at about 1,900 passages a second and a write at about 950 (rounds 3 and 2).
@@ -3528,7 +3529,7 @@ Each round below measured the SQL of its own time, and its section stays as the 
 - **The hide** of a page that 5,000 sources link, inside milestone 4c's five seconds (round 3), and **the retry**'s tries (round 4).
 - **Isolation**: the twins (round 1) and the plan test, which every round ran again.
 
-Replaced: round 1's search times at 4 MB and round 3's at 16 MiB, which predate the definers' later shape and memory, and round 4's times of the hold, cut with it.
+Replaced: round 1's search times at 4 MB and round 3's at 16 MiB, which predate the definers' later shape and memory, round 4's times of the hold, cut with it, and round 6's list cut to one reader and passage cut to 100 readers given back at once, which now wait for the next turn.
 
 ### Round 1
 
@@ -3792,6 +3793,25 @@ Without reader keys, with `d`, `p` and an owner at numbers of 19 digits, the mos
 Each pair returned the same rows. The read back of the pin passages read 3,032 buffers against 1,829, since each passage's policy now reads its pin through `map_pins`' policy twice, once for the passage and once for its source row. In the plans that read back took 3.5 ms against 2.1 ms, and its planning 6.0 ms against 3.0 ms, since the policies' plan is larger. A search reads back at most 200 passages a request, so the test adds about 5 to 8 ms to a `text` request.
 
 `hoard_search_withheld()` for the second campaign's DM took 1.8 to 1.9 ms, and 9.0 ms cold, with no source withheld, 3.8 to 4.4 ms with its 20,000 secrets withheld while the DM read their pages, and 7.7 to 9.3 ms once those pages' own rows no longer reached the DM, the secrets' rows still holding `d`, against 0.4 to 0.7 ms for round 5's flag, which tested `d` alone and was on in both cases.
+
+### After round 7's fixes
+
+Appendix F's SQL as round 7 left it was applied twice to a fresh database on 2026-12-24, in a new container of the same image over the same stand-ins, and probed as the app's role, at a one-minute load of about 20 to 35 from other work.
+
+**The golden walk.** Every row of [Appendix H](#appendix-h-the-golden-queries) ran again through these definers and gave the same 155 lines as [m8-search-golden.txt](m8-search-golden.txt). The script already asked the Did you mean test after the tries, as section 5.2 now says.
+
+**The functional probe**, 622 checks, all passing. Round 7 added 58: 12 on one connection, 10 with several, and 36 random runs at small allowances. Round 6's SQL failed 18 of the 22 that are not random:
+
+- **Readers that change.** A secret for 500 Players whose passage was too large for their keys went withheld and marked, and the DM was told. Cut to 499 with the build stopped, it stayed withheld and marked, keyed for nobody, and the flag stayed on, where round 6's SQL cleared it and turned the flag off. The next turn kept it, still too large. Cut to 3, it stayed withheld until the next turn gave it back, its readers found it and the flag went. Widened to 500 it went withheld again, and moved to the DMs it was no longer withheld.
+- **Room that comes back.** With the allowance one key short of A, D and E, list A was keyed, B withheld, D keyed, and E's widening found no room and marked it. The next turn weighed E alone and recorded the smaller room, and once D went back to the DMs, E came back while B stayed withheld. Round 6's SQL kept the larger room, and E never came back.
+- **The walk.** With 2,000 withheld sources unmarked and one marked and no room gained, the giving back walked the one in 2.8 to 7.1 ms, and with room gained all 2,000 in 311 to 749 ms, over three runs. Round 6's SQL walked all 2,001 at once.
+- **The races**, each with two connections, against a secret withheld and marked. A shortening or a deletion open first: the giving back waited 35 to 45 ms for its commit, measured what it left and gave the source back. The giving back first: the shortening or deletion waited for its commit, 154 to 183 ms, since the test held it 150 ms, marked the row again, and the next turn gave the source back. Round 6's SQL lost the mark in all four and kept the source withheld. A writer that held the row past 100 ms made the giving back give up after 102 to 111 ms, with `55P03`, and the next one gave the source back.
+- **Two writers of one missing card**, a DM's properties save and the build's write, came one after the other, with one card. Round 6's SQL failed the second with `duplicate key value violates unique constraint "search_cards_page_id_part_value_id_key"`.
+- **The build's notice.** A store of 130 passages for ten readers, past 100,000 reader keys, queued its source and sent one notice, and a withheld document cut to one passage was marked and sent one. Round 6's SQL sent none.
+- **A store against the build in the other order.** A store held a secret's row and then wanted its page's while the build held the page's and wanted the secret's: the build gave up after 103 to 108 ms with `55P03`, and the store went on. Round 6's SQL ended one of them with a deadlock, `40P01`, after 1,002 to 1,004 ms.
+- **Round 6's checks.** Those of a list cut to one reader and of a passage for 500 cut to 100 now expect the source to stay withheld and marked until the next turn gives it back.
+
+**The random comparison at small allowances.** Three seeds of random campaigns as in the usual comparison, their passages 40 to 240 words long, so their reader keys came to 18,479 to 31,751 at the default, each stored under the default, 9,000 and 20,000, then three steps of 25 random changes to pages' and secrets' audiences and lists. After each step the build's turns ran until one gave nothing back and left nothing queued, which took one or two, each committed. In all 36 runs search kept nothing the policies refused for any member or preview, missed only items of withheld sources and never a DM's, the count equaled a recount, and no withheld source would have fit the room left. At 9,000, 18 to 47 sources stayed withheld, and at 20,000 none to 26. Round 6's SQL passed all 36 as well, since no random step reached the order of **Room that comes back**, which the one-connection test reaches.
 
 ## Appendix H. The golden queries
 
