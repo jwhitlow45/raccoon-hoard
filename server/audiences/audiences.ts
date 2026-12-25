@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { widens, type Audience, type AudienceIds, type RevealItem, type SharedAudience } from "#shared/pages.ts";
+import { alongItems, widens, type AlongInput, type Audience, type AudienceIds, type RevealItem, type SharedAudience } from "#shared/pages.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { storeBytes, type PageDeps } from "../pages/pages.ts";
@@ -31,10 +31,7 @@ type Actor = { account: string; campaign: string };
  * is refused without both (D-261207-7), and one that shows the page to more
  * people says what goes out with it (`along`, D-261225-17).
  */
-export type AudienceChange = { audience: SharedAudience; readers: readonly string[]; from?: AudienceIds | undefined; item?: RevealItem | undefined; valueAt?: string | undefined; along?: readonly Along[] | undefined };
-
-/** One item of a page as the asker's screen showed it: who it is set for, and which value a real name or a field had. */
-type Along = { item: RevealItem; from: AudienceIds; valueAt?: string | undefined };
+export type AudienceChange = { audience: SharedAudience; readers: readonly string[]; from?: AudienceIds | undefined; item?: RevealItem | undefined; valueAt?: string | undefined; along?: AlongInput | undefined };
 
 /** A change that was made, for the route's log line: its item, the audiences before and after and how many Players it is shared with now. */
 export type Changed = { item: RevealItem; from: Audience; to: Audience; readers: number };
@@ -156,7 +153,7 @@ export async function changeAudience(tx: Queryable, deps: PageDeps, actor: Actor
   const next: AudienceIds = { kind: to.audience, readers };
   const ofValue = item.kind === "title" || item.kind === "field";
   if (ofValue && widens(from, next) && (to.from === undefined || to.valueAt !== stored.value_at)) throw new HttpError(409, "audience_changed");
-  if (item.kind === "page" && widens(from, next) && (await moreGoesOut(tx, actor.campaign, pageId, to.along ?? []))) throw new HttpError(409, "audience_changed");
+  if (item.kind === "page" && widens(from, next) && (await moreGoesOut(tx, actor.campaign, pageId, to.along))) throw new HttpError(409, "audience_changed");
   await requirePlayers(tx, actor.campaign, readers);
   if (sameAudience(from, next)) return null;
   if (widens(from, next) && !(await deps.disk.free())) throw new HttpError(507, "storage_full");
@@ -207,14 +204,14 @@ export async function shownAudience(tx: Queryable, campaignId: string, stored: {
  * asked about: they change after a share too, and another DM may be typing
  * one right now.
  */
-async function moreGoesOut(tx: Queryable, campaignId: string, pageId: string, along: readonly Along[]): Promise<boolean> {
+async function moreGoesOut(tx: Queryable, campaignId: string, pageId: string, along: AlongInput | undefined): Promise<boolean> {
   const { rows } = await tx.query<{ key: string; audience: SharedAudience; readers: string[]; value_at: string | null }>(
     `select 'secret/' || s.id as key, s.audience, s.readers, null as value_at from page_secrets s where s.campaign_id = $1 and s.page_id = $2
       union all
      select case when v.part = 'title' then 'title' else 'field/' || v.part end, v.audience, v.readers, ${VALUE_AT("v")} from page_true_values v where v.campaign_id = $1 and v.page_id = $2`,
     [campaignId, pageId],
   );
-  const shown = new Map(along.map((a) => [a.item.kind === "secret" ? `secret/${a.item.id}` : a.item.kind === "field" ? `field/${a.item.key}` : a.item.kind, a]));
+  const shown = new Map((along === undefined ? [] : alongItems(along)).map((a) => [a.item.kind === "secret" ? `secret/${a.item.id}` : a.item.kind === "field" ? `field/${a.item.key}` : a.item.kind, a]));
   if (shown.has("title") && !rows.some((row) => row.key === "title")) return true;
   const players = new Set(await currentPlayers(tx, campaignId, [...new Set(rows.flatMap((row) => row.readers))]));
   return rows.some((row) => {

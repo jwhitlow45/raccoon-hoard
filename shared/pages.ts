@@ -290,6 +290,45 @@ const ALONG_MAX = 100 + FIELDS_MAX + 1;
 /** Which value a screen showed, as `TrueValuePart` carries it. */
 const ValueAt = z.string().regex(/^\d{1,12}\.\d{6}$/);
 
+/** One item that goes out with a page: who it is set for, and which value a real name or a field has. */
+export type AlongItem = { item: Exclude<RevealItem, { kind: "page" }>; from: { kind: SharedAudience; readers: string[] }; valueAt?: string | undefined };
+
+/**
+ * The items that go out with a page as a request carries them: every
+ * player once, and each item's readers by their places in that list, or a
+ * page at every cap, each item shared by name with everybody of a full
+ * campaign, would be past any request's size. It stays in this form while
+ * it waits for its hold, which is charged for its bytes (`HOLDS`), and
+ * `alongItems()` reads it where it is compared.
+ */
+const AlongBody = z
+  .object({
+    players: ReaderIds,
+    items: z
+      .array(
+        z.object({
+          item: RevealItemBody.refine((item): item is AlongItem["item"] => item.kind !== "page"),
+          from: z.object({ kind: z.enum(SHARED_AUDIENCES), readers: z.array(z.int().min(0)).max(READERS_MAX) }),
+          valueAt: ValueAt.optional(),
+        }),
+      )
+      .max(ALONG_MAX),
+  })
+  .refine(({ players, items }) => items.every(({ from }) => from.readers.every((at) => at < players.length)), { message: "a reader is a place in players", path: ["items"] });
+export type AlongInput = z.infer<typeof AlongBody>;
+
+/** The items that `along` names, each with its readers' IDs. */
+export function alongItems({ players, items }: AlongInput): AlongItem[] {
+  return items.map(({ from, ...of }) => ({ ...of, from: { kind: from.kind, readers: from.readers.flatMap((at) => players[at] ?? []) } }));
+}
+
+/** `items` as a request carries them. */
+export function alongInput(items: readonly AlongItem[]): AlongInput {
+  const players = [...new Set(items.flatMap(({ from }) => from.readers))].sort();
+  const places = new Map(players.map((id, at) => [id, at]));
+  return { players, items: items.map(({ from, ...of }) => ({ ...of, from: { kind: from.kind, readers: from.readers.flatMap((id) => places.get(id) ?? []) } })) };
+}
+
 /**
  * `POST .../pages/:pageId/audience` (docs/design/m4-audiences.md, sections
  * 5.2 and 5.12): the audience the item should have, with its Players for
@@ -320,17 +359,14 @@ export const AudienceBody = z
     from: z.object({ kind: z.enum(AUDIENCES), readers: ReaderIds }).optional(),
     item: RevealItemBody.optional(),
     valueAt: ValueAt.optional(),
-    along: z
-      .array(z.object({ item: RevealItemBody.refine((item) => item.kind !== "page"), from: z.object({ kind: z.enum(SHARED_AUDIENCES), readers: ReaderIds }), valueAt: ValueAt.optional() }))
-      .max(ALONG_MAX)
-      .optional(),
+    along: AlongBody.optional(),
   })
   .refine((body) => body.along === undefined || body.item === undefined || body.item.kind === "page", { message: "what goes along goes with a page alone", path: ["along"] })
   .refine((body) => body.valueAt === undefined || body.item?.kind === "title" || body.item?.kind === "field", { message: "valueAt goes with a real name or a value alone", path: ["valueAt"] })
   .refine((body) => (body.audience === "chosen") === (body.readers !== undefined && body.readers.length > 0), { message: "chosen Players go with chosen alone", path: ["readers"] });
 export type AudienceInput = z.input<typeof AudienceBody>;
 
-/** The most bytes a change of audience takes: room for a page as full as it can be, with every item shared by name with 60 Players, more than a campaign holds by default (`MEMBERS_PER_CAMPAIGN`). */
+/** The most bytes a change of audience takes: room for a page as full as it can be, with every item shared by name with every Player of the largest campaign (`READERS_MAX`). */
 export const AUDIENCE_REQUEST_MAX_BYTES = 320 * 1024;
 
 /** An audience as the audience route and history compare them: its kind and its Players' IDs, sorted, empty unless `chosen`. */

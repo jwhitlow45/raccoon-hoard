@@ -12,6 +12,7 @@ import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
+import { asShown } from "../fixtures/asShown.ts";
 import { insertSession, liveConfig, openSocket, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
 import { freshIp, insertAccount, insertImage, insertPage, insertUse, ownerPool, prepareTestDatabase, scratchDatabase, SECRET_BODY, testPool } from "../itesting.ts";
 import { projectImages, projectLabels, projectLinks } from "../pages/project.ts";
@@ -589,8 +590,13 @@ function refused(m: Model, route: Refused["route"], actor: number, p?: PageModel
 }
 
 /** The audience route's body for an audience the model holds. */
-function audienceBody(to: { audience: ItemAudience; readers: number[] }, item?: { kind: "secret"; id: string }): unknown {
+function audienceBody(to: { audience: ItemAudience; readers: number[] }, item?: { kind: "secret"; id: string }): object {
   return { audience: to.audience, ...(to.audience === "chosen" ? { readers: to.readers.map((r) => accounts[r]!) } : {}), ...(item === undefined ? {} : { item }) };
+}
+
+/** What a DM's screen shows of whom a page's secrets are set for, which a share of the page says (D-261225-17). */
+function shownOf(page: PageModel) {
+  return { secrets: page.secrets.map(({ id, audience, readers }) => ({ id, audience, readers: readers.map((r) => ({ id: accounts[r]!, displayName: "" })) })) };
 }
 
 /** The account a write is sent by: one of those the model lets make it, or with `fit` false one of the rest, or null when there is none. */
@@ -638,7 +644,7 @@ async function apply(run: Run, step: Step, label: string): Promise<Set<number>> 
       if (actor === null) break;
       const to = audienceOf(m, step.to);
       const ok = allowed(actor) && !m.archived && p.owner === null;
-      answered(await call(run, actor, "POST", `/pages/${p.id}/audience`, audienceBody(to)), ok ? null : refusalFor(refused(m, "audience", actor, p)), label);
+      answered(await call(run, actor, "POST", `/pages/${p.id}/audience`, asShown(shownOf(p), audienceBody(to))), ok ? null : refusalFor(refused(m, "audience", actor, p)), label);
       if (ok) Object.assign(p, to);
       break;
     }

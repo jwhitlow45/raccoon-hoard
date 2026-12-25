@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { AudienceBody, cleanDescription, cleanTitle, CoverBody, fieldValue, IMAGE_ALT_MAX, isRealDate, keptFields, matchKey, nameKeys, narrows, NewPageBody, pageTitle, pageTitleProblem, PropertiesBody, textFieldProblem, widens, type AudienceIds } from "./pages.ts";
+import { alongInput, alongItems, AUDIENCE_REQUEST_MAX_BYTES, AudienceBody, cleanDescription, cleanTitle, CoverBody, FIELDS_MAX, fieldValue, IMAGE_ALT_MAX, isRealDate, keptFields, matchKey, nameKeys, narrows, NewPageBody, pageTitle, pageTitleProblem, PropertiesBody, READERS_MAX, textFieldProblem, widens, type AlongItem, type AudienceIds } from "./pages.ts";
 import { fieldOf } from "./pageTypes.ts";
 
 /** Titles, names, keys and field values (docs/design/m3-pages.md, section 1, Appendix A and Appendix B, and section 12's Titles and keys and Types and fields rows). */
@@ -188,6 +188,36 @@ describe("audiences (docs/design/m4-audiences.md, section 5.2)", () => {
       assert.equal(AudienceBody.safeParse(body).success, false, JSON.stringify(body).slice(0, 80));
     }
     assert.equal(AudienceBody.safeParse({ audience: "chosen", readers: Array(500).fill(id) }).success, true);
+  });
+
+  test("what goes along names each player once and each item's readers by their places, and reads back as it was", () => {
+    const [bree, corin, secret] = ["0f8fad5b-d9cb-469f-a165-70867728950e", "7c9e6679-7425-40de-944b-e07fc1f90ae7", "3f2c1b0a-9d8e-4c7b-a6f5-e4d3c2b1a098"];
+    const items: AlongItem[] = [
+      { item: { kind: "secret", id: secret }, from: { kind: "chosen", readers: [corin] } },
+      { item: { kind: "title" }, from: { kind: "party", readers: [] }, valueAt: "1.000000" },
+      { item: { kind: "field", key: "status" }, from: { kind: "chosen", readers: [bree, corin] }, valueAt: "2.000000" },
+    ];
+    const along = alongInput(items);
+    assert.deepEqual([along.players, along.items.map((it) => it.from.readers)], [[bree, corin], [[1], [], [0, 1]]]);
+    assert.deepEqual(alongItems(AudienceBody.parse({ audience: "party", along }).along!), items);
+    for (const reader of [2, -1, 0.5, "0"]) {
+      const body = { audience: "party", along: { players: [bree, corin], items: [{ item: { kind: "title" }, from: { kind: "chosen", readers: [reader] } }] } };
+      assert.equal(AudienceBody.safeParse(body).success, false, `a reader at ${reader}`);
+    }
+  });
+
+  test("a share of a page at every cap, each item set by name for every Player of the largest campaign, fits its request", () => {
+    const uuid = (n: number) => `0f8fad5b-d9cb-469f-a165-${String(n).padStart(12, "0")}`;
+    const everyone = Array.from({ length: READERS_MAX }, (_, i) => uuid(i));
+    const [from, valueAt] = [{ kind: "chosen" as const, readers: everyone }, `${"9".repeat(12)}.000000`];
+    const along = alongInput([
+      ...Array.from({ length: 100 }, (_, i) => ({ item: { kind: "secret" as const, id: uuid(1_000 + i) }, from })),
+      { item: { kind: "title" }, from, valueAt },
+      ...Array.from({ length: FIELDS_MAX }, () => ({ item: { kind: "field" as const, key: "k".repeat(32) }, from, valueAt })),
+    ]);
+    const body = { audience: "chosen", readers: everyone, from, along };
+    assert.ok(Buffer.byteLength(JSON.stringify(body)) <= AUDIENCE_REQUEST_MAX_BYTES, `${Buffer.byteLength(JSON.stringify(body))} bytes`);
+    assert.equal(AudienceBody.safeParse(body).success, true);
   });
 });
 

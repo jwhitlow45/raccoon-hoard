@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Page, PageAudience, TrueValuePart } from "#shared/pages.ts";
-import type { AudienceInput } from "#shared/pages.ts";
+import type { AudienceInput, Page, PageAudience, TrueValuePart } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { idsOf } from "./audienceIds.ts";
 import { alongBody, alongKnown, alongOf, itemKey, type Own } from "./goesAlong.ts";
@@ -87,7 +86,7 @@ function share(first: Holds, refuse = false) {
     signedOut: () => undefined,
     settle: { stored: () => Promise.resolve(before()).then(() => true), words: "unsaved" },
   });
-  return { sharing, sent, did, reads: (next: Holds) => void (page = next), whileSaving: (then: () => void) => void (before = then), named: () => sent.at(-1)?.along?.map((a) => `${itemKey(a.item)} ${a.from.kind} ${a.valueAt ?? ""}`.trim()) };
+  return { sharing, sent, did, reads: (next: Holds) => void (page = next), whileSaving: (then: () => void) => void (before = then), named: () => sent.at(-1)?.along?.items.map((a) => `${itemKey(a.item)} ${a.from.kind} ${a.valueAt ?? ""}`.trim()) };
 }
 
 test("a share of the page says what its screen showed, with the DM's own write it waited for, and a hide says nothing of it", async () => {

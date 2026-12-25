@@ -7,7 +7,7 @@ import { checkDocument } from "#shared/editor/check.ts";
 import { bodyHandles } from "#shared/editor/handles.ts";
 import type { SaveBodyAnswer } from "#shared/editor/save.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
-import { PAGE_SESSION_HEADER, SENTENCE_MAX_BYTES, type HistoryAnswer, type HistoryChange, type Page, type PageAudience, type PageListRow } from "#shared/pages.ts";
+import { alongInput, FIELDS_MAX, PAGE_SESSION_HEADER, READERS_MAX, SENTENCE_MAX_BYTES, type HistoryAnswer, type HistoryChange, type Page, type PageAudience, type PageListRow } from "#shared/pages.ts";
 import { PREVIEW_HEADER } from "#shared/preview.ts";
 import { buildApp } from "../app.ts";
 import { SessionStore } from "../auth/sessions.ts";
@@ -369,19 +369,25 @@ describe("revealing an item", () => {
   });
 
   test("what goes along goes with a page's own change alone, each item once named as an item is", async () => {
-    const t = await table();
+    const t = await table({ audience: "dms" });
     for (const body of [
-      { ...party({ kind: "secret", id: t.secret }), along: [] },
-      { audience: "party", along: [{ item: { kind: "page" }, from: dmsAlone }] },
-      { audience: "party", along: [{ item: { kind: "secret", id: t.secret } }] },
-      { audience: "party", along: Array.from({ length: 122 }, () => ({ item: { kind: "secret", id: t.secret }, from: dmsAlone })) },
+      { ...party({ kind: "secret", id: t.secret }), along: { players: [], items: [] } },
+      { audience: "party", along: { players: [], items: [{ item: { kind: "page" }, from: dmsAlone }] } },
+      { audience: "party", along: { players: [], items: [{ item: { kind: "secret", id: t.secret } }] } },
+      { audience: "party", along: { players: [t.bree.id], items: [{ item: { kind: "secret", id: t.secret }, from: { kind: "chosen", readers: [1] } }] } },
+      { audience: "party", along: { players: [], items: Array.from({ length: 122 }, () => ({ item: { kind: "secret", id: t.secret }, from: dmsAlone })) } },
     ]) {
       const res = await reveal(t.dm, t.campaign, t.page, body);
       assert.equal(res.statusCode, 400, res.body);
     }
-    // As much as a page can hold: 100 secrets, each set for 60 Players by name.
-    const readers = Array.from({ length: 60 }, () => randomUUID());
-    const along = Array.from({ length: 100 }, () => ({ item: { kind: "secret", id: randomUUID() }, from: { kind: "chosen", readers } }));
+    // A page at every cap: 100 secrets, a real name and 20 values, each set by name for every Player of the largest campaign.
+    const from = { kind: "chosen" as const, readers: Array.from({ length: READERS_MAX }, () => randomUUID()) };
+    const valueAt = "1766600000.000000";
+    const along = alongInput([
+      ...Array.from({ length: 100 }, () => ({ item: { kind: "secret" as const, id: randomUUID() }, from })),
+      { item: { kind: "title" }, from, valueAt },
+      ...Array.from({ length: FIELDS_MAX }, (_, i) => ({ item: { kind: "field" as const, key: `${"k".repeat(31)}${"abcdefghijklmnopqrst"[i]}` }, from, valueAt })),
+    ]);
     const res = await reveal(t.dm, t.campaign, t.page, { audience: "party", along });
     assert.equal(res.statusCode, 200, res.body);
   });

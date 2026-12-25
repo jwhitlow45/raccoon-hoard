@@ -1,5 +1,5 @@
 import type { CampaignMember } from "#shared/campaigns.ts";
-import { changeOf, widens, type Audience, type AudienceIds, type AudienceInput, type HistoryAnswer, type HistoryChange, type Page, type PageAudience, type RevealItem } from "#shared/pages.ts";
+import { alongInput, changeOf, widens, type Audience, type AudienceIds, type AudienceInput, type HistoryAnswer, type HistoryChange, type Page, type PageAudience, type RevealItem } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import { idsOf, sameAudience } from "./audienceIds.ts";
 import { AUDIENCE_WORDS, audienceChangedWords, doneWords, pickedGoneWords, undoneWords, type Names } from "./audienceWords.ts";
@@ -395,7 +395,7 @@ export class Sharing {
       const from = shown === null ? {} : { from: { kind: shown.kind, readers: [...idsOf(shown).readers] } };
       const { valueAt, along } = about();
       const goes = shares && along !== null ? alongBody(along) : [];
-      const body: AudienceInput = { ...bodyOf(to), ...(this.#ofItem() ? { item: this.#deps.item } : {}), ...from, ...(valueAt === null ? {} : { valueAt }), ...(goes.length === 0 ? {} : { along: goes }) };
+      const body: AudienceInput = { ...bodyOf(to), ...(this.#ofItem() ? { item: this.#deps.item } : {}), ...from, ...(valueAt === null ? {} : { valueAt }), ...(goes.length === 0 ? {} : { along: alongInput(goes) }) };
       const audience = await this.#deps.transport.change(body);
       if (!this.#stands()) return false;
       const left = notice();

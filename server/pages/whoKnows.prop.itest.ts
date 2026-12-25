@@ -13,7 +13,7 @@ import { FreeDisk } from "../disk.ts";
 import { asShown } from "../fixtures/asShown.ts";
 import { insertAccount, insertImage, insertPage, insertSecret, insertTrueValue, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import type { PageDeps } from "./pages.ts";
-import { projectProperties, projectWhoKnows } from "./project.ts";
+import { projectPage, projectWhoKnows } from "./project.ts";
 
 /**
  * **Who knows what** against a model over random campaigns
@@ -221,7 +221,7 @@ test("every Player's list and the party's equal the model's, through shares, hid
           const to: Side = { kind: step.to, readers: step.to === "chosen" ? players : [] };
           const ids = to.readers.map((i) => accounts[i]!);
           const item = target === null ? { kind: "page" as const } : target.kind === "secret" ? { kind: "secret" as const, id: target.key } : target.kind === "title" ? { kind: "title" as const } : { kind: "field" as const, key: target.key };
-          const changed = await withScope(app, dm, async (tx) => changeAudience(tx, DEPS, dm, page.id, asShown((await projectProperties(tx, campaign, page.id))?.properties ?? null, { audience: to.kind, readers: ids, item })));
+          const changed = await withScope(app, dm, async (tx) => changeAudience(tx, DEPS, dm, page.id, asShown(await projectPage(tx, campaign, page.id), { audience: to.kind, readers: ids, item })));
           // The model keeps readers in account order and the database in ID order, so compare as sets.
           assert.equal(changed === null, same({ ...was, readers: [...was.readers].sort() }, { ...to, readers: [...to.readers].sort() }));
           if (changed === null) continue;

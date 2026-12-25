@@ -1,4 +1,4 @@
-import type { AudienceIds, AudienceInput, Page, RevealItem } from "#shared/pages.ts";
+import type { AlongItem, AudienceIds, Page, RevealItem } from "#shared/pages.ts";
 import { idsOf } from "./audienceIds.ts";
 import { partName } from "./revealWords.ts";
 
@@ -67,7 +67,7 @@ export function alongKnown(shown: readonly Along[], now: readonly Along[], own: 
  * set to read, and the real name whoever reads it, since the page's title
  * is the real name once the alias over it is gone.
  */
-export function alongBody(items: readonly Along[]): NonNullable<AudienceInput["along"]> {
+export function alongBody(items: readonly Along[]): AlongItem[] {
   return items.flatMap(({ item, from, valueAt }) => {
     const { kind } = from;
     // An only-me page's items are its owner's, and nothing shares one.
