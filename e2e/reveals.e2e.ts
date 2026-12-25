@@ -10,7 +10,7 @@ import { SECRET_WORDS } from "../client/lib/secretWords.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, aliasOf, detailsOf, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, draws, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, draws, E2E_PORT, holdClock, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkOverlaps, checkSideways, checkTargets } from "./layout.ts";
 import { lookFromAnotherTab } from "./lookScreens.ts";
 
@@ -967,6 +967,47 @@ test("an Undo, and a share, never show a player a value or a real name that the 
     await undo.waitFor({ state: "detached" });
     await waitFor("the new name stored", async () => (await stored("title"))?.value === "Vessa the Traitor" || null);
     assert.equal((await stored("title"))?.audience, "dms");
+  } finally {
+    await done(dm.context);
+  }
+});
+
+test("a press on Share just after another DM's value took the place of the one in the picker shares nothing, and the next shares what it shows (MEMBERS-FIRST-OPUS-13)", async () => {
+  const w = await world(LAPTOP);
+  const wren = await signedUpAccount(server, { displayName: "Wren" });
+  await addMember(w.id, wren.email, "dm");
+  const stored = async () => (await db.query<{ value: unknown; audience: string }>("select value, audience from page_true_values where page_id = $1 and part = 'status'", [w.mira.id])).rows[0];
+  const dm = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+  try {
+    await editorReady(dm.page);
+    const picker = pickerOf(dm.page);
+    await press(LAPTOP, labelOf(dm.page.getByRole("complementary", { name: "Properties" }), "Status"));
+    await pickBree(LAPTOP, picker);
+    await picker.getByText("Status: Dead", { exact: true }).waitFor();
+    const share = picker.getByRole("button", { name: `Share with ${LONG_NAME}`, exact: true });
+    const at = await share.boundingBox();
+    // Past the moment after the picker opened, in which no press counts either.
+    await holdClock(dm.page);
+    await pastDoubleTap(dm.page);
+    await ok(await api(wren, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/properties`, { trueValues: { status: "missing" } }));
+    await shownAgain(dm.page);
+    await picker.getByText("Status: Missing", { exact: true }).waitFor();
+    assert.deepEqual(await share.boundingBox(), at, "nothing moved that would say so");
+    await press(LAPTOP, share);
+    // The held clock runs a little at a time, for the timers a share that did count would wait on.
+    for (let i = 0; i < 10; i++) {
+      await dm.page.clock.runFor(40);
+      await sleep(20);
+    }
+    await pastDoubleTap(dm.page);
+    await sleep(300);
+    assert.deepEqual(await stored(), { value: "missing", audience: "dms" });
+    await press(LAPTOP, share);
+    await waitFor("the press that counts", async () => {
+      await dm.page.clock.runFor(50);
+      return (await stored())?.audience === "chosen" || null;
+    });
+    assert.equal((await stored())?.value, "missing");
   } finally {
     await done(dm.context);
   }

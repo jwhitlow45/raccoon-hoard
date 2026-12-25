@@ -331,8 +331,8 @@ function History({ changes }: { changes: readonly HistoryChange[] }) {
  * is the page's audience, for the line that says who cannot read the page
  * yet, `trashed` says that the page is in the trash, where only the DMs
  * read it, `item` picks its history, and `valueAt` is which value the
- * screen shows of a real name or a field, which a share says with it. **Share again** opens it with its
- * choice made (`start`, D-261223-41).
+ * screen shows of a real name or a field, which a share says with it.
+ * **Share again** opens it with its choice made (`start`, D-261223-41).
  *
  * No choice moves a row or a button, since a Player's row under a finger
  * that aimed at another's would share with the wrong person: every Player
@@ -340,7 +340,8 @@ function History({ changes }: { changes: readonly HistoryChange[] }) {
  * lines hold the room of the longest a choice can bring, and the button
  * fills what **Cancel** leaves of its line whatever it says. After what does
  * move them, the picker opening, a refusal, a Player who comes or leaves,
- * the earlier changes, no press counts for a moment, on the backdrop
+ * the earlier changes, and after another audience or value comes to stand
+ * in its lines, no press counts for a moment, on the backdrop
  * either, nor on the page behind once it has closed (`useSheetGuard()`).
  */
 export function AudiencePicker({
@@ -480,8 +481,9 @@ export function AudiencePicker({
   const notYet = what === "share" && page !== null ? notYetWords(page, to, names) : null;
   const notYetHeld = page === null ? [] : notYetRoom(page, widestFirst, names);
   // Whatever an answer moves, the content's height tells, so none has to be thought of here. Beside it stands what changes
-  // the meaning of a button or the order of the Players at one height: the audience it builds on, and the Players.
-  const guard = useSheetGuard(opens, [`${from.kind} ${from.readers.join()}`, ...ids], content);
+  // the meaning of a button or the order of the Players at one height: the audience it builds on, the value it speaks of,
+  // and the Players.
+  const guard = useSheetGuard(opens, [`${from.kind} ${from.readers.join()} ${valueAt ?? ""}`, ...ids], content);
   useBackShuts(opens, onClose);
 
   const tick = (id: string, on: boolean) => {
