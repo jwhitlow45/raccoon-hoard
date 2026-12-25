@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { AudienceBody, PAGE_SESSION_HEADER, type AudienceAnswer, type HistoryAnswer } from "#shared/pages.ts";
+import { AUDIENCE_REQUEST_MAX_BYTES, AudienceBody, PAGE_SESSION_HEADER, type AudienceAnswer, type HistoryAnswer } from "#shared/pages.ts";
 import { PARTY, WhoKnowsQuery, type KnowsEntriesAnswer, type KnowsMembersAnswer } from "#shared/whoKnows.ts";
 import { HttpError, parseBody, requireBoundSession } from "../auth/http.ts";
 import { afterCommit } from "../auth/tx.ts";
@@ -32,7 +32,7 @@ export async function registerAudienceRoutes(app: FastifyInstance, deps: AuthDep
   const { writes, pageDeps } = opts;
 
   await app.register(async (r) => {
-    r.post("/api/campaigns/:id/pages/:pageId/audience", async (req): Promise<AudienceAnswer> => {
+    r.post("/api/campaigns/:id/pages/:pageId/audience", { bodyLimit: AUDIENCE_REQUEST_MAX_BYTES }, async (req): Promise<AudienceAnswer> => {
       const input = parseBody(AudienceBody, req.body);
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);
       const actor = actorOf(session.accountId, req);
@@ -45,7 +45,7 @@ export async function registerAudienceRoutes(app: FastifyInstance, deps: AuthDep
         retryIfLockedOut(() =>
           withScope(pool, actor, async (tx) => {
             const item = input.item ?? { kind: "page" };
-            const changed = await changeAudience(tx, pageDeps, actor, pageId, { audience: input.audience, readers: input.readers ?? [], from: input.from, item, valueAt: input.valueAt });
+            const changed = await changeAudience(tx, pageDeps, actor, pageId, { audience: input.audience, readers: input.readers ?? [], from: input.from, item, valueAt: input.valueAt, along: input.along });
             if (changed) {
               // IDs, audiences and a count alone (Appendix E): a secret by its ID and a field by its key, never a value.
               const of = item.kind === "secret" ? { secretId: item.id } : item.kind === "field" ? { key: item.key } : {};

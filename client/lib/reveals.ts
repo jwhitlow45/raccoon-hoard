@@ -1,4 +1,5 @@
 import type { AudienceInput, PageAudience, RevealItem } from "#shared/pages.ts";
+import { itemKey, type Own } from "./goesAlong.ts";
 import type { PageStore } from "./pageStore.ts";
 import { Sharing, type SharingDeps, type SharingTransport } from "./sharing.ts";
 import type { TrueValues } from "./trueValues.ts";
@@ -52,9 +53,9 @@ export type RevealsDeps = {
   transport: SharingTransport;
   /** The item's audience as the screen shows it now, or null when the page no longer holds it. */
   audience: (item: RevealItem) => PageAudience | null;
-  /** Which value the screen shows of a real name or a field now, and whether one was written on it (`SharingDeps`). */
+  /** Which value the screen shows of a real name or a field now, and what was done on it (`SharingDeps`). */
   valueAt: (item: RevealItem) => string | null;
-  wrote: (item: RevealItem, valueAt: string) => boolean;
+  own: Own;
   /** The item as the lines name it, "this secret", "the real name", "Status". */
   name: (item: RevealItem) => string;
   /** Shows the audience an item's change answered, with a read of the page behind it. */
@@ -71,11 +72,6 @@ export type RevealsDeps = {
   /** What a widening waits for first, and its words when the page's writes are not stored (`SharingDeps.settle`). */
   settle?: SharingDeps["settle"];
 };
-
-/** The item one controller is for, as a key: the page's items differ by kind, secret and field. */
-export function itemKey(item: RevealItem): string {
-  return item.kind === "secret" ? `secret/${item.id}` : item.kind === "field" ? `field/${item.key}` : item.kind;
-}
 
 /** The item last opened, its controller, and whether its picker shows. */
 export type OpenItem = { item: RevealItem; sharing: Sharing; picking: boolean };
@@ -130,7 +126,7 @@ export class ItemReveals {
       audience: () => deps.audience(item),
       title: () => deps.name(item),
       valueAt: () => deps.valueAt(item),
-      wrote: (valueAt) => deps.wrote(item, valueAt),
+      own: deps.own,
       changed: (audience) => deps.changed(item, audience),
       moved: deps.moved,
       stands: () => !this.#ended && deps.stands(),

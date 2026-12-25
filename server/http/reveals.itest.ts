@@ -306,6 +306,86 @@ describe("revealing an item", () => {
     assert.equal(missing.statusCode, 404, missing.body);
   });
 
+  test("a page is shown to more people only while no more goes out with it than its screen showed: whom each item is set for and which value it has, but never the time of its text (D-261225-17)", async () => {
+    const t = await table({ audience: "dms" });
+    const share = (body: object) => reveal(t.dm, t.campaign, t.page, body);
+    const refused = async (body: object, why: string) => {
+      const res = await share(body);
+      assert.deepEqual([res.statusCode, res.json()], [409, { error: "audience_changed" }], why);
+    };
+    const shown = () => page(t.dm, t.campaign, t.page);
+    const hide = async () => assert.equal((await share({ audience: "dms" })).statusCode, 200, "hiding never has to say it");
+    // Every item is only the DMs', so there is nothing to say.
+    assert.equal((await share({ audience: "party" })).statusCode, 200);
+    await hide();
+    const status = { kind: "field", key: "status" };
+    const secret = { kind: "secret", id: t.secret };
+
+    // Another DM sets an item for a player after the screen read the page.
+    for (const item of [secret, status, { kind: "title" }]) {
+      const before = await shown();
+      await revealed(t.dm2, t.campaign, t.page, chosen(item, t.bree));
+      await refused(asShown(before, { audience: "party" }), `${item.kind} was only the DMs'`);
+      await refused({ audience: "party" }, "nothing said counts as nothing going along");
+      const bree = await shown();
+      await revealed(t.dm2, t.campaign, t.page, chosen(item, t.bree, t.corin));
+      await refused(asShown(bree, { audience: "chosen", readers: [t.corin.id] }), `${item.kind} was Bree's alone`);
+      // Set for fewer, or for nobody, less goes out than the screen showed.
+      const both = await shown();
+      await revealed(t.dm2, t.campaign, t.page, chosen(item, t.bree));
+      assert.equal((await share(asShown(both, { audience: "chosen", readers: [t.corin.id] }))).statusCode, 200);
+      await hide();
+      await revealed(t.dm2, t.campaign, t.page, only(item));
+      assert.equal((await share(asShown(both, { audience: "party" }))).statusCode, 200);
+      await hide();
+    }
+
+    // Another DM writes the value anew.
+    await revealed(t.dm, t.campaign, t.page, party(status));
+    const read = await shown();
+    const write = async (body: unknown) => {
+      const res = await call("POST", `/api/campaigns/${t.campaign}/pages/${t.page}/properties`, t.dm2, body);
+      assert.equal(res.statusCode, 200, res.body);
+    };
+    await write({ trueValues: { status: "missing" } });
+    await refused(asShown(read, { audience: "party" }), "the value is another");
+    // The secret's text and the page's change as it is shared, and the party reads them as they are then.
+    await revealed(t.dm, t.campaign, t.page, party(secret));
+    const typed = await shown();
+    await owner.query("update page_secrets set updated_at = now() where id = $1", [t.secret]);
+    await owner.query("update pages set body_rev = body_rev + 1, updated_at = now() where id = $1", [t.page]);
+    assert.equal((await share(asShown(typed, { audience: "party" }))).statusCode, 200);
+    // To the same people and to fewer it says nothing.
+    assert.equal((await share({ audience: "chosen", readers: [t.bree.id] })).statusCode, 200);
+    await refused({ audience: "chosen", readers: [t.bree.id, t.corin.id] }, "one more player reads it");
+    await hide();
+
+    // Without its alias the page's own title is the real name, which no item of the page tells any more.
+    const aliased = await shown();
+    await write(asShown(aliased, { alias: null }));
+    await refused(asShown(aliased, { audience: "party" }), "the alias is gone");
+    assert.equal((await share(asShown(await shown(), { audience: "party" }))).statusCode, 200);
+    assert.deepEqual((await page(t.bree, t.campaign, t.page)).title, t.realName);
+  });
+
+  test("what goes along goes with a page's own change alone, each item once named as an item is", async () => {
+    const t = await table();
+    for (const body of [
+      { ...party({ kind: "secret", id: t.secret }), along: [] },
+      { audience: "party", along: [{ item: { kind: "page" }, from: dmsAlone }] },
+      { audience: "party", along: [{ item: { kind: "secret", id: t.secret } }] },
+      { audience: "party", along: Array.from({ length: 122 }, () => ({ item: { kind: "secret", id: t.secret }, from: dmsAlone })) },
+    ]) {
+      const res = await reveal(t.dm, t.campaign, t.page, body);
+      assert.equal(res.statusCode, 400, res.body);
+    }
+    // As much as a page can hold: 100 secrets, each set for 60 Players by name.
+    const readers = Array.from({ length: 60 }, () => randomUUID());
+    const along = Array.from({ length: 100 }, () => ({ item: { kind: "secret", id: randomUUID() }, from: { kind: "chosen", readers } }));
+    const res = await reveal(t.dm, t.campaign, t.page, { audience: "party", along });
+    assert.equal(res.statusCode, 200, res.body);
+  });
+
   test("a real name or a value is shown to more people only while the one the asker's screen showed is stored, which each write of it changes and no change of its audience does, and hiding it always works (MEMBERS-FIRST-OPUS-9)", async () => {
     const t = await table();
     const write = async (body: unknown) => {

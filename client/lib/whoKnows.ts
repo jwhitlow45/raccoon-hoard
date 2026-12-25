@@ -1,6 +1,6 @@
 import type { AudienceIds, PageAudience, RevealItem } from "#shared/pages.ts";
 import type { KnowsEntriesAnswer, KnowsEntry } from "#shared/whoKnows.ts";
-import { idsOf } from "./sharing.ts";
+import { idsOf } from "./audienceIds.ts";
 import type { KnowsWho } from "./whoKnowsWords.ts";
 
 /*

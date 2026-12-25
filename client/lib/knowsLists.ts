@@ -1,7 +1,7 @@
 import type { PageAudience } from "#shared/pages.ts";
 import { PARTY, type KnowsEntriesAnswer, type KnowsEntry } from "#shared/whoKnows.ts";
 import { ApiError } from "./api.ts";
-import { idsOf, sameAudience } from "./sharing.ts";
+import { idsOf, sameAudience } from "./audienceIds.ts";
 import { appendEntries, countsOver, keepEntries } from "./whoKnows.ts";
 
 /*

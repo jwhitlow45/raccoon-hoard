@@ -530,6 +530,46 @@ describe("a widening while the page's last save waits on a conflict", () => {
   }
 });
 
+describe("a page's share, and what goes out with it", () => {
+  for (const size of SIZES) {
+    test(`is refused once another DM shared more on the page than its picker showed, says what goes out then, and goes while that DM types (D-261225-17), at ${size.width} px`, async () => {
+      const w = await world(size);
+      const wren = await signedUpAccount(server, { displayName: "Wren" });
+      await addMember(w.id, wren.email, "dm");
+      await change(w.dm, w.id, w.mira.id, { audience: "dms" });
+      const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+      const breeReads = async () => {
+        const res = await api(w.bree, "GET", `/api/campaigns/${w.id}/pages/${w.mira.id}`);
+        return res.ok ? ((await res.json()) as { page: PageAnswer }).page.fields.status : res.status;
+      };
+      try {
+        await editorReady(dm.page);
+        await press(size, dm.page.getByRole("button", { name: /^Who sees this page: Only you/ }));
+        const picker = pickerOf(dm.page);
+        await picker.getByRole("radio").first().waitFor();
+        assert.equal(await picker.getByText("once they see the page").count(), 0, "nothing but the page goes out");
+        await change(wren, w.id, w.mira.id, { audience: "party", item: { kind: "field", key: "status" } });
+        await press(size, picker.getByText("The party", { exact: true }));
+        await press(size, picker.getByRole("button", { name: "Share with the party", exact: true }));
+        await picker.getByText(REVEAL_WORDS.stalePage, { exact: true }).waitFor();
+        assert.equal(await breeReads(), 404, "the page is still only the DMs'");
+        await picker.getByText("The party: 1 value, once they see the page", { exact: true }).waitFor();
+        await layoutOk(dm.page, size, "share-stale", { fullPage: false });
+        // The other DM types on, which no share waits for.
+        const { rows } = await db.query<{ rev: number }>("select body_rev as rev from pages where id = $1", [w.mira.id]);
+        const doc = { type: "doc", content: [paragraph("She keeps the harbor's ledgers, and two sets of them."), { type: "secret", attrs: { id: w.secret }, content: [paragraph("The ledgers are forged by night.")] }] };
+        await ok(await api(wren, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/body`, { baseRev: rows[0]!.rev, saveId: randomUUID(), doc }));
+        await press(size, picker.getByRole("button", { name: "Share with the party", exact: true }));
+        await picker.waitFor({ state: "hidden" });
+        await dm.page.getByRole("status").filter({ hasText: "Shared with the party." }).waitFor();
+        assert.equal(await breeReads(), "dead");
+      } finally {
+        await done(dm.context);
+      }
+    });
+  }
+});
+
 test("a reveal waits for a value only the DM sees that was refused, until the DM types the stored one back (B4-FABLE-2)", async () => {
   const w = await world(LAPTOP);
   const kestrel = await newPage(w.dm, w.id, "character", "Kestrel");
@@ -839,7 +879,7 @@ test("an Undo that is refused says why beside the label, the page's, a value's, 
     // Shared with Corin on another device, which this screen hasn't heard of. Undo would share it with the whole party over that.
     await ok(await api(w.dm, "POST", audience, { audience: "chosen", readers: [w.corinId] }));
     await press(LAPTOP, hidden);
-    await dm.page.getByText(REVEAL_WORDS.stale, { exact: true }).waitFor();
+    await dm.page.getByText(REVEAL_WORDS.stalePage, { exact: true }).waitFor();
     await says("Shared with Corin");
     await hidden.waitFor({ state: "detached" });
     await waitFor("the focus on the page's box", async () => (await box.evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement)) || null);

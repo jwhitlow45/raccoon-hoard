@@ -284,6 +284,9 @@ const RevealItemBody = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("field"), key: z.string().regex(/^[a-z_]{1,32}$/).refine((key) => key !== "title") }),
 ]);
 
+/** The most items a page can hold: its secrets (`SECRETS_MAX`), its fields and its real name. */
+const ALONG_MAX = 100 + FIELDS_MAX + 1;
+
 /** Which value a screen showed, as `TrueValuePart` carries it. */
 const ValueAt = z.string().regex(/^\d{1,12}\.\d{6}$/);
 
@@ -303,7 +306,12 @@ const ValueAt = z.string().regex(/^\d{1,12}\.\d{6}$/);
  * value to more people needs both, and is made only while that value is
  * stored, else `409 audience_changed` too, or a DM would show players a
  * value nobody on that screen had seen (D-261207-7). One that only hides
- * it needs neither, and is always made.
+ * it needs neither, and is always made. `along` goes with the page alone:
+ * what the asker's screen showed of the secrets, the real name and the
+ * values that go out with it, each with who it is set for. A change that
+ * shows the page to more people is made only while no more than that would
+ * go out, else `409 audience_changed` too (D-261225-17), and one that
+ * leaves it out says that nothing goes along.
  */
 export const AudienceBody = z
   .object({
@@ -312,10 +320,18 @@ export const AudienceBody = z
     from: z.object({ kind: z.enum(AUDIENCES), readers: ReaderIds }).optional(),
     item: RevealItemBody.optional(),
     valueAt: ValueAt.optional(),
+    along: z
+      .array(z.object({ item: RevealItemBody.refine((item) => item.kind !== "page"), from: z.object({ kind: z.enum(SHARED_AUDIENCES), readers: ReaderIds }), valueAt: ValueAt.optional() }))
+      .max(ALONG_MAX)
+      .optional(),
   })
+  .refine((body) => body.along === undefined || body.item === undefined || body.item.kind === "page", { message: "what goes along goes with a page alone", path: ["along"] })
   .refine((body) => body.valueAt === undefined || body.item?.kind === "title" || body.item?.kind === "field", { message: "valueAt goes with a real name or a value alone", path: ["valueAt"] })
   .refine((body) => (body.audience === "chosen") === (body.readers !== undefined && body.readers.length > 0), { message: "chosen Players go with chosen alone", path: ["readers"] });
 export type AudienceInput = z.input<typeof AudienceBody>;
+
+/** The most bytes a change of audience takes: room for a page as full as it can be, with every item shared by name with 60 Players, more than a campaign holds by default (`MEMBERS_PER_CAMPAIGN`). */
+export const AUDIENCE_REQUEST_MAX_BYTES = 320 * 1024;
 
 /** An audience as the audience route and history compare them: its kind and its Players' IDs, sorted, empty unless `chosen`. */
 export type AudienceIds = { kind: Audience; readers: readonly string[] };

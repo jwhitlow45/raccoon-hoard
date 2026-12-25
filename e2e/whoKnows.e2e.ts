@@ -798,7 +798,7 @@ describe("Who knows what, refused and gated", () => {
       await change(w, idOf, made.id);
       const changed = await readers();
       await picker.getByRole("button", { name: "Share with Bree", exact: true }).click();
-      const refused = picker.getByText(`Who sees ${title} changed since this list was read. Check it, then share it again.`, { exact: true });
+      const refused = picker.getByText(`Who sees ${title}, or what it holds for them, changed since this list was read. Check it, then share it again.`, { exact: true });
       await refused.waitFor();
       // The refused share wrote nothing.
       assert.deepEqual(await readers(), changed);
@@ -846,10 +846,37 @@ describe("Who knows what, refused and gated", () => {
       await again;
       await picker.getByText("Status: Missing", { exact: true }).waitFor();
       await list.getByText("Status: Missing", { exact: true }).waitFor();
-      await pastDoubleTap(page);
       await share.click();
       await picker.waitFor({ state: "hidden" });
       assert.deepEqual(await stored(), { value: "missing", audience: "chosen" });
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("another DM shares a Status with Bree while Share again's picker of its page is open: the share is refused, the picker counts what goes out with the page, and the next takes it along (D-261225-17)", async () => {
+    const w = await campaignWithCast();
+    const bree = await accountId(w.players[PLAYER_NAMES.indexOf("Bree")]!);
+    const mira = await newPage(w.dm, w.id, "person", "Mira Vell");
+    const res = await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${mira.id}/properties`, { trueValues: { status: "dead" } });
+    assert.equal(res.status, 200, await res.clone().text());
+    for (const to of [{ audience: "chosen", readers: [bree] }, { audience: "dms" }]) await share(w.dm, w.id, mira.id, to);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/who-knows-what`, w.dm);
+    try {
+      const list = lineOf(page, "Bree");
+      await openLine(list);
+      const picker = await openAgain(page, LAPTOP, list, "Mira Vell");
+      const goes = picker.getByText("Bree: 1 value, once they see the page", { exact: true });
+      assert.equal(await goes.count(), 0);
+      await share(w.dm, w.id, mira.id, { audience: "chosen", readers: [bree], item: { kind: "field", key: "status" } });
+      const press = picker.getByRole("button", { name: "Share with Bree", exact: true });
+      await press.click();
+      await picker.getByText("Who sees Mira Vell, or what it holds for them, changed since this list was read. Check it, then share it again.", { exact: true }).waitFor();
+      assert.deepEqual(await stored(mira.id), { audience: "dms", readers: 0 });
+      await goes.waitFor();
+      await press.click();
+      await picker.waitFor({ state: "hidden" });
+      assert.deepEqual(await stored(mira.id), { audience: "chosen", readers: 1 });
     } finally {
       await done(context);
     }

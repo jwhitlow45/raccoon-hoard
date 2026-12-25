@@ -6,7 +6,8 @@ import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { PageStore } from "./pageStore.ts";
 import { itemAudience, itemCounts, itemName } from "./revealWords.ts";
-import { ItemReveals, itemKey, settleWrites, storeReveals, type RevealsDeps } from "./reveals.ts";
+import { itemKey } from "./goesAlong.ts";
+import { ItemReveals, settleWrites, storeReveals, type RevealsDeps } from "./reveals.ts";
 import { historyOf } from "./sharing.ts";
 import { TITLE } from "./pageState.ts";
 import { REVEAL_WORDS } from "./revealWords.ts";
@@ -41,7 +42,7 @@ function harness(opts: { change?: (body: AudienceInput) => Promise<PageAudience>
     },
     audience: (item) => shown.get(itemKey(item)) ?? { kind: "dms", readers: [] },
     valueAt: (item) => values.get(itemKey(item)) ?? null,
-    wrote: (item, valueAt) => wrote.has(`${itemKey(item)} ${valueAt}`),
+    own: { wrote: (part, valueAt) => wrote.has(`${part === "title" ? part : `field/${part}`} ${valueAt}`), unaliased: () => false, gave: () => false },
     changed: (item, audience) => {
       shown.set(itemKey(item), audience);
       reads += 1;
@@ -75,7 +76,7 @@ test("a reveal names its item and the audience its screen showed, reads the page
   assert.equal(await sharing.share({ kind: "chosen", readers: ["b"] }), true);
   assert.deepEqual(sent[0], { audience: "chosen", readers: ["b"], item: secret, from: { kind: "dms", readers: [] } });
   assert.equal(reads(), 1, "the page reads again for its secrets");
-  assert.deepEqual(sharing.snapshot().notice, { words: "Shared with Bree.", undo: { kind: "dms", readers: [] }, valueAt: null });
+  assert.deepEqual(sharing.snapshot().notice, { words: "Shared with Bree.", undo: { kind: "dms", readers: [] }, shows: { valueAt: null, along: null } });
   // Should the screen still show only you, Undo builds on the answer, not on that.
   shown.set(itemKey(secret), { kind: "dms", readers: [] });
   assert.equal(await sharing.undo(), true);
@@ -171,15 +172,15 @@ for (const item of [{ kind: "field", key: "status" }, { kind: "title" }] satisfi
     h.reads();
     h.writes("4.000001");
     h.reads();
-    assert.equal(await sharing.share({ kind: "party", readers: [] }, { kind: "dms", readers: [] }, "3.000001"), false);
+    assert.equal(await sharing.share({ kind: "party", readers: [] }, { kind: "dms", readers: [] }, { valueAt: "3.000001", along: null }), false);
     assert.equal(h.sent.at(-1)?.valueAt, "3.000001");
     // Another part typed here at the same time, as one write stores them, is not this one.
     h.wrote.add("field/class 4.000001");
-    assert.equal(await sharing.share({ kind: "party", readers: [] }, { kind: "dms", readers: [] }, "3.000001"), false);
+    assert.equal(await sharing.share({ kind: "party", readers: [] }, { kind: "dms", readers: [] }, { valueAt: "3.000001", along: null }), false);
     assert.equal(h.sent.at(-1)?.valueAt, "3.000001");
     // Typed here just before, and stored while the share waited for it.
     h.wrote.add(`${itemKey(item)} 4.000001`);
-    assert.equal(await sharing.share({ kind: "party", readers: [] }, { kind: "dms", readers: [] }, "3.000001"), true);
+    assert.equal(await sharing.share({ kind: "party", readers: [] }, { kind: "dms", readers: [] }, { valueAt: "3.000001", along: null }), true);
     assert.equal(h.stored(), "party");
   });
 }
@@ -537,7 +538,7 @@ test("a reveal on a page whose editor's last save is stuck is refused and sends 
     transport: { change: queued.change, history: () => Promise.resolve({ changes: [], trimmed: false }), members: () => Promise.resolve([member("b", "Bree")]) },
     audience: () => audience,
     valueAt: () => null,
-    wrote: () => false,
+    own: { wrote: () => false, unaliased: () => false, gave: () => false },
     changed: () => undefined,
     name: () => "Status",
     read: () => undefined,
@@ -670,7 +671,7 @@ test("an item's change with no audience on screen is refused with words and the 
     transport: { change: (body) => (sent.push(body), Promise.resolve({ kind: body.audience, readers: [] })), history: () => Promise.resolve({ changes: [], trimmed: false }), members: () => Promise.resolve([]) },
     audience: () => null,
     valueAt: () => null,
-    wrote: () => false,
+    own: { wrote: () => false, unaliased: () => false, gave: () => false },
     changed: () => undefined,
     name: () => "This secret",
     read: () => void (reads += 1),

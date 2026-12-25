@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { Campaign } from "#shared/campaigns.ts";
-import type { PageAudience, RevealItem } from "#shared/pages.ts";
+import type { Page, PageAudience, RevealItem } from "#shared/pages.ts";
 import { PARTY, type KnowsEntry, type KnowsMember } from "#shared/whoKnows.ts";
 import { Button } from "../components/Button.tsx";
 import { Fold, FoldCard } from "../components/Folds.tsx";
@@ -26,8 +26,8 @@ import { itemOf, shareAgainTo, sharesAgain } from "../lib/whoKnows.ts";
 import { countWords, emptyWords, entryName, entryNamed, entryWords, itemWords, justNowWords, KNOWS_WORDS, notPlayerWords, shareAgainName, sharedRoom, showRestWords, whoWords, type KnowsWho } from "../lib/whoKnowsWords.ts";
 
 type Members = { status: "loading" } | { status: "failed"; error: unknown } | { status: "ready"; members: readonly KnowsMember[] };
-/** The entry whose picker is open, in whose list, and for an item its page's audience, once read and again with the lists, for the lines on who reads it now and who cannot read the page yet. */
-type Picking = { who: KnowsWho; entry: KnowsEntry; item: RevealItem; page: PageAudience | null };
+/** The entry whose picker is open, in whose list, and its page, once read and again with the lists: for the lines on who reads an item now and who cannot read the page yet, and for what goes out with the page itself. */
+type Picking = { who: KnowsWho; entry: KnowsEntry; item: RevealItem; page: Page | null };
 
 /** The list of the party, or of a Player by account ID. */
 const keyOf = (who: KnowsWho) => (who.kind === "party" ? PARTY : who.id);
@@ -213,6 +213,8 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
     const before = sharingsRef.current.get(row);
     if (before !== undefined) return before;
     const fence = fenceNow();
+    /** The page as this entry's picker last read it. */
+    let held: Page | null = null;
     const made: Sharing = new Sharing({
       transport: {
         change: async (body) => {
@@ -239,14 +241,17 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
         members: async (newest) => {
           const [all, page] = await Promise.all([
             listMembers(campaign.id),
-            item.kind === "page" ? null : session.run((id) => getPage(id, campaign.id, entry.pageId)),
+            session.run((id) => getPage(id, campaign.id, entry.pageId)),
           ]).catch((err: unknown) => {
             stopsOn(err);
             throw err;
           });
           if (sharingsRef.current.get(row) !== made || !newest() || !stands(fence)) return all;
           if (who.kind === "player" && !all.some((m) => m.accountId === who.id && m.role === "player")) left(key);
-          else if (page !== null) setPicking((now) => (now !== null && rowOf(now.who, now.entry) === row ? { ...now, page: page.audience } : now));
+          else {
+            held = page;
+            setPicking((now) => (now !== null && rowOf(now.who, now.entry) === row ? { ...now, page } : now));
+          }
           return all;
         },
       },
@@ -256,6 +261,7 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
       // An item's entry changes the item, the page's own its page (docs/design/m4-audiences.md, section 5.12).
       item,
       valueAt: () => lists.entry(key, entry.entry)?.valueAt ?? null,
+      ...(item.kind === "page" ? { holds: () => held } : {}),
       title: () => entry.title,
       changed: (audience) => {
         lists.changed(entry.entry, audience, openRef.current);
@@ -433,7 +439,8 @@ function Picker({ picking, picked, sharing, dmCount, wide, close }: { picking: P
       start={shareAgainTo(picked, picking.who) ?? undefined}
       {...entryNamed(picked)}
       subject={picking.item.kind === "page" ? picked.title : itemName(picking.item, picked)}
-      page={picking.page}
+      page={picking.item.kind === "page" ? null : (picking.page?.audience ?? null)}
+      holds={picking.item.kind === "page" ? picking.page : null}
       item={picking.item}
       sharing={sharing}
       state={state}

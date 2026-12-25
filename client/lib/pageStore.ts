@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { LinkMap, Page, PageProperties, PropertiesInput } from "#shared/pages.ts";
+import type { AudienceIds, LinkMap, Page, PageProperties, PropertiesInput } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { ApiError, changePageType, getPage, savePageBody, setPageProperties } from "./api.ts";
+import { idsOf, sameAudience } from "./audienceIds.ts";
 import { RETRY_LATER_MS, RETRY_STEPS_MS, type SaveRequest } from "./autosave.ts";
 import { device, onCopies, useWaitingNames } from "./device.ts";
 import { sentBetween, type CopyProps, type Edits as DeviceEdits } from "./deviceStore.ts";
 import { dmAnswer, fenceNow, forgetCopies, forgetDmCopies, stands, type Fence } from "./fence.ts";
+import { alongOf, itemKey, type Own } from "./goesAlong.ts";
 import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, partsOf, reducePage, requestOf, shownPage, supersededBy, TakenOut, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
@@ -302,6 +304,7 @@ export class PageStore {
 
   /** Applies `event`, and tells the copy's replay the edits it wrote, which its older values never go over. */
   #reduce(event: PageEvent): void {
+    if (event.type === "audience" && event.item !== undefined) this.#gave.set(itemKey(event.item), idsOf(event.audience));
     const before = this.#state;
     this.#step(event);
     const superseded = supersededBy(event, before, this.#state);
@@ -656,6 +659,20 @@ export class PageStore {
     return this.#wrote.has(partValue(part, valueAt));
   }
 
+  /** What this screen did itself, for what it shares (client/lib/goesAlong.ts). */
+  readonly own: Own = {
+    wrote: (part, valueAt) => this.wrote(part, valueAt),
+    unaliased: (valueAt) => this.#unaliased.has(valueAt),
+    gave: (item, audience) => {
+      const given = this.#gave.get(itemKey(item));
+      return given !== undefined && sameAudience(given, audience);
+    },
+  };
+  /** The real names that came back to their page as this screen took the alias away, by which one each was. */
+  readonly #unaliased = new Set<string>();
+  /** Whom each item was last shown to here, by its key, until a read says that another DM changed it. */
+  readonly #gave = new Map<string, AudienceIds>();
+
   /** A reveal's or a cover's turn: its own request, whose answer settles its caller and changes nothing on the page. */
   #reveal(ask: number): Promise<Outcome> {
     const send = this.#bodyAsks.get(ask)?.send;
@@ -972,10 +989,18 @@ export class PageStore {
     }
     const heldBefore = this.#state.held.length;
     if ("page" in outcome && this.#behindFrom !== null && op.id > this.#behindFrom) this.#behindFrom = null;
+    if ("page" in outcome) {
+      const now = new Map(alongOf(outcome.page).map((a) => [itemKey(a.item), a.from]));
+      for (const [item, given] of this.#gave) {
+        const from = now.get(item);
+        if (from === undefined || !sameAudience(from, given)) this.#gave.delete(item);
+      }
+    }
     if ("properties" in outcome) {
       const { cover } = outcome.properties;
       const sawCover = cover === undefined || JSON.stringify(cover) === JSON.stringify(this.#state.server?.cover);
       const written = partsOf(op).filter((part) => part !== TITLE || sawCover);
+      if (op.kind === "values" && op.body.alias === null && op.body.valueAt !== undefined) this.#unaliased.add(op.body.valueAt);
       for (const { part, valueAt } of outcome.properties.values?.parts ?? []) if (written.includes(part)) this.#wrote.add(partValue(part, valueAt));
     }
     this.#step({ type: "answer", id: op.id, outcome });

@@ -11,11 +11,13 @@ import type { ScreenSession } from "../lib/pageSession.ts";
 import { layoutBox, layoutView, safeArea, screenHeight, screenWidth, steadyHeight } from "../lib/scale.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signedOut } from "../lib/session.ts";
-import { notYetRoom, notYetWords, REVEAL_WORDS } from "../lib/revealWords.ts";
-import { choiceOn, historyOf, idsOf, namesFrom, pickerPlace, readsHistory, sameAudience, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
+import { goesAlongCounts, notYetRoom, notYetWords, REVEAL_WORDS } from "../lib/revealWords.ts";
+import { idsOf, sameAudience } from "../lib/audienceIds.ts";
+import { alongOf } from "../lib/goesAlong.ts";
+import { alongKey, choiceOn, historyOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState, type Shows } from "../lib/sharing.ts";
 import { color, fade, font, gap, leading, lineHeight, radius, space, touch, weight, wholeLine } from "../lib/theme.ts";
 import { watchSize } from "../lib/watchSize.ts";
-import { AudienceBox, AudienceWord } from "./Audience.tsx";
+import { AudienceBox, AudienceGroups, AudienceWord } from "./Audience.tsx";
 import { Button } from "./Button.tsx";
 import { Checkbox } from "./Form.tsx";
 import { drawnWidth } from "./drawnWidth.ts";
@@ -73,6 +75,8 @@ export function useSharing({
       },
       audience: () => latest.current.page?.audience ?? null,
       title: () => latest.current.page?.title ?? "",
+      holds: () => latest.current.page,
+      own: { wrote: (...of) => latest.current.store?.own.wrote(...of) === true, unaliased: (...of) => latest.current.store?.own.unaliased(...of) === true, gave: (...of) => latest.current.store?.own.gave(...of) === true },
       changed: (audience) => latest.current.store?.dispatch({ type: "audience", audience }),
       moved: () => {
         latest.current.store?.dispatch({ type: "read" });
@@ -83,7 +87,7 @@ export function useSharing({
       // Sharing the page publishes what it stores, so a widening waits for its writes, as a reveal does (B4-FABLE-2).
       settle: { stored: () => latest.current.settle(), words: AUDIENCE_WORDS.unsaved },
       stale: {
-        words: () => REVEAL_WORDS.stale,
+        words: () => REVEAL_WORDS.stalePage,
         then: () => {
           latest.current.store?.dispatch({ type: "read" });
           void made.readHistory();
@@ -190,7 +194,7 @@ export function AudienceControl({ page, sharing, state, dmCount, wide, beside }:
       )}
       {!stacked && undo}
       {open && sharing !== null && state !== null && (
-        <AudiencePicker shown={page.audience} named={page.title} subject={page.title} page={null} trashed={page.trashed} sharing={sharing} state={state} dmCount={dms} wide={wide} anchor={button.current} onClose={() => setOpen(false)} />
+        <AudiencePicker shown={page.audience} named={page.title} subject={page.title} page={null} holds={page} trashed={page.trashed} sharing={sharing} state={state} dmCount={dms} wide={wide} anchor={button.current} onClose={() => setOpen(false)} />
       )}
     </div>
   );
@@ -330,7 +334,8 @@ function History({ changes }: { changes: readonly HistoryChange[] }) {
  * them. It is the picker of every item too (section 5.12, D-261206-33):
  * `shown` is the item's audience, `subject` names it in the lines, `page`
  * is the page's audience, for the line that says who cannot read the page
- * yet, `trashed` says that the page is in the trash, where only the DMs
+ * yet, `holds` is a page's own, whose counts say what goes out with it
+ * (D-261225-17), `trashed` says that the page is in the trash, where only the DMs
  * read it, `item` picks its history, and `valueAt` is which value the
  * screen shows of a real name or a field, which a share says with it.
  * **Share again** opens it with its choice made (`start`, D-261223-41).
@@ -352,6 +357,7 @@ export function AudiencePicker({
   on = null,
   subject,
   page,
+  holds = null,
   trashed = false,
   item = { kind: "page" },
   start,
@@ -370,6 +376,8 @@ export function AudiencePicker({
   on?: string | null;
   subject: string;
   page: PageAudience | null;
+  /** The page itself where the picker is a page's, null while it is still being read. */
+  holds?: Pick<Page, "audience" | "secrets" | "values"> | null;
   trashed?: boolean;
   item?: RevealItem;
   /** The choice it opens with, the audience shown unless another. */
@@ -390,13 +398,13 @@ export function AudiencePicker({
   const [picked, setPicked] = useState<readonly string[]>((start ?? from).readers);
   const [place, setPlace] = useState<PickerPlace | null>(null);
 
-  // The Players and the history are on their way as the picker opens. It waits for both, since what came in later would
-  // move the rest, but for 300 ms at most, as the app's own start does. Then it opens with what there is, so no share
-  // waits for the history.
-  const ready = state.players !== null || state.playersError !== null;
+  // The Players and the history are on their way as the picker opens, and in **Who knows what** the page, which says what
+  // goes out with it. The picker waits for all of them, since what came in later would move the rest, but for 300 ms at
+  // most, as the app's own start does. Then it opens with what there is, so no share waits for the history.
+  const ready = (state.players !== null && (item.kind !== "page" || holds !== null)) || state.playersError !== null;
   const told = state.history !== null || state.historyError !== null;
   const [late, setLate] = useState(false);
-  // One wait for both, so the first answer never starts it anew.
+  // One wait for them all, so the first answer never starts it anew.
   useEffect(() => {
     const timer = setTimeout(() => setLate(true), 300);
     return () => clearTimeout(timer);
@@ -484,10 +492,13 @@ export function AudiencePicker({
   // An item that reaches past its page says who cannot read the page yet (Appendix C).
   const notYet = what === "share" && page !== null ? notYetWords(page, to, names) : null;
   const notYetHeld = page === null ? [] : notYetRoom(page, widestFirst, names);
+  // What the page holds for more than the DMs goes to whoever reads it from now on.
+  const shows: Shows = { valueAt, along: holds === null ? null : alongOf(holds) };
+  const goes = holds === null ? [] : goesAlongCounts(holds, dmCount);
   // Whatever an answer moves, the content's height tells, so none has to be thought of here. Beside it stands what changes
-  // the meaning of a button or the order of the Players at one height: the audience it builds on, the value it speaks of,
-  // and the Players.
-  const guard = useSheetGuard(opens, [`${from.kind} ${from.readers.join()} ${valueAt ?? ""}`, ...ids], content);
+  // the meaning of a button or the order of the Players at one height: the audience it builds on, whether its page can be
+  // read, the value it speaks of or what goes out with it, and the Players.
+  const guard = useSheetGuard(opens, [`${from.kind} ${from.readers.join()}`, `${page?.kind ?? ""} ${page?.readers?.map((r) => r.id).join() ?? ""} ${trashed}`, `${valueAt ?? ""} ${alongKey(shows.along)}`, ...ids], content);
   useBackShuts(opens, onClose);
 
   const tick = (id: string, on: boolean) => {
@@ -499,7 +510,7 @@ export function AudiencePicker({
 
   const share = async () => {
     if (what === null) return;
-    if (await sharing.share(to, shown, valueAt)) onClose();
+    if (await sharing.share(to, shown, shows)) onClose();
   };
 
   // From 1,024 px with nothing to hang under, as an item's menu that closed as it opened the picker, the picker stands
@@ -588,6 +599,7 @@ export function AudiencePicker({
           <div id={namedId} style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
             {[named, on].map((name, i) => name !== null && <p key={i} style={{ margin: 0, fontWeight: i === 0 ? weight.strong : undefined, lineHeight: leading.body, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</p>)}
             <p style={{ ...muted, overflowWrap: "anywhere" }}>{nowWords({ set: shown, reads, dmCount, past: kept }, changes[0] ?? null, none)}</p>
+            {goes.length > 0 && <AudienceGroups groups={goes} />}
           </div>
           {state.historyError !== null && <p style={{ ...muted, color: color.dangerText }}>{state.historyError}</p>}
         </div>

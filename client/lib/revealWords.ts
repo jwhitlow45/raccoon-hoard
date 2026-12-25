@@ -16,6 +16,8 @@ export const REVEAL_WORDS = {
   /** A change refused because the item changed since the screen read it (`409 audience_changed`). */
   stale: "Who sees this changed since this page was read. Check it, then try again.",
   /** The same of a real name or a field's value, which another DM may have written anew instead. */
+  /** Of the page itself, whose secrets, real name and values go out with it. */
+  stalePage: "Who sees this page, or what it holds for them, changed since it was read. Check it, then try again.",
   staleValue: "This, or who sees it, changed since this page was read. Check it, then try again.",
   /** A reveal while the page's last changes are not all stored, which it waits for (B4-FABLE-2), as **Duplicate**'s line has it. */
   unsaved: "Your last changes to this page aren't saved, so it isn't revealed yet.",
@@ -167,6 +169,15 @@ const lookOf = (audience: SharedAudience): Look => (audience === "dms" ? "only" 
  * none.
  */
 export function itemCounts(page: Pick<Page, "audience" | "secrets" | "values">, dmCount: number): ItemCount[] {
+  return countsOf(page, dmCount, (part) => part.audience === "chosen");
+}
+
+/** What goes out with a page as its picker counts it (D-261225-17): as `itemCounts()`, without what only the DMs read, and with a real name the party reads, since no alias's words stand over these. */
+export function goesAlongCounts(page: Pick<Page, "audience" | "secrets" | "values">, dmCount: number): ItemCount[] {
+  return countsOf(page, dmCount, () => true).filter((count) => count.look !== "only");
+}
+
+function countsOf(page: Pick<Page, "audience" | "secrets" | "values">, dmCount: number, named: (realName: TrueValuePart) => boolean): ItemCount[] {
   const groups = new Map<string, { key: string; audience: SharedAudience; names: string[]; waits: boolean; secrets: number; title: boolean; values: number }>();
   const group = (audience: SharedAudience, readers: ReadonlyArray<{ id: string; displayName: string }>) => {
     const key = `${audience} ${readers.map((r) => r.id).sort().join()}`;
@@ -180,7 +191,7 @@ export function itemCounts(page: Pick<Page, "audience" | "secrets" | "values">, 
   for (const secret of page.secrets) if (secret.audience !== undefined) group(secret.audience, secret.readers ?? []).secrets++;
   for (const part of page.values?.parts ?? []) {
     if (part.part !== "title") group(part.audience, part.readers).values++;
-    else if (part.audience === "chosen") group(part.audience, part.readers).title = true;
+    else if (named(part)) group(part.audience, part.readers).title = true;
   }
   const order = (a: SharedAudience) => (a === "dms" ? 0 : a === "chosen" ? 1 : 2);
   const who = (g: { audience: SharedAudience; names: string[] }) => (g.audience === "dms" ? (dmCount > 1 ? "Only the DMs" : AUDIENCE_WORDS.onlyYou) : g.audience === "party" ? AUDIENCE_WORDS.theParty : playersWords(g.names));

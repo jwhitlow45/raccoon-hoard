@@ -635,3 +635,30 @@ test("a real name typed here is the screen's own only with the cover it showed: 
   await rename("Mira Vale");
   assert.equal(s.wrote(TITLE, "5.000000"), true, "the face it shows is no surprise");
 });
+
+test("whom this screen gave an item to stays its own until a read says another audience, and so does a real name whose alias it took away (D-261225-17)", async () => {
+  const S = "5b1f0c9e-2b4d-4e6f-9a0b-1c2d3e4f5a6c";
+  const secret = { kind: "secret" as const, id: S };
+  const party = { kind: "party" as const, readers: [] };
+  const holding = (audience: "dms" | "party") => ({ ...page("Mira Vell"), audience: { kind: "dms" as const, readers: [] }, secrets: [{ id: S, audience, readers: [] }] as unknown as Page["secrets"] });
+  let stored = holding("dms");
+  const { store: s } = store({ read: () => Promise.resolve(stored), write: (body) => Promise.resolve(properties(body)) });
+  await tick();
+  assert.equal(s.own.gave(secret, party), false);
+  stored = holding("party");
+  s.dispatch({ type: "audience", item: secret, audience: party });
+  await tick();
+  assert.equal(s.own.gave(secret, party), true, "with the read behind the change");
+  stored = holding("dms");
+  s.dispatch({ type: "read" });
+  await tick();
+  // Another DM hid it, and shares it again after.
+  stored = holding("party");
+  s.dispatch({ type: "read" });
+  await tick();
+  assert.equal(s.own.gave(secret, party), false);
+  void s.sendValues({ alias: null, valueAt: "7.000000" });
+  await tick();
+  assert.equal(s.own.unaliased("7.000000"), true);
+  assert.equal(s.own.unaliased("6.000000"), false);
+});

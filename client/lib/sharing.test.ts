@@ -3,8 +3,9 @@ import { test } from "node:test";
 import type { CampaignMember } from "#shared/campaigns.ts";
 import type { AudienceIds, AudienceInput, HistoryAnswer, HistoryChange, Page, PageAudience } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
+import { idsOf } from "./audienceIds.ts";
 import { initialPage, reducePage } from "./pageState.ts";
-import { bodyOf, choiceOn, idsOf, namesFrom, pickerPlace, readsHistory, removalHistory, Sharing, sharesPage, type SharingDeps } from "./sharing.ts";
+import { bodyOf, choiceOn, namesFrom, pickerPlace, readsHistory, removalHistory, Sharing, sharesPage, type SharingDeps } from "./sharing.ts";
 
 /**
  * Sharing a page and hiding it again on one page screen
@@ -69,7 +70,7 @@ test("a share made on an audience a read has replaced since is sent, said and un
   read({ kind: "chosen", readers: [bree, corin] });
   assert.equal(await sharing.share({ kind: "party", readers: [] }, picked), true);
   assert.deepEqual(calls.sent, [{ audience: "party", from: { kind: "chosen", readers: ["b"] } }]);
-  assert.deepEqual(sharing.snapshot().notice, { words: "Shared with the party.", undo: { kind: "chosen", readers: ["b"] }, valueAt: null });
+  assert.deepEqual(sharing.snapshot().notice, { words: "Shared with the party.", undo: { kind: "chosen", readers: ["b"] }, shows: { valueAt: null, along: null } });
 });
 
 test("only the newest read of the Players and the DMs shows, whichever answers last, refused or not", async () => {
@@ -93,14 +94,14 @@ test("a share sends the audience picked, shows the answer, says what changed, an
   assert.equal(await sharing.share({ kind: "chosen", readers: ["b", "c"] }), true);
   assert.deepEqual(calls.sent, [{ audience: "chosen", readers: ["b", "c"], from: { kind: "dms", readers: [] } }], "on the audience the page showed");
   assert.deepEqual(calls.changed.at(-1), { kind: "chosen", readers: [{ id: "b", displayName: "Bree" }, { id: "c", displayName: "Corin" }] });
-  assert.deepEqual(sharing.snapshot().notice, { words: "Shared with Bree and Corin.", undo: { kind: "dms", readers: [] }, valueAt: null });
+  assert.deepEqual(sharing.snapshot().notice, { words: "Shared with Bree and Corin.", undo: { kind: "dms", readers: [] }, shows: { valueAt: null, along: null } });
   assert.equal(calls.histories, 1, "the history reads again after the change");
   assert.equal(await sharing.share({ kind: "chosen", readers: ["b"] }), true);
-  assert.deepEqual(sharing.snapshot().notice, { words: "Hidden from Corin.", undo: { kind: "chosen", readers: ["b", "c"] }, valueAt: null });
+  assert.deepEqual(sharing.snapshot().notice, { words: "Hidden from Corin.", undo: { kind: "chosen", readers: ["b", "c"] }, shows: { valueAt: null, along: null } });
   assert.deepEqual(calls.sent.at(-1), { audience: "chosen", readers: ["b"], from: { kind: "chosen", readers: ["b", "c"] } }, "a hide says it too");
   assert.equal(await sharing.undo(), true);
   assert.deepEqual(calls.sent.at(-1), { audience: "chosen", readers: ["b", "c"], from: { kind: "chosen", readers: ["b"] } }, "and Undo says what the change left");
-  assert.deepEqual(sharing.snapshot().notice, { words: "Mira Vell is back as it was.", undo: null, valueAt: null });
+  assert.deepEqual(sharing.snapshot().notice, { words: "Mira Vell is back as it was.", undo: null, shows: { valueAt: null, along: null } });
   assert.equal(await sharing.undo(), false, "an undo is not undone");
   assert.equal(calls.sent.length, 3);
 });
@@ -129,7 +130,7 @@ test("a page's share made after somebody else hid it is refused and leaves no Un
 test("Undo goes once the page shows another audience than its change left, and stays gone when that one comes back (MEMBERS-FIRST-OPUS-10)", async () => {
   const { sharing, calls, read } = harness({ audience: { kind: "party", readers: [] } });
   await sharing.share({ kind: "dms", readers: [] });
-  const hidden = { words: "Hidden from the party.", undo: { kind: "party", readers: [] }, valueAt: null };
+  const hidden = { words: "Hidden from the party.", undo: { kind: "party", readers: [] }, shows: { valueAt: null, along: null } };
   sharing.shows();
   assert.deepEqual(sharing.snapshot().notice, hidden, "the page as the change left it");
   read({ kind: "party", readers: [] });
@@ -421,7 +422,7 @@ test("a line names a Player the screen knows of whom the Players read no longer 
 test("a change refused because the page's audience changed since it was read says so by the page's title and moves nothing (D-261207-7)", async () => {
   const { sharing, calls } = harness({ change: () => Promise.reject(new ApiError(409, "audience_changed", null, { error: "audience_changed" })) });
   assert.equal(await sharing.share({ kind: "chosen", readers: ["b"] }), false);
-  assert.equal(sharing.snapshot().error, "Who sees Mira Vell changed since this list was read. Check it, then share it again.");
+  assert.equal(sharing.snapshot().error, "Who sees Mira Vell, or what it holds for them, changed since this list was read. Check it, then share it again.");
   assert.equal(sharing.snapshot().notice, null);
   assert.deepEqual([calls.changed.length, calls.moved, calls.memberReads], [0, 0, 0]);
 });

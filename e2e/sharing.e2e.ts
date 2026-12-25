@@ -723,7 +723,7 @@ describe("what comes in while the audience picker is open", () => {
       await by(other, { audience: "dms" });
       await press(LAPTOP, picker.getByRole("checkbox", { name: "Bree", exact: true }));
       await press(LAPTOP, picker.getByRole("button", { name: "Hide from the others", exact: true }));
-      await picker.getByText(REVEAL_WORDS.stale, { exact: true }).waitFor();
+      await picker.getByText(REVEAL_WORDS.stalePage, { exact: true }).waitFor();
       assert.deepEqual(await stored(w.made.id), { audience: "dms", readers: 0 }, "the other DM's choice stands");
       await picker.getByText(/^Now: only you and the other DMs\. /).waitFor();
       assert.deepEqual(await names(picker, ":checked"), ["Bree"], "what was picked is still picked");

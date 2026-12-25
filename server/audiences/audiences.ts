@@ -28,9 +28,13 @@ type Actor = { account: string; campaign: string };
  * the page itself when absent, and when the asker sends one, the audience
  * they read, which the item must still have, and which value they read of
  * a real name or a field. A change that shows one of those to more people
- * is refused without both (D-261207-7).
+ * is refused without both (D-261207-7), and one that shows the page to more
+ * people says what goes out with it (`along`, D-261225-17).
  */
-export type AudienceChange = { audience: SharedAudience; readers: readonly string[]; from?: AudienceIds | undefined; item?: RevealItem | undefined; valueAt?: string | undefined };
+export type AudienceChange = { audience: SharedAudience; readers: readonly string[]; from?: AudienceIds | undefined; item?: RevealItem | undefined; valueAt?: string | undefined; along?: readonly Along[] | undefined };
+
+/** One item of a page as the asker's screen showed it: who it is set for, and which value a real name or a field had. */
+type Along = { item: RevealItem; from: AudienceIds; valueAt?: string | undefined };
 
 /** A change that was made, for the route's log line: its item, the audiences before and after and how many Players it is shared with now. */
 export type Changed = { item: RevealItem; from: Audience; to: Audience; readers: number };
@@ -110,7 +114,10 @@ function itemRow(item: Exclude<RevealItem, { kind: "page" }>): { sql: (typeof IT
  *    the audience alone would match (D-261207-7). A request that leaves out
  *    either answers the same too, since nobody could tell what it was made
  *    on. A change that only hides it needs neither and is made whatever is
- *    stored, so hiding always works.
+ *    stored, so hiding always works. A page shown to more people takes
+ *    its secrets, its real name and its values with it, each for whom it
+ *    is set, so it answers the same where more goes out than the request
+ *    says its screen showed (`moreGoesOut()`, D-261225-17).
  * 5. Each reader must be a current Player of the campaign, or the change
  *    answers `409 readers_changed` with the IDs that are not. A membership
  *    change takes the campaign's lock exclusively, so none can land
@@ -149,6 +156,7 @@ export async function changeAudience(tx: Queryable, deps: PageDeps, actor: Actor
   const next: AudienceIds = { kind: to.audience, readers };
   const ofValue = item.kind === "title" || item.kind === "field";
   if (ofValue && widens(from, next) && (to.from === undefined || to.valueAt !== stored.value_at)) throw new HttpError(409, "audience_changed");
+  if (item.kind === "page" && widens(from, next) && (await moreGoesOut(tx, actor.campaign, pageId, to.along ?? []))) throw new HttpError(409, "audience_changed");
   await requirePlayers(tx, actor.campaign, readers);
   if (sameAudience(from, next)) return null;
   if (widens(from, next) && !(await deps.disk.free())) throw new HttpError(507, "storage_full");
@@ -186,6 +194,35 @@ export async function shownAudience(tx: Queryable, campaignId: string, stored: {
   if (stored.audience !== "chosen") return { kind: stored.audience, readers: [] };
   const readers = await currentPlayers(tx, campaignId, stored.readers);
   return readers.length === 0 ? DMS_ALONE : { kind: "chosen", readers };
+}
+
+/**
+ * Whether a page held by its change of audience would take more to its new
+ * readers than its asker's screen showed (D-261225-17): a secret, the real
+ * name or a value set for somebody the screen did not show it was set for,
+ * or a real name or a value that is another by now. So is the real name
+ * once its alias is gone, since the page's title is then that name. One
+ * that is set for fewer by now, or gone, is nothing more. The page's text,
+ * a secret's and the values everyone who reads the page reads are not
+ * asked about: they change after a share too, and another DM may be typing
+ * one right now.
+ */
+async function moreGoesOut(tx: Queryable, campaignId: string, pageId: string, along: readonly Along[]): Promise<boolean> {
+  const { rows } = await tx.query<{ key: string; audience: SharedAudience; readers: string[]; value_at: string | null }>(
+    `select 'secret/' || s.id as key, s.audience, s.readers, null as value_at from page_secrets s where s.campaign_id = $1 and s.page_id = $2
+      union all
+     select case when v.part = 'title' then 'title' else 'field/' || v.part end, v.audience, v.readers, ${VALUE_AT("v")} from page_true_values v where v.campaign_id = $1 and v.page_id = $2`,
+    [campaignId, pageId],
+  );
+  const shown = new Map(along.map((a) => [a.item.kind === "secret" ? `secret/${a.item.id}` : a.item.kind === "field" ? `field/${a.item.key}` : a.item.kind, a]));
+  if (shown.has("title") && !rows.some((row) => row.key === "title")) return true;
+  const players = new Set(await currentPlayers(tx, campaignId, [...new Set(rows.flatMap((row) => row.readers))]));
+  return rows.some((row) => {
+    const readers = readerList(row.readers.filter((id) => players.has(id)));
+    if (row.audience === "dms" || (row.audience === "chosen" && readers.length === 0)) return false;
+    const saw = shown.get(row.key);
+    return saw === undefined || widens(saw.from, { kind: row.audience, readers }) || (row.value_at !== null && saw.valueAt !== row.value_at);
+  });
 }
 
 /** Which of these IDs are the campaign's Players now, sorted, each once. */
