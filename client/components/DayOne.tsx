@@ -2,6 +2,7 @@ import { useRef, useState, type CSSProperties, type FormEvent, type ReactNode } 
 import type { Campaign } from "#shared/campaigns.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { makeInvite } from "../lib/api.ts";
+import { onlyDmsLabel } from "../lib/audienceWords.ts";
 import { CAMPAIGN_WORDS, createdWords, joinedWords } from "../lib/campaignWords.ts";
 import { DOT } from "../lib/dot.ts";
 import { codeLine, INVITE_WORDS, inviteLinkLabel, inviteRefusal } from "../lib/inviteWords.ts";
@@ -83,7 +84,7 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
             </h2>
             {/* One grid for the three, so their words start in one column however long each audience's name is. Under each where a larger interface size leaves too little beside them. */}
             <div style={{ display: "grid", gridTemplateColumns: roomy ? "auto minmax(0, 1fr)" : "minmax(0, 1fr)", justifyItems: "start", gap: `${roomy ? gap.between : gap.line}px ${gap.within}px`, alignItems: "start" }}>
-              <Audience beside={roomy} who={<AudienceWord kind="only">Only you</AudienceWord>}>New pages, and secrets inside shared pages.</Audience>
+              <Audience beside={roomy} who={<AudienceWord kind="only">{onlyDmsLabel(dmCount)}</AudienceWord>}>New pages, and secrets inside shared pages.</Audience>
               <Audience beside={roomy} who={<AudienceWord kind="party">The party</AudienceWord>}>What you share with everyone.</Audience>
               <Audience beside={roomy} who={<AudienceWord kind="chosen">One player</AudienceWord>}>What you reveal to someone alone.</Audience>
             </div>

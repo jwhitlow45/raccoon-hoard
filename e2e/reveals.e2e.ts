@@ -235,13 +235,13 @@ async function saysSharedNow(page: Page): Promise<void> {
  * under the label: on a phone the counts under the title take another line
  * with the change, and all under them comes down.
  */
-const onceShared = (label: Locator) => label.and(label.page().getByRole("button", { name: /^(?!.*: Only you)/ }));
+const onceShared = (label: Locator) => label.and(label.page().getByRole("button", { name: /^(?!.*: Only (you|the DMs))/ }));
 
 /** Hides an item from everyone in its picker, from the label that opens it. */
 async function hide(size: Size, label: Locator, from: string): Promise<void> {
   await press(size, onceShared(label));
   const picker = pickerOf(label.page());
-  await press(size, picker.getByText("Only you", { exact: true }));
+  await press(size, picker.getByText(/^Only (you|the DMs)$/));
   await press(size, picker.getByRole("button", { name: `Hide from ${from}`, exact: true }));
   await picker.waitFor({ state: "hidden" });
 }
@@ -544,7 +544,7 @@ describe("a page's share, and what goes out with it", () => {
       };
       try {
         await editorReady(dm.page);
-        await press(size, dm.page.getByRole("button", { name: /^Who sees this page: Only you/ }));
+        await press(size, dm.page.getByRole("button", { name: /^Who sees this page: Only the DMs/ }));
         const picker = pickerOf(dm.page);
         await picker.getByRole("radio").first().waitFor();
         assert.equal(await picker.getByText("once they see the page").count(), 0, "nothing but the page goes out");
@@ -580,7 +580,7 @@ describe("a page's share, and what goes out with it", () => {
         await press(size, picker.getByRole("button", { name: "Cancel", exact: true }));
         await picker.waitFor({ state: "hidden" });
         assert.equal(await refused.count(), 0, "nor once the picker is shut");
-        await press(size, dm.page.getByRole("button", { name: /^Who sees this page: Only you/ }));
+        await press(size, dm.page.getByRole("button", { name: /^Who sees this page: Only the DMs/ }));
         await press(size, picker.getByText("The party", { exact: true }));
         // The other DM types on, which no share waits for.
         const { rows } = await db.query<{ rev: number }>("select body_rev as rev from pages where id = $1", [w.mira.id]);
@@ -1009,7 +1009,7 @@ test("an Undo, and a share, never show a player a value or a real name that the 
     /** Shares what the label says with Bree and hides it again, which leaves **Undo**. */
     const sharesAndHides = async (place: Locator, name: string) => {
       const label = labelOf(place, name);
-      await label.and(dm.page.getByRole("button", { name: /: Only you/ })).waitFor();
+      await label.and(dm.page.getByRole("button", { name: /: Only the DMs/ })).waitFor();
       await press(LAPTOP, label);
       await pickBree(LAPTOP, picker);
       await press(LAPTOP, share);
@@ -1029,7 +1029,7 @@ test("an Undo, and a share, never show a player a value or a real name that the 
     await refused.waitFor();
     assert.deepEqual(await stored("status"), { value: "missing", audience: "dms" });
     await undo.waitFor({ state: "detached" });
-    await waitFor("the new Status on the screen", async () => (await field("only you").inputValue()) === "missing" || null);
+    await waitFor("the new Status on the screen", async () => (await field("only the DMs").inputValue()) === "missing" || null);
 
     // Removed and written anew by the other DM.
     undo = await sharesAndHides(panel, "Status");
@@ -1043,7 +1043,7 @@ test("an Undo, and a share, never show a player a value or a real name that the 
 
     // The DM's own next pick, right under a bare "Undo".
     undo = await sharesAndHides(panel, "Status");
-    await field("only you").selectOption("missing");
+    await field("only the DMs").selectOption("missing");
     await undo.waitFor({ state: "detached" });
     await waitFor("the pick stored", async () => (await stored("status"))?.value === "missing" || null);
     assert.equal((await stored("status"))?.audience, "dms");

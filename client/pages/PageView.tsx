@@ -517,7 +517,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           )}
           {!shares && (
             <AudienceWord kind={audienceLook(page.audience.kind)} quiet>
-              {audienceInWords(page.audience)}
+              {audienceInWords(page.audience, dmCount)}
             </AudienceWord>
           )}
           {/* The save status (section 5.5), read out as it changes. Its name says what it is without "Status", the field's label. */}

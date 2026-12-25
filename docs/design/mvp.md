@@ -168,7 +168,7 @@ Tiers:
 
 **MVP**
 
-- Everything has an audience: each page, secret block, field value, note, Journal page and log entry. The audiences are **Only you** (the DM) or **Only me** (a player), **The party**, and chosen players, shown as **Shared with Bree**. A player also has **Me and the DM**.
+- Everything has an audience: each page, secret block, field value, note, Journal page and log entry. The audiences are **Only you** (the DM, or **Only the DMs** where there are co-DMs) or **Only me** (a player), **The party**, and chosen players, shown as **Shared with Bree**. A player also has **Me and the DM**.
 - Each audience shows in words, with its color and icon: amber with a lock for only you or only me, no tint with an eye for the party, and blue with an eye for chosen players, named. Color never stands alone.
 - A DM's new page starts as only you, and a player's new note as only me. The picker remembers each person's last choice for notes.
 - A row of chips under each title says who sees what: "The party sees this page" (a button that changes it), "1 secret only you see", "1 shared with Bree".

@@ -1225,7 +1225,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
         await editorReady(page);
         const panel = await detailsOf(page, (line) => press(size, line));
         const sent = sentBy(page);
-        const field = panel.getByLabel(/^Class and level, (only you|shared with)/);
+        const field = panel.getByLabel(/^Class and level, (only the DMs|shared with)/);
         await field.fill("Duelist 4, the Duke's");
         await w.setFor(w.cass, "class", "party");
         await field.press("Enter");
@@ -1342,7 +1342,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
   test("a value left with its page asks as the page opens again, and where nobody more sees it by then it is saved without a word", async () => {
     const w = await shared(LAPTOP);
     const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
-    const field = page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only you|shared with)/);
+    const field = page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only the DMs|shared with)/);
     const leaves = async () => {
       const refused = page.waitForResponse((res) => res.url().endsWith("/properties"));
       await page.getByRole("navigation").getByRole("link", { name: "Characters" }).first().click();
@@ -1374,7 +1374,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
   test("a value not stored yet lives with the page's copy: the header and Sign out count it, a reload keeps it, and it asks as the page opens again", async () => {
     const w = await shared(LAPTOP);
     const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
-    const field = page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only you|shared with)/);
+    const field = page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only the DMs|shared with)/);
     const waits = page.getByRole("link", { name: "1 page not saved" });
     try {
       await editorReady(page);
@@ -1426,7 +1426,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
     const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
     try {
       await keepsNone(context, page);
-      const field = page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only you|shared with)/);
+      const field = page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only the DMs|shared with)/);
       await field.fill("Duelist 4");
       await w.setFor(w.cass, "class", "party");
       await page.getByRole("navigation").getByRole("link", { name: "Characters" }).first().click();
@@ -1454,7 +1454,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
     const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
     try {
       await keepsNone(context, page);
-      await page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only you|shared with)/).fill("Duelist 4");
+      await page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only the DMs|shared with)/).fill("Duelist 4");
       await w.setFor(w.cass, "class", "party");
       await page.getByRole("navigation").getByRole("link", { name: "Characters" }).first().click();
       const waits = page.getByRole("link", { name: "1 page not saved" });
@@ -1472,7 +1472,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
     const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
     try {
       await keepsNone(context, page);
-      await page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only you|shared with)/).fill("Duelist 4");
+      await page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only the DMs|shared with)/).fill("Duelist 4");
       await w.setFor(w.cass, "class", "party");
       await page.getByRole("navigation").getByRole("link", { name: "Characters" }).first().click();
       const waits = page.getByRole("link", { name: "1 page not saved" });
@@ -1540,7 +1540,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
       const second = await context.newPage();
       await second.goto(first.url());
       await second.getByText("This page is open for editing in another tab.", { exact: true }).waitFor();
-      const field = (page: Page) => page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only you|shared with)/);
+      const field = (page: Page) => page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only the DMs|shared with)/);
       const asked: string[] = [];
       let stay = true;
       for (const page of [first, second]) {
@@ -1582,7 +1582,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
       const on = async ({ page }: { page: Page }) => {
         await editorReady(page);
         const panel = await detailsOf(page, (line) => press(size, line));
-        return { page, panel, title: page.getByRole("textbox", { name: "Title", exact: true }), field: panel.getByLabel(/^Class and level, (only you|shared with)/) };
+        return { page, panel, title: page.getByRole("textbox", { name: "Title", exact: true }), field: panel.getByLabel(/^Class and level, (only the DMs|shared with)/) };
       };
       try {
         const [a, c] = [await on(ash), await on(cass)];
@@ -1636,7 +1636,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
       try {
         await editorReady(page);
         const panel = await detailsOf(page, (line) => press(size, line));
-        const field = panel.getByLabel(/^Class and level, (only you|shared with)/);
+        const field = panel.getByLabel(/^Class and level, (only the DMs|shared with)/);
         await field.fill("Duelist 4, the Duke's");
         await w.setFor(w.cass, "class", "party");
         await field.press("Enter");
@@ -1676,7 +1676,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
       try {
         await editorReady(page);
         const panel = await detailsOf(page, (line) => press(size, line));
-        const field = panel.getByLabel(/^Class and level, (only you|shared with)/);
+        const field = panel.getByLabel(/^Class and level, (only the DMs|shared with)/);
         const box = aliasBox(page, "The Lamplighter");
         const card = page.getByRole("group", { name: valueWords.alias, exact: true });
         for (const [text, opens] of [["Duelist 4", true], ["Duelist 5", false]] as const) {
@@ -1797,7 +1797,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
         go();
         await waitFor("its answer", async () => answers.length > before || null);
       };
-      for (const [field, name] of [[page.getByRole("textbox", { name: "Title", exact: true }), "Lio"], [page.getByRole("complementary", { name: "Properties" }).getByLabel("Class and level, only you"), "Duelist"]] as const) {
+      for (const [field, name] of [[page.getByRole("textbox", { name: "Title", exact: true }), "Lio"], [page.getByRole("complementary", { name: "Properties" }).getByLabel("Class and level, only the DMs"), "Duelist"]] as const) {
         for (const text of ["One", "Two"]) {
           await field.fill(`${name} ${text}`);
           await field.press("Enter");
@@ -1827,7 +1827,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
         // The one from before the page was loaded again has no page left to answer.
         await route.continue().catch(() => undefined);
       });
-      const [title, field] = [page.getByRole("textbox", { name: "Title", exact: true }), page.getByRole("complementary", { name: "Properties" }).getByLabel("Class and level, only you")];
+      const [title, field] = [page.getByRole("textbox", { name: "Title", exact: true }), page.getByRole("complementary", { name: "Properties" }).getByLabel("Class and level, only the DMs")];
       const types = async (text: string) => {
         await title.fill(`Lio ${text}`);
         await title.press("Enter");
@@ -1867,7 +1867,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
       await page.route("**/properties", async (route) => {
         if (++sent > 1) await route.continue();
       });
-      await page.getByRole("complementary", { name: "Properties" }).getByLabel("Class and level, only you").fill("Duelist Two");
+      await page.getByRole("complementary", { name: "Properties" }).getByLabel("Class and level, only the DMs").fill("Duelist Two");
       await page.keyboard.press("Enter");
       // Its 30 seconds begin as it goes, which can be a moment after the key.
       await waitFor("the first request", () => sent === 1);
@@ -1890,7 +1890,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
     const [one, two] = [await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm), await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm)];
     const parts = ({ page }: { page: Page }) => ({
       title: page.getByRole("textbox", { name: "Title", exact: true }),
-      field: page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only you|shared with)/),
+      field: page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only the DMs|shared with)/),
       question: page.getByRole("group", { name: ANY }),
     });
     try {

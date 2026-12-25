@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import type { Page, RevealItem } from "#shared/pages.ts";
 import { changeAudience, getPageHistory, listMembers } from "../lib/api.ts";
-import { AUDIENCE_WORDS, audienceBoxName, audienceLook, itemInWords } from "../lib/audienceWords.ts";
+import { audienceBoxName, audienceLook, itemInWords, onlyDmsLabel } from "../lib/audienceWords.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import { itemNamed } from "../lib/itemNamed.ts";
 import type { PageStore } from "../lib/pageStore.ts";
@@ -14,6 +14,7 @@ import { signedOut } from "../lib/session.ts";
 import { sharesPage, type SharingState } from "../lib/sharing.ts";
 import { type Audience, color, font, gap, leading, space, touch, wholeLine } from "../lib/theme.ts";
 import { AudienceOpen, AudienceWord } from "./Audience.tsx";
+import { useDmCount } from "./dmCount.ts";
 import { AudiencePicker, ChangeHeard, ChangeRefused, ChangeUndo, useDms } from "./Sharing.tsx";
 
 /*
@@ -174,9 +175,10 @@ type Part = Exclude<RevealItem, { kind: "page" }>;
  * field: its letters stand 8 px over that and 24 px under what is above it,
  * and a finger hits all of both.
  */
-export function ItemAudience({ item, label = ONLY_YOU, text, over = false }: { item: Part; label?: { look: Audience; words: string }; text?: () => string; over?: boolean }) {
+export function ItemAudience({ item, label: given, text, over = false }: { item: Part; label?: { look: Audience; words: string }; text?: () => string; over?: boolean }) {
   const revealing = useContext(RevealingContext);
   const mine = useItem(item);
+  const label = { look: "only", words: onlyDmsLabel(useDmCount()), ...given } as const;
   const button = useRef<HTMLButtonElement>(null);
   const shown = revealing === null ? null : itemAudience(revealing.page, item);
   if (revealing === null || shown === null) {
@@ -191,7 +193,7 @@ export function ItemAudience({ item, label = ONLY_YOU, text, over = false }: { i
   return (
     <div style={over ? overField : beside}>
       <AudienceOpen ref={button} kind={audienceLook(shown.kind)} open={mine?.picking === true} aria-label={audienceBoxName(shown, revealing.dmCount, itemName(item, revealing.page))} onClick={(e) => revealing.open(item, e.currentTarget, text?.())} style={over ? overControl : undefined}>
-        {itemInWords(shown)}
+        {itemInWords(shown, revealing.dmCount)}
       </AudienceOpen>
       <ChangeUndo sharing={mine?.sharing ?? null} state={mine?.state ?? null} from={button} kind={over ? "actQuiet" : "act"} style={over ? overControl : undefined} />
     </div>
@@ -215,8 +217,6 @@ export function ItemLines({ item, page }: { item: Extract<RevealItem, { kind: "t
     </>
   );
 }
-
-const ONLY_YOU = { look: "only", words: AUDIENCE_WORDS.onlyYou } as const;
 
 const beside: CSSProperties = { display: "flex", alignItems: "center", gap: gap.within, minWidth: 0, minHeight: touch };
 /** It reaches up over half of the 16 px between a field's two values, and `overWords` keeps the rest of the 24. */

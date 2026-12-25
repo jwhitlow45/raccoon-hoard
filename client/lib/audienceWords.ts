@@ -15,7 +15,6 @@ import type { Audience as Look } from "./theme.ts";
 const EVERYONE = "everyone in the campaign";
 
 export const AUDIENCE_WORDS = {
-  onlyYou: "Only you",
   theParty: "The party",
   chosenPlayers: "Chosen players",
   partySees: `${capital(EVERYONE)} sees it.`,
@@ -59,7 +58,17 @@ export function playersWords(names: readonly string[]): string {
 
 const playersCount = (n: number) => `${n.toLocaleString("en-US")} players`;
 
-/** Who reads what only the DMs may, in a sentence: "only you", or "only you and the other DMs". The label **Only you** is short and means the same (D-261224-3). */
+/**
+ * The label of what only the DMs read: **Only you**, or **Only the DMs**
+ * in a campaign of more than one (D-261225-19). Every place that labels it
+ * takes it from here: the page's box, secrets, values, lists, the picker's
+ * first choice, and what a screen reader hears of each.
+ */
+export function onlyDmsLabel(dmCount: number): string {
+  return dmCount > 1 ? "Only the DMs" : "Only you";
+}
+
+/** The same in a sentence, which has the room to name whoever reads it: "only you", or "only you and the other DMs". */
 export function onlyDms(dmCount: number): string {
   return dmCount > 1 ? "only you and the other DMs" : "only you";
 }
@@ -76,18 +85,19 @@ function allNames(names: readonly string[]): string {
 }
 
 /**
- * The words of the box and of whoever only reads (Appendix C): for a DM **Only you**, **The party sees
+ * The words of the box and of whoever only reads (Appendix C): for a DM
+ * **Only you** or **Only the DMs** (`onlyDmsLabel()`), **The party sees
  * this page** or **Shared with Bree**, and for a reader **The party sees
  * this page** or **Shared with you**, never the other readers
  * (D-261206-14). An only-me page is **Only me**, a promoted DM's own
  * included.
  */
-export function audienceInWords(audience: PageAudience): string {
+export function audienceInWords(audience: PageAudience, dmCount: number): string {
   switch (audience.kind) {
     case "author":
       return "Only me";
     case "dms":
-      return AUDIENCE_WORDS.onlyYou;
+      return onlyDmsLabel(dmCount);
     case "party":
       return "The party sees this page";
     case "chosen":
@@ -131,14 +141,13 @@ export function onceRestored(reads: PageAudience, item: RevealItem["kind"] = "pa
 const restoring = (item: RevealItem["kind"]) => `once you restore ${item === "page" ? "it" : "the page"}`;
 
 /** The same on a part of a page, a secret, its real name or a value, which is no page. */
-export function itemInWords(audience: PageAudience): string {
-  return audience.kind === "party" ? "The party sees this" : audienceInWords(audience);
+export function itemInWords(audience: PageAudience, dmCount: number): string {
+  return audience.kind === "party" ? "The party sees this" : audienceInWords(audience, dmCount);
 }
 
-/** The box, or the label of the part of a page called `item`, as a button's name, which a screen reader reads in place of the words it shows, so it names the other DMs too. */
+/** The box, or the label of the part of a page called `item`, as a button's name, which a screen reader reads in place of the words it shows and which ends in them. */
 export function audienceBoxName(audience: PageAudience, dmCount: number, item?: string): string {
-  const words = audience.kind === "dms" ? capital(onlyDms(dmCount)) : item === undefined ? audienceInWords(audience) : itemInWords(audience);
-  return `Who sees ${item ?? "this page"}: ${words}`;
+  return `Who sees ${item ?? "this page"}: ${item === undefined ? audienceInWords(audience, dmCount) : itemInWords(audience, dmCount)}`;
 }
 
 /** The picker's heading, the same however it was opened. The line under it names which (`named`). */
@@ -201,7 +210,7 @@ function whoNow(set: PageAudience, reads: PageAudience | null, dmCount: number):
   }
 }
 
-/** **Only you**'s line in the picker. */
+/** The line of the picker's first choice, **Only you** or **Only the DMs**. */
 export function onlyYouLine(dmCount: number): string {
   return `${capital(onlyDms(dmCount))} see it.`;
 }

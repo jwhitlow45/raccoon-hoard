@@ -9,6 +9,7 @@ import { useLayoutFrom } from "../lib/scale.ts";
 import { color, font, gap, layout, radius, space, touch, weight } from "../lib/theme.ts";
 import { AudienceWord } from "./Audience.tsx";
 import { CoverAvatar } from "./coverAvatar.ts";
+import { useDmCount } from "./dmCount.ts";
 import { selectStyle } from "./Field.tsx";
 import { Icon } from "./Icon.tsx";
 import { visuallyHidden } from "./Index.tsx";
@@ -54,6 +55,7 @@ export function PageMenuList({
   typeChosen?: () => void;
 }) {
   const state = useSyncExternalStore(menu.subscribe, menu.get);
+  const dmCount = useDmCount();
   const keep = (e: { preventDefault: () => void }) => e.preventDefault();
   const words = state.status === "offline" ? LINK_WORDS.offline : state.status === "failed" ? LINK_WORDS.failed : null;
   const shownTypes = types ?? PAGE_TYPE_KEYS;
@@ -94,7 +96,7 @@ export function PageMenuList({
               void menu.confirm({ kind: "create", title: state.create, type: state.type }).then((chosen) => chosen?.kind === "create" && create(chosen.type, chosen.title, turn));
             }} style={{ ...option(state.index === state.rows.length), ...(roomy ? {} : { flexDirection: "column", alignItems: "flex-start", justifyContent: "center", gap: gap.line, padding: `${space(2)}px ${space(2.5)}px` }) }}>
             <span style={{ flex: roomy ? "1 1 auto" : "none", minWidth: 0, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: weight.strong }}>{createWords(state.type, state.create)}</span>
-            <AudienceWord kind="only">{onlyWords(audience)}</AudienceWord>
+            <AudienceWord kind="only">{onlyWords(audience, dmCount)}</AudienceWord>
           </div>
         )}
       </div>

@@ -58,9 +58,10 @@ type Mark = { type: MarkName; href: string | null; handle?: string };
  * secret's audience as the page's answer names it to its reader, with the
  * label's row PageBody.tsx draws for it, or its words alone. `labels`, a
  * writer's page's stored labels by handle, give a mention its stored text
- * first.
+ * first. `dmCount`, the campaign's DMs, words the label of a secret only
+ * they read.
  */
-export type BodyLinks = { links: LinkMap; campaignId: string; images?: readonly PageImage[]; secrets?: readonly PageSecret[]; labels?: Readonly<Record<string, string>>; secretHead?: (label: SecretLabel) => ReactNode };
+export type BodyLinks = { links: LinkMap; campaignId: string; images?: readonly PageImage[]; secrets?: readonly PageSecret[]; labels?: Readonly<Record<string, string>>; dmCount?: number; secretHead?: (label: SecretLabel) => ReactNode };
 
 /**
  * The links of the body being drawn. Drawing is synchronous, so the one
@@ -398,7 +399,7 @@ function block(node: Json, key: number, depth: number): ReactNode {
 function secret(node: Json, key: number, depth: number): ReactNode {
   const id = attrOf(node, "id");
   const facts = typeof id === "string" ? drawing?.secrets?.find((s) => s.id === id) : undefined;
-  const label = secretLabel(facts);
+  const label = secretLabel(facts, drawing?.dmCount ?? 1);
   const inner = blocks(childrenOf(node), depth);
   if (label === null) return createElement("div", { key, className: "hoard-secret hoard-secret-plain" }, inner);
   const head = drawing?.secretHead?.(label) ?? createElement("p", null, label.words);

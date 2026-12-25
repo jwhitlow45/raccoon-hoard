@@ -3,6 +3,7 @@ import { useRef, useState, useSyncExternalStore, type CSSProperties } from "reac
 import { SecretBlock } from "#shared/editor/extensions.ts";
 import { AskStep } from "../components/AskStep.tsx";
 import { Button } from "../components/Button.tsx";
+import { useDmCount } from "../components/dmCount.ts";
 import { IconButton } from "../components/IconButton.tsx";
 import { ItemAudience, useItemRefused } from "../components/Reveals.tsx";
 import { secretBox } from "../components/secretBox.ts";
@@ -50,7 +51,7 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
   const id = String(node.attrs.id ?? "");
   useSyncExternalStore(deps.facts.subscribe, deps.facts.version);
   const secret = deps.facts.get(id);
-  const label = secretLabel(secret);
+  const label = secretLabel(secret, useDmCount());
   const editable = useEditorState({ editor, selector: ({ editor: e }) => e.isEditable });
   const [asking, setAsking] = useState(false);
   const refused = useItemRefused({ kind: "secret", id });

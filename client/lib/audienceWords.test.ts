@@ -18,6 +18,7 @@ import {
   nowWords,
   onceRestored,
   onlyDms,
+  onlyDmsLabel,
   onlyYouLine,
   pickedGoneWords,
   pickerHeading,
@@ -43,15 +44,15 @@ const chosen = (...readers: string[]): AudienceIds => ({ kind: "chosen", readers
 
 test("the box: a DM reads who it is shared with, a chosen Player only that it is shared with them, and anyone else the kind", () => {
   const forDm = (readers: Array<{ id: string; displayName: string }>): PageAudience => ({ kind: "chosen", readers });
-  assert.equal(audienceInWords({ kind: "dms", readers: [] }), "Only you");
-  assert.equal(audienceInWords({ kind: "author" }), "Only me");
-  assert.equal(audienceInWords({ kind: "author", readers: [] }), "Only me", "a promoted DM's own only-me page");
-  assert.equal(audienceInWords({ kind: "party", readers: [] }), "The party sees this page");
-  assert.equal(audienceInWords({ kind: "party" }), "The party sees this page");
-  assert.equal(audienceInWords(forDm([bree])), "Shared with Bree");
-  assert.equal(audienceInWords(forDm([bree, corin])), "Shared with Bree and Corin");
-  assert.equal(audienceInWords(forDm([ash, bree, corin])), "Shared with 3 players");
-  assert.equal(audienceInWords({ kind: "chosen", you: true }), "Shared with you");
+  assert.equal(audienceInWords({ kind: "dms", readers: [] }, 1), "Only you");
+  assert.equal(audienceInWords({ kind: "author" }, 1), "Only me");
+  assert.equal(audienceInWords({ kind: "author", readers: [] }, 1), "Only me", "a promoted DM's own only-me page");
+  assert.equal(audienceInWords({ kind: "party", readers: [] }, 1), "The party sees this page");
+  assert.equal(audienceInWords({ kind: "party" }, 1), "The party sees this page");
+  assert.equal(audienceInWords(forDm([bree]), 1), "Shared with Bree");
+  assert.equal(audienceInWords(forDm([bree, corin]), 1), "Shared with Bree and Corin");
+  assert.equal(audienceInWords(forDm([ash, bree, corin]), 1), "Shared with 3 players");
+  assert.equal(audienceInWords({ kind: "chosen", you: true }, 1), "Shared with you");
   assert.equal(audienceBoxName(forDm([bree]), 1), "Who sees this page: Shared with Bree");
 });
 
@@ -250,21 +251,21 @@ test("a page in the trash is read by the DMs alone, and says who sees it once it
   assert.equal(changeLine({ kind: "dms", readers: [] }, { kind: "chosen", readers: ["b"] }, new Map([["b", "Bree"]]), "this secret", "secret"), "Bree sees it once you restore the page. You can hide it again, but anyone who read it will remember.");
 });
 
-test("the label Only you is short, and every sentence that says who can read it names the other DMs (D-261224-3)", () => {
+test("one function words the label of what only the DMs read, Only you or with more than one Only the DMs, and every sentence that says who can read it names the other DMs (D-261225-19)", () => {
   const only = { kind: "dms" as const, readers: [] };
-  assert.equal(audienceInWords(only), "Only you");
-  assert.equal(audienceBoxName(only, 1), "Who sees this page: Only you");
-  assert.equal(audienceBoxName(only, 2), "Who sees this page: Only you and the other DMs");
-  assert.equal(audienceBoxName({ kind: "author" }, 2), "Who sees this page: Only me");
+  assert.deepEqual([onlyDmsLabel(1), onlyDmsLabel(2), onlyDmsLabel(3)], ["Only you", "Only the DMs", "Only the DMs"]);
+  assert.deepEqual([audienceInWords(only, 1), audienceInWords(only, 2)], ["Only you", "Only the DMs"]);
+  assert.deepEqual([audienceBoxName(only, 1), audienceBoxName(only, 2)], ["Who sees this page: Only you", "Who sees this page: Only the DMs"]);
+  assert.equal(audienceBoxName({ kind: "author" }, 2), "Who sees this page: Only me", "a promoted DM's own only-me page, which no other DM reads");
   assert.deepEqual([onlyDms(1), onlyDms(2)], ["only you", "only you and the other DMs"]);
 });
 
 test("the label of a part of a page says the party sees this, as no part is a page, and is named with its part (D-261224-4)", () => {
   const only = { kind: "dms" as const, readers: [] };
-  assert.deepEqual([itemInWords(only), itemInWords({ kind: "party" }), itemInWords({ kind: "chosen", readers: [bree] })], ["Only you", "The party sees this", "Shared with Bree"]);
+  assert.deepEqual([itemInWords(only, 1), itemInWords(only, 2), itemInWords({ kind: "party" }, 2), itemInWords({ kind: "chosen", readers: [bree] }, 2)], ["Only you", "Only the DMs", "The party sees this", "Shared with Bree"]);
   assert.equal(audienceBoxName({ kind: "party" }, 1, "the real name"), "Who sees the real name: The party sees this");
   assert.equal(audienceBoxName({ kind: "party" }, 1), "Who sees this page: The party sees this page");
-  assert.equal(audienceBoxName(only, 2, "this secret"), "Who sees this secret: Only you and the other DMs");
+  assert.equal(audienceBoxName(only, 2, "this secret"), "Who sees this secret: Only the DMs");
 });
 
 test("the line a change leaves, and Undo's", () => {

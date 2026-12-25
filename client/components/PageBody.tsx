@@ -2,6 +2,7 @@ import "../body.css";
 import type { PageImage } from "#shared/images.ts";
 import type { LinkMap, PageSecret } from "#shared/pages.ts";
 import { bodyElements } from "./bodyElements.ts";
+import { useDmCount } from "./dmCount.ts";
 import { SecretHead } from "./SecretFrame.tsx";
 
 /**
@@ -17,9 +18,10 @@ import { SecretHead } from "./SecretFrame.tsx";
  * says that nobody can write here, so a checklist draws as text.
  */
 export function PageBody({ body, links, images = [], secrets = [], labels, campaignId, reads = false }: { body: unknown; links?: LinkMap; images?: readonly PageImage[]; secrets?: readonly PageSecret[]; labels?: Readonly<Record<string, string>>; campaignId?: string; reads?: boolean }) {
+  const dmCount = useDmCount();
   return (
     <div aria-label="Page text" role="region" className="hoard-body" data-reads={reads ? "" : undefined}>
-      {bodyElements(body, links !== undefined && campaignId !== undefined ? { links, campaignId, images, secrets, labels, secretHead: (label) => <SecretHead label={label} /> } : null)}
+      {bodyElements(body, links !== undefined && campaignId !== undefined ? { links, campaignId, images, secrets, labels, dmCount, secretHead: (label) => <SecretHead label={label} /> } : null)}
     </div>
   );
 }

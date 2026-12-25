@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import type { CampaignMember } from "#shared/campaigns.ts";
 import type { Audience, AudienceIds, HistoryChange, Page, PageAudience, RevealItem } from "#shared/pages.ts";
 import { changeAudience, getPageHistory, listMembers } from "../lib/api.ts";
-import { AUDIENCE_WORDS, audienceBoxName, audienceInWords, audienceLook, changeKind, changeLabel, changeLine, choiceRoom, historyLine, ledTo, nowWords, onceRestored, onlyYouLine, pickerHeading, readsNow, whoSeesWords } from "../lib/audienceWords.ts";
+import { AUDIENCE_WORDS, audienceBoxName, audienceInWords, audienceLook, changeKind, changeLabel, changeLine, choiceRoom, historyLine, ledTo, nowWords, onceRestored, onlyDmsLabel, onlyYouLine, pickerHeading, readsNow, whoSeesWords } from "../lib/audienceWords.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import { useBackShuts } from "../lib/navigation.ts";
 import type { PageStore } from "../lib/pageStore.ts";
@@ -185,7 +185,7 @@ export function AudienceControl({ page, sharing, state, dmCount, wide, beside }:
         aria-label={audienceBoxName(page.audience, dms)}
         onClick={() => setOpen(true)}
       >
-        {audienceInWords(page.audience)}
+        {audienceInWords(page.audience, dms)}
       </AudienceBox>
       {stacked && undo}
       {beside !== null && (
@@ -613,7 +613,7 @@ export function AudiencePicker({
         {ready && (
           <fieldset ref={choices} aria-labelledby={titleId} data-by-key={byKey ? "" : undefined} onKeyDown={() => setByKey(true)} onPointerDown={() => setByKey(false)} style={{ margin: 0, padding: 0, border: 0, display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 }}>
             <Choice name={titleId} kind="dms" checked={kind === "dms"} onPick={() => setKind("dms")} line={onlyYouLine(dmCount)}>
-              {AUDIENCE_WORDS.onlyYou}
+              {onlyDmsLabel(dmCount)}
             </Choice>
             <Choice name={titleId} kind="party" checked={kind === "party"} onPick={() => setKind("party")} line={AUDIENCE_WORDS.partySees}>
               {AUDIENCE_WORDS.theParty}

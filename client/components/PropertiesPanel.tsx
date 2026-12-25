@@ -20,6 +20,7 @@ import { color, font, gap, leading, space, weight } from "../lib/theme.ts";
 import { Add, AddLine } from "./Add.tsx";
 import { AskTwiceIcon } from "./AskTwice.tsx";
 import { Button } from "./Button.tsx";
+import { useDmCount } from "./dmCount.ts";
 import { fieldStyle, selectStyle } from "./Field.tsx";
 import { LinkedFrom } from "./LinkedFrom.tsx";
 import { PagesField } from "./PagesField.tsx";
@@ -136,8 +137,8 @@ export function PropertiesPanel({
           {truePart !== null && (
             // The list only some read, under who does, as any value is (section 5.12).
             <div style={{ width: "100%", marginTop: gap.between - gap.within, minWidth: 0 }}>
-              <ItemAudience item={{ kind: "field", key: OTHER_NAMES }} label={{ look: audienceLook(truePart.audience), words: partLead(truePart) }} over />
-              <ul aria-label={`${itemName({ kind: "field", key: OTHER_NAMES }, page)}, ${partWords(truePart)}`} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
+              <ItemAudience item={{ kind: "field", key: OTHER_NAMES }} label={{ look: audienceLook(truePart.audience), words: partLead(truePart, dmCount) }} over />
+              <ul aria-label={`${itemName({ kind: "field", key: OTHER_NAMES }, page)}, ${partWords(truePart, dmCount)}`} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%" }}>
                 {trueNames.map((name, i) => (
                   <li key={`${i}-${name}`} style={{ minWidth: 0, overflowWrap: "anywhere", lineHeight: leading.body }}>
                     {name}
@@ -206,7 +207,8 @@ function FieldBlock({
   if (!left && field.kind === "pages" && (held || adding)) setLeft(true);
   const opener = useRef<HTMLButtonElement>(null);
   useOutcomeFocus(opener, offered);
-  const words = valueWords.addValue(field);
+  const dmCount = useDmCount();
+  const words = valueWords.addValue(field, dmCount);
   // It stands in its field's own group, so its words leave the field's name to a screen reader.
   const onlyYou = (
     <Add
@@ -219,7 +221,7 @@ function FieldBlock({
         setAdding(true);
       }}
     >
-      {left ? "Add" : valueWords.onlyYouSee}
+      {left ? "Add" : valueWords.onlyDmsSee(dmCount)}
     </Add>
   );
   const own = { page, store, adding, setAdding, history };

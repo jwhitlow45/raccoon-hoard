@@ -1,6 +1,6 @@
 import { DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, SECRETS_MAX } from "#shared/editor/check.ts";
 import type { PageAudience, PageSecret } from "#shared/pages.ts";
-import { playersWords } from "./audienceWords.ts";
+import { onlyDmsLabel, playersWords } from "./audienceWords.ts";
 import { kib } from "./pageSize.ts";
 import type { Audience as Look } from "./theme.ts";
 
@@ -25,7 +25,6 @@ export const SECRET_WORDS = {
   deleted: "Secret deleted.",
   undo: "Undo",
   cancel: "Cancel",
-  onlyYou: "Only you",
   partySees: "The party sees this",
   sharedWithYou: "Shared with you",
   tooMany,
@@ -40,21 +39,21 @@ export type SecretLabel = { look: Look; words: string };
 
 /**
  * A secret's label as its reader receives it (Appendix C). A DM's answer
- * names its audience: **Only you**, **The party sees this** or **Shared
- * with Bree**. A chosen Player's says `you`: **Shared with you**, with the
+ * names its audience: **Only you**, or **Only the DMs** with more than
+ * one, **The party sees this** or **Shared with Bree**. A chosen Player's says `you`: **Shared with you**, with the
  * blue dashed border. Any other reader reads it as the party does, as
  * ordinary text with no border and no label. A secret the answer does not
  * carry yet, as one the DM just made, is only you, which every new secret
  * is until it is revealed.
  */
-export function secretLabel(secret: PageSecret | undefined): SecretLabel | null {
-  if (secret === undefined) return { look: "only", words: SECRET_WORDS.onlyYou };
+export function secretLabel(secret: PageSecret | undefined, dmCount: number): SecretLabel | null {
+  if (secret === undefined) return { look: "only", words: onlyDmsLabel(dmCount) };
   if (secret.you === true) return { look: "chosen", words: SECRET_WORDS.sharedWithYou };
   switch (secret.audience) {
     case undefined:
       return null;
     case "dms":
-      return { look: "only", words: SECRET_WORDS.onlyYou };
+      return { look: "only", words: onlyDmsLabel(dmCount) };
     case "party":
       return { look: "party", words: SECRET_WORDS.partySees };
     case "chosen": {

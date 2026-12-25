@@ -17,13 +17,14 @@ const CORIN = { id: "6f1c1d8e-8a43-4a8e-9a55-0e8e8a7d6c02", displayName: "Corin"
 const secret = (over: Partial<PageSecret>): PageSecret => ({ id: "s", at: 0, body: {}, updatedAt: "", ...over });
 
 test("a secret's label is its audience in words, with its look, and ordinary text for a reader of the party's", () => {
-  assert.deepEqual(secretLabel(secret({ audience: "dms", readers: [] })), { look: "only", words: "Only you" });
-  assert.deepEqual(secretLabel(secret({ audience: "party", readers: [] })), { look: "party", words: "The party sees this" });
-  assert.deepEqual(secretLabel(secret({ audience: "chosen", readers: [BREE] })), { look: "chosen", words: "Shared with Bree" });
-  assert.deepEqual(secretLabel(secret({ audience: "chosen", readers: [BREE, CORIN] })), { look: "chosen", words: "Shared with Bree and Corin" });
-  assert.deepEqual(secretLabel(secret({ you: true })), { look: "chosen", words: "Shared with you" });
-  assert.equal(secretLabel(secret({})), null, "a reader who reads it as the party does");
-  assert.deepEqual(secretLabel(undefined), { look: "only", words: "Only you" }, "a secret the DM just made");
+  assert.deepEqual(secretLabel(secret({ audience: "dms", readers: [] }), 1), { look: "only", words: "Only you" });
+  assert.deepEqual(secretLabel(secret({ audience: "party", readers: [] }), 1), { look: "party", words: "The party sees this" });
+  assert.deepEqual(secretLabel(secret({ audience: "chosen", readers: [BREE] }), 1), { look: "chosen", words: "Shared with Bree" });
+  assert.deepEqual(secretLabel(secret({ audience: "chosen", readers: [BREE, CORIN] }), 1), { look: "chosen", words: "Shared with Bree and Corin" });
+  assert.deepEqual(secretLabel(secret({ you: true }), 1), { look: "chosen", words: "Shared with you" });
+  assert.equal(secretLabel(secret({}), 1), null, "a reader who reads it as the party does");
+  assert.deepEqual(secretLabel(undefined, 1), { look: "only", words: "Only you" }, "a secret the DM just made");
+  for (const one of [undefined, secret({ audience: "dms", readers: [] })]) assert.deepEqual(secretLabel(one, 2), { look: "only", words: "Only the DMs" }, "in a campaign of more than one DM");
 });
 
 test("a secret that reaches past its page says who sees it once they can read the page, and a reader sees no such line", () => {

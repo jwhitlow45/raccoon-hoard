@@ -8,6 +8,7 @@ import type { Crumb } from "./components/Header.tsx";
 import { PreviewBanner, PreviewEnded } from "./components/Preview.tsx";
 import { ConfirmBanner } from "./components/ConfirmBanner.tsx";
 import { DayOne } from "./components/DayOne.tsx";
+import { DmCount } from "./components/dmCount.ts";
 import { Foot } from "./components/Foot.tsx";
 import { LiveBanner } from "./components/LiveBanner.tsx";
 import { card, muted, pageHeading } from "./components/Form.tsx";
@@ -355,29 +356,31 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
           {endedLine !== null && <PreviewEnded words={endedLine} narrow={narrow} />}
           {/* Keyed by the path, so its "Campaign reopened." stays only until the page moves. */}
           <ArchivedBanner key={pathname} campaign={campaign} role={role} narrow={narrow} change={change} />
-          {page?.kind === "new" ? (
-            <NewPage campaign={campaign} role={role} dmCount={dmCount} startType={page.type} narrow={narrow} retry={retry} />
-          ) : page?.kind === "page" ? (
-            // The page's store takes the role and the archive, so a change that keeps the page writable keeps its drafts (M3B-ASTRA-09).
-            <PageView key={page.id} campaignId={campaign.id} pageId={page.id} role={role} archived={campaign.archived} dmCount={dmCount} narrow={narrow} shown={setShown} retry={retry} preview={previewing !== null} />
-          ) : at.type !== undefined ? (
-            // Keyed by the role and the archive too, so a change to either drops the rows at once and reads again (M3B-SEC-01).
-            <PageList key={`${at.slug}:${role}:${campaign.archived}`} campaign={campaign} role={role} dmCount={dmCount} section={at} type={at.type} count={pageCounts[at.type]} narrow={narrow} retry={retry} preview={previewing !== null} />
-          ) : at === SETTINGS ? (
-            <CampaignSettings campaign={campaign} role={role} onlyMePages={onlyMePages} narrow={narrow} change={change} retry={retry} />
-          ) : at === TRASH ? (
-            // Keyed by the role and the archive, so a change to either draws its buttons again from a fresh read.
-            <Trash key={`${role}:${campaign.archived}`} campaign={campaign} role={role} narrow={narrow} retry={retry} />
-          ) : at === MEMBERS ? (
-            <Members campaign={campaign} role={role} narrow={narrow} retry={retry} />
-          ) : at === WHO_KNOWS ? (
-            // Keyed by the archive, so **Share again** shows or goes with it from a fresh read.
-            <WhoKnows key={String(campaign.archived)} campaign={campaign} dmCount={dmCount} narrow={narrow} retry={retry} />
-          ) : role === "dm" ? (
-            <DayOne campaign={campaign} pages={Object.values(pageCounts).reduce((a, b) => a + b, 0)} dmCount={dmCount} narrow={narrow} retry={retry} />
-          ) : (
-            <MemberHome campaign={campaign} role={role} narrow={narrow} />
-          )}
+          <DmCount value={dmCount}>
+            {page?.kind === "new" ? (
+              <NewPage campaign={campaign} role={role} dmCount={dmCount} startType={page.type} narrow={narrow} retry={retry} />
+            ) : page?.kind === "page" ? (
+              // The page's store takes the role and the archive, so a change that keeps the page writable keeps its drafts (M3B-ASTRA-09).
+              <PageView key={page.id} campaignId={campaign.id} pageId={page.id} role={role} archived={campaign.archived} dmCount={dmCount} narrow={narrow} shown={setShown} retry={retry} preview={previewing !== null} />
+            ) : at.type !== undefined ? (
+              // Keyed by the role and the archive too, so a change to either drops the rows at once and reads again (M3B-SEC-01).
+              <PageList key={`${at.slug}:${role}:${campaign.archived}`} campaign={campaign} role={role} dmCount={dmCount} section={at} type={at.type} count={pageCounts[at.type]} narrow={narrow} retry={retry} preview={previewing !== null} />
+            ) : at === SETTINGS ? (
+              <CampaignSettings campaign={campaign} role={role} onlyMePages={onlyMePages} narrow={narrow} change={change} retry={retry} />
+            ) : at === TRASH ? (
+              // Keyed by the role and the archive, so a change to either draws its buttons again from a fresh read.
+              <Trash key={`${role}:${campaign.archived}`} campaign={campaign} role={role} narrow={narrow} retry={retry} />
+            ) : at === MEMBERS ? (
+              <Members campaign={campaign} role={role} narrow={narrow} retry={retry} />
+            ) : at === WHO_KNOWS ? (
+              // Keyed by the archive, so **Share again** shows or goes with it from a fresh read.
+              <WhoKnows key={String(campaign.archived)} campaign={campaign} dmCount={dmCount} narrow={narrow} retry={retry} />
+            ) : role === "dm" ? (
+              <DayOne campaign={campaign} pages={Object.values(pageCounts).reduce((a, b) => a + b, 0)} dmCount={dmCount} narrow={narrow} retry={retry} />
+            ) : (
+              <MemberHome campaign={campaign} role={role} narrow={narrow} />
+            )}
+          </DmCount>
         </>
       )}
     </CampaignShell>

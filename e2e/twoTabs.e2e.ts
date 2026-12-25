@@ -161,7 +161,7 @@ describe("a request that waited while another account signed in in a second tab 
     const tab = await deafTab(wren, `/c/${id}/pages/${marrow.id}`);
     try {
       const panel = await detailsOf(tab.page);
-      const change = panel.getByRole("button", { name: "Change Location, only you", exact: true });
+      const change = panel.getByRole("button", { name: "Change Location, only the DMs", exact: true });
       await change.waitFor();
       const out = await holdFirstAnswer(tab.page, (request) => request.method() === "POST" && request.url().endsWith("/properties"));
       await panel.getByRole("button", { name: "Add Status", exact: true }).click();
@@ -170,7 +170,7 @@ describe("a request that waited while another account signed in in a second tab 
       // The copy's later write would find its sign-in ended, and the tab would hear of it before its request goes.
       await waitFor("the first write in the device's copy", () => tab.page.evaluate(() => Object.entries((globalThis as unknown as { localStorage: Record<string, string> }).localStorage).some(([key, value]) => key.startsWith("hoard.draft.") && value.includes("alive"))));
       await change.click();
-      await panel.getByRole("button", { name: "None, which empties Location, only you", exact: true }).click();
+      await panel.getByRole("button", { name: "None, which empties Location, only the DMs", exact: true }).click();
       await waitFor("the page says that it waits", async () => (await tab.page.getByRole("status", { name: "Autosave" }).textContent()) === "Saving…");
       await refusedAfterItsWait(tab, { session, from: wren, to: odo }, out);
       const { rows } = await db.query<{ part: string }>("select part from page_true_values where page_id = $1", [marrow.id]);

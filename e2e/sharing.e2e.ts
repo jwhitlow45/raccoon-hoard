@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import sharp from "sharp";
@@ -645,7 +646,7 @@ describe("what comes in while the audience picker is open", () => {
     await waitFor("a tap that counts", async () => (await names(picker, ":checked")).includes(now) !== before.includes(now) || null);
   }
 
-  test("with another DM, the box keeps its short label, and its spoken name, the picker, the Status under the title and a list's Status name that DM too, and a list names the player a Status is shared with (D-261224-3)", async () => {
+  test("with another DM, the box and its spoken name say Only the DMs, and the picker, the Status under the title and a list's Status name that DM too, and a list names the player a Status is shared with (D-261225-19)", async () => {
     const w = await smallTable();
     const other = await signedUpAccount(server, { displayName: "Wren" });
     await addMember(w.id, other.email, "dm");
@@ -653,8 +654,8 @@ describe("what comes in while the audience picker is open", () => {
     for (const change of [{ fields: { status: "alive" } }, { trueValues: { status: "dead" } }]) assert.equal((await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${mira.id}/properties`, change)).status, 200);
     const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${mira.id}`, w.dm);
     try {
-      assert.equal(((await boxButton(page, "Only you and the other DMs").textContent()) ?? "").trim(), "Only you");
-      const picker = await openPicker(page, LAPTOP, "Only you and the other DMs", "Mira Vell");
+      assert.equal(((await boxButton(page, "Only the DMs").textContent()) ?? "").trim(), "Only the DMs");
+      const picker = await openPicker(page, LAPTOP, "Only the DMs", "Mira Vell");
       await picker.getByText("Now: only you and the other DMs. Not shared yet.", { exact: true }).waitFor();
       await picker.getByText("Only you and the other DMs see it.", { exact: true }).waitFor();
       await press(LAPTOP, picker.getByRole("button", { name: "Cancel", exact: true }));
@@ -681,6 +682,54 @@ describe("what comes in while the audience picker is open", () => {
       await done(context);
     }
   });
+
+  for (const size of [PHONE, LAPTOP]) {
+    test(`with another DM, every label of what only the DMs read says Only the DMs, at ${size.width} px (D-261225-19)`, async () => {
+      const w = await smallTable();
+      const other = await signedUpAccount(server, { displayName: "Wren" });
+      await addMember(w.id, other.email, "dm");
+      const mira = await newPage(w.dm, w.id, "person", "Mira Vell");
+      const dock = await newPage(w.dm, w.id, "place", "The Docks");
+      const secret = { type: "secret", attrs: { id: randomUUID() }, content: [{ type: "paragraph", content: [{ type: "text", text: "She sold the map." }] }] };
+      const at = `/api/campaigns/${w.id}/pages/${mira.id}`;
+      assert.equal((await api(w.dm, "POST", `${at}/body`, { baseRev: 0, saveId: randomUUID(), doc: { type: "doc", content: [{ type: "paragraph" }, secret] }, newLinks: {} })).status, 200);
+      assert.equal((await api(w.dm, "POST", `${at}/properties`, { fields: { status: "alive", location: [{ pageId: dock.id }] } })).status, 200);
+      assert.equal((await api(w.dm, "POST", `${at}/properties`, { trueValues: { status: "dead", location: [{ pageId: dock.id }] } })).status, 200);
+      const { context, page } = await open(size, `/c/${w.id}/pages/${mira.id}`, w.dm);
+      const main = page.getByRole("main");
+      const alone = () => main.getByText(/^only you( see)?$/i).count();
+      try {
+        await detailsOf(page, (line) => press(size, line));
+        for (const what of ["this page", "this secret", "Status", "Location"]) {
+          const name = `Who sees ${what}: Only the DMs`;
+          const label = main.getByRole("button", { name, exact: true });
+          await label.waitFor();
+          assert.equal((await label.innerText()).trim(), "Only the DMs", name);
+        }
+        await main.getByRole("group", { name: "Secret: Only the DMs", exact: true }).waitFor();
+        await main.getByRole("combobox", { name: "Status, only the DMs", exact: true }).waitFor();
+        const add = main.getByRole("button", { name: "Add Factions only the DMs see", exact: true });
+        assert.equal((await add.innerText()).trim(), "Only the DMs see");
+        await main.getByText("Only the DMs: 1 secret, 2 values", { exact: true }).waitFor();
+        assert.equal(await alone(), 0);
+        await layoutOk(page, size, `only-the-dms-${size.width}`);
+        // The picker's first choice, then the row that makes a page.
+        const picker = await openPicker(page, size, "Only the DMs", "Mira Vell");
+        await picker.getByRole("radio", { name: /^Only the DMs/ }).waitFor();
+        await press(size, picker.getByRole("button", { name: "Cancel", exact: true }));
+        await press(size, main.getByRole("button", { name: "Add Factions", exact: true }));
+        await page.keyboard.type("The Tarn Watch");
+        await page.getByRole("option", { name: /^Create .*Only the DMs$/ }).waitFor();
+        await page.goto(`${server.origin}/c/${w.id}/people`);
+        await page.getByRole("link", { name: /Mira Vell/ }).getByText("Only the DMs", { exact: true }).waitFor();
+        await page.goto(`${server.origin}/c/${w.id}`);
+        await page.getByRole("complementary", { name: "Who sees what" }).getByText("Only the DMs", { exact: true }).waitFor();
+        assert.equal(await alone(), 0);
+      } finally {
+        await done(context);
+      }
+    });
+  }
 
   test("the picker counts the DMs and reads the history as it opens, so another DM and that DM's change are in its line", async () => {
     const w = await smallTable();
@@ -729,7 +778,7 @@ describe("what comes in while the audience picker is open", () => {
       await press(LAPTOP, picker.getByRole("button", { name: "Share with Bree", exact: true }));
       await boxButton(page, "Shared with Bree").waitFor();
       await press(LAPTOP, page.getByRole("button", { name: "Undo: Shared with Bree.", exact: true }));
-      await boxButton(page, "Only you and the other DMs").waitFor();
+      await boxButton(page, "Only the DMs").waitFor();
       assert.deepEqual(await stored(w.made.id), { audience: "dms", readers: 0 }, "and its Undo goes back to what that replaced");
     } finally {
       await done(context);
@@ -744,11 +793,11 @@ describe("what comes in while the audience picker is open", () => {
     const setRole = (who: TestAccount, role: string) => db.query("update campaign_members set role = $3 where campaign_id = $1 and account_id = (select id from users where email = $2)", [w.id, who.email, role]);
     const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.made.id}`, w.dm);
     try {
-      const box = page.getByRole("button", { name: "Who sees this page: Only you and the other DMs", exact: true });
+      const box = page.getByRole("button", { name: "Who sees this page: Only the DMs", exact: true });
       await box.waitFor();
       // The picker's own read of the members knows that Wren plays now, which the campaign's read before it doesn't.
       await setRole(wren, "player");
-      const picker = await openPicker(page, LAPTOP, "Only you and the other DMs", "Ledger");
+      const picker = await openPicker(page, LAPTOP, "Only the DMs", "Ledger");
       await picker.getByText(/^Now: only you\. /).waitFor();
       await press(LAPTOP, picker.getByRole("button", { name: "Cancel" }));
       await page.getByRole("button", { name: "Who sees this page: Only you", exact: true }).waitFor();

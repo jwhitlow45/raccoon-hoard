@@ -316,7 +316,7 @@ function Row({ campaignId, dmCount, row, covers, narrow }: { campaignId: string;
         <span style={{ display: "flex", flexWrap: "wrap", columnGap: space(3), fontSize: font.small, lineHeight: 18 / 13, color: color.textMuted, minWidth: 0 }}>
           {row.audience !== undefined && (
             <AudienceWord kind={audienceLook(row.audience.kind)} quiet>
-              {audienceInWords(row.audience)}
+              {audienceInWords(row.audience, dmCount)}
             </AudienceWord>
           )}
           {(status !== null || also !== null) && (

@@ -5,7 +5,7 @@ import { valueWords } from "./valueWords.ts";
 
 test("the Add of a value only you see names a thing for every field of every type, and not who holds what", () => {
   const fields = Object.values(PAGE_TYPES).flatMap((type) => type.fields.filter((f) => f.kind !== "names"));
-  const words = Object.fromEntries(fields.map((f) => [f.label, valueWords.addValue(f)]));
+  const words = Object.fromEntries(fields.map((f) => [f.label, valueWords.addValue(f, 1)]));
   assert.deepEqual(words, {
     Status: "Status only you see",
     Location: "Location only you see",
@@ -24,4 +24,6 @@ test("the Add of a value only you see names a thing for every field of every typ
     From: "Sender only you see",
     Shows: "Place only you see",
   });
+  const [status] = fields;
+  assert.deepEqual([valueWords.addValue(status!, 2), valueWords.onlyDmsSee(1), valueWords.onlyDmsSee(2)], ["Status only the DMs see", "Only you see", "Only the DMs see"]);
 });

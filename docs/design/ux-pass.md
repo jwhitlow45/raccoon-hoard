@@ -91,7 +91,7 @@ second page.
 | Say | Not |
 | --- | --- |
 | Preview as | View as, impersonate |
-| Only you / only me | Private, GM only, admin |
+| Only you / only me, and Only the DMs where there is more than one | Private, GM only, admin |
 | The party | Everyone, public, all players |
 | Shared with Bree | Revealed to member 4 |
 | Share with Bree | Publish, unhide, reveal |

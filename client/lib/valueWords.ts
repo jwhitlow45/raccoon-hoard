@@ -1,10 +1,11 @@
-import { DOT } from "./dot.ts";
+import { onlyDmsLabel } from "./audienceWords.ts";
 
 /*
  * The words of an alias and of a value only the DMs see
  * (docs/design/m4-audiences.md, section 5.10, Appendix C). A real name is
  * never called a true title, and a value only you see never a true value
- * or a DM-only field.
+ * or a DM-only field. Its label is **Only you**, or **Only the DMs** with
+ * more than one (`onlyDmsLabel()`).
  */
 
 /** What a field holds, for the fields whose label is no thing by itself: "Held by only you see" would say who holds it. */
@@ -21,10 +22,9 @@ export const valueWords = {
   removeAlias: "Remove alias",
   cancel: "Cancel",
   /** What a screen reader hears of the Add of a value only the DMs see, after "Add": what the field holds, as "Location only you see". */
-  addValue: (field: { key: string; label: string }) => `${HOLDS[field.key] ?? field.label} only you see`,
+  addValue: (field: { key: string; label: string }, dmCount: number) => `${HOLDS[field.key] ?? field.label} ${onlyDmsLabel(dmCount).replace("Only", "only")} see`,
   /** The words that Add shows after its lock. The field it stands in says the rest (D-261223-46). */
-  onlyYouSee: "Only you see",
-  onlyYou: "Only you",
+  onlyDmsSee: (dmCount: number) => `${onlyDmsLabel(dmCount)} see`,
   remove: "Remove",
   /** The step before a value that was ever shared is removed, as a secret's deletion says it (B4-FABLE-4). */
   removeValueStep: "Remove this value? Its reveal history goes with it.",
@@ -51,6 +51,4 @@ export const valueWords = {
   /** The words under a DM's title while an alias stands, and once the party reads the real name as well. They say what is set, as the counts beside them do, since no player may read the page yet. */
   forPlayers: (alias: string) => `For players: ${alias}`,
   forPlayersReal: "For players: the real name",
-  /** A field's two values for a DM: "Status: Alive · Only you: Dead". */
-  bothValues: (label: string, pageWide: string | null, only: string) => (pageWide === null ? `${label}: Only you: ${only}` : `${label}: ${pageWide}${DOT}Only you: ${only}`),
 } as const;

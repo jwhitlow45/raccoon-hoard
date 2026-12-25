@@ -20,6 +20,7 @@ import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts"
 import { Add, AddLine } from "./Add.tsx";
 import { AskStep } from "./AskStep.tsx";
 import { Button } from "./Button.tsx";
+import { useDmCount } from "./dmCount.ts";
 import { fieldStyle, selectStyle } from "./Field.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { MoreSeeStep } from "./MoreSee.tsx";
@@ -359,6 +360,7 @@ export function OnlyYouPages({
   /** The page's history as the DM last read it, which says whether the value was ever shared, or null while it cannot tell (`removalHistory()`). */
   history?: readonly HistoryChange[] | null;
 }) {
+  const dmCount = useDmCount();
   const part = page.values?.parts.find((p) => p.part === field.key);
   const held = part !== undefined;
   const stored = held ? page.fields[field.key] : undefined;
@@ -372,10 +374,10 @@ export function OnlyYouPages({
   const id = `only-${field.key}`;
   const error = state?.error?.part === field.key ? state.error.words : null;
   // Its own name in each control's label, "Change Location, only you", apart from the page-wide value's beside it.
-  const named = { ...field, label: `${field.label}, ${part === undefined ? valueWords.onlyYou.toLowerCase() : partWords(part)}` };
+  const named = { ...field, label: `${field.label}, ${partWords(part, dmCount)}` };
   return (
     <div style={{ ...column, gap: 0, width: "100%" }}>
-      <ItemAudience item={{ kind: "field", key: field.key }} label={part === undefined ? undefined : { look: audienceLook(part.audience), words: partLead(part) }} over />
+      <ItemAudience item={{ kind: "field", key: field.key }} label={part === undefined ? undefined : { look: audienceLook(part.audience), words: partLead(part, dmCount) }} over />
       <div style={{ ...column, width: "100%" }}>
         <PagesField
           field={named}
@@ -437,6 +439,7 @@ export function OnlyYouValue({
   history?: readonly HistoryChange[] | null;
 }) {
   const key = onlyKey(field.key);
+  const dmCount = useDmCount();
   const part = page.values?.parts.find((p) => p.part === field.key);
   const held = part !== undefined;
   const draft = state.drafts[key];
@@ -493,7 +496,7 @@ export function OnlyYouValue({
     if (part === undefined || stored === undefined) return null;
     return (
       <div style={{ ...column, gap: gap.line }}>
-        <p style={line}>{`${partLead(part)}: ${shown(field, stored)}`}</p>
+        <p style={line}>{`${partLead(part, dmCount)}: ${shown(field, stored)}`}</p>
         <ItemLines item={{ kind: "field", key: field.key }} page={page} />
       </div>
     );
@@ -505,7 +508,7 @@ export function OnlyYouValue({
   const error = draft?.error ?? null;
   const asks = removing === null ? asksOf(state, key) : null;
   // Named for who reads it, "Status, only you" or after a reveal "Status, shared with Bree" (section 5.12), since the label over it says only who sees it.
-  const name = `${field.label}, ${part === undefined ? valueWords.onlyYou.toLowerCase() : partWords(part)}`;
+  const name = `${field.label}, ${partWords(part, dmCount)}`;
   return (
     <div style={{ ...column, gap: 0, width: "100%" }}>
       <ItemAudience item={{ kind: "field", key: field.key }} over />

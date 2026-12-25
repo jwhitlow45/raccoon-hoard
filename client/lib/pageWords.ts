@@ -2,6 +2,7 @@ import type { Audience, FieldValue, PageTitleProblem, TextFieldProblem } from "#
 import { type Field, fieldOf, PAGE_TYPES, statusMark, type PageType, type StatusMark } from "#shared/pageTypes.ts";
 import { commonWords } from "./accountWords.ts";
 import { ApiError } from "./api.ts";
+import { onlyDmsLabel } from "./audienceWords.ts";
 
 /**
  * The words of the page screens, from docs/design/m3-pages.md, Appendix G,
@@ -98,12 +99,13 @@ export function textProblemWords(problem: TextFieldProblem): string {
 
 /**
  * Who sees a page made here, as the menu's create row says it: **Only
- * you** for a DM page, **Only me** for an only-me page (section 5.1,
- * D-261202-22), the two audiences a page starts with. A page's own box,
+ * you** for a DM page, or **Only the DMs** in a campaign of more than one,
+ * and **Only me** for an only-me page (section 5.1, D-261225-19), the two
+ * audiences a page starts with. A page's own box,
  * shared or not, comes from client/lib/audienceWords.ts.
  */
-export function onlyWords(audience: Audience): string {
-  return audience === "dms" ? "Only you" : "Only me";
+export function onlyWords(audience: Audience, dmCount: number): string {
+  return audience === "dms" ? onlyDmsLabel(dmCount) : "Only me";
 }
 
 /** Who sees a new page, on New page, by the maker's role. */

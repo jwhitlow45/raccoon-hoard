@@ -128,11 +128,13 @@ test("the picker's room holds the line of each Player who can't read the page ye
 });
 
 test("a value's row names who reads it, and an item's audience comes from the DM's answer", () => {
-  assert.equal(partWords(part("status", "dms")), "only you");
-  assert.equal(partWords(part("status", "chosen", [bree])), "shared with Bree");
-  assert.equal(partWords(part("status", "party")), "shared with the party");
+  assert.equal(partWords(part("status", "dms"), 1), "only you");
+  assert.equal(partWords(part("status", "dms"), 2), "only the DMs");
+  assert.deepEqual([partWords(undefined, 1), partWords(undefined, 2)], ["only you", "only the DMs"], "a value not saved yet");
+  assert.equal(partWords(part("status", "chosen", [bree]), 2), "shared with Bree");
+  assert.equal(partWords(part("status", "party"), 2), "shared with the party");
   // A DM who cannot write the page reads the value on a line of its own, which starts with a capital (B4-FABLE-12).
-  assert.deepEqual([part("status", "dms"), part("status", "chosen", [bree]), part("status", "party")].map(partLead), ["Only you", "Shared with Bree", "Shared with the party"]);
+  assert.deepEqual([part("status", "dms"), part("status", "chosen", [bree]), part("status", "party")].map((p) => partLead(p, 2)), ["Only the DMs", "Shared with Bree", "Shared with the party"]);
   const p = page([secret("a", "chosen", [bree])], [part("title", "party")]);
   assert.deepEqual(itemAudience(p, { kind: "secret", id: "a" }), { kind: "chosen", readers: [bree] });
   assert.deepEqual(itemAudience(p, { kind: "title" }), { kind: "party", readers: [] });

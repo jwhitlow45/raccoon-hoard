@@ -5,8 +5,8 @@ import { bytesWords, changedWords, changeTypeWords, onlyWords, dayOneHint, field
 
 /** The page screens' words (docs/design/m3-pages.md, Appendix G). */
 
-test("a new page's audience: Only you for a DM page, naming the other DMs when there are any, and Only me for a Player's", () => {
-  assert.deepEqual([onlyWords("dms"), onlyWords("author")], ["Only you", "Only me"]);
+test("a new page's audience: Only you for a DM page, or Only the DMs when there are more, whom the sentences name, and Only me for a Player's", () => {
+  assert.deepEqual([onlyWords("dms", 1), onlyWords("dms", 2), onlyWords("author", 2)], ["Only you", "Only the DMs", "Only me"]);
   assert.equal(newPageAudienceWords("dm", 1), "Only you see a new page.");
   assert.equal(newPageAudienceWords("dm", 2), "Only you and the other DMs see a new page.");
   assert.equal(newPageAudienceWords("player", 2), "Only you see a new page. Not even the DM sees it.");

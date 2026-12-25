@@ -1,6 +1,6 @@
 import { PAGE_TYPES } from "#shared/pageTypes.ts";
 import { changeOf, type AudienceIds, type HistoryChange, type Page, type PageAudience, type RevealItem, type SharedAudience, type TrueValuePart } from "#shared/pages.ts";
-import { AUDIENCE_WORDS, fewChosen, playersWords, readsNow, type Names } from "./audienceWords.ts";
+import { AUDIENCE_WORDS, fewChosen, onlyDmsLabel, playersWords, readsNow, type Names } from "./audienceWords.ts";
 import type { Audience as Look } from "./theme.ts";
 
 /*
@@ -153,16 +153,16 @@ export function notYetRoom(page: PageAudience, listed: readonly string[], names:
   return [{ kind: "party" as const, readers: [] }, ...fewChosen(listed.filter((id) => !reads.has(id)))].map((to) => notYetWords(page, to, names)).filter((words) => words !== null);
 }
 
-/** A value's audience in a row's label: "only you", "shared with Bree", "shared with the party". It names the value's own setting, whoever can read its page. */
-export function partWords(part: Pick<TrueValuePart, "audience" | "readers">): string {
-  if (part.audience === "dms") return "only you";
+/** A value's audience in a row's label: "only you" or "only the DMs", which a value has from its start, "shared with Bree", "shared with the party". It names the value's own setting, whoever can read its page. */
+export function partWords(part: Pick<TrueValuePart, "audience" | "readers"> | undefined, dmCount: number): string {
+  if (part === undefined || part.audience === "dms") return onlyDmsLabel(dmCount).replace("Only", "only");
   if (part.audience === "party") return "shared with the party";
   return `shared with ${playersWords(part.readers.map((r) => r.displayName))}`;
 }
 
 /** The same to start a line, as a DM who cannot write the page reads a value: "Only you", "Shared with Bree", "Shared with the party". */
-export function partLead(part: Pick<TrueValuePart, "audience" | "readers">): string {
-  const words = partWords(part);
+export function partLead(part: Pick<TrueValuePart, "audience" | "readers">, dmCount: number): string {
+  const words = partWords(part, dmCount);
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
@@ -244,7 +244,7 @@ function countsOf(page: Pick<Page, "audience" | "secrets" | "values">, dmCount: 
     else if (named(part)) group(part.audience, part.readers).title = true;
   }
   const order = (a: SharedAudience) => (a === "dms" ? 0 : a === "chosen" ? 1 : 2);
-  const who = (g: { audience: SharedAudience; names: string[] }) => (g.audience === "dms" ? (dmCount > 1 ? "Only the DMs" : AUDIENCE_WORDS.onlyYou) : g.audience === "party" ? AUDIENCE_WORDS.theParty : playersWords(g.names));
+  const who = (g: { audience: SharedAudience; names: string[] }) => (g.audience === "dms" ? onlyDmsLabel(dmCount) : g.audience === "party" ? AUDIENCE_WORDS.theParty : playersWords(g.names));
   return [...groups.values()]
     .sort((a, b) => order(a.audience) - order(b.audience) || a.names.join().localeCompare(b.names.join()))
     .map((g) => ({ look: lookOf(g.audience), key: g.key, words: `${who(g)}: ${[many(g.secrets, "secret"), g.title ? "real name" : null, many(g.values, "value"), g.waits ? ONCE_SEEN : null].filter((part) => part !== null).join(", ")}` }));
