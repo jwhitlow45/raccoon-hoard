@@ -2,7 +2,7 @@ import { useContext, useLayoutEffect, useState, type RefObject } from "react";
 import type { AudienceIds, Page, RevealItem } from "#shared/pages.ts";
 import { idsOf } from "../lib/audienceIds.ts";
 import { withoutMore } from "../lib/moreSee.ts";
-import { ASKS_WORDS, asksWords, saveWords } from "../lib/moreSeeWords.ts";
+import { askedOf, ASKS_WORDS, asksWords, saveWords } from "../lib/moreSeeWords.ts";
 import type { Asks } from "../lib/pageState.ts";
 import { AskStep } from "./AskStep.tsx";
 import { Button } from "./Button.tsx";
@@ -15,8 +15,8 @@ import { guardPage, usePressGuard } from "./rowsInPlace.ts";
  * something its DM has not seen (docs/design/m4-audiences.md, D-261225-15,
  * D-261225-21): more people see it than the screen its typing began on
  * showed, or another DM wrote another meanwhile (`asks`). Nothing of it is
- * saved until the DM says so. **Save for the party too** or **Save mine**
- * saves it for everyone who sees it now, **Hide it and save** first hides
+ * saved until the DM says so. **Save for the party too** or **Save my
+ * change** saves it for everyone who sees it now, **Hide it and save** first hides
  * the stored value from those it names, and **Discard** drops the text and
  * shows the stored value again.
  *
@@ -40,7 +40,7 @@ export function MoreSeeStep({ item, asks, page, opener, questionId, says = false
   const refused = useItemRefused(item);
   const [hiding, setHiding] = useState(false);
   const words = asksWords(item, asks, page);
-  const guard = usePressGuard([words]);
+  const guard = usePressGuard([words, askedOf(asks)]);
   useLayoutEffect(guardPage, []);
   const hide = async () => {
     if (hiding || reveals === null) return;

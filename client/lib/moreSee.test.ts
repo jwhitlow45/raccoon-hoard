@@ -8,7 +8,7 @@ import { followProps, type PropsCopy } from "./copyProps.ts";
 import type { CopyDrafts, CopyProps, KeptField } from "./deviceStore.ts";
 import { dropTyped, keepTyped, pageKey, typedLeft, typedUnsaved, unsavedPages } from "./keptTyped.ts";
 import { DMS_ALONE, moreSee, withoutMore } from "./moreSee.ts";
-import { asksWords, saveWords } from "./moreSeeWords.ts";
+import { askedOf, asksWords, saveWords } from "./moreSeeWords.ts";
 import { asksOf, strays, textOf, textWaits, TITLE } from "./pageState.ts";
 import { CLOSE_BOUND_MS, closeStore, drainingStore, PageStore } from "./pageStore.ts";
 import { signedOut } from "./session.ts";
@@ -184,14 +184,14 @@ async function copied(server: Server, left: { props: CopyProps | null; drafts: C
 
 test("only those a text was not typed for are named, and hiding it from them leaves the rest", () => {
   const cases: Array<[AudienceIds, PageAudience, PageAudience | null, AudienceIds, string, string]> = [
-    [DMS_ALONE, party, { kind: "party" }, DMS_ALONE, "The party reads Status now. What you typed isn't saved yet.", "Save for the party too"],
-    [DMS_ALONE, chosen("Corin"), chosen("Corin"), DMS_ALONE, "Corin reads Status now. What you typed isn't saved yet.", "Save for Corin too"],
-    [idsOf(chosen("Bree")), chosen("Bree", "Corin", "Dana"), chosen("Corin", "Dana"), idsOf(chosen("Bree")), "Corin and Dana read Status now. What you typed isn't saved yet.", "Save for them too"],
-    [idsOf(chosen("Bree")), chosen("Corin"), chosen("Corin"), DMS_ALONE, "Corin reads Status now. What you typed isn't saved yet.", "Save for Corin too"],
-    [idsOf(chosen("Bree")), party, { kind: "party" }, idsOf(chosen("Bree")), "The party reads Status now. What you typed isn't saved yet.", "Save for the party too"],
-    [idsOf(chosen("Bree")), dms, null, DMS_ALONE, "", "Save mine"],
-    [idsOf(party), party, null, DMS_ALONE, "", "Save mine"],
-    [idsOf(party), chosen("Bree"), null, DMS_ALONE, "", "Save mine"],
+    [DMS_ALONE, party, { kind: "party" }, DMS_ALONE, "The party sees Status now. Your change isn't saved yet.", "Save for the party too"],
+    [DMS_ALONE, chosen("Corin"), chosen("Corin"), DMS_ALONE, "Corin sees Status now. Your change isn't saved yet.", "Save for Corin too"],
+    [idsOf(chosen("Bree")), chosen("Bree", "Corin", "Dana"), chosen("Corin", "Dana"), idsOf(chosen("Bree")), "Corin and Dana see Status now. Your change isn't saved yet.", "Save for them too"],
+    [idsOf(chosen("Bree")), chosen("Corin"), chosen("Corin"), DMS_ALONE, "Corin sees Status now. Your change isn't saved yet.", "Save for Corin too"],
+    [idsOf(chosen("Bree")), party, { kind: "party" }, idsOf(chosen("Bree")), "The party sees Status now. Your change isn't saved yet.", "Save for the party too"],
+    [idsOf(chosen("Bree")), dms, null, DMS_ALONE, "", "Save my change"],
+    [idsOf(party), party, null, DMS_ALONE, "", "Save my change"],
+    [idsOf(party), chosen("Bree"), null, DMS_ALONE, "", "Save my change"],
   ];
   for (const [saw, now, more, left, words, button] of cases) {
     const found = moreSee(saw, now);
@@ -204,18 +204,26 @@ test("only those a text was not typed for are named, and hiding it from them lea
   }
 });
 
-test("the question says whose value changed, to what, and who reads it as well, or that nobody of them reads its page yet", () => {
+test("the question says whose value changed, to what, and who sees it as well, or that nobody of them reads its page yet", () => {
   const says = (part: Part, more: PageAudience | null, stored: string, other: boolean, audience: PageAudience = party) => asksWords(itemOf(part), { more, stored, other }, { type: "character", audience });
-  assert.equal(says("title", { kind: "party" }, "Mira Vell", false), "The party reads the real name now. What you typed isn't saved yet.");
-  assert.equal(says("status", { kind: "party" }, "dead", false, dms), "The party reads Status once they see the page. What you typed isn't saved yet.");
-  assert.equal(says("status", null, "missing", true), 'Status is now "Missing". What you typed isn\'t saved yet.');
-  assert.equal(says("title", null, "Mira Vell", true), 'The real name is now "Mira Vell". What you typed isn\'t saved yet.');
-  assert.equal(says("status", { kind: "party" }, "missing", true), 'Status is now "Missing", and the party reads it. What you typed isn\'t saved yet.');
-  assert.equal(says("status", chosen("Bree", "Corin"), "missing", true, dms), 'Status is now "Missing", and Bree and Corin read it once they see the page. What you typed isn\'t saved yet.');
-  assert.equal(says("status", null, "", true), "Status has no value now. What you typed isn't saved yet.");
-  // A long value is cut, since the question is about whether it goes.
-  const long = asksWords({ kind: "field", key: "class" }, { more: null, stored: "word ".repeat(40).trim(), other: true }, { type: "character", audience: party });
-  assert.ok(long.length < 140 && long.includes('…". What'), long);
+  assert.equal(says("title", { kind: "party" }, "Mira Vell", false), "The party sees the real name now. Your change isn't saved yet.");
+  assert.equal(says("status", { kind: "party" }, "dead", false, dms), "The party sees Status once they see the page. Your change isn't saved yet.");
+  assert.equal(says("status", null, "missing", true), 'Status is now "Missing". Your change isn\'t saved yet.');
+  assert.equal(says("title", null, "Mira Vell", true), 'The real name is now "Mira Vell". Your change isn\'t saved yet.');
+  assert.equal(says("status", { kind: "party" }, "missing", true), 'Status is now "Missing", and the party sees it. Your change isn\'t saved yet.');
+  assert.equal(says("status", chosen("Bree", "Corin"), "missing", true, dms), 'Status is now "Missing", and Bree and Corin see it once they see the page. Your change isn\'t saved yet.');
+  assert.equal(says("status", null, "", true), "Status has no value now. Your change isn't saved yet.");
+  // All of a long value, since two may differ in their last words alone.
+  const long = (stored: string) => asksWords({ kind: "field", key: "class" }, { more: null, stored, other: true }, { type: "character", audience: party });
+  const words = "word ".repeat(40);
+  assert.equal(long(`${words}one`), `Class and level is now "${words}one". Your change isn't saved yet.`);
+  assert.notEqual(long(`${words}one`), long(`${words}two`));
+  // What a yes is given to says who as well, where two players have one name.
+  const sees = (id: string): PageAudience => ({ kind: "chosen", readers: [{ id, displayName: "Bree" }] });
+  const [one, other] = ["bree-1", "bree-2"].map((id) => ({ more: sees(id), now: sees(id), stored: "dead", other: false }));
+  assert.equal(asksWords(itemOf("status"), one!, { type: "character", audience: party }), asksWords(itemOf("status"), other!, { type: "character", audience: party }));
+  assert.notEqual(askedOf(one!), askedOf(other!));
+  assert.equal(askedOf(one!), askedOf({ ...one!, now: { kind: "chosen", readers: [{ id: "bree-1", displayName: "Bree of the Docks" }] } }));
 });
 
 test("a text typed while another DM shared its value is refused with nothing stored, stays typed with its question, and goes to whom the DM says yes to", async () => {

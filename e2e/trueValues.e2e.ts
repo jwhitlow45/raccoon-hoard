@@ -1196,7 +1196,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
     page.on("request", (request) => void (request.method() === "POST" && request.url().endsWith("/properties") && sent.push(request.postData() ?? "")));
     return sent;
   };
-  const asks = (at: Page | Locator, words: string) => at.getByRole("group", { name: `${words} What you typed isn't saved yet.`, exact: true });
+  const asks = (at: Page | Locator, words: string) => at.getByRole("group", { name: `${words} Your change isn't saved yet.`, exact: true });
   const button = (step: Locator, name: string) => step.getByRole("button", { name, exact: true });
   /** The tab reads the page again, as when its person comes back to it. */
   const comesBack = async (page: Page) => {
@@ -1209,10 +1209,10 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
     await draws(page);
   };
   const says = (page: Page, words: string) => waitFor(`the page to say ${words}`, async () => (await status(page)) === words || null);
-  const PARTY = "The party reads Class and level now.";
-  const BREE = "Bree reads Class and level now.";
+  const PARTY = "The party sees Class and level now.";
+  const BREE = "Bree sees Class and level now.";
   /** Any of the questions, whatever it says changed. */
-  const ANY = /What you typed isn't saved yet\.$/;
+  const ANY = /Your change isn't saved yet\.$/;
 
   for (const size of [PHONE, LAPTOP]) {
     test(`a value stays in its field and asks once, and goes for them too, hidden from them, or not at all, at ${size.width} px`, async () => {
@@ -1295,7 +1295,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
         const title = page.getByRole("textbox", { name: "Title", exact: true });
         await title.fill("Lio Vell, the Duke's spy");
         await w.setFor(w.cass, "title", "party");
-        const step = asks(page, "The party reads the real name now.");
+        const step = asks(page, "The party sees the real name now.");
         await step.waitFor();
         assert.deepEqual([await title.inputValue(), (await w.breeReads()).title], ["Lio Vell, the Duke's spy", "Lio Vell"], "Bree reads the name as stored");
         assert.equal(await page.getByRole("link", { name: "1 page not saved" }).count(), 0, "the question is on this very page");
@@ -1321,7 +1321,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
         await waits.waitFor();
         assert.equal((await w.stored()).title, "Lio Vell");
         await press(size, waits);
-        const hers = asks(page, "Bree reads the real name now.");
+        const hers = asks(page, "Bree sees the real name now.");
         await hers.waitFor();
         assert.equal(await title.inputValue(), "Lio Vell, the Duke's heir");
         await press(size, button(hers, "Hide it and save"));
@@ -1477,13 +1477,13 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
         assert.equal(await button(asks(a.panel, bard), "Hide it and save").count(), 0, "nobody else reads it");
         await press(size, button(name, "Discard"));
         assert.equal(await a.title.inputValue(), "Lio Marsh");
-        await press(size, button(asks(a.panel, bard), "Save mine"));
+        await press(size, button(asks(a.panel, bard), "Save my change"));
         await waitFor("Ash's value stored", async () => (await w.stored()).class === "Duelist 4" || null);
         await says(a.page, "Saved");
         // Cass said yes to going over "Bard 1", which is gone, and the party reads the value by now.
         await w.setFor(w.dm, "class", "party");
-        await press(size, button(asks(c.panel, bard), "Save mine"));
-        const both = asks(c.panel, 'Class and level is now "Duelist 4", and the party reads it.');
+        await press(size, button(asks(c.panel, bard), "Save my change"));
+        const both = asks(c.panel, 'Class and level is now "Duelist 4", and the party sees it.');
         await both.waitFor();
         await layoutOk(c.page, size, "newer-value-shared");
         assert.deepEqual([await c.field.inputValue(), (await w.breeReads()).class], ["Duelist 5", "Duelist 4"]);

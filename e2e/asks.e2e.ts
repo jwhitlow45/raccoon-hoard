@@ -784,7 +784,7 @@ describe("a question that another DM's change leaves nothing to ask", () => {
         await holdClock(page);
         await pastDoubleTap(page);
         await panel.getByLabel(/^Status, /).selectOption("missing");
-        const step = panel.getByRole("group", { name: "Corin reads Status now. What you typed isn't saved yet.", exact: true });
+        const step = panel.getByRole("group", { name: "Corin sees Status now. Your change isn't saved yet.", exact: true });
         await step.waitFor();
         // The finger was on its way to what stood there.
         for (const name of ["Save for Corin too", "Hide it and save", "Discard"]) {
@@ -815,7 +815,7 @@ describe("a question that opens under a field", () => {
       const at = `${w.id}/pages/${w.person}`;
       await api(ash, "POST", `${at}/audience`, asShown((await api<{ page: PageAnswer }>(ash, "GET", at)).page, { audience: "party", item: { kind: "field", key: "status" } }));
       await panel.getByLabel(/^Status, /).selectOption("missing");
-      const step = panel.getByRole("group", { name: "The party reads Status now. What you typed isn't saved yet.", exact: true });
+      const step = panel.getByRole("group", { name: "The party sees Status now. Your change isn't saved yet.", exact: true });
       const boxOf = async (part: Locator) => (await part.boundingBox())!;
       const words = await boxOf(step.locator("p").first());
       const [save, hide] = await Promise.all(["Save for the party too", "Hide it and save"].map((name) => boxOf(step.getByRole("button", { name, exact: true }))));
