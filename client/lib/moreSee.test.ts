@@ -10,7 +10,7 @@ import { dropTyped, keepTyped, pageKey, typedLeft, typedUnsaved, unsavedPages } 
 import { DMS_ALONE, moreSee, withoutMore } from "./moreSee.ts";
 import { askedOf, asksWords, saveWords } from "./moreSeeWords.ts";
 import { asksOf, strays, textOf, textWaits, TITLE } from "./pageState.ts";
-import { CLOSE_BOUND_MS, closeStore, drainingStore, PageStore } from "./pageStore.ts";
+import { CLOSE_BOUND_MS, closeStore, drainingStore, PageStore, writing } from "./pageStore.ts";
 import { signedOut } from "./session.ts";
 import { editsIn, onlyKey } from "./typedEdits.ts";
 
@@ -709,22 +709,27 @@ test("a save that comes through once the page's next screen reads and writes tak
   }
 });
 
-test("a text saved behind a slow save never goes over what another DM wrote between the two, and asks (SAY-OPUS-6)", async () => {
+test("a text saved behind a slow save never goes over what another DM wrote between the two, and asks, and the page has a write on its way until then (SAY-OPUS-6)", async () => {
   for (const part of PARTS) {
     const held: Array<() => void> = [];
     const s = await opened(new Server(), { held });
+    const saving = () => writing(s.store.snapshot());
+    s.read();
+    assert.equal(saving(), false, "a read is none");
+    await settled();
     s.type(part, "alive");
     s.save(part);
     await settled();
+    assert.deepEqual([saving(), textWaits(s.store.snapshot())], [true, false]);
     s.type(part, "missing");
     s.save(part);
     held.shift()!();
     await settled();
-    assert.equal(s.server.stored[part], "alive");
+    assert.deepEqual([s.server.stored[part], saving()], ["alive", true]);
     s.server.wrote(part, "retired");
     held.shift()!();
     await settled();
-    assert.deepEqual([s.server.stored[part], s.asks(part)?.stored, s.text(part)], ["retired", "retired", "missing"]);
+    assert.deepEqual([s.server.stored[part], s.asks(part)?.stored, s.text(part), saving()], ["retired", "retired", "missing", false]);
   }
 });
 

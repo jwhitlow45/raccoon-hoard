@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { EDITOR_WORDS, haltWords } from "./editorWords.ts";
+import { EDITOR_WORDS, haltWords, pageStatusLine, type StatusLine } from "./editorWords.ts";
 
 test("a refusal an edit can fix says to undo the last change, and any other says to copy the text and reload (M3C-OPUS-5)", () => {
   for (const code of ["invalid_body", "bad_request"]) assert.equal(haltWords({ kind: "refused", code, detail: {} }), EDITOR_WORDS.invalid, code);
@@ -13,4 +13,14 @@ test("a refusal an edit can fix says to undo the last change, and any other says
   );
   for (const code of ["cross_origin", "status_418"]) assert.equal(haltWords({ kind: "refused", code, detail: {} }), EDITOR_WORDS.reload, code);
   assert.equal(haltWords({ kind: "invalid" }), EDITOR_WORDS.invalid);
+});
+
+test("the page's status says Saved only once none of its writes is on its way and no text of its waits, and what the editor says besides comes first (SAY-OPUS-6)", () => {
+  const says = (editor: StatusLine | null, writes: boolean, waits: boolean) => pageStatusLine(editor, { writes, waits })?.words ?? null;
+  const line = (words: string): StatusLine => ({ words, detail: null, tone: "quiet" });
+  const saved = line(EDITOR_WORDS.saved);
+  assert.deepEqual([says(saved, false, false), says(saved, true, false), says(saved, true, true), says(saved, false, true)], ["Saved", "Saving…", "Saving…", "Not saved yet"]);
+  assert.deepEqual([says(null, false, false), says(null, true, false), says(null, false, true)], [null, "Saving…", "Not saved yet"], "before the editor has loaded");
+  for (const words of [EDITOR_WORDS.saving, EDITOR_WORDS.offline, EDITOR_WORDS.notSaved]) assert.equal(says(line(words), true, true), words);
+  assert.equal(pageStatusLine(saved, { writes: false, waits: true })?.tone, "warning");
 });

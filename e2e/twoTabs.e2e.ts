@@ -166,7 +166,7 @@ describe("a request that waited while another account signed in in a second tab 
       await panel.getByLabel("Status", { exact: true }).selectOption("alive");
       await waitFor("the first write stored", out.answered);
       await hidden.selectOption("");
-      await waitFor("the removal's wait", async () => (await hidden.isDisabled()) && (await hidden.inputValue()) === "");
+      await waitFor("the removal's wait", async () => (await hidden.inputValue()) === "" && (await tab.page.getByRole("status", { name: "Autosave" }).textContent()) === "Saving…");
       await refusedAfterItsWait(tab, { session, from: wren, to: odo }, out);
       const { rows } = await db.query<{ part: string }>("select part from page_true_values where page_id = $1", [marrow.id]);
       assert.deepEqual(rows, [{ part: "status" }]);

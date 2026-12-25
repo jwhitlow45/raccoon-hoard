@@ -22,7 +22,7 @@ import { SECRET_WORDS } from "../lib/secretWords.ts";
 import type { Edits, KeptField, KnownRecord } from "../lib/deviceStore.ts";
 import { dmAnswer, fencedAsk, fenceNow, stands, type Fence } from "../lib/fence.ts";
 import { Hold } from "../lib/hold.ts";
-import { EDITOR_WORDS, haltWords, keptFieldWords, keptTitleWords, statusWords, waitingWords } from "../lib/editorWords.ts";
+import { EDITOR_WORDS, haltWords, keptFieldWords, keptTitleWords, statusWords, waitingWords, type StatusLine } from "../lib/editorWords.ts";
 import { deletesInCopy, dropKept, onKept, peekKept, tabDeletes, type Kept } from "../lib/keptText.ts";
 import type { SecretDeletes } from "../lib/secretDeletes.ts";
 import { holdsDeletionsAlone, keptLabel, PageCopy, takenAt, type Carried, type PageRead } from "../lib/pageCopy.ts";
@@ -88,9 +88,6 @@ import { addSecret, afterCursor, DeletedLinks, linkHandles, makeSecret, restoreS
  * shows the copy's text, with **Copy my text** and, for a role that no
  * longer writes, **Discard my changes**.
  */
-
-/** What the row under the page's title shows at its end: the save status and, after a temporary failure, what waits. */
-export type StatusLine = { words: string; detail: string | null; tone: "quiet" | "warning" };
 
 /** Where the editing of this page stands in this tab. */
 type Mode =

@@ -987,7 +987,7 @@ describe("an answer given while another is on its way", () => {
     }
   });
 
-  test("takes an only-you value away once the write before it is done, and shows its own wait until then", async () => {
+  test("takes an only-you value away once the write before it is done, and the page says Saving until then (SAY-OPUS-6)", async () => {
     const w = await world();
     const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/pages/${w.plain}`);
     try {
@@ -1001,10 +1001,13 @@ describe("an answer given while another is on its way", () => {
       await waitFor("the first write sent", () => writes.held.length === 1 || null);
       assert.equal(await hidden.isDisabled(), false, "another field's write is no wait of its own");
       await hidden.selectOption("");
-      await waitFor("its own wait", async () => (await hidden.isDisabled()) || null);
+      // The list can still be changed back while its removal waits, so the wait shows in the page's status.
+      const saves = page.getByRole("status", { name: "Autosave" });
+      await waitFor("its wait", async () => ((await hidden.inputValue()) === "" && (await saves.textContent()) === "Saving…") || null);
       assert.equal(writes.held.length, 1, "it waits for the first");
       await writes.letGo();
       await hidden.waitFor({ state: "detached" });
+      await saves.getByText("Saved", { exact: true }).waitFor();
       const { rows } = await db.query<{ n: number }>("select count(*)::int as n from page_true_values where page_id = $1", [w.plain]);
       assert.equal(rows[0]!.n, 0);
     } finally {

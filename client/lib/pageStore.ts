@@ -1219,7 +1219,7 @@ export function drainingStore(key: string): PageStore | null {
 }
 
 /** Whether `state` still has a write, a type change or a names edit, queued or out. */
-function writing(state: PageState): boolean {
+export function writing(state: PageState): boolean {
   return [...state.sent, ...state.queue].some((op) => op.kind !== "read");
 }
 

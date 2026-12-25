@@ -30,11 +30,10 @@ import { AudienceGroups, AudienceWord } from "../components/Audience.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { Words } from "../components/Words.tsx";
 import { useLook } from "../lib/look.ts";
-import type { StatusLine } from "../editor/PageEditor.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { audienceInWords, audienceLook } from "../lib/audienceWords.ts";
 import { headerFrame } from "../lib/coverView.ts";
-import { EDITOR_WORDS, statusWords } from "../lib/editorWords.ts";
+import { pageStatusLine, type StatusLine } from "../lib/editorWords.ts";
 import { COVER_WORDS } from "../lib/coverWords.ts";
 import { ApiError, restorePage } from "../lib/api.ts";
 import { useOnline } from "../lib/connection.ts";
@@ -46,7 +45,7 @@ import { makesPages } from "../lib/newPage.ts";
 import { navigate } from "../lib/navigation.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
 import { asksOf, editable, readsAlone, shownPage, textOf, textWaits, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
-import { closeNow, usePageStore, type PageStore } from "../lib/pageStore.ts";
+import { closeNow, usePageStore, writing, type PageStore } from "../lib/pageStore.ts";
 import { settleWrites } from "../lib/reveals.ts";
 import { everShared, itemCounts } from "../lib/revealWords.ts";
 import { removalHistory, sharesPage } from "../lib/sharing.ts";
@@ -383,8 +382,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
     }
   };
   const status = pageStatus(page, dmCount);
-  // Its reader takes the editor's "Saved" for the whole page's, so it waits for the title and the fields too (D-261225-15).
-  const autosave: StatusLine | null = textWaits(state) && (saveStatus === null || saveStatus.words === statusWords("saved")) ? { words: EDITOR_WORDS.notSavedYet, detail: null, tone: "warning" } : saveStatus;
+  const autosave = pageStatusLine(saveStatus, { writes: writing(state), waits: textWaits(state) });
   const namesValues = archived || preview ? null : values;
   const panel = (part: "all" | "fields" | "links") => <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} part={part} sharing={shared} values={namesValues} valuesState={valuesState} />;
   // Whether its DM may change who sees it here, known before the controller that does it is made.
