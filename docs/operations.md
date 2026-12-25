@@ -998,17 +998,19 @@ writes no line of its own: the closed socket's `socket closed` line says
 `closedWith` `1013`.
 A write whose commit went unanswered keeps its campaign's other work
 waiting until the server has read how it ended, at most 10 seconds before
-it ends that write's connection to the database, and writes a
-`commit settled` info line with its `outcome`. When the outcome still
-can't be read after 20 seconds, the line says `unknown`, and for a write
-to a whole campaign, such as a removal or an archive, every socket of the
-campaign closes, with a warn line, `sockets closed for a commit whose
-outcome is unknown`. For a write to one page, only that page closes on
-every tab that has it open, as busy for a moment, with a warn line, `pages
-closed for a commit whose outcome is unknown`. The tabs connect again, or
-open the page again, and read what the database holds. The server goes on asking how that write ended, and once
-it knows writes a second `commit settled` line with `late` true and reads
-again what the write could have changed. Several such lines mean the
+it ends that write's connection to the database, and writes a `commit
+settled` info line with its `outcome`. When the outcome still can't be
+read after 20 seconds, the line says `unknown`, and for a write to a whole
+campaign, such as a removal or an archive, every socket of the campaign
+closes, with a warn line, `sockets closed for a commit whose outcome is
+unknown`. For a write to one page, only that page closes on every tab that
+has it open, as busy, with a warn line, `pages closed for a commit whose
+outcome is unknown`. The server goes on asking how that write ended, and
+until it knows, the page answers busy to anyone who can read it, or every
+page of the campaign does once a second such write waits. Once it knows it
+writes a second `commit settled` line with `late` true and reads again
+what the write could have changed, and the tabs connect again, or open the
+page again, and read what the database holds. Several such lines mean the
 database is unreachable or overloaded.
 Each campaign with open tabs has its members read again once a minute,
 each at a time of its own. A read that fails writes a warn

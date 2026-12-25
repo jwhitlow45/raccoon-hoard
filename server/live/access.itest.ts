@@ -629,7 +629,7 @@ describe("a COMMIT whose answer was lost", () => {
     player.ws.close();
   });
 
-  test("a page hold whose outcome stays unknown closes that page busy, with its retry, on every socket, the DM's too, and nothing else", async () => {
+  test("a page hold whose outcome stays unknown closes that page busy, with its retry, on every socket, the DM's too, and nothing else, and the page opens again once the follow reads the write", async () => {
     const w = await world();
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party" });
     const other = await insertPage(owner, { campaign: w.campaign, audience: "party" });
@@ -651,8 +651,10 @@ describe("a COMMIT whose answer was lost", () => {
     const lines = log.entries().slice(before);
     assert.equal(lines.find((e) => e.msg === "commit settled")?.outcome, "unknown");
     assert.ok(lines.some((e) => e.msg === "pages closed for a commit whose outcome is unknown" && e.pageId === page && e.pages === 2));
-    // The sockets stay, with the other page open, and the page opens again from a fresh read.
+    // The sockets stay, with the other page open, and the page opens again from a fresh read once the follow found the
+    // write aborted (server/live/holds.itest.ts holds the open meanwhile).
     assert.deepEqual(about(player, other), ["opened"]);
+    await until("the follow reads the write final", () => log.entries().slice(before).some((e) => e.msg === "commit settled" && e.late === true));
     dm.open(page);
     assert.equal((await dm.next("opened")).page, page);
     dm.ws.close();

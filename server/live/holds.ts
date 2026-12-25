@@ -53,7 +53,8 @@ import type { Settler } from "./settle.ts";
  * every seat a campaign hold covers ends, since the write may still land
  * after any read, and the settler then follows that write in the
  * background and queues one recheck on the campaign's executor once its
- * outcome reads final (D-261223-134).
+ * outcome reads final (D-261223-134). Until then an open of a page it
+ * covers answers `busy` to a viewer with access (D-261225-2).
  *
  * A route calls `run()` only once its session and its binding are checked
  * and its short read let the caller in, so a request answered `401` or
@@ -316,6 +317,16 @@ export class Holds {
       }
       this.#late.delete(campaign);
     })().catch((err: unknown) => this.#log.error({ err, campaignId: campaign }, "membership recheck failed"));
+  }
+
+  /**
+   * Whether a write on `page`, or on the whole campaign, whose outcome stayed unknown is still followed. An open of such a
+   * page answers `busy` until then (server/live/pages.ts, D-261225-2). Set before the hold's executor is released and
+   * cleared once the last write reads final, after its recheck is queued, so an open that reads after it reads that write.
+   */
+  followed(campaign: string, page: string): boolean {
+    const watch = this.#late.get(campaign);
+    return watch !== undefined && (watch.page === null || watch.page === page);
   }
 
   /** Takes each campaign's executor in ascending ID, releasing those it took when a later one is refused or its wait ends. */

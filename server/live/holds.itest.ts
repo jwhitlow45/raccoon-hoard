@@ -5,7 +5,7 @@ import { after, afterEach, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import pg from "pg";
 import WebSocket from "ws";
-import { CLOSE } from "#shared/live/limits.ts";
+import { BUSY_RETRY_S, CLOSE } from "#shared/live/limits.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp, imageCleanupOf } from "../app.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
@@ -191,6 +191,13 @@ async function within<T>(promise: Promise<T>, what: string, ms = 5_000): Promise
 
 async function endedNow(s: TestSocket): Promise<void> {
   assert.equal((await within(s.closed, "the socket's close")).code, CLOSE.ended);
+}
+
+/** The answer to the socket's open numbered `o`: an `opened` or a `closed` that carries that number. */
+async function answerTo(s: TestSocket, o: number): Promise<Record<string, unknown>> {
+  const answer = () => s.messages.find((m) => m.o === o && (m.t === "opened" || m.t === "closed"));
+  await until(`the answer to open ${o}`, () => answer() !== undefined);
+  return answer()!;
 }
 
 async function stillOpen(s: TestSocket): Promise<void> {
@@ -547,6 +554,95 @@ describe("a hold's COMMIT whose answer was lost", () => {
       late.map((e) => [e.campaignId, e.outcome]),
       [[campaign, "committed"]],
     );
+  });
+});
+
+describe("a page hold whose outcome a settle left unknown", () => {
+  /** The page's audience changed by its DM, the COMMIT kept back so the settle answers unknown and the follow waits on it. */
+  async function lostAudience(dm: TestSession, campaign: string, page: string, audience: string): Promise<void> {
+    loseCommit = "late";
+    settleBlind = true;
+    const res = await call("POST", `/api/campaigns/${campaign}/pages/${page}/audience`, dm, { body: { audience } });
+    settleBlind = false;
+    assert.equal(res.status, 500);
+  }
+
+  /** Waits for the follow's last write to read final, the moment the follow ends. */
+  async function followed(campaign: string, from: number, outcome: string): Promise<void> {
+    await until("the follow reads the write final", () => log.entries().slice(from).some((e) => e.msg === "commit settled" && e.late === true && e.campaignId === campaign));
+    const late = log.entries().slice(from).filter((e) => e.msg === "commit settled" && e.late === true);
+    assert.deepEqual(late.map((e) => e.outcome), [outcome]);
+  }
+
+  /** Opens the page and answers how its answer reads, `opened` or the close's reason. */
+  async function reopen(s: TestSocket, page: string): Promise<string> {
+    const msg = await answerTo(s, s.open(page));
+    assert.equal(msg.page, page);
+    return msg.t === "opened" ? "opened" : `closed ${String(msg.why)}`;
+  }
+
+  test("answers each open busy while the follow waits, then gone to the Player who lost the page and opened to the DM, never the state before it landed", async () => {
+    const { dm, player, campaign } = await table();
+    const page = await insertPage(owner, { campaign, audience: "party" });
+    const [dmSocket, playerSocket] = [await socket(dm, campaign), await socket(player, campaign)];
+    for (const s of [dmSocket, playerSocket]) assert.equal(await reopen(s, page), "opened");
+    const before = log.entries().length;
+    await lostAudience(dm, campaign, page, "dms");
+    for (const s of [dmSocket, playerSocket]) assert.deepEqual(await within(s.next("closed"), "the drop"), { t: "closed", page, o: 1, why: "busy", retry: BUSY_RETRY_S });
+    // The removal waits uncommitted, so a read finds the page as it was, and a join would hand the Player what it may lose.
+    for (const s of [playerSocket, dmSocket]) assert.equal(await reopen(s, page), "closed busy");
+    assert.equal(await reopen(playerSocket, page), "closed busy");
+    await kept!.land();
+    kept = null;
+    await followed(campaign, before, "committed");
+    assert.equal(await reopen(playerSocket, page), "closed gone");
+    assert.equal(await reopen(dmSocket, page), "opened");
+    assert.equal(playerSocket.messages.filter((m) => m.t === "opened" && m.page === page).length, 1);
+  });
+
+  test("whose write is aborted opens the page again for everyone once the follow reads it", async () => {
+    const { dm, player, campaign } = await table();
+    const page = await insertPage(owner, { campaign, audience: "party" });
+    const [dmSocket, playerSocket] = [await socket(dm, campaign), await socket(player, campaign)];
+    for (const s of [dmSocket, playerSocket]) assert.equal(await reopen(s, page), "opened");
+    const before = log.entries().length;
+    await lostAudience(dm, campaign, page, "dms");
+    for (const s of [dmSocket, playerSocket]) assert.equal((await within(s.next("closed"), "the drop")).why, "busy");
+    assert.equal(await reopen(playerSocket, page), "closed busy");
+    kept!.drop();
+    kept = null;
+    await followed(campaign, before, "aborted");
+    for (const s of [dmSocket, playerSocket]) assert.equal(await reopen(s, page), "opened");
+  });
+
+  test("answers a Player's open of a page it may not read as it answers a missing one, queued behind the settle and while the follow waits", async () => {
+    const { dm, player, campaign } = await table();
+    const hidden = await insertPage(owner, { campaign });
+    const missing = randomUUID();
+    const dmSocket = await socket(dm, campaign);
+    const playerSocket = await socket(player, campaign);
+    assert.equal(await reopen(dmSocket, hidden), "opened");
+    // The settle holds the executor until its clock goes blind, so both opens queue behind it, with the DM's subscription to drop.
+    loseCommit = "late";
+    const res = call("POST", `/api/campaigns/${campaign}/pages/${hidden}/audience`, dm, { body: { audience: "party" } });
+    await until("the COMMIT is kept back", () => kept !== null);
+    const answers = [playerSocket.open(hidden), playerSocket.open(missing)];
+    await until("both opens wait", () => liveOf(app).executors.of(campaign).waiting(player.account).tasks === 2);
+    blindClock = Date.now();
+    settleBlind = true;
+    assert.equal((await res).status, 500);
+    settleBlind = false;
+    const queued = await Promise.all(answers.map((o) => answerTo(playerSocket, o)));
+    assert.deepEqual(queued.map((m) => [m.page, m.t, m.why]), [
+      [hidden, "closed", "gone"],
+      [missing, "closed", "gone"],
+    ]);
+    assert.equal((await within(dmSocket.next("closed"), "the drop")).why, "busy");
+    assert.deepEqual([await reopen(playerSocket, hidden), await reopen(playerSocket, missing)], ["closed gone", "closed gone"]);
+    // With access the same open answers busy, which the Player above never met.
+    assert.equal(await reopen(dmSocket, hidden), "closed busy");
+    kept!.drop();
+    kept = null;
   });
 });
 

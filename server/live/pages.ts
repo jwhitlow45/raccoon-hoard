@@ -94,6 +94,11 @@ export type AccessRead = (campaign: string, viewer: Viewer, pages: readonly stri
 
 export type LivePagesDeps = {
   read: AccessRead;
+  /**
+   * Whether a write on `page`, or on the whole campaign, whose outcome a settle left unknown is still followed
+   * (server/live/holds.ts), so an open of the page answers `busy` until the follow reads it final (D-261225-2).
+   */
+  followed: (campaign: string, page: string) => boolean;
   executors: Executors;
   buffers: SendBuffers;
   log: OverloadLog & { error(fields: Record<string, unknown>, msg: string): void };
@@ -182,20 +187,21 @@ export class LivePages {
   }
 
   /**
-   * Closes `page` on every socket that has it open or opening, with no read, as a hold whose outcome stayed unknown must
-   * (D-261223-134). It answers `busy` with its retry, not `gone`: the tab opens the page again and reads what the database
-   * then holds, and none deletes its device copy for a write that may never have landed (D-261225-2).
+   * Ends `page`'s subscription on every socket that holds it, with no read, as a hold whose outcome stayed unknown must
+   * (D-261223-134), and answers how many it ended. One with no open of the page queued behind it answers `busy` with its
+   * retry, not `gone`, so the tab opens the page again, and none deletes its device copy for a write that may never have
+   * landed. One with an open queued goes without a word, since the tab waits for that open's answer, and the open stays
+   * queued: it reads for itself, as a retry would, `gone` without access and `busy` while the write is followed, so
+   * nothing here tells a hidden page from a missing one (D-261225-2).
    */
   drop(sockets: readonly PageSocket[], page: string): number {
     let dropped = 0;
     for (const s of sockets) {
-      const opening = s.opening.get(page);
-      s.opening.delete(page);
       const held = s.pages.get(page);
-      if (!opening?.leave() && !held) continue;
+      if (!held) continue;
       dropped++;
-      // An open still queued replaced the subscription, so the tab waits for that open's answer.
-      this.#lost(s, page, opening?.o ?? held!.o, "busy", BUSY_RETRY_S);
+      if (s.opening.has(page)) s.pages.delete(page);
+      else this.#lost(s, page, held.o, "busy", BUSY_RETRY_S);
     }
     return dropped;
   }
@@ -244,9 +250,15 @@ export class LivePages {
     return taken;
   }
 
-  /** An open's read and join, in one task, so no recheck falls between them. An open no longer the page's latest joins nothing. */
+  /**
+   * An open's read and join, in one task, so no recheck falls between them. An open no longer the page's latest joins
+   * nothing. A page a write still followed covers answers `busy` after the read, and only with access, so it names no
+   * page its viewer cannot read (D-261225-2).
+   */
   async #join(s: PageSocket, page: string, preview: string | null, o: number, latest: () => boolean): Promise<void> {
     if (s.closing || s.seat.ended || !latest()) return;
+    // Asked before the read: a follow that ends during it leaves `busy`, which a retry corrects, never a stale join.
+    const followed = this.#d.followed(s.campaign, page);
     const viewer = { account: s.account, preview };
     let read: AccessFound | null;
     try {
@@ -263,6 +275,10 @@ export class LivePages {
     if (s.closing || s.seat.ended || !latest()) return;
     if (!access || !facts) {
       this.#lost(s, page, o, "gone");
+      return;
+    }
+    if (followed) {
+      this.#lost(s, page, o, "busy", BUSY_RETRY_S);
       return;
     }
     const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: access.secrets.map((x) => x.id) };

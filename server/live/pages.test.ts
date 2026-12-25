@@ -81,6 +81,7 @@ function table(opts: { input?: WaitingInput } = {}) {
   const warns: string[] = [];
   const pages = new LivePages({
     read: () => Promise.reject(new Error("no read here")),
+    followed: () => false,
     executors,
     buffers: new SendBuffers(),
     log: { warn: (_f, msg) => warns.push(msg), error: (_f, msg) => warns.push(msg) },
@@ -152,20 +153,77 @@ describe("pages a socket holds", () => {
 });
 
 describe("a page hold whose outcome stays unknown", () => {
-  test("closes the page busy with its retry on each socket that holds or opens it, with no read, the number of the open the tab waits on, and nothing else (D-261225-2)", () => {
+  test("ends the page's subscriptions with no read: busy with its retry where no open waits, without a word where one does, which stays queued to read for itself (D-261225-2)", () => {
     const t = table();
-    const [holds, opens, other] = [socket("a"), socket("b"), socket("c")];
+    const [holds, opens, queued, other] = [socket("a"), socket("b"), socket("c"), socket("d")];
     held(holds, "p1");
     held(holds, "p2");
     held(opens, "p1");
     t.pages.open(opens, "p1", "party", 3, 10);
+    t.pages.open(queued, "p1", null, 4, 10);
     held(other, "p2");
-    assert.equal(t.pages.drop([holds, opens, other], "p1"), 2);
+    assert.equal(t.pages.drop([holds, opens, queued, other], "p1"), 2);
     assert.deepEqual(holds.ws.sent, [{ t: "closed", page: "p1", o: 0, why: "busy", retry: BUSY_RETRY_S }]);
-    assert.deepEqual(opens.ws.sent, [{ t: "closed", page: "p1", o: 3, why: "busy", retry: BUSY_RETRY_S }]);
-    assert.deepEqual(other.ws.sent, []);
     assert.deepEqual([...holds.pages.keys()], ["p2"]);
-    assert.equal(opens.pages.size + opens.opening.size, 0);
+    // The tab waits for its open's answer, which the open gives once it reads.
+    assert.deepEqual(opens.ws.sent, []);
+    assert.equal(opens.pages.size, 0);
+    assert.equal(opens.opening.get("p1")?.o, 3);
+    assert.deepEqual(queued.ws.sent, []);
+    assert.equal(queued.opening.get("p1")?.o, 4);
+    assert.deepEqual(other.ws.sent, []);
+  });
+});
+
+describe("an open of a page a write still follows", () => {
+  /** An access table whose read finds the pages in `readable`, and whose follow covers the pages in `followed`. */
+  function following(readable: readonly string[], followed: readonly string[]) {
+    const access: LiveAccess = { edit: false, why: "role", rev: null, secrets: [] };
+    const pages = new LivePages({
+      read: async (_campaign, _viewer, ids, factsFor) => {
+        const found = new Map(ids.filter((id) => readable.includes(id)).map((id) => [id, access] as const));
+        return { access: found, facts: new Map(factsFor(found).map((id) => [id, { links: {}, images: [] }] as const)) };
+      },
+      followed: (_campaign, page) => followed.includes(page),
+      executors: new Executors(),
+      buffers: new SendBuffers(),
+      log: { warn: () => undefined, error: () => undefined },
+      close: () => undefined,
+      now: () => 0,
+    });
+    return pages;
+  }
+
+  test("answers busy with its retry for a viewer with access, and nothing joins, the page it replaced going too", async () => {
+    const pages = following(["p1"], ["p1"]);
+    const s = socket();
+    held(s, "p1");
+    pages.open(s, "p1", null, 1, 10);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(s.ws.sent, [{ t: "closed", page: "p1", o: 1, why: "busy", retry: BUSY_RETRY_S }]);
+    assert.equal(s.pages.size + s.opening.size, 0);
+  });
+
+  test("answers gone without access, as a missing page does, so the follow names no hidden page", async () => {
+    const pages = following([], ["hidden"]);
+    const s = socket();
+    pages.open(s, "hidden", null, 1, 10);
+    pages.open(s, "missing", null, 2, 10);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(s.ws.sent, [
+      { t: "closed", page: "hidden", o: 1, why: "gone" },
+      { t: "closed", page: "missing", o: 2, why: "gone" },
+    ]);
+  });
+
+  test("opens a page no followed write covers", async () => {
+    const pages = following(["p1", "p2"], ["p2"]);
+    const s = socket();
+    pages.open(s, "p1", null, 1, 10);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(s.ws.sent[0]?.t, "opened");
+    assert.equal(s.pages.has("p1"), true);
   });
 });
 
@@ -260,6 +318,7 @@ describe("an open's read", () => {
     const closedBy: number[] = [];
     const pages = new LivePages({
       read: () => Promise.reject(err),
+      followed: () => false,
       executors: new Executors(),
       buffers: new SendBuffers(),
       log: { warn: () => undefined, error: () => undefined },
@@ -302,6 +361,7 @@ describe("a recheck", () => {
         const found = new Map(ids.map((id) => [id, access] as const));
         return { access: found, facts: new Map(factsFor(found).map((id) => [id, facts] as const)) };
       },
+      followed: () => false,
       executors: new Executors(),
       buffers: new SendBuffers(),
       log: { warn: () => undefined, error: () => undefined },
@@ -368,6 +428,7 @@ describe("a socket's close", () => {
  * itself and as a preview, closes, hides and shows of a page each with its
  * recheck, secrets of a page shown and hidden with its recheck, rechecks
  * of every page, drops of a page whose write's outcome stayed unknown,
+ * which the follow covers until a later step finds every outcome final,
  * reads let go one at a time, an open's read sometimes with no free
  * connection, a stall that fills the account's bounds, and the socket's
  * close. The tab keeps what each page is to it from its own words and the
@@ -380,7 +441,8 @@ describe("a socket's close", () => {
  *   `close` nothing about the page goes out before its next `open`.
  * - Every other `closed` carries the number of the open the tab waits on,
  *   or of the `opened` it last read as live, and neither twice. An
- *   `update` or a `mode` is about a page the tab read as opened.
+ *   `update` or a `mode` is about a page the tab read as opened. No
+ *   `opened` goes out for a page a followed write covers.
  * - Once nothing waits, every open the tab still waits on was answered,
  *   the pages the tab reads as open are the ones the socket holds, each
  *   from the open it answered and with the secrets the tab read, and the
@@ -396,7 +458,7 @@ describe("random orders", () => {
     | { kind: "close"; page: number }
     | { kind: "hide" | "show" | "drop"; page: number }
     | { kind: "secret"; page: number; secret: number }
-    | { kind: "recheck" }
+    | { kind: "recheck" | "final" }
     | { kind: "letRead"; busy: boolean }
     | { kind: "stall" | "unstall" };
   const stepShape: fc.Arbitrary<Step> = fc.oneof(
@@ -404,7 +466,7 @@ describe("random orders", () => {
     { weight: 3, arbitrary: fc.record({ kind: fc.constant("close" as const), page: fc.nat(PAGES.length - 1) }) },
     { weight: 2, arbitrary: fc.record({ kind: fc.constantFrom("hide" as const, "show" as const, "drop" as const), page: fc.nat(PAGES.length - 1) }) },
     { weight: 2, arbitrary: fc.record({ kind: fc.constant("secret" as const), page: fc.nat(PAGES.length - 1), secret: fc.nat(SECRETS.length - 1) }) },
-    { weight: 1, arbitrary: fc.constant({ kind: "recheck" as const }) },
+    { weight: 1, arbitrary: fc.constantFrom({ kind: "recheck" as const }, { kind: "final" as const }) },
     // One read in four finds no free connection, which only an open's read meets here.
     { weight: 6, arbitrary: fc.record({ kind: fc.constant("letRead" as const), busy: fc.nat(3).map((n) => n === 0) }) },
     { weight: 1, arbitrary: fc.constantFrom({ kind: "stall" as const }, { kind: "unstall" as const }) },
@@ -436,8 +498,17 @@ describe("random orders", () => {
       return { access, facts: new Map<string, LiveFacts>(factsFor(access).map((page) => [page, { links: {}, images: [] }])) };
     };
     const executors = new Executors({ limits: { tasks: 3, bytes: 1_000 } });
+    const s = socket();
+    /** The pages a write whose outcome stayed unknown covers, each change marked in the socket's stream where it falls. */
+    const followed = new Set<string>();
+    const follow = (page: string, on: boolean) => {
+      if (on) followed.add(page);
+      else followed.delete(page);
+      s.ws.sent.push({ t: "#followed", page, on });
+    };
     const pages = new LivePages({
       read,
+      followed: (_campaign, page) => followed.has(page),
       executors,
       buffers: new SendBuffers(),
       log: { warn: () => undefined, error: () => undefined },
@@ -446,7 +517,6 @@ describe("random orders", () => {
       },
       now: () => 0,
     });
-    const s = socket();
     const tab = new Map<string, TabPage>(PAGES.map((page) => [page, { o: 0, waiting: false, live: null, secrets: [] }]));
     let opens = 0;
     let seen = 0;
@@ -475,13 +545,21 @@ describe("random orders", () => {
     };
 
     /** Reads the messages sent since the last look, as the tab would, and holds each to the rules. */
+    /** The pages a followed write covers, as the stream's marks have them when each message went out. */
+    const covered = new Set<string>();
     const look = (at: string) => {
       for (const msg of s.ws.sent.slice(seen)) {
         const where = `${JSON.stringify(msg)} at ${at}`;
+        if (msg.t === "#followed") {
+          if (msg.on) covered.add(String(msg.page));
+          else covered.delete(String(msg.page));
+          continue;
+        }
         assert.ok(!ended, `nothing goes out once the socket closed: ${where}`);
         const page = String(msg.page);
         const p = tab.get(page)!;
         if (msg.t === "opened") {
+          assert.ok(!covered.has(page), `no opened for a page a followed write covers: ${where}`);
           assert.ok(p.waiting && msg.o === p.o, `an opened answers the latest open: ${where}`);
           Object.assign(p, { waiting: false, live: p.o, secrets: (msg.secrets as Array<{ id: string }>).map((x) => x.id) });
         } else if (msg.t === "closed") {
@@ -551,11 +629,20 @@ describe("random orders", () => {
         }
         case "drop": {
           const page = PAGES[step.page]!;
+          // As the hold's settle does: the follow starts before the drop, in the same turn.
           onSystem(() => {
+            follow(page, true);
             pages.drop([s], page);
           });
           break;
         }
+        case "final":
+          // Every followed outcome reads final, and the follow's recheck reads what the writes left.
+          onSystem(() => {
+            for (const page of [...followed]) follow(page, false);
+            return pages.recheck(CAMPAIGN, [s], null);
+          });
+          break;
         case "recheck":
           onSystem(() => pages.recheck(CAMPAIGN, [s], null));
           break;

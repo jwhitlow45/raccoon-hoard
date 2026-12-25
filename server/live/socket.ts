@@ -246,7 +246,8 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   const executors = new Executors({ input: new WaitingInput(opts.waiting ?? {}), limits: opts.waiting ?? {} });
   // The pool's own settings, so the settler reaches the same database as the same role, outside the pool.
   const settler = new Settler(pool.options, app.log, opts.settle);
-  const pages = new LivePages({ read: readAccess(pool), executors, buffers, log: app.log, close: (s, code, reason) => shut(s, code, reason, graceMs), now });
+  // The holds are made below, from the rechecks these pages feed, and asked only once a socket opens a page.
+  const pages = new LivePages({ read: readAccess(pool), followed: (campaign, page) => holds.followed(campaign, page), executors, buffers, log: app.log, close: (s, code, reason) => shut(s, code, reason, graceMs), now });
   const checks = new Rechecks<LiveSocket>({
     executors,
     seatsOf: (campaign) => registry.seatsOf(campaign),
