@@ -1006,7 +1006,8 @@ served("with passwords on", {}, () => {
 
   test("a shut line's title keeps one line at 320 px, with its value under it where both don't fit, as another heading of the page", async () => {
     const who = person();
-    await on({ width: 320, height: 640, phone: true }, "/account", await withoutPassword(who), async (page) => {
+    const account = await withoutPassword(who);
+    await on({ width: 320, height: 640, phone: true }, "/account", account, async (page) => {
       await holds(card(page, "Password"), "Not set");
       await holds(card(page, "Single sign-on"), who.label);
       await card(page, "Signed-in devices").getByRole("heading").getByText("1", { exact: true }).waitFor();
@@ -1016,6 +1017,15 @@ served("with passwords on", {}, () => {
         assert.ok(height < 30, `${title} is ${height} px high`);
       }
       await layoutOk(page, { width: 320, height: 640, phone: true }, "account-lines");
+      // Beside a value a few px too wide for both, the title would be the one to break.
+      for (let letters = 9; letters <= 17; letters++) {
+        const label = "n".repeat(letters);
+        await db.query("update sso_identities set label = $1 where user_id = $2", [label, await idOf(account.email)]);
+        await page.reload();
+        await holds(card(page, "Single sign-on"), label);
+        const { height } = (await page.getByRole("heading", { level: 2 }).getByText("Single sign-on", { exact: true }).boundingBox())!;
+        assert.ok(height < 30, `Single sign-on is ${height} px high beside ${letters} letters`);
+      }
     });
   });
 
