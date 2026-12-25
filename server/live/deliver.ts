@@ -87,9 +87,13 @@ export class SendBuffers {
   readonly #sessionOutlets = new Map<string, Set<Outlet>>();
   readonly #addressOutlets = new Map<string, Set<Outlet>>();
   readonly #byAccount = new Map<string, { bytes: number; outlets: Set<Outlet> }>();
+  /** When each socket's queue last moved: its first byte after it was empty, or its last write to the kernel. */
+  readonly #moved = new WeakMap<Outlet, number>();
+  readonly #now: () => number;
 
-  constructor(limits: Partial<SendLimits> = {}) {
+  constructor(limits: Partial<SendLimits> = {}, now: () => number = Date.now) {
     this.limits = { ...SEND_BUFFER, floorAccounts: SOCKET_CAPS.floorAccounts, ...limits };
+    this.#now = now;
   }
 
   /** Every queued byte across the server. */
@@ -116,16 +120,20 @@ export class SendBuffers {
   }
 
   /**
-   * The socket holding the most inside `o`'s share whose account is above
-   * its floor, another than `o` on a tie, so the message goes, or null when
-   * every account inside it is within its floor.
+   * The socket inside `o`'s share whose queue has not moved for longest,
+   * of those whose account is above its floor, the one holding the most on
+   * a tie, and another than `o` after that, so the message goes, or null
+   * when every account inside it is within its floor. The queue that stopped
+   * moving is the browser that stopped reading, where the largest can be an
+   * honest tab partway through a large `opened` (M5A1-FABLE-22).
    */
-  largestInShare(o: Outlet, share: Share): Outlet | null {
+  stalledInShare(o: Outlet, share: Share): Outlet | null {
     const holders = share === "socket" ? [o] : (share === "session" ? this.#sessionOutlets.get(o.session) : this.#addressOutlets.get(o.address)) ?? [];
     let pick: Outlet | null = null;
     for (const h of holders) {
       if ((this.#byAccount.get(h.account)?.bytes ?? 0) <= this.limits.floor) continue;
-      if (pick === null || h.queued > pick.queued || (h.queued === pick.queued && pick === o)) pick = h;
+      if (h.queued === 0 && h !== o) continue;
+      if (pick === null || this.#staler(h, pick, o)) pick = h;
     }
     return pick;
   }
@@ -137,17 +145,30 @@ export class SendBuffers {
     return growth > 0 && this.#aboveFloors + growth > this.aboveFloorCap;
   }
 
-  /** The socket holding the most of the account furthest above its floor, or null when every account is inside its own. */
+  /**
+   * Of the account furthest above its floor, the socket whose queue has not
+   * moved for longest, the one holding the most on a tie, or null when every
+   * account is inside its own.
+   */
   furthestAboveFloor(): Outlet | null {
     let most: { bytes: number; outlets: Set<Outlet> } | null = null;
     for (const account of this.#byAccount.values()) if (account.bytes > this.limits.floor && (most === null || account.bytes > most.bytes)) most = account;
     if (most === null) return null;
     let pick: Outlet | null = null;
-    for (const o of most.outlets) if (pick === null || o.queued > pick.queued) pick = o;
+    for (const o of most.outlets) if (o.queued > 0 && (pick === null || this.#staler(o, pick, null))) pick = o;
     return pick;
   }
 
+  /** Whether `a` goes before `b`: its queue moved longer ago, or as long ago and it holds more, or as much and `b` is `o`. */
+  #staler(a: Outlet, b: Outlet, o: Outlet | null): boolean {
+    const [ma, mb] = [this.#moved.get(a) ?? Infinity, this.#moved.get(b) ?? Infinity];
+    if (ma !== mb) return ma < mb;
+    if (a.queued !== b.queued) return a.queued > b.queued;
+    return b === o;
+  }
+
   add(o: Outlet, bytes: number): void {
+    if (o.queued === 0) this.#moved.set(o, this.#now());
     o.queued += bytes;
     this.#change(o, bytes).outlets.add(o);
     addTo(this.#sessionOutlets, o.session, o);
@@ -157,6 +178,7 @@ export class SendBuffers {
   /** A write's bytes reached the kernel, unless the socket's bytes already left the counts. */
   written(o: Outlet, bytes: number): void {
     if (o.settled) return;
+    this.#moved.set(o, this.#now());
     o.queued -= bytes;
     this.#change(o, -bytes);
   }
@@ -252,9 +274,10 @@ export function deliverPage(o: Subscriber, msg: SubscriptionMessage, buffers: Se
 export function queue(o: Outlet, bytes: Buffer, buffers: SendBuffers, log: OverloadLog, written?: () => void): boolean {
   const size = bytes.length + buffers.limits.perMessage;
   for (let share = buffers.pastShare(o, size); share !== null; share = buffers.pastShare(o, size)) {
-    // A share's largest holder above its floor pays, so one stalled reader loses its own socket and not the one being
-    // sent to. A message past a share alone, or with nothing in it to free, closes its own socket.
-    const victim = buffers.largestInShare(o, share) ?? o;
+    // In the share, the socket above its floor whose queue has not moved for longest pays, so one stalled reader loses
+    // its own socket and not the one being sent to. A message past a share alone, or with nothing in it to free, closes
+    // its own socket.
+    const victim = buffers.stalledInShare(o, share) ?? o;
     overload(victim, buffers);
     if (victim === o) return false;
   }

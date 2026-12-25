@@ -243,7 +243,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   const graceMs = opts.closeGraceMs ?? CLOSE_GRACE_MS;
   const trustCf = config.TRUST_CF_CONNECTING_IP === "1";
   const registry = new SeatRegistry(opts.caps);
-  const buffers = new SendBuffers(opts.sendLimits);
+  const buffers = new SendBuffers(opts.sendLimits, now);
   const sockets = new Set<LiveSocket>();
   const bySocket = new WeakMap<WebSocket, LiveSocket>();
   const admitted = new WeakMap<FastifyRequest, Admitted>();

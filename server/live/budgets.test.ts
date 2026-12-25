@@ -283,16 +283,47 @@ describe("the send buffer", () => {
     assert.equal(middle.queued, 896 * KIB);
   });
 
-  test("of the account furthest above its floor, the socket holding the most closes", () => {
-    const buffers = new SendBuffers({ server: 2 * MIB + 4 * 128 * KIB, floorAccounts: 4, perMessage: 0 });
+  test("of the account furthest above its floor, the socket whose queue has not moved for longest closes, the one holding the most on a tie", () => {
+    let clock = 0;
+    const buffers = new SendBuffers({ server: 2 * MIB + 4 * 128 * KIB, floorAccounts: 4, perMessage: 0 }, () => clock);
     const less = outlet("big", "s1");
     const most = outlet("big", "s2");
     const other = outlet("other");
     assert.ok(queue(less, Buffer.alloc(640 * KIB), buffers, quiet));
     assert.ok(queue(most, Buffer.alloc(1024 * KIB), buffers, quiet));
     assert.ok(queue(other, Buffer.alloc(768 * KIB), buffers, quiet));
-    assert.ok(overloaded(most));
+    assert.ok(overloaded(most), "both queues started at once, and the larger goes");
     assert.ok(!less.closing && !other.closing);
+
+    const moving = new SendBuffers({ server: 2 * MIB + 4 * 128 * KIB, floorAccounts: 4, perMessage: 0 }, () => clock);
+    const stalled = outlet("big", "s3");
+    const reading = outlet("big", "s4");
+    const third = outlet("other");
+    assert.ok(queue(stalled, Buffer.alloc(640 * KIB), moving, quiet));
+    clock = 1_000;
+    assert.ok(queue(reading, Buffer.alloc(1100 * KIB), moving, quiet));
+    clock = 2_000;
+    // The larger tab reads: part of its `opened` reached the kernel, so its queue moved after the other's last did.
+    moving.written(reading, 64 * KIB);
+    assert.ok(queue(third, Buffer.alloc(768 * KIB), moving, quiet));
+    assert.ok(overloaded(stalled), "the queue that stopped moving goes, though it holds less");
+    assert.ok(!reading.closing && !third.closing);
+  });
+
+  test("past the address's share the socket whose queue has not moved for longest closes, not the largest one still reading", () => {
+    let clock = 0;
+    const buffers = new SendBuffers({ server: 1024 * MIB, perMessage: 0 }, () => clock);
+    const [stalled, reading, sender] = [outlet("a", "s1", "x"), outlet("b", "s2", "x"), outlet("c", "s3", "x")];
+    assert.ok(queue(stalled, Buffer.alloc(3 * MIB), buffers, quiet));
+    clock = 1_000;
+    assert.ok(queue(reading, Buffer.alloc(6 * MIB), buffers, quiet));
+    clock = 3_000;
+    buffers.written(reading, MIB);
+    assert.ok(queue(sender, Buffer.alloc(3 * MIB), buffers, quiet));
+    clock = 4_000;
+    assert.ok(queue(sender, Buffer.alloc(2 * MIB), buffers, quiet), "the message goes");
+    assert.ok(overloaded(stalled), "the stalled tab closes, its queue unmoved since its first byte");
+    assert.ok(!reading.closing && !sender.closing, "the tab partway through its large answer stays");
   });
 
   test("a message that alone passes the room above the floors closes its own socket, never one inside its floor", () => {

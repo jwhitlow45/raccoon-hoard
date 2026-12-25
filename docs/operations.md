@@ -1013,7 +1013,8 @@ server holds at most:
   otherwise refuses the new one at once.
 - 64 MiB of messages queued to sockets whose browsers stopped reading, 8
   MiB for one socket, 10 for one session and 12 for one address, closing
-  the socket holding the most inside a share that fills with `1013`, and 8
+  the socket whose queue has not moved for longest inside a share that
+  fills with `1013`, and 8
   MiB of answers waiting on slow HTTP readers, closing the connection
   holding the most.
 - 22 connections to the database: the server's 10, the admin command's
@@ -1932,8 +1933,8 @@ The same holds for live connections: every visitor's tabs count against
 the 16 sockets and the 12 MiB of queued messages one address may hold, so
 behind a proxy with the setting at `0` the whole site shares 16 sockets
 and 12 MiB. The 17th tab says too many people are connected, and when the
-12 MiB fill, the socket holding the most of them closes and reconnects,
-whichever visitor's tab it is. The first refusal by the 16 writes one
+12 MiB fill, the socket whose queue has not moved for longest closes and
+reconnects, whichever visitor's tab it is. The first refusal by the 16 writes one
 warn line naming `TRUST_CF_CONNECTING_IP`.
 
 So set `TRUST_CF_CONNECTING_IP=1` in `.env` when the front end overwrites
