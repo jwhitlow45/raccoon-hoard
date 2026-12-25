@@ -222,11 +222,17 @@ async function saysSharedNow(page: Page): Promise<void> {
   }
 }
 
+/**
+ * An item's label once it says that somebody besides the DMs sees the item.
+ * A press before that opens a picker with the audience before, or lands
+ * under the label: on a phone the counts under the title take another line
+ * with the change, and all under them comes down.
+ */
+const onceShared = (label: Locator) => label.and(label.page().getByRole("button", { name: /^(?!.*: Only you)/ }));
+
 /** Hides an item from everyone in its picker, from the label that opens it. */
 async function hide(size: Size, label: Locator, from: string): Promise<void> {
-  // A picker opened before the page is read again would still say that only the DMs see it, and have nothing to hide.
-  await label.and(label.page().getByRole("button", { name: /^(?!.*: Only you)/ })).waitFor();
-  await press(size, label);
+  await press(size, onceShared(label));
   const picker = pickerOf(label.page());
   await press(size, picker.getByText("Only you", { exact: true }));
   await press(size, picker.getByRole("button", { name: `Hide from ${from}`, exact: true }));
@@ -347,7 +353,7 @@ describe("revealing and hiding again", () => {
         await waitFor("the focus on the label that Undo stood beside", async () => (await focusedName(again.page)) === `Who sees the real name: Shared with ${LONG_NAME}` || null);
         await waitFor("the real name Bree's again", async () => (await audiences(w.mira.id)).some(([what, a]) => what === "title" && a === "chosen") || null);
         // Who sees it since that Undo, and under it the reveal and the hide before.
-        await press(size, labelOf(card, "the real name"));
+        await press(size, onceShared(labelOf(card, "the real name")));
         await saysSharedNow(again.page);
         await press(size, picker.getByRole("button", { name: "Earlier changes", exact: true }));
         await picker.getByRole("list", { name: "History" }).getByRole("listitem").nth(1).waitFor();
@@ -583,8 +589,7 @@ describe("a list of Other names only the DM sees", () => {
         await dm.page.getByRole("status").filter({ hasText: "Other names is back as it was." }).waitFor();
         await waitFor("the list Bree's again", async () => (await namesAudience()) === "chosen" || null);
         // Its history in the picker: the Undo, which says who sees it now, and the reveal and the hide before it.
-        await press(size, labelOf(panel, "Other names"));
-        // The page is read again after the Undo, and until then the picker has the audience before it.
+        await press(size, onceShared(labelOf(panel, "Other names")));
         await saysSharedNow(dm.page);
         await press(size, picker.getByRole("button", { name: "Earlier changes", exact: true }));
         await picker.getByRole("list", { name: "History" }).getByRole("listitem").nth(1).waitFor();
