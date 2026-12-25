@@ -829,6 +829,56 @@ describe("the controls at every interface size", () => {
     });
   }
 
+  test("the phone's bar is one row that scrolls sideways in a layout under 320 px, and so are a table's buttons on a 320 px phone, each with an arrow while more come", async () => {
+    const { context, page } = await openContext(SIZES[0]!);
+    try {
+      for (const scale of [130, 100] as const) {
+        await opened(page, "page-plain", scale);
+        const bar = page.getByRole("toolbar", { name: "Formatting" });
+        await newLine(page);
+        await bar.waitFor();
+        /** The row that holds the button of this name: the tops of all its buttons, and whether its arrow shows. */
+        const rowOf = (name: string) =>
+          bar.getByRole("button", { name, exact: true }).evaluate((button) => {
+            type El = { querySelectorAll(s: string): ArrayLike<El>; closest(s: string): El | null; nextElementSibling: El; getBoundingClientRect(): { top: number } };
+            const w = globalThis as unknown as { getComputedStyle(el: El): { visibility: string } };
+            const row = (button as unknown as El).closest("[data-scrolls-sideways]");
+            if (row === null) return null;
+            return { tops: [...new Set(Array.from(row.querySelectorAll("button")).map((b) => Math.round(b.getBoundingClientRect().top)))].length, more: w.getComputedStyle(row.nextElementSibling).visibility === "visible" };
+          });
+        /** Scrolls the row to its end, as a finger does. */
+        const toEnd = (name: string) =>
+          bar.getByRole("button", { name, exact: true }).evaluate((button) => {
+            const row = (button as unknown as { closest(s: string): { scrollLeft: number; scrollWidth: number } }).closest("[data-scrolls-sideways]");
+            row.scrollLeft = row.scrollWidth;
+          });
+        if (scale === 130) {
+          assert.deepEqual(await rowOf("Undo"), { tops: 1, more: true });
+          await toEnd("Undo");
+          await waitFor("the arrow gone at the row's end", async () => (await rowOf("Undo"))?.more === false);
+        } else {
+          assert.equal(await rowOf("Undo"), null, "at 320 px the icons wrap, and all of them are in view");
+        }
+        const tables = page.getByRole("textbox", { name: "Page text" }).locator("table");
+        const before = await tables.count();
+        await bar.getByRole("button", { name: "Table", exact: true }).tap();
+        const menu = bar.getByRole("group", { name: "Table" });
+        await menu.waitFor();
+        await sleep(600);
+        assert.deepEqual(await rowOf("Add row above"), { tops: 1, more: true });
+        assert.ok((await box(menu)).height < 60 * (scale / 100), "the table's buttons take one line");
+        await toEnd("Add row above");
+        await waitFor("the arrow gone at the table's end", async () => (await rowOf("Add row above"))?.more === false);
+        await shots.take(page, `bar-rows-${scale}`, { fullPage: false });
+        // Another test's table may stand over it, where the cursor goes next, so the row can stay.
+        await menu.getByRole("button", { name: "Delete table", exact: true }).tap();
+        await waitFor("the table gone", async () => (await tables.count()) === before);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
   test("every button that takes a second line looks the same at it, and one with a sign keeps each line beside it, in a layout under 320 px", async () => {
     const { context, page } = await openContext(SIZES[0]!);
     const looks = new Map<string, string[]>();

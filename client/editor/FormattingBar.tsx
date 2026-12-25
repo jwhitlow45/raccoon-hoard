@@ -22,10 +22,11 @@ import { PageMenu, rememberType } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { drawn, kinds, stateOf } from "../lib/kinds.ts";
-import { inLayout, safeArea, useScale } from "../lib/scale.ts";
-import { color, font, gap, leading, space, touch } from "../lib/theme.ts";
+import { inLayout, safeArea, useLayoutFrom, useScale } from "../lib/scale.ts";
+import { color, font, gap, layout, leading, space, touch } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
+import { useNarrowest } from "../lib/useNarrow.ts";
 import { watchSize } from "../lib/watchSize.ts";
 import { DOING } from "../lib/working.ts";
 import { SAVES_ITSELF } from "../live/reload.ts";
@@ -60,7 +61,9 @@ export type BarImage = { open: boolean; setOpen: (open: boolean) => void; offlin
  * visual viewport, while the text or the bar itself has the focus, and
  * takes no room in the page, so the line somebody tapped stays where it
  * was. Its buttons wrap onto another row when they do not fit, so none
- * hides past the edge. A link's address with **Open**, **Edit** and
+ * hides past the edge, but in a layout under 320 px, where they would take
+ * three: there they are one row that scrolls sideways (`OneRow`), as the
+ * table's menu is on the narrowest phones. A link's address with **Open**, **Edit** and
  * **Remove**, the link field, **Add an image** from 1,024 px, and the
  * table's menu while the cursor is in a table come in on the side that
  * leaves the icons where they are, so a second quick click on **Table**
@@ -127,6 +130,8 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
   const keyboard = useVisualViewport(keyboardHeight);
   const inView = useVisualViewport(heightInView);
   const scale = useScale();
+  const oneRow = !useLayoutFrom(layout.smallestPhone);
+  const narrowest = useNarrowest();
   const bar = useRef<HTMLDivElement>(null);
   const [linkOpen, setLinkOpen] = useState(false);
   const [tablesMade, setTablesMade] = useState(0);
@@ -206,11 +211,11 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
     >
       {showLink && <LinkRow editor={editor} href={state.link ? state.href : ""} handle={state.pageLink ? state.handle : null} links={links} editing={linkOpen} close={() => setLinkOpen(false)} edit={() => setLinkOpen(true)} over={narrow} />}
       {!narrow && addImage}
-      {state.table && <TableRow editor={editor} over={narrow} />}
+      {state.table && <TableRow editor={editor} over={narrow} oneRow={narrowest} />}
     </div>
   );
   const icons = (
-    <div key="icons" style={iconRow(narrow)}>
+    <IconRow key="icons" narrow={narrow} oneRow={oneRow}>
       <BarButton kind="act" icon="undo-2" label="Undo" beside={narrow} disabled={!state.canUndo} onMouseDown={keep} onClick={() => editor.chain().focus().undo().run()} />
       <BarButton kind="act" icon="redo-2" label="Redo" beside={narrow} disabled={!state.canRedo} onMouseDown={keep} onClick={() => editor.chain().focus().redo().run()} />
       <select
@@ -251,7 +256,7 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
         .map((b) => (
           <BarButton key={b.key} kind="act" icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
         ))}
-    </div>
+    </IconRow>
   );
   return (
     <>
@@ -313,7 +318,7 @@ class HoldLine extends Component<{ rows: string; line: () => number | null }> {
   }
 }
 
-/** The bar's buttons and each line of the table's menu wrap rather than scroll sideways, so every button is in sight. */
+/** The bar's buttons and each line of the table's menu wrap, so every button is in sight. */
 const buttonRow: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space(1), padding: space(1) };
 const tableLine: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space(1) };
 
@@ -326,8 +331,39 @@ const tableLine: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space
  * window, whose edge would cut a focus ring that reaches 4 px past its
  * button.
  */
-function iconRow(narrow: boolean): CSSProperties {
-  return { ...buttonRow, flex: "0 0 auto", gap: 0, padding: narrow ? space(1) : `${space(1)}px 0` };
+function IconRow({ narrow, oneRow, children }: { narrow: boolean; oneRow: boolean; children: ReactNode }) {
+  if (oneRow) return <OneRow style={{ gap: 0 }}>{children}</OneRow>;
+  return <div style={{ ...buttonRow, flex: "0 0 auto", gap: 0, padding: narrow ? space(1) : `${space(1)}px 0` }}>{children}</div>;
+}
+
+/**
+ * Buttons in one row that scrolls sideways, where they would take so many
+ * lines that little of the text is left above the keyboard. An arrow at its
+ * end says that more come, in room it keeps, since the row's edge can fall
+ * between two buttons and then looks like the end.
+ */
+function OneRow({ style, children }: { style?: CSSProperties; children: ReactNode }) {
+  const row = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState(false);
+  const look = () => {
+    const el = row.current;
+    if (el !== null) setMore(el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+  };
+  useLayoutEffect(() => {
+    look();
+    return watchSize(row.current!, look);
+  }, []);
+  return (
+    <div style={{ display: "flex", alignItems: "center", flex: "0 0 auto", minWidth: 0 }}>
+      {/* The room at its sides is also what a focus ring needs when the row scrolls to a button. */}
+      <div ref={row} data-scrolls-sideways="" onScroll={look} style={{ ...buttonRow, ...style, flex: "1 1 0", minWidth: 0, flexWrap: "nowrap", overflowX: "auto", overscrollBehaviorX: "contain", scrollPaddingInline: space(1) }}>
+        {children}
+      </div>
+      <span style={{ flex: "0 0 auto", display: "flex", color: color.textMuted, visibility: more ? "visible" : "hidden" }}>
+        <Icon name="chevron-right" size={14} />
+      </span>
+    </div>
+  );
 }
 
 /**
@@ -420,7 +456,7 @@ function TableButton({ label, kind, disabled, onClick }: { label: string; kind: 
       aria-disabled={disabled || undefined}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
-      {...drawn(kind === "add" ? kinds.add : kinds.removeQuiet, stateOf({ off: disabled }), { paddingInline: space(2.5), gap: space(1.5) })}
+      {...drawn(kind === "add" ? kinds.add : kinds.removeQuiet, stateOf({ off: disabled }), { flex: "0 0 auto", paddingInline: space(2.5), gap: space(1.5) })}
     >
       <Icon name={TABLE_SIGNS[kind]} size={16} />
       <Words>{label}</Words>
@@ -692,7 +728,7 @@ function editorWords(editor: Editor, handle: string): string {
 const noSubscribe = () => () => undefined;
 
 /** The table's menu while the cursor is in one (Appendix G), each add refused at the table's bounds. */
-function TableRow({ editor, over }: { editor: Editor; over: boolean }) {
+function TableRow({ editor, over, oneRow }: { editor: Editor; over: boolean; oneRow: boolean }) {
   const size = useEditorState({
     editor,
     selector: ({ editor: e }) => {
@@ -717,8 +753,20 @@ function TableRow({ editor, over }: { editor: Editor; over: boolean }) {
     ["Delete table", () => editor.chain().focus().deleteTable().run(), true, "remove"],
   ];
   const those = (which: keyof typeof TABLE_SIGNS): ReactNode[] => items.filter(([, , , kind]) => kind === which).map(([label, run, allowed, kind]) => <TableButton key={label} label={label} kind={kind} disabled={!allowed} onClick={() => allowed && run()} />);
+  if (oneRow) {
+    return (
+      <div role="group" aria-label="Table" style={edge(over)}>
+        <OneRow>
+          {those("add")}
+          {/* Between what adds and what deletes, as the lines of the wider menu are. */}
+          <span style={{ flex: "0 0 auto", width: 1, alignSelf: "stretch", marginInline: gap.within, background: color.border }} />
+          {those("remove")}
+        </OneRow>
+      </div>
+    );
+  }
   return (
-    // What deletes starts a line of its own at every width, so no red button stands beside one that adds.
+    // What deletes starts a line of its own, so no red button stands beside one that adds.
     <div role="group" aria-label="Table" style={{ display: "flex", flexDirection: "column", gap: space(1), padding: space(1), ...edge(over) }}>
       <div style={tableLine}>{those("add")}</div>
       <div style={tableLine}>{those("remove")}</div>
