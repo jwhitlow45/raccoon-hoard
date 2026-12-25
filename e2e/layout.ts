@@ -158,9 +158,6 @@ export function buttonsPast(): string[] {
   });
 }
 
-/** Links that may be lower than a target: `tall` px, inside what the selector `within` names alone. */
-export type LowerRows = { within: string; tall: number };
-
 /**
  * Every box that scrolls further than what it shows, because of words drawn
  * nowhere that only a screen reader reads. They are `position: absolute`,
@@ -204,10 +201,9 @@ export function hiddenRoom(): string[] {
  * field under 16 px text on the screen, which iOS zooms into. A radio
  * button or a checkbox holds no text. A checklist's box alone is as tall as its
  * line of text, at least 24 px, since a taller one would tick the next
- * item (docs/design/ux-pass.md, section 5). `rows` names the one place on
- * a screen whose links are lower by design.
+ * item (docs/design/ux-pass.md, section 5).
  */
-export function smallTargets(rows?: LowerRows): string[] {
+export function smallTargets(): string[] {
   const w = globalThis as unknown as Win;
   const problems: string[] = [];
   const root = w.document.querySelectorAll("#root")[0];
@@ -218,7 +214,7 @@ export function smallTargets(rows?: LowerRows): string[] {
     const box = el.getBoundingClientRect();
     if (box.width === 0 && box.height === 0) continue;
     const label = `<${el.tagName.toLowerCase()}> "${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 40)}"`;
-    const tall = el.tagName === "INPUT" && el.closest('ul[data-type="taskList"]') !== null ? 24 : rows && el.tagName === "A" && el.closest(rows.within) !== null ? rows.tall : 44;
+    const tall = el.tagName === "INPUT" && el.closest('ul[data-type="taskList"]') !== null ? 24 : 44;
     const [width, height] = [box.width / scale, box.height / scale];
     if (height < tall - 0.5 || width < 44 - 0.5) problems.push(`${label} is ${Math.round(width)} by ${Math.round(height)} px`);
     const letters = Number.parseFloat(style.fontSize) * scale;
@@ -390,8 +386,8 @@ export async function checkSideways(page: Page): Promise<string[]> {
   return [...(await page.evaluate(sidewaysOverflow)), ...(await page.evaluate(hiddenRoom)), ...(await page.evaluate(wordsInWords))];
 }
 
-export function checkTargets(page: Page, rows?: LowerRows): Promise<string[]> {
-  return page.evaluate(smallTargets, rows);
+export function checkTargets(page: Page): Promise<string[]> {
+  return page.evaluate(smallTargets);
 }
 
 export function checkOverlaps(page: Page): Promise<string[]> {

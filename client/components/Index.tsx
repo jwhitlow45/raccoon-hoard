@@ -20,7 +20,7 @@ export type IndexCampaign = { id: string; name: string; memberCount: number };
  * its member count, opens **Your campaigns** (docs/design/m2-campaigns.md,
  * section 8). `current` is null while the shell knows no section to mark.
  */
-export function Index({ campaign, current, rowHeight, counts, trash = false, whoKnows = false, own = true }: { campaign: IndexCampaign; current: Section | null; rowHeight: number; counts: PageCounts | null; trash?: boolean; whoKnows?: boolean; own?: boolean }) {
+export function Index({ campaign, current, rowHeight, counts, trash = false, whoKnows = false, own = true }: { campaign: IndexCampaign; current: Section | null; rowHeight: number | string; counts: PageCounts | null; trash?: boolean; whoKnows?: boolean; own?: boolean }) {
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 2 }}>
       <Link
@@ -56,7 +56,7 @@ export function Index({ campaign, current, rowHeight, counts, trash = false, who
   );
 }
 
-function IndexRow({ href, section, current, height, count }: { href: string; section: Section; current: boolean; height: number; count: number | null }) {
+function IndexRow({ href, section, current, height, count }: { href: string; section: Section; current: boolean; height: number | string; count: number | null }) {
   const counted = PAGE_TYPES.includes(section);
   return (
     <Link

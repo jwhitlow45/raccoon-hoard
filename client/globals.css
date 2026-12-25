@@ -66,6 +66,17 @@
   }
 }
 
+/* The rows of the index at the side: low beside a mouse, a finger's target on a tablet, or on a phone held sideways. */
+:root {
+  --hoard-side-row: 36px;
+}
+
+@media (any-pointer: coarse) {
+  :root {
+    --hoard-side-row: 44px;
+  }
+}
+
 html,
 body {
   margin: 0;

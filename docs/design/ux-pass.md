@@ -439,8 +439,8 @@ one somebody came for.
   Other buttons of the row stand on a line of their own under it.
 - **44 px to tap, and 4 px between two targets.** Three places keep a size of
   their own: the icons of the formatting bar touch, as one set, the index's
-  rows on a wide window are 36 px, and a checklist's box is as tall as its
-  line.
+  rows at the side are 36 px beside a mouse and 44 px where a finger can tap,
+  and a checklist's box is as tall as its line.
 - **Nothing moves under the finger.** The test: a second tap in the same
   place, half a second later, hits the same control or nothing. Words that a
   tap or a choice changes have the room of the longest of them from the

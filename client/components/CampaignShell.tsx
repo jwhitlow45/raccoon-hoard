@@ -3,7 +3,7 @@ import type { Account } from "#shared/accounts.ts";
 import type { PageCounts } from "#shared/pages.ts";
 import { screenHeight } from "../lib/scale.ts";
 import { sectionPath, type Section } from "../lib/sections.ts";
-import { color, layout, space } from "../lib/theme.ts";
+import { color, layout, space, touch } from "../lib/theme.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 import { AccountMenu } from "./AccountMenu.tsx";
 import { Header, type Crumb } from "./Header.tsx";
@@ -86,7 +86,7 @@ export function CampaignShell({
   if (section === "none" && shown !== null) setShown(null);
   const current = section === "none" ? null : (section ?? (campaign && shown?.campaign === campaign.id ? shown.section : null));
   const inside = campaign !== null && section !== undefined;
-  const index = campaign && inside ? <Index campaign={campaign} current={current} rowHeight={narrow ? 44 : 36} counts={counts} trash={trash} whoKnows={whoKnows} own={preview === null} /> : null;
+  const index = campaign && inside ? <Index campaign={campaign} current={current} rowHeight={narrow ? touch : "var(--hoard-side-row)"} counts={counts} trash={trash} whoKnows={whoKnows} own={preview === null} /> : null;
   const title = page ?? undefined;
   const within: Crumb[] = !campaign || current === null || (current.label === "Home" && title !== undefined) ? [] : [{ words: current.label, href: sectionPath(campaign.id, current) }];
   if (title !== undefined) within.push({ words: title });
