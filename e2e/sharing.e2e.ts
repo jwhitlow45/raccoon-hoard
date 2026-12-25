@@ -194,6 +194,12 @@ async function pressSpot(page: Page, size: Size, spot: { x: number; y: number })
   else await page.mouse.click(spot.x, spot.y);
 }
 
+/** The box has the focus back once the picker closed, whatever closed it. */
+async function focusOnBox(page: Page, words: string): Promise<void> {
+  const box = boxButton(page, words);
+  await waitFor(`the focus on ${words}`, async () => (await box.count()) === 1 && (await box.evaluate((el: { ownerDocument: { activeElement: unknown } }) => el === el.ownerDocument.activeElement)));
+}
+
 async function middleOf(control: Locator): Promise<{ x: number; y: number }> {
   const box = (await control.boundingBox())!;
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -245,8 +251,18 @@ describe("sharing a page, end to end", () => {
         await boxButton(page, "Only you").waitFor();
         await layoutOk(page, size, "box");
 
-        // The party: a widening, with its line, then the line under the box with Undo.
+        // Closed with nothing changed, by its button and by Escape.
         let picker = await openPicker(page, size, "Only you", title);
+        await press(size, picker.getByRole("button", { name: "Cancel", exact: true }));
+        await picker.waitFor({ state: "hidden" });
+        await focusOnBox(page, "Only you");
+        picker = await openPicker(page, size, "Only you", title);
+        await page.keyboard.press("Escape");
+        await picker.waitFor({ state: "hidden" });
+        await focusOnBox(page, "Only you");
+
+        // The party: a widening, with its line, then the line under the box with Undo.
+        picker = await openPicker(page, size, "Only you", title);
         await press(size, picker.getByRole("radio", { name: /^The party/ }));
         await picker.getByText(`The party sees it the next time each player opens a page or comes back to the app. ${remember}`).waitFor();
         await layoutOk(page, size, "picker-party", { dialog: true });
@@ -254,7 +270,7 @@ describe("sharing a page, end to end", () => {
         await picker.waitFor({ state: "hidden" });
         const notice = page.getByRole("status").filter({ hasText: "Shared with the party." });
         await notice.getByRole("button", { name: "Undo" }).waitFor();
-        await boxButton(page, "The party sees this page").waitFor();
+        await focusOnBox(page, "The party sees this page");
         assert.deepEqual(await stored(made.id), { audience: "party", readers: 0 });
         await layoutOk(page, size, "shared-party");
 

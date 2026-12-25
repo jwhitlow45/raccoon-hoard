@@ -320,8 +320,19 @@ served("with passwords on", {}, () => {
       await page.keyboard.press("Enter");
       await byKeyboard(page, page.locator("#agree"));
       await page.getByRole("heading", { name: `Link ${who.label} to this account?` }).waitFor();
+      // The outcome takes the focus before the server has said with whom the account is linked.
+      let answer = () => {};
+      const held = new Promise<void>((resolve) => (answer = resolve));
+      await page.route("**/api/account/sso", async (route) => {
+        await held;
+        await route.continue();
+      });
       await byKeyboard(page, button(page, "Link"));
       await said(sso, "Linked. You can now sign in with Example ID.");
+      await waitFor("the focus on the outcome", async () => (await focused(page)) === "Linked. You can now sign in with Example ID.");
+      answer();
+      await said(sso, `Linked to ${who.label} on Example ID.`);
+      assert.equal(await focused(page), "Linked. You can now sign in with Example ID.");
     });
     await on(DESK, "/signin", undefined, async (page) => {
       await byKeyboard(page, button(page, "Sign in with Example ID"));
