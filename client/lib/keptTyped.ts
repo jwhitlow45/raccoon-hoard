@@ -7,12 +7,12 @@ import { onNewSignIn, sessionGeneration } from "./session.ts";
 /*
  * What a DM typed into a real name or a value only some read, or into a
  * field the page has no more, and neither the server nor this device has
- * stored (docs/design/m4-audiences.md, D-261225-15): the same drafts the page's copy holds, in this tab's memory,
- * from the first key until the device says it recorded that very edit, so
- * the header, **Sign out** and **Reload** count them as they count a copy,
- * and the page's next screen here takes them up as it takes up a copy's
- * (`textsLeft()`). In a tab that keeps no copy, or whose device takes none,
- * they stay here.
+ * stored (docs/design/m4-audiences.md, D-261225-15): the same drafts the
+ * page's copy holds, in this tab's memory, from the first key until the
+ * device says it recorded that very edit, so the header, **Sign out** and
+ * **Reload** count them as they count a copy, and the page's next screen
+ * here takes them up as it takes up a copy's (`textsLeft()`). In a tab that
+ * keeps no copy, or whose device takes none, they stay here.
  *
  * As with the text an editor could not save (client/lib/keptText.ts), each
  * entry is the sign-in's that typed it, which its page's key names

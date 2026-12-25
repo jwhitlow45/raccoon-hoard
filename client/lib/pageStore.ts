@@ -44,6 +44,7 @@ const partValue = (part: string, valueAt: string) => `${part} ${valueAt}`;
 function noAnswer(): ApiError {
   return new ApiError(0, "network", null);
 }
+
 /** A body save dropped because the page can no longer be written, refused as the route would refuse it, for the reason the page shows. */
 function cannotWrite(state: PageState): ApiError {
   if (state.server?.trashed) return new ApiError(409, "page_in_trash", null);
