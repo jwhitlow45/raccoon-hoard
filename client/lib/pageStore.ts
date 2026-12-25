@@ -794,7 +794,7 @@ export class PageStore {
       // What the person typed here since goes over it.
       if (left === null || this.#state.drafts[key] !== undefined) continue;
       const edit = left.typed?.[key];
-      this.dispatch({ type: "type", key, value, ...(edit === undefined ? {} : { edit }), seen: seenIn(left, key), waited: true });
+      this.dispatch({ type: "type", key, value, ...(edit === undefined ? {} : { edit }), seen: seenIn(left, key) });
       this.dispatch({ type: "submit", key });
     }
     this.#tellTyped();

@@ -682,15 +682,16 @@ export const BASE_MAX = 10;
  * to players (D-261225-15). One that fewer read by now, that nobody has
  * yet, or that is deleted, always goes.
  *
- * `base` comes with a text that waited, in a device's copy
- * (docs/design/m3-pages.md, D-261223-47) or on a page that asked about it
- * (docs/design/m4-audiences.md, D-261225-21), by part as `saw` does: what
- * the text was typed over, "" for no value, and what its device sent since
- * whose answers may have been lost. A title whose page holds none of them,
+ * `base` comes with a real name and a true value
+ * (docs/design/m4-audiences.md, D-261225-21), and with any title in a
+ * device's copy (docs/design/m3-pages.md, D-261223-47), by part as `saw`
+ * does: what the text was typed over, "" for no value, and what its device
+ * sent since whose answers may have been lost. A title whose page holds none of them,
  * nor the title sent, answers `409 title_changed`, and a real name or a
  * true value `409 audience_changed` with the `value` stored now, so it
  * never goes over another DM's newer one unasked. A write with no `base`,
- * as an open page sends at once, is the last one and wins.
+ * as an open page's own title or a pages field's list, is the last one and
+ * wins.
  */
 export const PropertiesBody = z
   .object({

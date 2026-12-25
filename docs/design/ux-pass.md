@@ -423,7 +423,7 @@ one somebody came for.
   the fields a new type would drop, the step stays and takes no press for half
   a second. An open picker follows the same rule. One question comes with no
   press on a button: a typed real name or value that more people see by now,
-  or that waited while another DM wrote another, asks under its own field
+  or that another DM wrote anew meanwhile, asks under its own field
   (D-261225-15, D-261225-21). The focus stays where the person types, a
   screen reader hears it as a status, and it takes no press for its first
   half second either.

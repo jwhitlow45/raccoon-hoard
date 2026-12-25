@@ -12,8 +12,10 @@ import { onlyKey } from "./typedEdits.ts";
  * reads, other DMs' changes, lost answers and refusals come in any order
  * (docs/design/m4-audiences.md, section 5.10, M4C3-ASTRA-12). Each request
  * is answered with the server as it stood when the request went, held
- * until the run lets it answer, the worst a slow connection does. Every
- * value is written once, so the order it was stored in names it.
+ * until the run lets it answer, the worst a slow connection does. A write
+ * over a value it does not name is refused, as the route refuses it
+ * (D-261225-21). Every value is written once, so the order it was stored in
+ * names it.
  *
  * Invariants, checked once the app has taken each step:
  * - ONE_OUT: at most one request of the page is out.
@@ -22,7 +24,7 @@ import { onlyKey } from "./typedEdits.ts";
  * - SETTLES: every write settles once every request has answered.
  * - SHOWS_STORED: then, with nothing typed, waiting or refused, the
  *   control shows what the page shows, which is what the server holds once
- *   a read after the last change has answered.
+ *   a read after the last change, and what that read lets go, have answered.
  */
 
 type Step = { kind: "type" } | { kind: "answer" } | { kind: "lose" } | { kind: "refuse" } | { kind: "other" } | { kind: "read" };
@@ -81,6 +83,10 @@ async function run(steps: readonly Step[]): Promise<void> {
         read: () => hold(dmPage(status)),
         write: (body) => {
           const next = String(body.trueValues?.status);
+          if (body.base?.status?.includes(status) !== true) {
+            const refusal = new ApiError(409, "audience_changed", null, { part: "status", audience: { kind: "dms", readers: [] }, value: status });
+            return new Promise((_, reject) => out.push({ answer: () => reject(refusal), fail: reject }));
+          }
           store_(next);
           const { id, type, title, fields, updatedAt, values } = dmPage(status);
           const answer = hold<{ properties: PageProperties; links: LinkMap }>({ properties: { id, type, title, fields, updatedAt, ...(values === undefined ? {} : { values }) }, links: {} });
@@ -149,8 +155,10 @@ async function run(steps: readonly Step[]): Promise<void> {
   assert.notEqual(draft()?.state, "submitted", "SETTLES");
   store.dispatch({ type: "read" });
   await settled();
-  out.shift()?.answer();
-  await settled();
+  while (out.length > 0) {
+    out.shift()!.answer();
+    await settled();
+  }
   assert.equal(shown(), status, "SHOWS_STORED: the page shows what the server holds");
   // The control follows it unless the DM's last write was refused or lost, whose text stays for them to fix.
   if (draft()?.state !== "refused") assert.equal(textOf(store.snapshot(), STATUS), status, "SHOWS_STORED: the control shows what the page shows");

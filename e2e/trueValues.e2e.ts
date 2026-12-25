@@ -1164,11 +1164,11 @@ describe("a copy or a drag of a name drawn live", () => {
 
 /**
  * What a DM types goes to nobody they were not shown as its typing began
- * (docs/design/m4-audiences.md, D-261225-15), and once it waited over no
- * value they have not read (D-261225-21): where another DM shared the
+ * (docs/design/m4-audiences.md, D-261225-15), and over no value they have
+ * not read (D-261225-21): where another DM shared the
  * value meanwhile, or wrote another, the text stays in its field, which
  * says so and asks. It is asked once, the text is never lost, and a DM
- * alone is asked only over a share of their own on another device.
+ * alone is asked only over what they changed on another device meanwhile.
  */
 describe("a text that would go over something its DM has not seen (D-261225-15, D-261225-21)", () => {
   /** The page as Lio's DM world has it: a class only the DMs see and an alias over the real name, with Cass as a second DM. */
@@ -1442,7 +1442,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
   });
 
   for (const size of [PHONE, LAPTOP]) {
-    test(`two DMs whose texts waited offline are both asked before either goes over a third one's, each about the value stored by then, at ${size.width} px (D-261225-21)`, async () => {
+    test(`two DMs who typed offline are both asked before either goes over a third one's, each about the value stored by then, at ${size.width} px (D-261225-21)`, async () => {
       const w = await shared(size);
       const third = await signedUpAccount(server, { displayName: "Dell" });
       await addMember(w.id, third.email, "dm");
@@ -1518,13 +1518,14 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
         await waitFor(`${title} stored`, async () => JSON.stringify(await w.stored()) === JSON.stringify({ title, class: value }) || null);
       };
       await types(a, "Lio the First", "Duelist 4");
+      // The person comes back to the second one, which reads the page again.
+      await comesBack(two.page);
       await types(b, "Lio the Second", "Duelist 5");
-      // Shared on the first, whose next text is typed for them.
+      // Shared on the first as the person comes back to it, whose next text is typed for them.
       await w.setFor(w.dm, "title", "party");
       await w.setFor(w.dm, "class", "party");
       await comesBack(one.page);
       await types(a, "Lio the Third", "Duelist 6");
-      // The second one's person comes back to it, which reads the page as they shared it on the first.
       await comesBack(two.page);
       await types(b, "Lio the Fourth", "Duelist 7");
       assert.deepEqual([await a.question.count(), await b.question.count()], [0, 0]);

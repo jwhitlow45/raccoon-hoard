@@ -604,9 +604,9 @@ export type PropertiesOutcome = { changed: boolean; alias: { set: true; rewritte
  * raising its own time and never the page's. A real name or a value more
  * people read by now than the screen it was typed on showed (`saw`) is
  * refused, `409 audience_changed` with whom it is set for (D-261225-15),
- * and so is one that waited since it was typed over another than the page
- * holds (`base`, D-261225-21). A DM's write that hides a
- * name (`hidesName()`), its slot spent by `spendHide()` and `hide` set,
+ * and so is one typed over another than the page holds (`base`,
+ * D-261225-21). A DM's write that hides a name (`hidesName()`), its slot
+ * spent by `spendHide()` and `hide` set,
  * tries the campaign's hide lock with no wait, `429 busy` while another
  * hide holds it, then takes the campaign's lock exclusively in place of
  * the shared one, never after it, and rewrites every label that links to
@@ -791,9 +791,8 @@ export async function setProperties(tx: Queryable, deps: PageDeps, actor: Actor,
 /**
  * Refuses a write of `part`, a real name or a field's value, whose DM did
  * not know what is stored: more people read it by now than `saw`, whom the
- * screen it was typed on showed (D-261225-15), or for one that waited,
- * which `base` says, the page holds another than it was typed over
- * (D-261225-21). Under the page's lock, which any change of either takes
+ * screen it was typed on showed (D-261225-15), or the page holds another
+ * than it was typed over, which `base` says (D-261225-21). Under the page's lock, which any change of either takes
  * too. The answer says who reads it and what is stored, so the screen can
  * ask the DM at once. A deletion shows nobody anything, and what nobody
  * has yet starts as the DMs' alone, which no screen can be behind.

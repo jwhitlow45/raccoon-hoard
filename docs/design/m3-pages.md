@@ -147,7 +147,7 @@ Every route is under `/api/campaigns/:id/`, answers `Cache-Control: no-store`, p
 | `POST .../pages` | DM or Player | `{type, title}`, then `201 {page}` | `pages:new:dms` or `pages:new:only-me` |
 | `GET .../pages/:pageId` | reader | `{page: {id, type, title, audience, fields, body, bodyRev, links, updatedAt, canEdit, trashed}}` | |
 | `POST .../pages/:pageId/body` | writer | `{baseRev, saveId, doc, newLinks: {handle: pageId}}`, then `200 {bodyRev, links}` | `page:writes` |
-| `POST .../pages/:pageId/properties` | writer | `{title?, base?: {title: [...]}, otherNames?, fields?: {key: value or null}}`, `base` from a device's copy (D-261223-47) or with a real name or a value that waited (D-261225-21), a pages field's value the whole list as `[{pageId} or {link}]` (D-261202-38), then `200 {properties, links}`, without the body | `page:writes` |
+| `POST .../pages/:pageId/properties` | writer | `{title?, base?: {title: [...]}, otherNames?, fields?: {key: value or null}}`, `base` from a device's copy (D-261223-47) or with a real name or a value only some read (D-261225-21), a pages field's value the whole list as `[{pageId} or {link}]` (D-261202-38), then `200 {properties, links}`, without the body | `page:writes` |
 | `POST .../pages/:pageId/type` | writer | `{type}`, then `200 {properties, links, dropped: [key]}` | `page:writes` |
 | `POST .../pages/match` | member | `{q, types?}`, then `{pages: [{id, title, type, status, name}]}`, at most 8 | |
 | `GET .../pages/:pageId/preview` | reader | `{preview: {title, type, status, otherNames, excerpt}}`, never for a page in the trash | |

@@ -698,7 +698,7 @@ describe("an alias", () => {
     assert.equal((await write({ trueValues: { status: "dead" }, saw: { status: { kind: "author", readers: [] } } }) as unknown[])[1], "invalid_body");
   });
 
-  test("a real name or a value that waited is refused with what is stored once the page holds another than it was typed over, and goes over what its device knows of (D-261225-21)", async () => {
+  test("a real name or a value is refused with what is stored once the page holds another than it was typed over, and goes over what its device knows of (D-261225-21)", async () => {
     const t = await table();
     const mira = await made(t.dm, t.campaign, canary("Mira Vell"), "character");
     await share(t.dm, t.campaign, mira.id);
@@ -710,7 +710,7 @@ describe("an alias", () => {
     };
     const dms = { kind: "dms", readers: [] };
     const refused = (part: string, value: string | null, audience: object = dms) => [409, { error: "audience_changed", part, audience, value }];
-    // As typed over, each goes, and the last of two sent at once wins, as with no base at all.
+    // As typed over, each goes, and one that says no base is the last one and wins.
     assert.equal(await write({ title: "Mira Vayne", sawAlias: true, trueValues: { status: "missing" }, base: { title: [name], status: ["dead"] } }), 200);
     assert.equal(await write({ title: "Mira Theirs", sawAlias: true, trueValues: { status: "alive", class: null } }, t.codm), 200);
     assert.deepEqual(await write({ title: "Mira Mine", sawAlias: true, base: { title: [name, "Mira Vayne"] } }), refused("title", "Mira Theirs"));

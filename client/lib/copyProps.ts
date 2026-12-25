@@ -395,7 +395,7 @@ function restoreDrafts(store: PageStore, copy: PropsCopy, drafts: CopyDrafts | n
     }
     // It is the edit it was typed as, and says what its own screen showed, never this one's (M4C3-ASTRA-08).
     const edit = drafts.typed?.[key];
-    store.dispatch({ type: "type", key, value, ...(edit === undefined ? {} : { edit }), ...(key === TITLE || onlyOf(key) !== null ? { seen: seenIn(drafts, key), waited: true } : {}) });
+    store.dispatch({ type: "type", key, value, ...(edit === undefined ? {} : { edit }), ...(key === TITLE || onlyOf(key) !== null ? { seen: seenIn(drafts, key) } : {}) });
     const draft = store.snapshot().drafts[key];
     if (draft?.value === value) restored.push({ key, version: draft.version });
   }

@@ -4,10 +4,10 @@ import { ApiError } from "./api.ts";
 /*
  * A text typed over something its DM has not seen by the time it is saved
  * (docs/design/m4-audiences.md, D-261225-15, D-261225-21): another DM
- * showed the value to more people meanwhile, or, for a text that waited,
- * wrote another. Each write says what the screen its typing began on
- * showed, the server refuses one that would go to anybody that screen did
- * not name, or over a value it did not show, and the field asks.
+ * showed the value to more people meanwhile, or wrote another. Each write
+ * says what the screen its typing began on showed, the server refuses one
+ * that would go to anybody that screen did not name, or over a value it did
+ * not show, and the field asks.
  */
 
 export const DMS_ALONE: AudienceIds = { kind: "dms", readers: [] };

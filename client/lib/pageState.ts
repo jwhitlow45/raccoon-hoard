@@ -118,8 +118,8 @@ export type Seen = {
   /**
    * A value's alone: the text its own was typed over, "" for none, then each
    * this screen sent since that may be stored though its answer was lost, so
-   * one that waited never goes over another DM's (D-261225-21). The title's
-   * are the page's (`knownTitles()`).
+   * it never goes over another DM's (D-261225-21). The title's are the
+   * page's (`knownTitles()`).
    */
   base?: readonly string[];
 };
@@ -137,7 +137,7 @@ export type Draft = Seen & {
   state: "typing" | "submitted" | "saved" | "refused";
   /** A refusal's words, or a problem found before sending. */
   error: string | null;
-  /** It did not go as it was submitted, or was typed on another screen, so before it goes the page asks about another DM's newer value too (`asksOf()`, D-261225-21). */
+  /** It did not go as it was submitted: its field asked first, or it met no answer. So the page says it is not saved yet, and a question that comes stands beside it (`asksOf()`). */
   waited?: true;
   /** What the refusal that made its field ask said the page holds, until an answer shows it. */
   refused?: NotSeen;
@@ -157,14 +157,12 @@ export type Op =
   | { id: number; epoch: number; kind: "read"; check?: GoneCheck; /** The page's audience changed on this screen after it was sent. */ shared?: true }
   /**
    * What its draft's screen showed goes with it, through a hold, a retry and
-   * the device's copy (M4C3-ASTRA-08, D-261225-15). `waited` marks one that
-   * did not go as it was submitted: its field asked first, or it met no
-   * answer and is sent again, so it says what it goes over (D-261225-21).
+   * the device's copy (M4C3-ASTRA-08, D-261225-15).
    * `itself` marks one nobody pressed for, as its question went
    * (`answeredItself()`): refused as well, it says so in words, so a
    * screen and a server that disagree never go on asking each other.
    */
-  | ({ id: number; epoch: number; kind: "set"; key: string; value: string | number | null; version: number; edit: Edit; kept?: true; waited?: true; itself?: true } & Seen)
+  | ({ id: number; epoch: number; kind: "set"; key: string; value: string | number | null; version: number; edit: Edit; kept?: true; itself?: true } & Seen)
   /** A names write's turn. It carries no names: its request is the intended list as it stands when the turn comes. */
   | { id: number; epoch: number; kind: "names"; kept?: true }
   | { id: number; epoch: number; kind: "type"; to: PageType }
@@ -342,7 +340,7 @@ export type PageEvent =
    * one a text typed on another screen was typed as, with what that screen
    * showed (`seen`), else this one's.
    */
-  | { type: "type"; key: string; value: string; edit?: Edit; seen?: Seen; waited?: true }
+  | { type: "type"; key: string; value: string; edit?: Edit; seen?: Seen }
   /** `clears`: a value only some read goes with its reveal history, which an emptied field alone never does (B4-FABLE-4). */
   | { type: "submit"; key: string; clears?: true }
   | { type: "choose"; key: string; value: string; edit?: Edit }
@@ -621,10 +619,9 @@ export type Asks = { saw: AudienceIds; now: PageAudience; more: PageAudience | n
 /**
  * What the text `draft` of `key` would go over that its DM has not seen, or
  * null for nothing: more people see the real name or the value by now than
- * as its typing began (D-261225-15), or, for one that waited, another DM
- * wrote another (D-261225-21). An edit that goes at once is the last one
- * and wins. The text as stored shows nobody anything new, and an emptied
- * field holds none, whose own question is whether the value goes.
+ * as its typing began (D-261225-15), or another DM wrote another
+ * (D-261225-21). The text as stored shows nobody anything new, and an
+ * emptied field holds none, whose own question is whether the value goes.
  */
 function unseen(state: PageState, key: string, draft: Draft): Asks | null {
   if (state.server === null || (key === TITLE ? draft.sawAlias !== true : onlyOf(key) === null)) return null;
@@ -634,19 +631,19 @@ function unseen(state: PageState, key: string, draft: Draft): Asks | null {
   if (canonical(state.server.type, key, draft.value) === stored || emptied(state, key)) return null;
   const saw = draft.saw ?? DMS_ALONE;
   const more = moreSee(saw, now.audience);
-  const other = draft.waited === true && !(key === TITLE ? knownTitles(state) : (draft.base ?? [])).includes(stored);
+  const other = !(key === TITLE ? knownTitles(state) : (draft.base ?? [])).includes(stored);
   return more === null && !other ? null : { saw, now: now.audience, more, stored, other };
 }
 
 /** What the field of `key` asks (`unseen()`), or null for nothing. The question goes by itself once there is nothing left to ask, and the text is then saved (`answeredItself()`). */
 export function asksOf(state: PageState, key: string): Asks | null {
   const draft = state.drafts[key];
-  return draft?.waited !== true || !editable(state) ? null : unseen(state, key, draft);
+  return draft?.waited !== true || draft.state === "submitted" || !editable(state) ? null : unseen(state, key, draft);
 }
 
 /** Whether a text of this screen is not stored and did not go as it was submitted: it was refused, its field asks, or it is on its way after it waited. */
 export function textWaits(state: PageState): boolean {
-  return Object.values(state.drafts).some((draft) => draft.state === "refused" || draft.waited === true) || pending(state).some((op) => op.kind === "set" && op.waited === true);
+  return Object.values(state.drafts).some((draft) => draft.state === "refused" || draft.waited === true);
 }
 
 /** The title a write sets, or undefined for one that sets none. */
@@ -979,10 +976,10 @@ export function requestOf(state: PageState, op: Op): Request | null {
     return Object.keys(body).length === 0 ? null : { kind: "write", body, ask: op.ask, ...copy };
   }
   if (op.kind === "set") {
-    const { base, ...props } = propsOf(state, op) ?? {};
-    // One that goes as it is submitted is the last one and wins. One that waited says what it goes over (D-261225-21).
-    const said = op.waited === true && base !== undefined && (op.sawAlias === true || onlyOf(op.key) !== null) ? { base } : {};
-    return { kind: "write", body: propertiesInput({ ...props, ...said }), ...copy };
+    const input = propsOf(state, op) ?? {};
+    const { base: _over, ...plain } = input;
+    // The page's own title and a page-wide value are the last ones and win. Any other says what it goes over (D-261225-21).
+    return { kind: "write", body: propertiesInput(op.key === TITLE && op.sawAlias !== true ? plain : input), ...copy };
   }
   // The whole list, so one sent again lands as once (M3D-ASTRA-14), and none when the server holds it already.
   return sent === null ? null : { kind: "write", body: sent, ...copy };
@@ -1035,7 +1032,7 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       const edit = event.edit ?? { id: String(next), at: next };
       const before = state.drafts[event.key];
       // The question stands beside the text while it is typed on, and asks nothing twice.
-      const waited = event.waited === true || before?.waited === true ? { waited: true as const, ...(before?.refused === undefined ? {} : { refused: before.refused }) } : {};
+      const waited = before?.waited === true ? { waited: true as const, ...(before.refused === undefined ? {} : { refused: before.refused }) } : {};
       const { base, ...seen } = event.seen ?? seenNow(state, event.key);
       const draft: Draft = { value: event.value, version: next, state: "typing", error: null, edit, ...seen, ...(event.key === TITLE || base === undefined ? {} : { base }), ...waited };
       // One edit goes over the title the screen showed when its typing began.
@@ -1142,7 +1139,7 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
     }
     case "save": {
       const asking = state.drafts[event.key];
-      if (asking?.waited !== true) return state;
+      if (asking === undefined || asksOf(state, event.key) === null) return state;
       const { refused: _refused, ...draft } = asking;
       const known = event.key === TITLE ? titlesOver([event.over]) : {};
       return submit(setDraft({ ...state, ...known }, event.key, { ...draft, state: "typing", saw: event.saw, ...(event.key === TITLE ? {} : { base: [event.over] }) }), event.key);
@@ -1278,8 +1275,8 @@ function submit(state: PageState, key: string, clears = false, itself = false): 
   state = supersede({ ...state, notice: null }, { [key]: draft.edit });
   // It would go over something its DM has not seen, so it waits for their word.
   if (parsed.ok !== null && unseen(state, key, draft) !== null) return setDraft(state, key, { ...draft, state: "refused", error: null, waited: true });
-  const { waited, refused: _refused, ...plain } = draft;
-  return enqueue(setDraft(state, key, { ...plain, state: "submitted", error: null }), { kind: "set", key, value: parsed.ok, version: draft.version, edit: draft.edit, ...seenOf(draft), ...(waited === true && parsed.ok !== null ? { waited: true } : {}), ...(itself ? { itself: true } : {}) });
+  const { refused: _refused, ...plain } = draft;
+  return enqueue(setDraft(state, key, { ...plain, state: "submitted", error: null }), { kind: "set", key, value: parsed.ok, version: draft.version, edit: draft.edit, ...seenOf(draft), ...(itself ? { itself: true } : {}) });
 }
 
 /** What is typed in the field of `key` is submitted as its field goes. One left empty keeps its value, since nobody answered whether that goes. */
@@ -1553,10 +1550,10 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   const title = titleOf(op);
   if (title !== undefined && next.server !== null) next = { ...next, titleOver: serverText(next.server, TITLE), titlesSent: [], titleStored: { title, edit: titleEdit(op) } };
   for (const key of submittedAs(next, op)) {
-    const draft = next.drafts[key];
+    const { waited: _waited, ...draft } = next.drafts[key]!;
     // The draft goes once its own write is answered, kept as typed while it says what the server stores. A field
     // emptied goes back to **Add**, so its draft goes too, while the title keeps the spaces typed (M3B-ASTRA-13).
-    if (draft !== undefined && next.server !== null) {
+    if (next.server !== null) {
       const kept = canonical(next.server.type, key, draft.value);
       next = setDraft(next, key, kept === serverText(next.server, key) && (key === TITLE || kept !== "") ? { ...draft, state: "saved" } : null);
     }
@@ -1901,7 +1898,8 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
       const next: PageState = { ...mayHaveStored(state), namesOut: null, namesOutBase: null, namesUnsure: state.namesUnsure || state.namesOut !== null };
       return input === null && op.names !== true ? next : { ...next, held: [...next.held, { ...op, input: input ?? {}, kept: true }] };
     }
-    return { ...state, held: [...state.held, { ...kept, waited: true } as Op] };
+    const own = state.drafts[op.key];
+    return { ...(own === undefined ? state : setDraft(state, op.key, { ...own, waited: true })), held: [...state.held, kept] };
   }
   if (state.keeps && (op.kind === "set" || op.kind === "names" || op.kind === "props") && (!wordsShow(state) || (op.kind !== "set" && pageSays(error)))) {
     const next = owe(state, op);
@@ -1933,16 +1931,15 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
   if (op.kind === "type") return { ...next, typeError: error instanceof ApiError && error.code === "storage_full" ? PAGE_WORDS.typeShortOfSpace : words };
   // A refused names write says so, and the names it carried go back to the server's.
   if (op.kind === "names") return { ...next, namesError: words };
-  const own = submittedAs(next, op).length > 0;
-  const draft = next.drafts[op.key];
-  // One that may be stored all the same is no other DM's to whoever types on.
-  const base = draft?.base === undefined || !mayHaveLanded(error) ? {} : { base: withTitle(draft.base, asText(op.value)) };
-  const field = error instanceof ApiError && error.code === "invalid_body" ? error.detail.field : undefined;
-  if (field === `${onlyOf(op.key) === null ? "fields" : "trueValues"}.${partOf(op.key)}` && next.server !== null) {
-    // Read again, first, to tell a field another tab's Change type took away from a value of its own. The
-    // refusal's own words show until that read answers, so they show even when it fails (M3B-ASTRA-12).
-    next = enqueue(next, { kind: "read", check: { key: op.key, value: op.value, type: next.server.type, words } }, true);
-    return own && draft !== undefined ? setDraft(next, op.key, { ...draft, state: "refused", error: words }) : next;
+  if (submittedAs(next, op).length > 0) {
+    const { waited: _waited, ...draft } = next.drafts[op.key]!;
+    // One that may be stored all the same is no other DM's to whoever types on.
+    const base = draft.base === undefined || !mayHaveLanded(error) ? {} : { base: withTitle(draft.base, asText(op.value)) };
+    next = setDraft(next, op.key, { ...draft, ...base, state: "refused", error: words });
   }
-  return own && draft !== undefined ? setDraft(next, op.key, { ...draft, ...base, state: "refused", error: words }) : next;
+  const field = error instanceof ApiError && error.code === "invalid_body" ? error.detail.field : undefined;
+  if (field !== `${onlyOf(op.key) === null ? "fields" : "trueValues"}.${partOf(op.key)}` || next.server === null) return next;
+  // Read again, first, to tell a field another tab's Change type took away from a value of its own. The
+  // refusal's own words show until that read answers, so they show even when it fails (M3B-ASTRA-12).
+  return enqueue(next, { kind: "read", check: { key: op.key, value: op.value, type: next.server.type, words } }, true);
 }
