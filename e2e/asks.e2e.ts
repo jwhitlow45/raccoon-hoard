@@ -6,7 +6,7 @@ import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
-import { asShown } from "../server/fixtures/asShown.ts";
+import { asShown, sawOn } from "../server/fixtures/asShown.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, aliasOf, askedOf, detailsOf, newCampaign, newInvite, pickInRow, REVOKE, roleButton } from "./campaigns.ts";
@@ -38,6 +38,7 @@ let db: pg.Pool;
 const ASKS_IN: Record<string, string> = {
   "client/components/AccountMenu.tsx": "the account menu",
   "client/components/MemberList.tsx": "Members",
+  "client/components/MoreSee.tsx": "a page, by itself",
   "client/components/Notice.tsx": "Sign up on a signed-in device",
   "client/components/PagesField.tsx": "a page",
   "client/components/PropertiesPanel.tsx": "a page",
@@ -100,6 +101,12 @@ const made = async (account: TestAccount, campaign: string, type: string, title:
 async function shareItem(account: TestAccount, at: string, reader: string, item: object): Promise<void> {
   const { page } = await api<{ page: PageAnswer }>(account, "GET", at);
   await api(account, "POST", `${at}/audience`, asShown(page, { audience: "chosen", readers: [reader], item }));
+}
+
+/** Writes values as another device does whose screen shows whom each is set for now. */
+async function writeValues(account: TestAccount, at: string, trueValues: Record<string, unknown>): Promise<void> {
+  const { page } = await api<{ page: PageAnswer }>(account, "GET", at);
+  await api(account, "POST", `${at}/properties`, { trueValues, saw: sawOn(page) });
 }
 
 const accountId = async (account: TestAccount) => (await db.query<{ id: string }>("select id from users where email = $1", [account.email])).rows[0]!.id;
@@ -516,7 +523,7 @@ describe("a question about one thing", () => {
 
 describe("a question that another device takes away", () => {
   const onAnotherDevice = async (page: Page, w: Awaited<ReturnType<typeof world>>, trueValues: Record<string, unknown>) => {
-    await api(w.dm, "POST", `${w.id}/pages/${w.person}/properties`, { trueValues });
+    await writeValues(w.dm, `${w.id}/pages/${w.person}`, trueValues);
     await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
   };
   const focused = (page: Page) => page.evaluate(() => (globalThis as unknown as { document: { activeElement: { getAttribute(name: string): string | null } } }).document.activeElement.getAttribute("aria-label") ?? "");
@@ -663,7 +670,7 @@ describe("a question that another DM's change leaves nothing to ask", () => {
       const step = panel.getByRole("group", { name: valueWords.removeValueStep });
       await field.selectOption("");
       await step.waitFor();
-      await api(w.ash, "POST", `${w.id}/pages/${w.person}/properties`, { trueValues: { status: "missing" } });
+      await writeValues(w.ash, `${w.id}/pages/${w.person}`, { status: "missing" });
       await comesBack(page);
       await step.waitFor({ state: "detached" });
       assert.equal(await field.inputValue(), "missing");
@@ -763,6 +770,36 @@ describe("a question that another DM's change leaves nothing to ask", () => {
       await context.close();
     }
   });
+
+  for (const size of [PHONE, LAPTOP]) {
+    test(`takes no press for a moment once it comes by itself under a value that more people see by now, at ${size.width} px (D-261225-15)`, async () => {
+      const w = await twoDms();
+      const { context, page } = await open(size, w.dm, `/c/${w.id}/pages/${w.person}`);
+      const stored = async () => (await db.query("select value from page_true_values where page_id = $1 and part = 'status'", [w.person])).rows[0]?.value;
+      try {
+        await editorReady(page);
+        const panel = await detailsOf(page);
+        await shareItem(w.ash, `${w.id}/pages/${w.person}`, await accountId(w.corin), { kind: "field", key: "status" });
+        await holdClock(page);
+        await pastDoubleTap(page);
+        await panel.getByLabel(/^Status, /).selectOption("missing");
+        const step = panel.getByRole("group", { name: "Corin sees this now. Save it for them too?", exact: true });
+        await step.waitFor();
+        // The finger was on its way to what stood there.
+        for (const name of ["Save for them too", "Hide it from them", "Cancel"]) {
+          await tapAt(page, size, await middle(step.getByRole("button", { name, exact: true })));
+          await draws(page);
+          assert.deepEqual([await step.count(), await stored()], [1, "dead"], name);
+        }
+        await pastDoubleTap(page);
+        await tapAt(page, size, await middle(step.getByRole("button", { name: "Save for them too", exact: true })));
+        await waitFor("the value stored", async () => (await stored()) === "missing" || null);
+        await step.waitFor({ state: "detached" });
+      } finally {
+        await context.close();
+      }
+    });
+  }
 });
 
 describe("a question that opens under a field", () => {

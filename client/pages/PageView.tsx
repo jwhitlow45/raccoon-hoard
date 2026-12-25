@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { Role } from "#shared/campaigns.ts";
 import type { PageImage } from "#shared/images.ts";
 import { keptFields, pageTitle, type HistoryChange, type LinkMap, type Page, type PageSecret } from "#shared/pages.ts";
@@ -23,6 +23,7 @@ import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
 import { AudienceControl, ChangeHeard, ChangeRefused, useSharing } from "../components/Sharing.tsx";
 import { ItemHeard, RevealingContext, RevealPicker, useItemReveals, usePicking, type Revealing } from "../components/Reveals.tsx";
 import { guardPage, usePressGuard } from "../components/rowsInPlace.ts";
+import { MoreSeeStep } from "../components/MoreSee.tsx";
 import { ALIAS_NAME, AliasBox, AliasCard, aliasWords, useTrueValues, writesValues } from "../components/TrueValues.tsx";
 import { SAVES_ITSELF, useUnsaved } from "../live/reload.ts";
 import { AudienceGroups, AudienceWord } from "../components/Audience.tsx";
@@ -40,10 +41,11 @@ import { forgottenSeen, wasForgotten, wasForgottenAsFormerDm } from "../lib/devi
 import { imageCalls, useImageFetch } from "../lib/imageCalls.ts";
 import { fenceNow, forgetCopies, stands } from "../lib/fence.ts";
 import { dropKept, keepText, keptKey } from "../lib/keptText.ts";
+import { moreSeeWords } from "../lib/moreSee.ts";
 import { makesPages } from "../lib/newPage.ts";
 import { navigate } from "../lib/navigation.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
-import { editable, readsAlone, shownPage, textOf, TITLE, typeChanging, type PageState } from "../lib/pageState.ts";
+import { editable, readsAlone, shownPage, textOf, TITLE, titleAsks, typeChanging, type PageState } from "../lib/pageState.ts";
 import { closeNow, usePageStore, type PageStore } from "../lib/pageStore.ts";
 import { settleWrites } from "../lib/reveals.ts";
 import { everShared, itemCounts } from "../lib/revealWords.ts";
@@ -233,6 +235,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
     }
     shutSaving.current = false;
   }, [valuesState]);
+  const titleBox = useRef<HTMLTextAreaElement>(null);
   const online = useOnline();
   const [coverMenu, setCoverMenu] = useState(false);
   const [sheet, setSheet] = useState<SheetStep | null>(null);
@@ -320,6 +323,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   }
 
   const canEdit = editable(state);
+  const asked = titleAsks(state);
   const section = sectionOfType(page.type);
   // A writer restores a page in the trash in an open campaign: W holds for it, as for any write but the trash's own.
   const mayRestore = page.trashed && page.canEdit && !archived && session !== null;
@@ -378,6 +382,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
     }
   };
   const status = pageStatus(page, dmCount);
+  // The first of the values whose field asks whether more people may see what was typed.
+  const valueAsks = Object.entries(valuesState?.asks ?? {}).flatMap(([key, { saw }]) => values?.moreSee(key, saw) ?? []).map((more) => moreSeeWords(more, page.audience))[0] ?? null;
   const namesValues = archived || preview ? null : values;
   const panel = (part: "all" | "fields" | "links") => <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} part={part} sharing={shared} values={namesValues} valuesState={valuesState} />;
   // Whether its DM may change who sees it here, known before the controller that does it is made.
@@ -431,7 +437,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         {page.cover !== null && (coverFrame === "across" || (coverFrame === "side" && !coverWide)) && headerCover}
         <div style={{ display: "flex", alignItems: "flex-start", gap: space(coverFrame === "side" && coverWide && page.cover !== null ? 4 : 2) }}>
           {page.cover !== null && coverFrame === "side" && coverWide && headerCover}
-          <div style={{ flex: 1, minWidth: 0 }}>{canEdit ? <TitleField store={store} state={state} /> : <h1 style={titleStyle}>{page.title}</h1>}</div>
+          <div style={{ flex: 1, minWidth: 0 }}>{canEdit ? <TitleField store={store} state={state} box={titleBox} /> : <h1 style={titleStyle}>{page.title}</h1>}</div>
           {(canEdit || dmMenu) && (
             <div style={{ position: "relative", flex: "0 0 auto" }}>
               <IconButton ref={actionsButton} kind="open" icon="ellipsis" label="Page actions" aria-expanded={menuOpen} aria-controls="page-actions" onClick={() => setMenuOpen(!menuOpen)} />
@@ -476,6 +482,20 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             </div>
           )}
         </div>
+        {asked !== null && (
+          <MoreSeeStep
+            item={{ kind: "title" }}
+            saw={asked.saw}
+            now={asked.now}
+            more={asked.more}
+            page={page.audience}
+            opener={titleBox}
+            questionId={TITLE_ASKS}
+            says
+            save={(saw) => store.dispatch({ type: "saveTitle", saw })}
+            drop={() => store.dispatch({ type: "dropTitle" })}
+          />
+        )}
         {page.cover !== null && coverFrame === "whole" && headerCover}
         {/* What the page is and how it stands, in words alone. The boxes that change who sees it and its name have the next
             line, and what they can't say, who sees the parts of the page, has the one after. */}
@@ -561,7 +581,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           (readsAlone(state) ? (
             <PageFacts page={page} calls={calls} />
           ) : (
-            <DetailsFold page={page} calls={calls} refused={refusedIn(state, valuesState, aliasOpen)} open={detailsOpen} setOpen={setDetailsOpen}>
+            <DetailsFold page={page} calls={calls} refused={refusedIn(state, valuesState, aliasOpen, valueAsks)} open={detailsOpen} setOpen={setDetailsOpen}>
               {panel("fields")}
             </DetailsFold>
           ))}
@@ -611,8 +631,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
  * the store keeps. A line break pasted in becomes a space. What it shows
  * is the store's title draft, else the page as last answered.
  */
-function TitleField({ store, state }: { store: PageStore; state: PageState }) {
-  const ref = useRef<HTMLTextAreaElement>(null);
+function TitleField({ store, state, box: ref }: { store: PageStore; state: PageState; box: RefObject<HTMLTextAreaElement | null> }) {
   const value = textOf(state, TITLE);
   const error = state.drafts[TITLE]?.error ?? null;
   const look = useLook();
@@ -652,6 +671,7 @@ function TitleField({ store, state }: { store: PageStore; state: PageState }) {
         value={value}
         spellCheck
         aria-invalid={error !== null || undefined}
+        aria-describedby={titleAsks(state) === null ? undefined : TITLE_ASKS}
         onChange={(e) => store.dispatch({ type: "type", key: TITLE, value: e.target.value.replace(/[\r\n]+/g, " ") })}
         onBlur={() => store.dispatch({ type: "submit", key: TITLE })}
         onKeyDown={(e) => {
@@ -671,12 +691,15 @@ function TitleField({ store, state }: { store: PageStore; state: PageState }) {
   );
 }
 
-/** Why something in the page's fields was not saved or read, for the line that keeps them out of sight. The title and the alias's card say their own. */
-function refusedIn(state: PageState, values: TrueValuesState | null, aliasOpen: boolean): string | null {
+/** The question under the title, which describes it. */
+const TITLE_ASKS = "title-asks";
+
+/** Why something in the page's fields was not saved or read, or what one of them asks (`asks`), for the line that keeps them out of sight. The title and the alias's card say their own. */
+function refusedIn(state: PageState, values: TrueValuesState | null, aliasOpen: boolean, asks: string | null): string | null {
   const field = Object.entries(state.drafts).find(([key, draft]) => key !== TITLE && draft.error !== null)?.[1].error;
   const value = values?.error != null && !(aliasOpen && values.error.part === TITLE_PART) ? values.error.words : null;
   const problem = Object.entries(values?.problems ?? {}).find(([place]) => place !== ALIAS_NAME)?.[1];
-  return state.notice ?? state.readError ?? field ?? state.namesError ?? problem ?? value;
+  return state.notice ?? state.readError ?? field ?? state.namesError ?? problem ?? value ?? asks;
 }
 
 /**

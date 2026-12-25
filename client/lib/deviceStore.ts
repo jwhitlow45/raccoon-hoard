@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { DELETED_MAX } from "#shared/editor/save.ts";
-import { matchKey, TITLE_BASE_MAX, type FieldInputValue, type PropertiesInput } from "#shared/pages.ts";
+import { matchKey, READERS_MAX, SHARED_AUDIENCES, TITLE_BASE_MAX, type AudienceIds, type FieldInputValue, type PropertiesInput } from "#shared/pages.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { keysOf, withoutKeys, withoutOlder, type Typed } from "./typedEdits.ts";
 
@@ -108,9 +108,11 @@ export const KEPT_TEXT_MAX = 1_024;
  * from another writer's (docs/design/m4-audiences.md, section 5.8).
  * `typed` is the edit the title and each field were typed as, by key
  * (client/lib/typedEdits.ts). Neither it nor `otherNamesSent` ever goes to
- * the server (`propertiesInput()`).
+ * the server (`propertiesInput()`). `saw` is whom the real name was set for
+ * on the screen the title was typed on, for a title typed while an alias
+ * stood (D-261225-15).
  */
-export type CopyProps = { title?: string; sawAlias?: boolean; base?: CopyBase; otherNames?: string[]; otherNamesBase?: string[]; otherNamesSent?: string[][]; fields?: Record<string, FieldInputValue>; typed?: Typed };
+export type CopyProps = { title?: string; sawAlias?: boolean; saw?: AudienceIds; base?: CopyBase; otherNames?: string[]; otherNamesBase?: string[]; otherNamesSent?: string[][]; fields?: Record<string, FieldInputValue>; typed?: Typed };
 
 /**
  * What a copy's values were written over, as the properties route takes it
@@ -138,8 +140,13 @@ export function withSent(lists: readonly (readonly string[])[], list: readonly s
 
 /** A copy's properties as the route takes them: without the lists and the edits this device keeps for itself. */
 export function propertiesInput(props: CopyProps): PropertiesInput {
-  const { otherNamesSent: _sent, typed: _typed, ...input } = props;
-  return input;
+  const { otherNamesSent: _sent, typed: _typed, saw, ...input } = props;
+  return saw === undefined ? input : { ...input, saw: sawTitle(saw) };
+}
+
+/** Whom a title's write saw the real name set for, as the properties route takes it. */
+export function sawTitle(saw: AudienceIds): NonNullable<PropertiesInput["saw"]> {
+  return saw.kind === "author" ? {} : { title: { kind: saw.kind, readers: [...saw.readers] } };
 }
 
 /** The Other names a `409 names_changed` answers, the list stored now (docs/design/m4-audiences.md, section 5.8). */
@@ -288,6 +295,10 @@ export type CopyDrafts = {
   name?: string;
   /** Whether the screen showed an alias when the title's draft was typed (M4C3-ASTRA-08). A copy with none saw no alias. */
   sawAlias?: boolean;
+  /** Whom the real name was set for on that screen, as `CopyProps` keeps it. A copy with none saw it set for the DMs alone. */
+  saw?: AudienceIds;
+  /** The title's draft was to be saved and more people see the real name than on that screen, so it waits for the page to ask (D-261225-15). */
+  asks?: true;
   /** What the title's draft was typed over, as `CopyProps` keeps it. */
   base?: CopyBase;
   /** The edit each text was typed as, by key, as `CopyProps` keeps it. A new Other name has none. */
@@ -411,6 +422,8 @@ const TypedShape = z.record(z.string(), z.object({ id: Short, at: z.number() }))
 
 const BaseShape = z.object({ title: z.array(z.string().max(1_024)).max(TITLE_BASE_MAX).optional() });
 
+const SawShape = z.object({ kind: z.enum(SHARED_AUDIENCES), readers: z.array(UUID).max(READERS_MAX) });
+
 const EditsShape = z.object({
   campaign: UUID,
   title: z.string().max(1_024),
@@ -428,6 +441,7 @@ const EditsShape = z.object({
       title: z.string().max(1_024).optional(),
       // Whether the screen showed an alias when the title was typed. A copy made before it existed has none, read as no alias.
       sawAlias: z.boolean().optional(),
+      saw: SawShape.optional(),
       base: BaseShape.optional(),
       otherNames: z.array(z.string().max(1_024)).max(NAMES_MAX).optional(),
       otherNamesBase: z.array(z.string().max(1_024)).max(NAMES_MAX).optional(),
@@ -442,6 +456,8 @@ const EditsShape = z.object({
       fields: z.record(z.string().max(32), z.string().max(DRAFT_MAX)).optional(),
       name: z.string().max(DRAFT_MAX).optional(),
       sawAlias: z.boolean().optional(),
+      saw: SawShape.optional(),
+      asks: z.literal(true).optional(),
       base: BaseShape.optional(),
       typed: TypedShape.optional(),
     })

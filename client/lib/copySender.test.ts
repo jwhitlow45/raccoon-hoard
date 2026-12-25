@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { secretIds, spliceDocument } from "#shared/editor/secrets.ts";
-import type { Page } from "#shared/pages.ts";
+import type { Page, PropertiesInput } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
 import { CopySender, unsent } from "./copySender.ts";
-import { DeviceStore, MAX_KEPT, waitsOnPerson, type CopyProps, type Edits, type Guard, type KeptField, type StorageLock } from "./deviceStore.ts";
+import { DeviceStore, MAX_KEPT, waitsOnPerson, type Edits, type Guard, type KeptField, type StorageLock } from "./deviceStore.ts";
 import { EDITOR_WORDS } from "./editorWords.ts";
 import { MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { EpochKeeper } from "./epoch.ts";
@@ -60,6 +60,8 @@ class Server {
   readonly gone = new Set(["status"]);
   /** Every title refused, as one written before another DM set or removed the page's alias. */
   aliasChanged = false;
+  /** Every title refused, as one typed before another DM shared the real name with the party. */
+  moreSee = false;
   /** Every save refused as past its audience's bytes. */
   spaceFull = false;
   /** Each save's `newLinks`, in the order they came. */
@@ -109,7 +111,7 @@ class Server {
     return { bodyRev: p.rev };
   }
 
-  props(id: string, props: CopyProps): unknown {
+  props(id: string, props: PropertiesInput): unknown {
     this.sent.push(`props ${id} ${JSON.stringify(props)}`);
     const p = this.pages.get(id);
     if (!p) throw new ApiError(404, "not_found", null);
@@ -123,6 +125,7 @@ class Server {
     const known = props.base?.title;
     if (props.title !== undefined && known !== undefined && p.title !== props.title && !known.includes(p.title)) throw new ApiError(409, "title_changed", null);
     if (this.aliasChanged && props.title !== undefined) throw new ApiError(409, "alias_changed", null);
+    if (this.moreSee && props.title !== undefined) throw new ApiError(409, "audience_changed", null, { part: "title", audience: { kind: "party", readers: [] } });
     if (props.title !== undefined) p.title = props.title;
     if (props.otherNames !== undefined) p.names = [...props.otherNames];
     Object.assign(p.fields, props.fields ?? {});
@@ -617,6 +620,29 @@ test("a copy's title refused because the page's alias changed is kept apart with
   assert.deepEqual(store.record(BREE, P1)?.edits?.kept, [{ key: "title", label: "Title", value: "Birch", why: PAGE_WORDS.aliasChanged }]);
 });
 
+test("a copy's title that more people see by now is its draft again, with what its screen showed, for its page to ask about, while the rest goes and nothing goes twice (D-261225-15)", async () => {
+  const { server, store, epochs, sender } = setUp();
+  await epochs.adopt(epochs.ticket(), BREE, S1);
+  server.add(P1);
+  server.moreSee = true;
+  const typed = { title: { id: "t", at: 5 }, class: { id: "c", at: 4 }, played_by: { id: "p", at: 6 } };
+  const saw = { kind: "chosen" as const, readers: [BREE] };
+  await keep(store, epochs, P1, edits({ props: { title: "Birch", sawAlias: true, saw, base: OVER_SALTMERE, fields: { class: "F1" }, typed: { title: typed.title, class: typed.class } }, drafts: { fields: { played_by: "Ash" }, typed: { played_by: typed.played_by } } }));
+  await sender.run();
+  assert.deepEqual([server.pages.get(P1)?.title, server.pages.get(P1)?.fields], ["Saltmere", { class: "F1" }]);
+  const left = store.record(BREE, P1)?.edits;
+  assert.deepEqual([left?.props, left?.kept], [null, []]);
+  assert.deepEqual(left?.drafts, { fields: { played_by: "Ash", title: "Birch" }, typed: { title: typed.title, played_by: typed.played_by }, sawAlias: true, saw, base: OVER_SALTMERE, asks: true });
+  assert.match(server.sent.find((line) => line.startsWith("props"))!, /"saw":\{"title":\{"kind":"chosen"/);
+  const before = server.sent.filter((line) => line.startsWith("props")).length;
+  await sender.run();
+  assert.equal(server.sent.filter((line) => line.startsWith("props")).length, before, "it waits for its page");
+  // One the person typed on since stays theirs.
+  await keep(store, epochs, P1, edits({ props: { title: "Older", base: OVER_SALTMERE, typed: { title: { id: "o", at: 2 } } }, drafts: { fields: { title: "Birch" }, typed: { title: typed.title } } }));
+  await sender.run();
+  assert.deepEqual(store.record(BREE, P1)?.edits?.drafts?.fields, { title: "Birch" });
+});
+
 test("a copy's Other names, after another device changed the list, merge once onto it by key, and go with its title (M4-NAMES-BASE)", async () => {
   const { store, epochs, server, sender } = setUp();
   await epochs.adopt(epochs.ticket(), BREE, S1);
@@ -837,7 +863,7 @@ test("a field refused by name is taken out of the properties stored now, so a ti
   const sending = gate();
   const props = server.props.bind(server);
   let first = true;
-  server.props = ((id: string, sent: CopyProps) => {
+  server.props = ((id: string, sent: PropertiesInput) => {
     if (!first) return props(id, sent);
     first = false;
     return sending.wait().then(() => props(id, sent));

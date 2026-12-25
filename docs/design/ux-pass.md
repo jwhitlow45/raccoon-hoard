@@ -421,7 +421,11 @@ one somebody came for.
   or did the same, the step closes for good and the focus goes back to the
   button that asked. Where the change only words the question anew, as with
   the fields a new type would drop, the step stays and takes no press for half
-  a second. An open picker follows the same rule.
+  a second. An open picker follows the same rule. One question comes with no
+  press on a button: a typed real name or value that more people see by now
+  asks under its own field (D-261225-15). The focus stays where the person
+  types, a screen reader hears it as a status, and it takes no press for its
+  first half second either.
 - **A Remove that asks on its own spot** says "Revoke?" with a red edge, as
   wide as before. The next tap acts, though not within the first half second,
   so a double tap never answers its own question. A tap elsewhere, Escape and

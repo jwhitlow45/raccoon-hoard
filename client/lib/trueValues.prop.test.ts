@@ -93,7 +93,7 @@ async function run(steps: readonly Step[]): Promise<void> {
   );
   out.shift()!.answer();
   await settled();
-  const values = new TrueValues({ ...storeWrites(store), title: () => "Mira Vell", page: () => null, moved: () => undefined, stands: () => true, signedOut: () => undefined });
+  const values = new TrueValues({ ...storeWrites(store), title: () => "Mira Vell", page: () => null, kept: () => new Map(), keep: () => undefined, moved: () => undefined, stands: () => true, signedOut: () => undefined });
   const draft = new FieldDraft("o0");
   const shown = () => String(store.snapshot().server?.fields.status);
   // As OnlyYouValue's effect feeds its control each value the page shows.

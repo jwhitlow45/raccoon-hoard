@@ -1,8 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
-import { pageTitleProblem, type Audience, type FieldValue, type HistoryChange, type Page, type PagesFieldEntry } from "#shared/pages.ts";
+import { pageTitleProblem, type Audience, type AudienceIds, type FieldValue, type HistoryChange, type Page, type PagesFieldEntry, type TrueValuePart } from "#shared/pages.ts";
 import type { Field as TypeField } from "#shared/pageTypes.ts";
+import { idsOf } from "../lib/audienceIds.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
+import { keepValue, pageKey, takeValues } from "../lib/keptTyped.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
+import { DMS_ALONE } from "../lib/moreSee.ts";
 import { parseDraft } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
@@ -19,6 +22,7 @@ import { AskStep } from "./AskStep.tsx";
 import { Button } from "./Button.tsx";
 import { fieldStyle, selectStyle } from "./Field.tsx";
 import { IconButton } from "./IconButton.tsx";
+import { MoreSeeStep } from "./MoreSee.tsx";
 import { OpenButton } from "./OpenButton.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { ItemAudience, ItemLines } from "./Reveals.tsx";
@@ -49,11 +53,14 @@ export function useTrueValues({ campaignId, page, store, session, moved }: { cam
   useEffect(() => {
     if (!writes || session === null || store === null || pageId === null) return;
     const fence = fenceNow();
+    const key = pageKey(campaignId, pageId);
     const made = new TrueValues({
       // In the page's queue, with its reads, so none sent before a write answers after it (M4C3-ASTRA-12).
       ...storeWrites(store),
       title: () => latest.current.page?.title ?? "",
       page: () => latest.current.page,
+      kept: () => takeValues(key),
+      keep: (field, typed) => keepValue(key, field, typed),
       moved: () => {
         store.dispatch({ type: "read" });
         latest.current.moved();
@@ -361,7 +368,8 @@ export function OnlyYouPages({
   useEffect(() => {
     if (held) setAdding(false);
   }, [held]);
-  const write = (value: PagesFieldEntry[] | null): Promise<boolean> => (values === null ? Promise.resolve(false) : values.setValue(field.key, value));
+  // A pick goes as it is made, for whom the screen shows the value set for then.
+  const write = (value: PagesFieldEntry[] | null): Promise<boolean> => (values === null ? Promise.resolve(false) : values.setValue(field.key, value, { saw: setFor(part) }));
   const writes = values !== null && state !== null;
   if (!held && !(writes && adding)) return null;
   const id = `only-${field.key}`;
@@ -406,7 +414,9 @@ export function OnlyYouPages({
  * it, or nothing until its Add opens it (`adding`).
  *
  * An emptied control takes the value away. That asks first for one whose
- * reveal history goes with it.
+ * reveal history goes with it. A text whose value more people see by now
+ * than as its typing began stays in the field, which asks whether they may
+ * see it too (D-261225-15).
  */
 export function OnlyYouValue({
   field,
@@ -438,7 +448,7 @@ export function OnlyYouValue({
   const [text, setShown] = useState(draft.text);
   const id = `only-${field.key}`;
   const setText = (next: string) => {
-    draft.typed(next);
+    draft.typed(next, setFor(part));
     setShown(next);
     values?.problem(id, null);
   };
@@ -451,9 +461,17 @@ export function OnlyYouValue({
     setRemoving(null);
     values?.problem(id, null);
   }, [held]);
-  // Backing out keeps the value, and the field shows it again, emptied as it may have been.
+  // What the page's last screen here left unanswered stands in the field as it was typed.
+  useEffect(() => {
+    const left = values?.snapshot().asks[field.key];
+    if (left === undefined || draft.unsaved()) return;
+    draft.cameRefused(left.text, left.saw);
+    setShown(draft.text);
+  }, [values]);
+  // Backing out keeps the value, and the field shows it again, emptied or typed on as it may have been.
   const keep = () => {
     setRemoving(null);
+    values?.unask(field.key);
     draft.kept();
     draft.stored(asText(stored));
     setShown(draft.text);
@@ -471,8 +489,9 @@ export function OnlyYouValue({
   // text stays to fix (M4C3-ASTRA-10).
   const write = (value: string | number | null) => {
     if (value === null) outcomeReplacesControl();
+    const typed = { text: draft.text, saw: draft.saw };
     const settle = draft.sent();
-    void values?.setValue(field.key, value).then(settle);
+    void values?.setValue(field.key, value, typed).then(settle);
   };
   const asks = part !== undefined && everShared(part, history);
   const send = (raw: string, how: "asked" | "left" = "left") => {
@@ -495,6 +514,7 @@ export function OnlyYouValue({
     // The text as stored goes too while an older write waits, since that write may store something else first.
     if (held && asText(stored) === raw && !draft.waiting()) {
       draft.kept();
+      values?.unask(field.key);
       // The field is no longer empty, which is what asked.
       setRemoving(null);
       return;
@@ -508,6 +528,14 @@ export function OnlyYouValue({
   };
   const latest = useRef(save);
   latest.current = save;
+  const asking = state?.asks[field.key];
+  const more = asking === undefined ? null : (values?.moreSee(field.key, asking.saw) ?? null);
+  // Once nobody more sees the value, as when **Hide it from them** or another DM hid it, there is nothing to ask and the
+  // text goes, also where the value is gone, since it then starts as the DMs' alone.
+  const answered = asking !== undefined && more === null;
+  useEffect(() => {
+    if (answered) send(draft.text);
+  }, [answered]);
   // A widening waits until the field shows what is stored (B4-FABLE-2).
   useEffect(() => values?.track(id, draft, () => latest.current()), [values, draft, id]);
   if (values === null || state === null) {
@@ -533,7 +561,7 @@ export function OnlyYouValue({
             ref={control}
             id={id}
             aria-label={name}
-            aria-describedby={removing === null ? undefined : question}
+            aria-describedby={removing === null && more === null ? undefined : question}
             {...SAVES_ITSELF}
             value={text}
             autoFocus={!held}
@@ -557,7 +585,7 @@ export function OnlyYouValue({
             id={id}
             aria-label={name}
             aria-invalid={error !== null || undefined}
-            aria-describedby={removing !== null ? question : error !== null ? `${id}-why` : undefined}
+            aria-describedby={removing !== null || more !== null ? question : error !== null ? `${id}-why` : undefined}
             {...SAVES_ITSELF}
             type={field.kind === "date" ? "date" : "text"}
             inputMode={field.kind === "number" ? "numeric" : undefined}
@@ -600,6 +628,22 @@ export function OnlyYouValue({
             }
           />
         )}
+        {removing === null && more !== null && part !== undefined && asking !== undefined && (
+          <MoreSeeStep
+            item={{ kind: "field", key: field.key }}
+            saw={asking.saw}
+            now={{ kind: part.audience, readers: part.readers }}
+            more={more}
+            page={page.audience}
+            opener={control}
+            questionId={question}
+            save={(saw) => {
+              draft.for(saw);
+              send(draft.text);
+            }}
+            drop={keep}
+          />
+        )}
         {error !== null && (
           <p id={`${id}-why`} role="status" style={{ ...line, color: color.dangerText }}>
             {error}
@@ -609,6 +653,11 @@ export function OnlyYouValue({
       </div>
     </div>
   );
+}
+
+/** Whom a field's value is set for, as a write says its screen showed it. One nobody has yet starts as the DMs' alone. */
+function setFor(part: TrueValuePart | undefined): AudienceIds {
+  return part === undefined ? DMS_ALONE : idsOf({ kind: part.audience, readers: part.readers });
 }
 
 function asText(value: FieldValue | undefined): string {

@@ -1,4 +1,4 @@
-import type { AudienceInput, PageAudience, RevealItem } from "#shared/pages.ts";
+import type { AudienceIds, AudienceInput, PageAudience, RevealItem } from "#shared/pages.ts";
 import { itemKey, type Own } from "./goesAlong.ts";
 import type { PageStore } from "./pageStore.ts";
 import { Sharing, type SharingDeps, type SharingTransport } from "./sharing.ts";
@@ -110,11 +110,24 @@ export class ItemReveals {
    * reads them when it opens.
    */
   open(item: RevealItem): Sharing {
+    return this.#sharingOf(item, true);
+  }
+
+  /**
+   * Changes whom an item is set for with no picker, as the question under a
+   * field does (client/components/MoreSee.tsx), from the audience it
+   * `shown` there. True once it is stored.
+   */
+  change(item: RevealItem, to: AudienceIds, shown: PageAudience): Promise<boolean> {
+    return this.#sharingOf(item, false).share(to, shown);
+  }
+
+  #sharingOf(item: RevealItem, picking: boolean): Sharing {
     if (this.#current !== null && itemKey(this.#current.item) === itemKey(item)) {
       const { sharing } = this.#current;
       sharing.dismiss();
       void sharing.readPlayers();
-      this.#show({ item, sharing, picking: true });
+      this.#show({ item, sharing, picking });
       return sharing;
     }
     this.#current?.sharing.end();
@@ -135,7 +148,7 @@ export class ItemReveals {
       stale: { words: () => deps.stale(item), then: deps.read },
       ...(deps.settle === undefined ? {} : { settle: deps.settle }),
     });
-    this.#show({ item, sharing, picking: true });
+    this.#show({ item, sharing, picking });
     void sharing.readHistory();
     void sharing.readPlayers();
     return sharing;

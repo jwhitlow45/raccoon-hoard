@@ -6,7 +6,7 @@ import { EMPTY_BODY, matchKey, type Page, type PropertiesInput } from "#shared/p
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { ApiError } from "./api.ts";
 import { CopySender } from "./copySender.ts";
-import { DeviceStore, propertiesInput, type CopyProps, type Edits, type Guard, type KeptField, type WriteResult } from "./deviceStore.ts";
+import { DeviceStore, type CopyProps, type Edits, type Guard, type KeptField, type WriteResult } from "./deviceStore.ts";
 import { holdsAsync, MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { EpochKeeper } from "./epoch.ts";
 import { keptNames, withKept } from "./pageCopy.ts";
@@ -637,7 +637,7 @@ class Device {
             // Only the copy's current properties go: a title another tab wrote over is out of the copy, and never sent.
             if (props.title !== undefined) assert.equal(this.store.record(ACCOUNT, PAGE_ID)?.edits?.props?.title, props.title, `${this.name}'s sender sent a title its copy no longer holds`);
           });
-          const { outcome, stored } = this.server.write(propertiesInput(props));
+          const { outcome, stored } = this.server.write(props);
           if (stored !== null) this.#check(() => noSilentLoss(this.name, this.touched, stored.before, stored.after));
           if ("error" in outcome) throw outcome.error;
           if (this.loseNext) {

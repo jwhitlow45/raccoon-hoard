@@ -1,11 +1,13 @@
 import type { Role } from "#shared/campaigns.ts";
 import { splitDocument } from "#shared/editor/secrets.ts";
-import { cleanTitle, fieldValue, pageTitleProblem, pageWideFields, textFieldProblem, TITLE_BASE_MAX, type FieldValue, type LinkMap, type LinkTarget, type Page, type PageAudience, type PageCover, type PageProperties, type PageSecret, type PropertiesInput, type RevealItem } from "#shared/pages.ts";
+import { cleanTitle, fieldValue, pageTitleProblem, pageWideFields, textFieldProblem, TITLE_BASE_MAX, type AudienceIds, type FieldValue, type LinkMap, type LinkTarget, type Page, type PageAudience, type PageCover, type PageProperties, type PageSecret, type PropertiesInput, type RevealItem } from "#shared/pages.ts";
 import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { wellFormed } from "#shared/wellFormed.ts";
 import { ApiError } from "./api.ts";
+import { idsOf } from "./audienceIds.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { applyNames, changedNames, DRAFT_MAX, editsChanging, mergeNames, NAMES_MAX, namesEdits, ownEdits, propertiesInput, withSent, withTitle, type CopyDrafts, type CopyProps, type KeptNameEdit, type NamesEdit } from "./deviceStore.ts";
+import { applyNames, changedNames, DRAFT_MAX, editsChanging, mergeNames, NAMES_MAX, namesEdits, ownEdits, propertiesInput, sawTitle, withSent, withTitle, type CopyDrafts, type CopyProps, type KeptNameEdit, type NamesEdit } from "./deviceStore.ts";
+import { DMS_ALONE, moreSee, refusedForMore } from "./moreSee.ts";
 import { fieldGoneWords, PAGE_WORDS, pageReadWords, pageRefusal, textProblemWords, titleProblemWords } from "./pageWords.ts";
 import { withItemAudience } from "./revealWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
@@ -114,6 +116,18 @@ export type Draft = {
    * Recorded as true or false on each title draft. Absent reads as false.
    */
   sawAlias?: boolean;
+  /**
+   * The title's alone, while the screen showed an alias as its typing
+   * began: whom the real name was set for on that screen, so the server
+   * refuses a name typed for fewer than see it by now (D-261225-15).
+   */
+  saw?: AudienceIds;
+  /**
+   * The title's alone: it was to be saved, and more people see the real name
+   * than `saw`, so nothing of it goes until the DM says what to do
+   * (`titleAsks()`).
+   */
+  asks?: true;
   /** Which edit it is, one for each keystroke, which its write and the page's copy carry. */
   edit: Edit;
 };
@@ -128,8 +142,8 @@ export type GoneCheck = { key: string; value: FieldValue | null; type: PageType;
  */
 export type Op =
   | { id: number; epoch: number; kind: "read"; check?: GoneCheck; /** The page's audience changed on this screen after it was sent. */ shared?: true }
-  /** `sawAlias` is the title's draft's, carried through a hold, a retry and the device's copy (M4C3-ASTRA-08). */
-  | { id: number; epoch: number; kind: "set"; key: string; value: string | number | null; version: number; edit: Edit; kept?: true; sawAlias?: boolean }
+  /** `sawAlias` and `saw` are the title's draft's, carried through a hold, a retry and the device's copy (M4C3-ASTRA-08, D-261225-15). */
+  | { id: number; epoch: number; kind: "set"; key: string; value: string | number | null; version: number; edit: Edit; kept?: true; sawAlias?: boolean; saw?: AudienceIds }
   /** A names write's turn. It carries no names: its request is the intended list as it stands when the turn comes. */
   | { id: number; epoch: number; kind: "names"; kept?: true }
   | { id: number; epoch: number; kind: "type"; to: PageType }
@@ -304,10 +318,11 @@ export type PageEvent =
   | { type: "read" }
   /**
    * `edit` is the keystroke's own, which the page's store gives it, or the
-   * one a device copy's draft was typed as. `sawAlias`, for the title, is
-   * what the screen that draft was typed on showed, else this one's.
+   * one a device copy's draft was typed as. `sawAlias` and `saw`, for the
+   * title, are what the screen that draft was typed on showed, else this
+   * one's.
    */
-  | { type: "type"; key: string; value: string; edit?: Edit; sawAlias?: boolean }
+  | { type: "type"; key: string; value: string; edit?: Edit; sawAlias?: boolean; saw?: AudienceIds }
   | { type: "submit"; key: string }
   | { type: "choose"; key: string; value: string; edit?: Edit }
   | { type: "openName" }
@@ -347,7 +362,13 @@ export type PageEvent =
    * typed never jumps back to the page's older value while it waits.
    * `base`, for the title, is what the copy says it goes over.
    */
-  | { type: "waits"; key: string; value: string; edit: Edit; sawAlias?: boolean; base?: readonly string[] }
+  | { type: "waits"; key: string; value: string; edit: Edit; sawAlias?: boolean; saw?: AudienceIds; base?: readonly string[] }
+  /** The title of the page's copy, sent again as the edit `edit`, was refused since more people see the real name than `saw`: its field asks (D-261225-15). */
+  | { type: "askTitle"; value: string; edit: Edit; saw?: AudienceIds }
+  /** **Save for them too**: the title typed goes to those the question named beside it, `saw`, who see the real name now. */
+  | { type: "saveTitle"; saw: AudienceIds }
+  /** **Cancel** of that question: the title typed goes, and the real name as stored shows. */
+  | { type: "dropTitle" }
   /** The page's copy keeps these edits apart with why, by ID: their fields show the page's values again. */
   | { type: "keptApart"; edits: ReadonlySet<string> }
   /** This tab took or let go of the page's copy on the device. */
@@ -531,10 +552,43 @@ function titleSaw(state: PageState): boolean {
   return titleBegun(state) ? state.drafts[TITLE]?.sawAlias === true : state.server?.values?.alias != null;
 }
 
+/** Whom the real name was set for on the screen the title's typing began on, by the same rule, or undefined while no alias stood. */
+function titleSawSet(state: PageState): AudienceIds | undefined {
+  if (titleBegun(state)) return state.drafts[TITLE]?.saw;
+  const real = realNameSet(state);
+  return real === null ? undefined : idsOf(real);
+}
+
+/** Whom the page's real name is set for as last answered, or null for a page without an alias. */
+function realNameSet(state: PageState): PageAudience | null {
+  const part = state.server?.values?.parts.find((p) => p.part === TITLE);
+  return part === undefined ? null : { kind: part.audience, readers: part.readers };
+}
+
+/** Who sees the real name by now whom the title was not typed for, or null for nobody. */
+function titleMoreSee(state: PageState): PageAudience | null {
+  const draft = state.drafts[TITLE];
+  const real = realNameSet(state);
+  return draft?.sawAlias !== true || real === null ? null : moreSee(draft.saw ?? DMS_ALONE, real);
+}
+
+/**
+ * The question the title's field asks, with whom the title was typed for,
+ * who sees the real name now and whom of these it names, or null for
+ * none: a title that was to be saved while more people see the real name
+ * than did as its typing began (D-261225-15). It goes by itself once they
+ * no longer do, and the title is then saved (`answeredItself()`).
+ */
+export function titleAsks(state: PageState): { saw: AudienceIds; now: PageAudience; more: PageAudience } | null {
+  const [more, now] = [titleMoreSee(state), realNameSet(state)];
+  if (state.drafts[TITLE]?.asks !== true || !editable(state) || more === null || now === null) return null;
+  return { saw: state.drafts[TITLE].saw ?? DMS_ALONE, now, more };
+}
+
 /** Whether the title's typing goes on from an edit begun already, rather than anew. */
 function titleBegun(state: PageState): boolean {
   const draft = state.drafts[TITLE];
-  return draft !== undefined && (draft.state === "typing" || draft.state === "submitted");
+  return draft !== undefined && (draft.state === "typing" || draft.state === "submitted" || draft.asks === true);
 }
 
 /** The title a write sets, or undefined for one that sets none. */
@@ -616,7 +670,7 @@ function propsOf(state: PageState, op: Op): CopyProps | null {
   if (op.kind !== "set") return null;
   const typed = { typed: { [op.key]: op.edit } };
   if (op.key !== TITLE) return { fields: { [op.key]: op.value }, ...typed };
-  return { title: asText(op.value), ...(op.sawAlias === true ? { sawAlias: true } : {}), base: knownTitles(state), ...typed };
+  return { title: asText(op.value), ...(op.sawAlias === true ? { sawAlias: true } : {}), ...(op.saw === undefined ? {} : { saw: op.saw }), base: knownTitles(state), ...typed };
 }
 
 /** The whole list of Other names the screen intends, so the copy never keeps part of it (M3D-ASTRA-15), or null for none. */
@@ -650,7 +704,10 @@ export function unsentDrafts(state: PageState): CopyDrafts | null {
   if (fields[TITLE] !== undefined) {
     const title = state.drafts[TITLE];
     const base = title === undefined ? owed?.base : knownTitles(state);
+    const saw = title === undefined ? owed?.saw : title.saw;
     if ((title === undefined ? owed?.sawAlias : title.sawAlias) === true) drafts.sawAlias = true;
+    if (saw !== undefined) drafts.saw = saw;
+    if ((title === undefined ? owed?.asks : title.asks) === true) drafts.asks = true;
     if (base !== undefined) drafts.base = base;
   }
   const name = state.nameDraft;
@@ -843,13 +900,13 @@ export function requestOf(state: PageState, op: Op): Request | null {
     const body: PropertiesInput = { ...propertiesInput(op.input), ...sent };
     return Object.keys(body).length === 0 ? null : { kind: "write", body, ask: op.ask, ...copy };
   }
-  if (op.kind === "set") return { kind: "write", body: op.key === TITLE ? { title: asText(op.value), ...(op.sawAlias === true ? { sawAlias: true } : {}) } : { fields: { [op.key]: op.value } }, ...copy };
+  if (op.kind === "set") return { kind: "write", body: op.key === TITLE ? { title: asText(op.value), ...(op.sawAlias === true ? { sawAlias: true } : {}), ...(op.saw === undefined ? {} : { saw: sawTitle(op.saw) }) } : { fields: { [op.key]: op.value } }, ...copy };
   // The whole list, so one sent again lands as once (M3D-ASTRA-14), and none when the server holds it already.
   return sent === null ? null : { kind: "write", body: sent, ...copy };
 }
 
 export function reducePage(state: PageState, event: PageEvent): PageState {
-  return heldName(state, reduceEvent(state, event));
+  return answeredItself(heldName(state, reduceEvent(state, event)));
 }
 
 /**
@@ -896,7 +953,12 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       const draft: Draft = { value: event.value, version: next, state: "typing", error: null, edit };
       // One edit goes over the title the screen showed when its typing began.
       const over = event.key === TITLE && !titleBegun(state) && state.server !== null ? { titleOver: serverText(state.server, TITLE) } : {};
-      if (event.key === TITLE) draft.sawAlias = event.sawAlias ?? titleSaw(state);
+      if (event.key === TITLE) {
+        draft.sawAlias = event.sawAlias ?? titleSaw(state);
+        draft.saw = event.sawAlias === undefined ? titleSawSet(state) : event.saw;
+        // The question stands beside the text while it is typed on, and asks nothing twice.
+        if (state.drafts[TITLE]?.asks === true) draft.asks = true;
+      }
       return { ...state, ...over, next, typed: latestOf(state.typed, { [event.key]: edit }), drafts: { ...state.drafts, [event.key]: draft } };
     }
     case "submit":
@@ -983,9 +1045,21 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       const [over, ...sent] = event.base ?? [];
       // A title typed on from here goes over what this one does, and over this one once it went.
       const known = over === undefined ? {} : { titleOver: over, titlesSent: sent.map((title) => ({ title, edit: undefined, unheard: true })) };
-      const draft: Draft = { value: event.value, version: next, state: "submitted", error: null, edit: event.edit, ...(event.key === TITLE ? { sawAlias: event.sawAlias === true } : {}) };
+      const draft: Draft = { value: event.value, version: next, state: "submitted", error: null, edit: event.edit, ...(event.key === TITLE ? { sawAlias: event.sawAlias === true, saw: event.saw } : {}) };
       return setDraft({ ...state, ...known, next, typed: latestOf(state.typed, { [event.key]: event.edit }) }, event.key, draft);
     }
+    case "askTitle": {
+      const now = state.drafts[TITLE];
+      if (now !== undefined && now.edit.id !== event.edit.id) return state;
+      const next = state.next + 1;
+      return setDraft({ ...state, next }, TITLE, { value: now?.value ?? event.value, version: next, state: "refused", error: null, sawAlias: true, saw: event.saw, asks: true, edit: event.edit });
+    }
+    case "saveTitle": {
+      const draft = state.drafts[TITLE];
+      return draft?.asks !== true ? state : submit(setDraft(state, TITLE, { ...draft, state: "typing", saw: event.saw }), TITLE);
+    }
+    case "dropTitle":
+      return state.drafts[TITLE]?.asks !== true ? state : setDraft(state, TITLE, null);
     case "keptApart":
       return { ...state, drafts: Object.fromEntries(Object.entries(state.drafts).filter(([, draft]) => draft.state !== "submitted" || !event.edits.has(draft.edit.id))) };
     case "dropName":
@@ -1010,7 +1084,9 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       if (state.server === null || state.closing || !state.server.canEdit || state.server.audience.readers === undefined) return state;
       const item = event.item ?? { kind: "page" };
       const sent = item.kind === "page" ? state.sent.map((op) => (op.kind === "read" ? { ...op, shared: true as const } : op)) : state.sent;
-      return reducePage({ ...state, sent, server: withItemAudience(state.server, item, event.audience) }, { type: "read" });
+      // The DM set it here, so a title they type meanwhile is typed for these.
+      const known = item.kind === "title" ? typedFor(state, idsOf(event.audience)) : state;
+      return reducePage({ ...known, sent, server: withItemAudience(state.server, item, event.audience) }, { type: "read" });
     }
     case "cover": {
       // Only over a page this screen still writes: a write answered after a read under a role that no longer writes the
@@ -1105,8 +1181,26 @@ function submit(state: PageState, key: string): PageState {
   // the last answer said, or to a write already waiting, is still sent, since another tab may have changed it since,
   // and the server writes nothing for a change of nothing.
   state = supersede({ ...state, notice: null }, { [key]: draft.edit });
-  const saw = key === TITLE ? { sawAlias: draft.sawAlias === true } : {};
-  return enqueue(setDraft(state, key, settled), { kind: "set", key, value: parsed.ok, version: draft.version, edit: draft.edit, ...saw });
+  // More people see the real name than did as this was typed, so it waits for the DM's word, unless it is the name as
+  // stored, which shows them nothing.
+  if (key === TITLE && state.server !== null && titleMoreSee(state) !== null && parsed.ok !== serverText(state.server, TITLE)) return setDraft(state, key, { ...draft, state: "refused", error: null, asks: true });
+  const { asks: _asks, ...plain } = settled;
+  const saw = key === TITLE ? { sawAlias: draft.sawAlias === true, ...(draft.saw === undefined ? {} : { saw: draft.saw }) } : {};
+  return enqueue(setDraft(state, key, plain), { kind: "set", key, value: parsed.ok, version: draft.version, edit: draft.edit, ...saw });
+}
+
+/** `state` with the real name's title, typed or on its way, as typed for `saw`. */
+function typedFor(state: PageState, saw: AudienceIds): PageState {
+  const draft = state.drafts[TITLE];
+  const op = <O extends Op>(o: O): O => (o.kind === "set" && o.key === TITLE && o.sawAlias === true ? { ...o, saw } : o.kind === "props" && o.input.sawAlias === true ? { ...o, input: { ...o.input, saw } } : o);
+  return { ...(draft?.sawAlias === true ? setDraft(state, TITLE, { ...draft, saw }) : state), queue: state.queue.map(op), held: state.held.map(op) };
+}
+
+/** A title whose question nobody has to answer any more, as once the real name is hidden from those it named, is saved. */
+function answeredItself(state: PageState): PageState {
+  const draft = state.drafts[TITLE];
+  if (draft?.asks !== true || draft.state !== "refused" || state.ended || state.closing || !editable(state) || titleMoreSee(state) !== null) return state;
+  return submit(setDraft(state, TITLE, { ...draft, state: "typing" }), TITLE);
 }
 
 function submitName(state: PageState): PageState {
@@ -1227,7 +1321,8 @@ function letGo(state: PageState): PageState {
   // A submitted draft whose own write went with the copy shows the last answer again, though an older write of it out still lands.
   const waiting = [...next.sent, ...next.queue].flatMap((op) => Object.values(typedOf(op)).map(({ id }) => id));
   for (const [key, draft] of Object.entries(next.drafts)) if (draft.state === "submitted" && !waiting.includes(draft.edit.id)) next = setDraft(next, key, null);
-  return next;
+  // So is a title whose question nobody answered: the next holder's page asks, and this one not beside it.
+  return next.drafts[TITLE]?.asks === true ? setDraft(next, TITLE, null) : next;
 }
 
 /** Whether a write met no answer at all, which a copy on the device waits out. */
@@ -1656,6 +1751,20 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
   // The copy ended or another tab holds it: its write goes with it, and says nothing (M3D-ASTRA-22).
   // Once this tab keeps no copy, its fields that waited on the write follow the page again (TYP-OPUS-10).
   if (error instanceof CopyEnded) return followed({ ...state, namesOut: null, namesOutBase: null }, op);
+  const more = refusedForMore(error);
+  if (more !== null) {
+    // The answer says who sees it now, so the question needs no read first (D-261225-15).
+    if (state.server !== null) state = reducePage({ ...state, server: withItemAudience(state.server, more.item, more.audience) }, { type: "read" });
+    const own = op.kind === "set" ? state.drafts[op.key] : undefined;
+    if (op.kind === "set" && own !== undefined) {
+      if (own.state !== "submitted" || own.edit.id !== op.edit.id) return state;
+      const asking = setDraft(state, op.key, { ...own, state: "refused", error: null, asks: true });
+      // On a closed screen too: the draft stays with the page, in its copy or this tab, and asks as the page opens again.
+      // An answer that names nobody it was not typed for asks nothing, and gets the words of any other refusal, or the
+      // title would be sent again without end (`answeredItself()`).
+      if (state.closing || titleMoreSee(asking) !== null) return asking;
+    }
+  }
   if (error instanceof ApiError && error.code === "names_changed" && (op.kind === "names" || (op.kind === "props" && op.names === true))) return namesChanged(state, op, error);
   // With the copy kept on the device, a property write that met no answer waits for the connection, its draft as it
   // was, and so do the intended Other names and a copy's properties refused for now, on the store's clock.

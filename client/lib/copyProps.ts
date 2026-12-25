@@ -2,13 +2,14 @@ import { ApiError } from "./api.ts";
 import { editsChanging, KEPT_TEXT_MAX, keptValue, withTitle, type CopyDrafts, type CopyProps, type KeptField } from "./deviceStore.ts";
 import { PAGE_REFUSED } from "./linkWords.ts";
 import { keptLabel, keptNames, keptTitle, titleRefusal } from "./pageCopy.ts";
+import { refusedForMore } from "./moreSee.ts";
 import { pageWideFields } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { asText, namesEdits, namesOnTheirWay, onItsWay, otherNamesOf, pageSays, parseDraft, storedLabel, TakenOut, unsentDrafts, unsentProperties, wordsShow, type PageState } from "./pageState.ts";
 import type { PageStore } from "./pageStore.ts";
 import { pageRefusal } from "./pageWords.ts";
 import { saveFailure } from "./saveOutcome.ts";
-import { draftsWithout, editsRead, keysOf, later, latestOf, mergeProps, TITLE, upTo, withoutKeys, withoutOlder, withoutTyped, type Edits, type Typed } from "./typedEdits.ts";
+import { draftsWithout, editsRead, keysOf, later, latestOf, mergeProps, newEdit, TITLE, upTo, withoutKeys, withoutOlder, withoutTyped, type Edits, type Typed } from "./typedEdits.ts";
 
 /*
  * A page's properties in its copy on the device (docs/design/m3-pages.md,
@@ -340,9 +341,9 @@ function withTitleDraft(store: PageStore, taken: CopyReplay): Pick<CopyReplay, "
   if (drafts === null || typed === undefined || page === null) return taken;
   const parsed = parseDraft(page.type, TITLE, typed);
   if (!("ok" in parsed) || typeof parsed.ok !== "string") return taken;
-  const { sawAlias, base } = drafts;
+  const { sawAlias, saw, base } = drafts;
   const edit = drafts.typed?.[TITLE];
-  const title: CopyProps = { title: parsed.ok, ...(sawAlias === true ? { sawAlias } : {}), ...(base === undefined ? {} : { base }), ...(edit === undefined ? {} : { typed: { [TITLE]: edit } }) };
+  const title: CopyProps = { title: parsed.ok, ...(sawAlias === true ? { sawAlias } : {}), ...(saw === undefined ? {} : { saw }), ...(base === undefined ? {} : { base }), ...(edit === undefined ? {} : { typed: { [TITLE]: edit } }) };
   return { props: mergeProps(props, title), drafts: draftsWithout(drafts, [TITLE]) };
 }
 
@@ -370,7 +371,7 @@ function showWaiting(store: PageStore, input: CopyProps | null, typed: string | 
     // This screen's own field still holds the very text.
     const own = state.drafts[key];
     const text = own?.edit.id === edit.id ? own.value : key === TITLE ? (typed ?? asText(value)) : asText(value);
-    store.dispatch({ type: "waits", key, value: text, edit, ...(key === TITLE ? { sawAlias: input?.sawAlias === true, base: input?.base?.title ?? [] } : {}) });
+    store.dispatch({ type: "waits", key, value: text, edit, ...(key === TITLE ? { sawAlias: input?.sawAlias === true, saw: input?.saw, base: input?.base?.title ?? [] } : {}) });
   }
 }
 
@@ -395,7 +396,7 @@ function restoreDrafts(store: PageStore, copy: PropsCopy, drafts: CopyDrafts | n
     }
     // It is the edit it was typed as, and the title's says what its own screen showed, never this one's (M4C3-ASTRA-08).
     const edit = drafts.typed?.[key];
-    store.dispatch({ type: "type", key, value, ...(edit === undefined ? {} : { edit }), ...(key === TITLE ? { sawAlias: drafts.sawAlias === true } : {}) });
+    store.dispatch({ type: "type", key, value, ...(edit === undefined ? {} : { edit }), ...(key === TITLE ? { sawAlias: drafts.sawAlias === true, saw: drafts.saw } : {}) });
     const draft = store.snapshot().drafts[key];
     if (draft?.value === value) restored.push({ key, version: draft.version });
   }
@@ -431,7 +432,9 @@ export type ReplayResult = { stored: true } | { stored: false; error: unknown };
  * the field: it is kept apart, through the replay to the hold's copy now
  * (M3D-ASTRA-11), and the rest goes again (M3-ASTRA-10). So does a title
  * refused for itself (`titleRefusal()`), and one whose copy kept no titles
- * to check it by while the page holds another (D-261223-47). Any other
+ * to check it by while the page holds another (D-261223-47). One that more
+ * people see by now than its screen showed becomes the title's draft again,
+ * whose field asks (D-261225-15), and the rest goes on. Any other
  * refusal answers with its error, the input still in the replay, and so
  * does every refusal nobody reads.
  */
@@ -453,6 +456,14 @@ export async function replayProperties(store: PageStore, replay: Replay, titles:
       // Kept apart, it would show its words to nobody now, and still be in the copy of a store that ended.
       if (!wordsShow(store.snapshot())) return { stored: false, error: err };
       const now = replay.input();
+      if (input?.title !== undefined && refusedForMore(err) !== null) {
+        // One the person wrote over meanwhile is no longer in the replay.
+        if (now?.title !== undefined) {
+          store.dispatch({ type: "askTitle", value: now.title, edit: now.typed?.[TITLE] ?? newEdit(), saw: now.saw });
+          replay.set(withoutKeys(now, [TITLE]));
+        }
+        continue;
+      }
       const why = input?.title === undefined ? null : titleRefusal(err);
       if (why !== null) {
         // One the person wrote over meanwhile is no longer in the replay, and is not kept.

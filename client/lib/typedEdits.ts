@@ -80,6 +80,7 @@ export function withoutKeys(input: CopyProps, keys: readonly string[]): CopyProp
   if (keys.includes(TITLE)) {
     delete left.title;
     delete left.sawAlias;
+    delete left.saw;
     delete left.base;
   }
   if (keys.includes(OTHER_NAMES)) {
@@ -98,9 +99,9 @@ export function withoutKeys(input: CopyProps, keys: readonly string[]): CopyProp
 
 /** `drafts` without the title and the fields `keys` name, or null once nothing is left. */
 export function draftsWithout(drafts: CopyDrafts, keys: readonly string[]): CopyDrafts | null {
-  const { fields: texts, sawAlias, base, typed, ...rest } = drafts;
+  const { fields: texts, sawAlias, saw, asks, base, typed, ...rest } = drafts;
   const fields = Object.fromEntries(Object.entries(texts ?? {}).filter(([key]) => !keys.includes(key)));
-  const title = fields[TITLE] === undefined ? {} : { ...(sawAlias === undefined ? {} : { sawAlias }), ...(base === undefined ? {} : { base }) };
+  const title = fields[TITLE] === undefined ? {} : { ...(sawAlias === undefined ? {} : { sawAlias }), ...(saw === undefined ? {} : { saw }), ...(asks === undefined ? {} : { asks }), ...(base === undefined ? {} : { base }) };
   const left: CopyDrafts = { ...rest, ...(Object.keys(fields).length === 0 ? {} : { fields }), ...title, ...typedOnly(typed, (key) => !keys.includes(key)) };
   return Object.keys(left).length === 0 ? null : left;
 }

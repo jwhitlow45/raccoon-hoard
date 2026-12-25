@@ -1,19 +1,20 @@
 import { checkDocument, type BodyJson } from "#shared/editor/check.ts";
 import { mentionHandles, unlinkHandles } from "#shared/editor/handles.ts";
 import { secretIds } from "#shared/editor/secrets.ts";
-import type { Page } from "#shared/pages.ts";
+import type { Page, PropertiesInput } from "#shared/pages.ts";
 import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { ApiError } from "./api.ts";
 import type { SaveRequest } from "./autosave.ts";
-import { changedNames, holdsEdits, keptValue, mergeNames, NAMES_MAX, ownEdits, propertiesInput, waitsOnPerson, withSent, withTitle, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
+import { changedNames, holdsEdits, keptValue, mergeNames, NAMES_MAX, ownEdits, propertiesInput, waitsOnPerson, withSent, withTitle, type CopyDrafts, type CopyProps, type DeviceStore, type Edits, type Guard, type KeptField } from "./deviceStore.ts";
 import type { EpochKeeper } from "./epoch.ts";
 import { dmAnswer } from "./fence.ts";
 import { unlinkedWords } from "./linkWords.ts";
+import { refusedForMore } from "./moreSee.ts";
 import { keptLabel, keptNames, keptTitle, stuckBy, titleRefusal, withKept } from "./pageCopy.ts";
 import { PAGE_WORDS } from "./pageWords.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import { withoutSecrets } from "./secretDeletes.ts";
-import { keysOf, TITLE, withoutKeys } from "./typedEdits.ts";
+import { draftsWithout, keysOf, later, TITLE, withoutKeys } from "./typedEdits.ts";
 
 /*
  * Sending the copies kept on this device (docs/design/m3-pages.md, section
@@ -55,7 +56,7 @@ export type SenderDeps = {
   net: {
     read: (campaign: string, page: string) => Promise<Page>;
     saveBody: (campaign: string, page: string, req: SaveRequest) => Promise<unknown>;
-    setProperties: (campaign: string, page: string, props: CopyProps) => Promise<unknown>;
+    setProperties: (campaign: string, page: string, props: PropertiesInput) => Promise<unknown>;
   };
   token: () => string;
   newId: () => string;
@@ -456,6 +457,14 @@ export class CopySender {
         }
         if (err.code === "session_changed") return { next: "stop", edits: current };
         if (saveFailure(err).kind === "temporary") return { next: this.#stopFor(err), edits: current };
+        // A title more people see by now than its screen showed is a draft again, which its page asks about, and the rest
+        // of the copy goes on (D-261225-15).
+        if (input.title !== undefined && refusedForMore(err) !== null) {
+          const asked = (props: CopyProps | null, titles: Titles): Edits => (written.edits = withTitles({ ...current, props: props === null ? null : withoutKeys(props, [TITLE]), drafts: withAskedTitle(current.drafts ?? null, props) }, titles));
+          if (!(await this.#write(guard, asked))) return { next: "next", edits: written.edits };
+          current = written.edits;
+          continue;
+        }
         // Only the title waits for the person: the rest of the copy goes on (D-261223-47).
         const why = input.title === undefined ? null : titleRefusal(err);
         if (why !== null) {
@@ -520,6 +529,15 @@ type Titles = Edits["titles"];
 function withTitles(edits: Edits, titles: Titles): Edits {
   const { titles: _old, ...rest } = edits;
   return titles === undefined ? rest : { ...rest, titles };
+}
+
+/** A copy's drafts with the title `props` holds among them, to ask about, unless the person typed on since. */
+function withAskedTitle(drafts: CopyDrafts | null, props: CopyProps | null): CopyDrafts | null {
+  const { title, sawAlias, saw, base, typed } = props ?? {};
+  if (title === undefined || (drafts?.fields?.[TITLE] !== undefined && later(drafts.typed?.[TITLE], typed?.[TITLE]))) return drafts;
+  const { [TITLE]: edit } = typed ?? {};
+  const rest = drafts === null ? null : draftsWithout(drafts, [TITLE]);
+  return { ...rest, fields: { ...rest?.fields, [TITLE]: title }, ...(edit === undefined ? {} : { typed: { ...rest?.typed, [TITLE]: edit } }), ...(sawAlias === undefined ? {} : { sawAlias }), ...(saw === undefined ? {} : { saw }), ...(base === undefined ? {} : { base }), asks: true };
 }
 
 /**

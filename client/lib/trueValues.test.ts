@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { LinkMap, Page, PageProperties, PropertiesInput } from "#shared/pages.ts";
+import type { LinkMap, Page, PageAudience, PageProperties, PropertiesInput } from "#shared/pages.ts";
 import { ApiError } from "./api.ts";
+import type { TypedValue } from "./keptTyped.ts";
 import { PageStore } from "./pageStore.ts";
 import { FieldDraft, refusal, storeWrites, TITLE_PART, TrueValues, type TrueValuesDeps } from "./trueValues.ts";
 import { pageRefusal } from "./pageWords.ts";
@@ -15,13 +16,17 @@ import { valueWords } from "./valueWords.ts";
  * the one the DM writes.
  */
 
-function harness(answer: (body: PropertiesInput) => Promise<unknown> = async () => ({})) {
+function harness(answer: (body: PropertiesInput) => Promise<unknown> = async () => ({}), left: ReadonlyMap<string, TypedValue> = new Map()) {
   const sent: PropertiesInput[] = [];
   const calls = { changed: 0, moved: 0, signedOut: 0 };
   let standing = true;
   let title = "Mira Vell";
   let page: Page | null = null;
   let stored = async () => true;
+  /** Whom each value is set for as the page shows it, whom this screen set it for itself, and what it leaves for the page's next screen. */
+  const set = new Map<string, PageAudience>();
+  const given = new Map<string, string>();
+  const kept = new Map<string, TypedValue>();
   /** The real names written on this screen, by which one each is. */
   const mine = new Set<string>();
   const deps: TrueValuesDeps = {
@@ -37,11 +42,18 @@ function harness(answer: (body: PropertiesInput) => Promise<unknown> = async () 
     signedOut: () => void calls.signedOut++,
     stored: () => stored(),
     wrote: (_, valueAt) => mine.has(valueAt),
+    sees: (key) => set.get(key) ?? null,
+    gave: (key, audience) => given.get(key) === JSON.stringify(audience),
+    kept: () => left,
+    keep: (key, typed) => void kept.set(key, typed),
   };
   const values = new TrueValues(deps);
   return {
     values,
     sent,
+    set,
+    given,
+    kept,
     calls,
     fall: () => (standing = false),
     rename: (next: string) => (title = next),
@@ -59,7 +71,7 @@ test("Use alias, Remove alias and a value only you see each send one properties 
   assert.equal(await h.values.setValue("status", null), true);
   assert.deepEqual(h.sent, [{ alias: "The Harbormaster" }, { alias: null, valueAt: "1.000000" }, { trueValues: { status: "dead" } }, { trueValues: { status: null } }]);
   assert.equal(h.calls.changed, 4);
-  assert.deepEqual(h.values.snapshot(), { busy: false, error: null, problems: {} });
+  assert.deepEqual(h.values.snapshot(), { busy: false, error: null, problems: {}, asks: {} });
 });
 
 test("a value written while another write is out waits for its answer and then goes, the newest of each field alone, so a second field's blur is never dropped (M4C3-ASTRA-02, B3-FABLE-6)", async () => {
@@ -143,7 +155,7 @@ test("an alias too long for a page that mentions it, and no room for the links, 
     throw new ApiError(400, "page_too_big", null, { part: "links" });
   });
   assert.equal(await tooLong.values.setAlias("A very long name"), false);
-  assert.deepEqual(tooLong.values.snapshot(), { busy: false, error: { part: TITLE_PART, words: valueWords.aliasTooLong, alias: "A very long name" }, problems: {} });
+  assert.deepEqual(tooLong.values.snapshot(), { busy: false, error: { part: TITLE_PART, words: valueWords.aliasTooLong, alias: "A very long name" }, problems: {}, asks: {} });
   let fail!: (err: unknown) => void;
   const full = harness(() => new Promise<unknown>((_resolve, reject) => (fail = reject)));
   const out = full.values.setAlias("The Harbormaster");
@@ -352,7 +364,7 @@ test("a value written while the read after an older write is out goes after that
   const s = slowServer("alive");
   s.out.shift()!.answer();
   await settled();
-  const values = new TrueValues({ ...storeWrites(s.store), title: () => "Mira Vell", page: () => null, moved: () => undefined, stands: () => true, signedOut: () => undefined });
+  const values = new TrueValues({ ...storeWrites(s.store), title: () => "Mira Vell", page: () => null, kept: () => new Map(), keep: () => undefined, moved: () => undefined, stands: () => true, signedOut: () => undefined });
   const draft = new FieldDraft("alive");
   // What the page shows, each time it changes, and the field's control as OnlyYouValue's effect feeds it.
   const shown: unknown[] = [];
@@ -391,7 +403,7 @@ test("a value written while the read after an older write is out goes after that
   assert.deepEqual(shown, ["alive", "dead", "missing"], "once B is stored nothing shows A again");
   assert.equal(draft.text, "missing");
   assert.equal(s.out.length, 0);
-  assert.deepEqual(values.snapshot(), { busy: false, error: null, problems: {} }, "both writes were stored");
+  assert.deepEqual(values.snapshot(), { busy: false, error: null, problems: {}, asks: {} }, "both writes were stored");
 });
 
 test("a value's write in the page's queue settles with its own refusal, which its control acts on, and none is asked while the page cannot be written", async () => {
@@ -420,7 +432,7 @@ test("a value's write in the page's queue settles with its own refusal, which it
   );
   await settled();
   let moved = 0;
-  const values = new TrueValues({ ...storeWrites(store), title: () => "Mira Vell", page: () => null, moved: () => void moved++, stands: () => true, signedOut: () => undefined });
+  const values = new TrueValues({ ...storeWrites(store), title: () => "Mira Vell", page: () => null, kept: () => new Map(), keep: () => undefined, moved: () => void moved++, stands: () => true, signedOut: () => undefined });
   assert.equal(await values.setValue("status", "dead"), false);
   assert.deepEqual(values.snapshot().error, { part: "status", words: refusal(refuse, "Mira Vell") }, "the route's own refusal, in its words");
   assert.deepEqual([moved, retried], [0, 0]);
@@ -573,7 +585,7 @@ test("a text typed and not sent goes out as the screen goes, and what waits behi
     sent.push(body);
     return queue.write(body);
   };
-  const values = new TrueValues({ ...queue, write, title: () => "Mira Vell", page: () => null, moved: () => undefined, stands: () => true, signedOut: () => undefined });
+  const values = new TrueValues({ ...queue, write, title: () => "Mira Vell", page: () => null, kept: () => new Map(), keep: () => undefined, moved: () => undefined, stands: () => true, signedOut: () => undefined });
   s.store.beforeClose(() => values.leave());
   const alias = new FieldDraft("");
   const untouched = new FieldDraft("Rogue");

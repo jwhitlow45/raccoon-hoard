@@ -9,7 +9,7 @@ import { REVEAL_WORDS } from "../client/lib/revealWords.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, aliasOf, detailsOf, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, draws, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -1158,6 +1158,239 @@ describe("a copy or a drag of a name drawn live", () => {
       assert.ok(drawn.includes(ALIAS) && !drawn.includes(real(w)), drawn);
     } finally {
       await done(dm.context);
+    }
+  });
+});
+
+/**
+ * What a DM types goes to nobody they were not shown as its typing began
+ * (docs/design/m4-audiences.md, D-261225-15): where another DM shared the
+ * value meanwhile, the text stays in its field, which says who sees it now
+ * and asks. It is asked once, the text is never lost, and a DM alone is
+ * asked only over a share of their own on another device.
+ */
+describe("a text whose value more people see than as its typing began (D-261225-15)", () => {
+  /** The page as Lio's DM world has it: a class only the DMs see and an alias over the real name, with Cass as a second DM. */
+  const shared = async (size: Size) => {
+    const w = await world(size);
+    const cass = await signedUpAccount(server, { displayName: "Cass" });
+    await addMember(w.id, cass.email, "dm");
+    const lio = await newPage(w.dm, w.id, "character", "Lio Vell");
+    await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${lio.id}/properties`, { alias: "The Lamplighter", trueValues: { class: "Duelist 3" } }));
+    await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${lio.id}/audience`, { audience: "party" }));
+    const bree = (await db.query<{ id: string }>("select id from users where email = $1", [w.bree.email])).rows[0]!.id;
+    const setFor = async (account: TestAccount, key: "title" | "class", audience: "dms" | "party" | "chosen") => {
+      const item = key === "title" ? { kind: "title" } : { kind: "field", key };
+      await ok(await api(account, "POST", `/api/campaigns/${w.id}/pages/${lio.id}/audience`, asShown(await readBy(account, w.id, lio.id), { audience, item, ...(audience === "chosen" ? { readers: [bree] } : {}) })));
+    };
+    const reads = async (account: TestAccount) => {
+      const page = await readBy(account, w.id, lio.id);
+      return { title: page.title, class: page.fields.class ?? null };
+    };
+    return { ...w, cass, lio, setFor, breeReads: () => reads(w.bree), stored: () => reads(w.dm) };
+  };
+  /** What the page sent to the properties route, which a question must send nothing to. */
+  const sentBy = (page: Page): string[] => {
+    const sent: string[] = [];
+    page.on("request", (request) => void (request.method() === "POST" && request.url().endsWith("/properties") && sent.push(request.postData() ?? "")));
+    return sent;
+  };
+  const asks = (at: Page | Locator, words: string) => at.getByRole("group", { name: `${words} Save it for them too?`, exact: true });
+  const button = (step: Locator, name: string) => step.getByRole("button", { name, exact: true });
+  /** The tab reads the page again, as when its person comes back to it. */
+  const comesBack = async (page: Page) => {
+    const answered = page.waitForResponse((res) => res.request().method() === "GET" && /\/pages\/[0-9a-f-]{36}$/.test(res.url()));
+    await page.evaluate(() => {
+      const w = globalThis as unknown as { document: { dispatchEvent(event: unknown): boolean }; Event: new (type: string) => unknown };
+      w.document.dispatchEvent(new w.Event("visibilitychange"));
+    });
+    await answered;
+    await draws(page);
+  };
+  const PARTY = "The party sees this now.";
+  const BREE = "Bree sees this now.";
+
+  for (const size of [PHONE, LAPTOP]) {
+    test(`a value stays in its field and asks once, and goes for them too, hidden from them, or not at all, at ${size.width} px`, async () => {
+      const w = await shared(size);
+      const { context, page } = await open(size, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
+      try {
+        await editorReady(page);
+        const panel = await detailsOf(page, (line) => press(size, line));
+        const sent = sentBy(page);
+        const field = panel.getByLabel(/^Class and level, (only you|shared with)/);
+        await field.fill("Duelist 4, the Duke's");
+        await w.setFor(w.cass, "class", "party");
+        await field.press("Enter");
+        const step = asks(panel, PARTY);
+        await step.waitFor();
+        assert.deepEqual([await field.inputValue(), (await w.breeReads()).class], ["Duelist 4, the Duke's", "Duelist 3"]);
+        await layoutOk(page, size, "more-see-value");
+        // Typed on and left again, it stands and sends nothing more.
+        await field.fill("Duelist 4, the Duke's spy");
+        await field.press("Enter");
+        await field.blur();
+        assert.deepEqual([await step.count(), sent.length], [1, 1]);
+        await press(size, button(step, "Save for them too"));
+        await step.waitFor({ state: "detached" });
+        await waitFor("Bree to read it", async () => (await w.breeReads()).class === "Duelist 4, the Duke's spy" || null);
+
+        // Typed for those who see it now, it asks nothing. Hidden and shared with Bree alone while it is typed, it does.
+        await field.fill("Duelist 5");
+        await field.press("Enter");
+        await waitFor("the value stored", async () => (await w.breeReads()).class === "Duelist 5" || null);
+        await w.setFor(w.cass, "class", "dms");
+        await comesBack(page);
+        await field.fill("Duelist 6, a traitor");
+        await w.setFor(w.cass, "class", "chosen");
+        await comesBack(page);
+        const known = sent.length;
+        await field.press("Enter");
+        const hers = asks(panel, BREE);
+        await hers.waitFor();
+        assert.equal(sent.length, known, "the screen knew, and asked without a request");
+        await press(size, button(hers, "Hide it from them"));
+        await hers.waitFor({ state: "detached" });
+        await waitFor("the value stored", async () => (await w.stored()).class === "Duelist 6, a traitor" || null);
+        assert.equal((await w.breeReads()).class, null);
+
+        // **Cancel** drops what was typed.
+        await field.fill("Duelist 7");
+        await w.setFor(w.cass, "class", "party");
+        await field.press("Enter");
+        await step.waitFor();
+        await press(size, button(step, "Cancel"));
+        await step.waitFor({ state: "detached" });
+        assert.equal(await field.inputValue(), "Duelist 6, a traitor");
+        await field.blur();
+        await draws(page);
+        assert.deepEqual(await w.stored(), { title: "Lio Vell", class: "Duelist 6, a traitor" });
+      } finally {
+        await done(context);
+      }
+    });
+
+    test(`a real name stays in the title and asks once at its pause, also after its page was left and the tab loaded again, at ${size.width} px`, async () => {
+      const w = await shared(size);
+      const { context, page } = await open(size, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
+      try {
+        await editorReady(page);
+        const sent = sentBy(page);
+        const title = page.getByRole("textbox", { name: "Title", exact: true });
+        await title.fill("Lio Vell, the Duke's spy");
+        await w.setFor(w.cass, "title", "party");
+        const step = asks(page, PARTY);
+        await step.waitFor();
+        assert.deepEqual([await title.inputValue(), (await w.breeReads()).title], ["Lio Vell, the Duke's spy", "Lio Vell"], "Bree reads the name as stored");
+        assert.equal(await page.getByRole("link", { name: "1 page not saved" }).count(), 0, "the question is on this very page");
+        await layoutOk(page, size, "more-see-title");
+        await title.press("End");
+        await title.pressSequentially("!");
+        await sleep(1_500);
+        assert.deepEqual([await step.count(), sent.length], [1, 1]);
+        await press(size, button(step, "Cancel"));
+        assert.equal(await title.inputValue(), "Lio Vell");
+
+        // Left before the server's word, the name waits in the page's copy on this device, which the header says.
+        await w.setFor(w.cass, "title", "dms");
+        await comesBack(page);
+        await title.fill("Lio Vell, the Duke's heir");
+        await w.setFor(w.cass, "title", "chosen");
+        await page.getByRole("navigation").getByRole("link", { name: "Characters" }).first().click();
+        const waits = page.getByRole("link", { name: "1 page not saved" });
+        await waits.waitFor();
+        await page.reload();
+        await waits.waitFor();
+        assert.equal((await w.stored()).title, "Lio Vell");
+        await press(size, waits);
+        const hers = asks(page, BREE);
+        await hers.waitFor();
+        assert.equal(await title.inputValue(), "Lio Vell, the Duke's heir");
+        await press(size, button(hers, "Hide it from them"));
+        await hers.waitFor({ state: "detached" });
+        await waitFor("the name stored", async () => (await w.stored()).title === "Lio Vell, the Duke's heir" || null);
+        assert.equal((await w.breeReads()).title, "The Lamplighter");
+        assert.equal(await waits.count(), 0);
+      } finally {
+        await done(context);
+      }
+    });
+  }
+
+  test("a value left with its page asks as the page opens again, and where nobody more sees it by then it is saved without a word", async () => {
+    const w = await shared(LAPTOP);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
+    const field = page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only you|shared with)/);
+    const leaves = async () => {
+      const refused = page.waitForResponse((res) => res.url().endsWith("/properties"));
+      await page.getByRole("navigation").getByRole("link", { name: "Characters" }).first().click();
+      assert.equal((await refused).status(), 409);
+    };
+    const comes = async () => {
+      await page.getByRole("main").getByRole("link", { name: /Lio Vell/ }).first().click();
+      await editorReady(page);
+    };
+    try {
+      await editorReady(page);
+      await field.fill("Duelist 4");
+      await w.setFor(w.cass, "class", "party");
+      await leaves();
+      await comes();
+      await asks(page, PARTY).waitFor();
+      assert.deepEqual([await field.inputValue(), (await w.stored()).class], ["Duelist 4", "Duelist 3"]);
+      // Left once more with no word, and hidden again meanwhile.
+      await page.getByRole("navigation").getByRole("link", { name: "Characters" }).first().click();
+      await w.setFor(w.cass, "class", "dms");
+      await comes();
+      await waitFor("the value stored", async () => (await w.stored()).class === "Duelist 4" || null);
+      assert.equal(await asks(page, PARTY).count(), 0);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a DM alone on two devices is asked only over what they shared on the other one while they typed", async () => {
+    const w = await shared(LAPTOP);
+    const [one, two] = [await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm), await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm)];
+    const parts = ({ page }: { page: Page }) => ({
+      title: page.getByRole("textbox", { name: "Title", exact: true }),
+      field: page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only you|shared with)/),
+      question: page.getByRole("group", { name: /Save it for them too\?$/ }),
+    });
+    try {
+      await editorReady(one.page);
+      await editorReady(two.page);
+      const [a, b] = [parts(one), parts(two)];
+      const types = async (on: typeof a, title: string, value: string) => {
+        await on.title.fill(title);
+        await on.title.press("Enter");
+        await on.field.fill(value);
+        await on.field.press("Enter");
+        await waitFor(`${title} stored`, async () => JSON.stringify(await w.stored()) === JSON.stringify({ title, class: value }) || null);
+      };
+      await types(a, "Lio the First", "Duelist 4");
+      await types(b, "Lio the Second", "Duelist 5");
+      // Shared on the first, whose next text is typed for them.
+      await w.setFor(w.dm, "title", "party");
+      await w.setFor(w.dm, "class", "party");
+      await comesBack(one.page);
+      await types(a, "Lio the Third", "Duelist 6");
+      // The second one's person comes back to it, which reads the page as they shared it on the first.
+      await comesBack(two.page);
+      await types(b, "Lio the Fourth", "Duelist 7");
+      assert.deepEqual([await a.question.count(), await b.question.count()], [0, 0]);
+      // Typed here while they share it there.
+      await w.setFor(w.dm, "class", "dms");
+      await comesBack(two.page);
+      await b.field.fill("Duelist 8");
+      await w.setFor(w.dm, "class", "party");
+      await b.field.press("Enter");
+      await b.question.waitFor();
+      await b.question.getByRole("button", { name: "Save for them too", exact: true }).click();
+      await waitFor("the value stored", async () => (await w.stored()).class === "Duelist 8" || null);
+    } finally {
+      await done(one.context);
+      await done(two.context);
     }
   });
 });

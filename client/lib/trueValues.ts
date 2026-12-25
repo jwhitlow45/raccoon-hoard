@@ -1,5 +1,9 @@
-import { textFieldProblem, type Page, type PagesFieldEntry, type PropertiesInput } from "#shared/pages.ts";
+import { textFieldProblem, type AudienceIds, type Page, type PageAudience, type PagesFieldEntry, type PropertiesInput } from "#shared/pages.ts";
+import { fieldOf } from "#shared/pageTypes.ts";
 import { ApiError } from "./api.ts";
+import { idsOf } from "./audienceIds.ts";
+import type { TypedValue } from "./keptTyped.ts";
+import { DMS_ALONE, moreSee, refusedForMore } from "./moreSee.ts";
 import { SETTLE_MS, type PageStore } from "./pageStore.ts";
 import { pageRefusal, textProblemWords } from "./pageWords.ts";
 import { REVEAL_WORDS } from "./revealWords.ts";
@@ -24,6 +28,8 @@ export type TrueValuesState = {
   error: { part: string; words: string; alias?: string } | null;
   /** Why the text in a field can't be used, in words, by the field's place (`track()`). None of it was sent. */
   problems: Readonly<Record<string, string>>;
+  /** The texts that wait for the DM to say who may see them, by field, since more people see the value than on the screen each was typed on (D-261225-15). Nothing of them goes until then. */
+  asks: Readonly<Record<string, TypedValue>>;
 };
 
 /** A field these are typed into, while it shows. */
@@ -46,6 +52,13 @@ export type TrueValuesDeps = {
   stored: () => Promise<boolean>;
   /** Whether a real name or a value was written on this screen, by which one it is (`TrueValuePart.valueAt`). */
   wrote: (part: string, valueAt: string) => boolean;
+  /** Whom the value of a field is set for as the page was last answered, or null for one only the page-wide value has. */
+  sees: (key: string) => PageAudience | null;
+  /** Whether this screen gave the value that audience itself. */
+  gave: (key: string, audience: AudienceIds) => boolean;
+  /** The texts the page's last screen in this tab left waiting for the DM's word, which are this one's now, and how to leave one for the next. */
+  kept: () => ReadonlyMap<string, TypedValue>;
+  keep: (key: string, typed: TypedValue) => void;
   /** A refusal that means the page or the campaign changed: both read again and show why. */
   moved: () => void;
   /** Whether an answer still belongs to the sign-in and the screen it was asked under. */
@@ -61,8 +74,18 @@ export type TrueValuesDeps = {
  * a field's own control, shows an older value after a newer one is
  * stored (M4C3-ASTRA-12).
  */
-export function storeWrites(store: Pick<PageStore, "sendValues" | "dispatch" | "settle" | "wrote">): Pick<TrueValuesDeps, "write" | "changed" | "stored" | "wrote"> {
-  return { write: (body) => store.sendValues(body), changed: () => store.dispatch({ type: "read" }), stored: () => store.settle(), wrote: (part, valueAt) => store.wrote(part, valueAt) };
+export function storeWrites(store: Pick<PageStore, "sendValues" | "dispatch" | "settle" | "wrote" | "own" | "snapshot">): Pick<TrueValuesDeps, "write" | "changed" | "stored" | "wrote" | "sees" | "gave"> {
+  return {
+    write: (body) => store.sendValues(body),
+    changed: () => store.dispatch({ type: "read" }),
+    stored: () => store.settle(),
+    wrote: (part, valueAt) => store.wrote(part, valueAt),
+    sees: (key) => {
+      const part = store.snapshot().server?.values?.parts.find((p) => p.part === key);
+      return part === undefined ? null : { kind: part.audience, readers: part.readers };
+    },
+    gave: (key, audience) => store.own.gave({ kind: "field", key }, audience),
+  };
 }
 
 /** The refusals that mean the page or the campaign changed under the screen. */
@@ -76,12 +99,12 @@ export function realNameAt(page: Pick<Page, "values"> | null): string | null {
   return page?.values?.parts.find((p) => p.part === TITLE_PART)?.valueAt ?? null;
 }
 
-/** A write that waits for the one out: its body, and who waits on its outcome. */
-type Waiting = { body: PropertiesInput; settle: Array<(stored: boolean) => void> };
+/** A write that waits for the one out: its body, the text it is of, for one typed, and who waits on its outcome. */
+type Waiting = { body: PropertiesInput; typed: TypedValue | null; settle: Array<(stored: boolean) => void> };
 
 /** One page screen's alias and values only the DMs see, as an external store for React. */
 export class TrueValues {
-  #state: TrueValuesState = { busy: false, error: null, problems: {} };
+  #state: TrueValuesState = { busy: false, error: null, problems: {}, asks: {} };
   readonly #listeners = new Set<() => void>();
   readonly #deps: TrueValuesDeps;
   #ended = false;
@@ -96,6 +119,7 @@ export class TrueValues {
 
   constructor(deps: TrueValuesDeps) {
     this.#deps = deps;
+    this.#state = { ...this.#state, asks: Object.fromEntries(deps.kept()) };
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -121,7 +145,7 @@ export class TrueValues {
     if (!this.#stands()) return;
     this.#left = true;
     for (const { draft, save } of this.#fields.values()) if (draft.typing()) save();
-    for (const [part, { body, settle }] of [...this.#waiting]) {
+    for (const [part, { body, typed, settle }] of [...this.#waiting]) {
       this.#waiting.delete(part);
       const answered = (stored: boolean) => {
         for (const each of settle) each(stored);
@@ -129,7 +153,10 @@ export class TrueValues {
       };
       this.#deps.write(body).then(
         () => answered(true),
-        () => answered(false),
+        (err: unknown) => {
+          if (typed !== null && refusedForMore(err) !== null) this.#ask(part, typed);
+          answered(false);
+        },
       );
     }
   }
@@ -139,8 +166,9 @@ export class TrueValues {
     if (this.#left && this.#deps.stands()) this.#deps.changed();
   }
 
-  /** The screen closed: nothing more shows, and no write that waits goes, which `leave()` sends first. */
+  /** The screen closed: nothing more shows, and no write that waits goes, which `leave()` sends first. A text that waits for the DM's word stays for the page's next screen. */
   end(): void {
+    if (!this.#ended) for (const [key, typed] of Object.entries(this.#state.asks)) this.#deps.keep(key, typed);
     this.#ended = true;
     this.#listeners.clear();
     this.#dropWaiting();
@@ -156,8 +184,14 @@ export class TrueValues {
     return this.#state.busy || this.#waiting.size > 0 || this.#unsavedField();
   }
 
+  /** Whether a text waits for the DM's word, in a field the page's type still has. */
+  #asksNow(): boolean {
+    const type = this.#deps.page()?.type;
+    return Object.keys(this.#state.asks).some((key) => type === undefined || fieldOf(type, key) !== undefined);
+  }
+
   #unsavedField(): boolean {
-    return [...this.#fields.values()].some(({ draft }) => draft.unsaved());
+    return this.#asksNow() || [...this.#fields.values()].some(({ draft }) => draft.unsaved());
   }
 
   /**
@@ -254,9 +288,51 @@ export class TrueValues {
     return this.#deps.wrote(part, valueAt);
   }
 
-  /** A field's value only the DMs see, a pages field's as its entries, or null to delete it. */
-  setValue(key: string, value: string | number | PagesFieldEntry[] | null): Promise<boolean> {
-    return this.#send(key, { trueValues: { [key]: value } });
+  /**
+   * A field's value only the DMs see, a pages field's as its entries, or
+   * null to delete it. `typed` is the text it was typed as and whom the
+   * value was set for on the screen the typing began on, for one that can
+   * wait for the DM's word: while more people see the value by now, on
+   * this screen or by the server's word, nothing goes and `asks` holds the
+   * text (D-261225-15). `saw` alone is a pick's, which was made at once.
+   */
+  setValue(key: string, value: string | number | PagesFieldEntry[] | null, typed: TypedValue | { saw: AudienceIds } | null = null): Promise<boolean> {
+    if (this.#ended) return Promise.resolve(false);
+    const text = typed !== null && "text" in typed ? typed : null;
+    if (value !== null && text !== null && this.moreSee(key, text.saw) !== null) {
+      const older = this.#waiting.get(key);
+      this.#waiting.delete(key);
+      for (const settle of older?.settle ?? []) settle(false);
+      this.#ask(key, text);
+      return Promise.resolve(false);
+    }
+    this.unask(key);
+    const saw = value === null || typed === null ? null : this.#known(key, typed.saw);
+    return this.#send(key, { trueValues: { [key]: value }, ...(saw === null || saw.kind === "author" ? {} : { saw: { [key]: { kind: saw.kind, readers: [...saw.readers] } } }) }, text);
+  }
+
+  /** Whom the value of `key` is set for that a DM who saw it set for `saw` does not know of, or null for nobody. */
+  moreSee(key: string, saw: AudienceIds): PageAudience | null {
+    const now = this.#deps.sees(key);
+    return now === null ? null : moreSee(this.#known(key, saw), now);
+  }
+
+  /** Whom the DM knows the value of `key` to be set for: whom they set it for here, else `saw`. */
+  #known(key: string, saw: AudienceIds): AudienceIds {
+    const now = this.#deps.sees(key);
+    return now !== null && this.#deps.gave(key, idsOf(now)) ? idsOf(now) : saw;
+  }
+
+  /** `typed` waits for the DM's word, on this screen or, once it closed, on the page's next one. */
+  #ask(key: string, typed: TypedValue): void {
+    if (this.#ended) this.#deps.keep(key, typed);
+    else this.#set({ asks: { ...this.#state.asks, [key]: typed }, error: this.#state.error?.part === key ? null : this.#state.error });
+  }
+
+  /** The text of `key` waits no more: it goes now, or the DM dropped it. */
+  unask(key: string): void {
+    const { [key]: now, ...asks } = this.#state.asks;
+    if (now !== undefined) this.#set({ asks });
   }
 
   /**
@@ -266,19 +342,19 @@ export class TrueValues {
    * the same part takes the place of one still waiting, and the older one's
    * caller hears the newer's outcome. True when stored.
    */
-  #send(part: string, body: PropertiesInput): Promise<boolean> {
+  #send(part: string, body: PropertiesInput, typed: TypedValue | null = null): Promise<boolean> {
     if (this.#ended) return Promise.resolve(false);
     if (this.#state.busy) {
       return new Promise((settle) => {
         const waiting = this.#waiting.get(part);
-        if (waiting === undefined) this.#waiting.set(part, { body, settle: [settle] });
-        else this.#waiting.set(part, { body, settle: [...waiting.settle, settle] });
+        if (waiting === undefined) this.#waiting.set(part, { body, typed, settle: [settle] });
+        else this.#waiting.set(part, { body, typed, settle: [...waiting.settle, settle] });
       });
     }
-    return this.#go(part, body);
+    return this.#go(part, body, typed);
   }
 
-  async #go(part: string, body: PropertiesInput): Promise<boolean> {
+  async #go(part: string, body: PropertiesInput, typed: TypedValue | null): Promise<boolean> {
     const title = this.#deps.title();
     // A write clears its own part's refusal, never another part's, which a write that waited behind it would hide.
     this.#set({ busy: true, error: this.#state.error?.part === part ? null : this.#state.error });
@@ -292,8 +368,11 @@ export class TrueValues {
       this.#deps.changed();
       stored = true;
     } catch (err) {
+      // One that names nobody the text was not typed for asks nothing, or the text would be sent again without end.
+      const asks = typed !== null && refusedForMore(err) !== null && (this.#ended || this.moreSee(part, typed.saw) !== null);
+      if (asks) this.#ask(part, typed);
       if (!this.#stands()) return this.#dropWaiting();
-      this.#set({ error: { part, words: refusal(err, title, body), ...(typeof body.alias === "string" ? { alias: body.alias } : {}) } });
+      if (!asks) this.#set({ error: { part, words: refusal(err, title, body), ...(typeof body.alias === "string" ? { alias: body.alias } : {}) } });
       if (err instanceof ApiError && err.code === "no_session") {
         this.#deps.signedOut();
         this.end();
@@ -322,7 +401,7 @@ export class TrueValues {
     }
     const [part, waiting] = first.value;
     this.#waiting.delete(part);
-    void this.#go(part, waiting.body).then((stored) => {
+    void this.#go(part, waiting.body, waiting.typed).then((stored) => {
       for (const settle of waiting.settle) settle(stored);
     });
   }
@@ -383,6 +462,8 @@ export class FieldDraft {
    * last to answer is the newest.
    */
   #refused = false;
+  /** Whom the value was set for on the screen the typing of this text began on (D-261225-15). */
+  #saw: AudienceIds = DMS_ALONE;
 
   constructor(stored: string) {
     this.#text = stored;
@@ -392,15 +473,27 @@ export class FieldDraft {
     return this.#text;
   }
 
-  /** The DM typed or picked `text`. */
-  typed(text: string): void {
+  /** Whom the value was set for as the DM began the text that stands here unsaved. */
+  get saw(): AudienceIds {
+    return this.#saw;
+  }
+
+  /** The DM lets those who see the value by now, `saw`, see the text too. */
+  for(saw: AudienceIds): void {
+    this.#saw = saw;
+  }
+
+  /** The DM typed or picked `text`, on a screen that shows the value set for `saw`. Typed on, a text keeps what its first key saw. */
+  typed(text: string, saw: AudienceIds = DMS_ALONE): void {
+    if (!this.unsaved()) this.#saw = saw;
     this.#text = text;
     this.#typed = true;
   }
 
-  /** `text` was refused before this field showed, and stays for the DM to fix. */
-  cameRefused(text: string): void {
+  /** `text` was refused before this field showed, and stays for the DM to fix. `saw` is whom its typing saw the value set for. */
+  cameRefused(text: string, saw: AudienceIds = DMS_ALONE): void {
     this.#text = text;
+    this.#saw = saw;
     this.#refused = true;
   }
 

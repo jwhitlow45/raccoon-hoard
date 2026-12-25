@@ -5,10 +5,11 @@ import { ApiError, changePageType, getPage, savePageBody, setPageProperties } fr
 import { idsOf, sameAudience } from "./audienceIds.ts";
 import { RETRY_LATER_MS, RETRY_STEPS_MS, type SaveRequest } from "./autosave.ts";
 import { device, onCopies, useWaitingNames } from "./device.ts";
-import { sentBetween, type CopyProps, type Edits as DeviceEdits } from "./deviceStore.ts";
+import { sentBetween, type CopyDrafts, type CopyProps, type Edits as DeviceEdits } from "./deviceStore.ts";
 import { dmAnswer, fenceNow, forgetCopies, forgetDmCopies, stands, type Fence } from "./fence.ts";
 import { alongOf, itemKey, type Own } from "./goesAlong.ts";
-import { CopyEnded, heldNameOf, initialPage, movedOn, nextToSend, partsOf, reducePage, requestOf, shownPage, supersededBy, TakenOut, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
+import { dropTyped, keepTitle, pageKey, takeTitle } from "./keptTyped.ts";
+import { CopyEnded, editable, heldNameOf, initialPage, movedOn, nextToSend, partsOf, reducePage, requestOf, shownPage, supersededBy, TakenOut, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
 import { keysOf, latestOf, newEdit, takenFrom, upTo, withoutEdits, withoutTyped, type Edit, type Edits, type Held, type Typed } from "./typedEdits.ts";
@@ -749,6 +750,34 @@ export class PageStore {
     this.#pump();
   }
 
+  /** The title typed on this page's last screen here, until the page is read (D-261225-15). */
+  #carried: CopyDrafts | null = null;
+
+  /** Types the title `drafts` holds again once the page is read, as it was typed on its last screen here, and saves it, so its field asks if it still must. */
+  carryTitle(drafts: CopyDrafts): void {
+    this.#carried = drafts;
+    this.#typeCarried();
+  }
+
+  #typeCarried(): void {
+    const text = this.#carried?.fields?.[TITLE];
+    if (this.#carried === null || !editable(this.#state)) return;
+    const { sawAlias, saw, typed } = this.#carried;
+    this.#carried = null;
+    // What the person typed here since goes over it.
+    if (text === undefined || this.#state.drafts[TITLE] !== undefined) return;
+    this.dispatch({ type: "type", key: TITLE, value: text, ...(typed?.[TITLE] === undefined ? {} : { edit: typed[TITLE] }), sawAlias: sawAlias === true, saw });
+    this.dispatch({ type: "submit", key: TITLE });
+  }
+
+  /** The title a closing screen leaves with its question unanswered, for the page's next one here, or null where the page's copy on the device holds it. */
+  titleLeft(): CopyDrafts | null {
+    if (this.#carried !== null) return this.#carried;
+    const draft = this.#state.drafts[TITLE];
+    if (draft?.asks !== true || this.#state.keeps || this.#left.some(([, { id }]) => id === draft.edit.id)) return null;
+    return { fields: { [TITLE]: draft.value }, typed: { [TITLE]: draft.edit }, sawAlias: true, ...(draft.saw === undefined ? {} : { saw: draft.saw }) };
+  }
+
   #set(next: PageState): void {
     if (next === this.#state) return;
     this.#state = next;
@@ -1038,6 +1067,7 @@ export class PageStore {
     // A DM's alias, value only the DMs see or reveal asks for the campaign again from its own control, which hears its
     // refusal.
     if ("error" in outcome && op.kind !== "read" && op.kind !== "values" && op.kind !== "reveal" && movedOn(outcome.error)) this.#deps.retry();
+    this.#typeCarried();
     this.#pump();
   }
 }
@@ -1056,9 +1086,7 @@ export function dmReadOf(page: Page, previewed: boolean): StoredRead | null {
   return { rev: page.bodyRev, ids: (page.secrets ?? []).map((secret) => secret.id) };
 }
 
-export function storeKey(campaignId: string, pageId: string): string {
-  return `${sessionGeneration()}:${campaignId}:${pageId}`;
-}
+export const storeKey = pageKey;
 
 /** Each screen's store's key, as it was made, so closing it early names the sign-in it began under. */
 const keys = new WeakMap<PageStore, string>();
@@ -1181,12 +1209,13 @@ function writing(state: PageState): boolean {
  * names write counts only when it was one of those waited on, since the
  * screen then shows the server's type and names again, which the copy
  * holds anyway. A draft refused with no words is a field another tab's
- * **Change type** took away, which the page no longer has.
+ * **Change type** took away, which the page no longer has, unless its field
+ * asks who may see it (`titleAsks()`).
  */
 function stored(state: PageState, waited: ReadonlySet<Op["kind"]>): boolean {
   if (state.sessionChanged || state.held.length > 0) return false;
   if (state.nameDraft !== null && state.nameDraft.value.trim() !== "") return false;
-  for (const draft of Object.values(state.drafts)) if (draft.state !== "saved" && !(draft.state === "refused" && draft.error === null)) return false;
+  for (const draft of Object.values(state.drafts)) if (draft.state !== "saved" && !(draft.state === "refused" && draft.error === null && draft.asks !== true)) return false;
   if (waited.has("type") && state.typeError !== null) return false;
   return !(waited.has("names") && state.namesError !== null);
 }
@@ -1210,12 +1239,17 @@ export function closeStore(key: string, store: PageStore): void {
     if (fence !== null && !signInTakenOver()) heldNames.set(key, { value: draft.value, fence });
     store.dispatch({ type: "dropName" });
   }
-  if (store.snapshot().ended || !writing(store.snapshot())) return;
+  const keepsTitle = () => {
+    const title = store.titleLeft();
+    if (title !== null) keepTitle(key, title);
+  };
+  if (store.snapshot().ended || !writing(store.snapshot())) return keepsTitle();
   draining.set(key, store);
   const stop = store.subscribe(() => {
     const state = store.snapshot();
     if (!state.ended && writing(state)) return;
     stop();
+    keepsTitle();
     if (draining.get(key) === store) draining.delete(key);
   });
 }
@@ -1248,7 +1282,9 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
     // A page this account can no longer read takes its copies on this device with it as the request that met the `404`
     // is answered: those of the sign-in it began under, while its fence stands (section 5.6, M3D-ASTRA-18).
     const gone = (err: unknown, fence: Fence) => {
-      if (err instanceof ApiError && err.code === "not_found") forgetCopies({ page: pageId }, fence);
+      if (!(err instanceof ApiError) || err.code !== "not_found") return;
+      forgetCopies({ page: pageId }, fence);
+      dropTyped(key);
     };
     const asked = <T>(call: (sessionId: string) => Promise<T>): Promise<T> => {
       const fence = fenceNow();
@@ -1272,7 +1308,10 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
           // An answer not made for a DM says the account is no DM here any more, so its copies of the campaign's DM pages
           // go, as the campaign's read takes them (docs/design/m4-audiences.md, section 5.7, D-261206-42). A previewed one
           // is the viewer's, and changes nothing on the device (OPUS-27).
-          if (!previewed && !dmAnswer(page)) forgetDmCopies(campaignId, fence);
+          if (!previewed && !dmAnswer(page)) {
+            forgetDmCopies(campaignId, fence);
+            dropTyped(key);
+          }
           const stored = dmReadOf(page, previewed);
           if (stored !== null) made.heardDmRead(stored);
           return page;
@@ -1320,6 +1359,8 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
     const account = owner.status === "ready" && !preview ? (owner.account?.id ?? null) : null;
     made.dispatch({ type: "deviceNames", list: account === null ? null : device().store.waitingNames(account, pageId) });
     if (!preview) carryHeldName(key, made);
+    const title = preview ? null : takeTitle(key);
+    if (title !== null) made.carryTitle(title);
     keys.set(made, key);
     setStore(made);
     // The page's link calls name the same session as its reads and writes (docs/design/m3-pages.md, sections 5.7 and 5.8),

@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { changesLanded, changesOutNow } from "../lib/api.ts";
 import { keptUnsaved } from "../lib/keptText.ts";
+import { typedUnsaved } from "../lib/keptTyped.ts";
 import { reloadPage, stopReload } from "../lib/navigation.ts";
 import { closedUnsaved } from "../lib/pageStore.ts";
 import { onPreviewChange, readGeneration } from "../lib/preview.ts";
@@ -69,14 +70,15 @@ export function watchFields(doc: Document): void {
  * What on the page may not be saved yet: what the open page's store, its
  * editor, its values only the DMs see, its images and its cover hold
  * (`useUnsaved()`), a closed page's writes still out and its held name,
- * the text and the deletions this tab keeps for a page's next editor, any
+ * the text and the deletions this tab keeps for a page's next editor, a
+ * value or a title it keeps for the page to ask about, any
  * other field the person changed, any request still out that may change
  * something (client/lib/api.ts), and an open dialog. An invite on screen
  * adds its own sentence (client/lib/madeInvites.ts).
  */
 export function tabUnsaved(): Unsaved {
   const parts = sourcesUnsaved();
-  return { changes: parts.changes || closedUnsaved() || keptUnsaved() || fields.any() || changesOutNow() > 0 || dialogOpen(), notes: parts.notes };
+  return { changes: parts.changes || closedUnsaved() || keptUnsaved() || typedUnsaved() || fields.any() || changesOutNow() > 0 || dialogOpen(), notes: parts.notes };
 }
 
 /**
