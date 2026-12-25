@@ -22,6 +22,8 @@ export const PAGE_WORDS = {
   shortOfSpace: "The server is short of space, so pages can't be made right now. Try again later.",
   /** An empty list, for somebody who writes none. Other lists may hold what is shared. */
   nothingShared: "Nothing in this section is shared with you yet.",
+  /** The same in an archived campaign, where nothing will be (WORDS-FABLE-18). */
+  nothingSharedArchived: "Nothing in this section is shared with you.",
   yoursAlone: "A page you add here is yours alone.",
   noPages: "This section has no pages.",
   upToTen: "Up to 10 names.",
@@ -122,8 +124,9 @@ export function newPageAudienceWords(role: "dm" | "player", dmCount: number): st
 }
 
 /** What a type's empty list says: to a DM what goes there, by the section's own words, and to anyone else that nothing is shared with them. Whoever can't add a page (`adds`) isn't told to, nor what one of theirs would be (WORDS-OPUS-7). */
-export function emptyListWords(goesHere: string, role: Role, adds: boolean): string {
+export function emptyListWords(goesHere: string, role: Role, { archived, adds }: { archived: boolean; adds: boolean }): string {
   if (role === "dm") return adds ? goesHere : PAGE_WORDS.noPages;
+  if (archived) return PAGE_WORDS.nothingSharedArchived;
   return adds ? `${PAGE_WORDS.nothingShared} ${PAGE_WORDS.yoursAlone}` : PAGE_WORDS.nothingShared;
 }
 

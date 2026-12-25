@@ -75,9 +75,10 @@ test("the server's refusals carry its numbers into Appendix G's words", () => {
 
 test("an empty list tells nobody to add a page who can't, and a Player that nothing is shared with them rather than what a DM puts there (WORDS-FABLE-1, WORDS-OPUS-7)", () => {
   const goesHere = "No people yet. Add who the party meets.";
-  assert.equal(emptyListWords(goesHere, "dm", true), goesHere);
-  assert.equal(emptyListWords(goesHere, "dm", false), "This section has no pages.", "an archived campaign's");
-  assert.equal(emptyListWords(goesHere, "player", true), "Nothing in this section is shared with you yet. A page you add here is yours alone.");
-  assert.equal(emptyListWords(goesHere, "player", false), "Nothing in this section is shared with you yet.", "an archived campaign's or a preview's");
-  assert.equal(emptyListWords(goesHere, "viewer", false), "Nothing in this section is shared with you yet.");
+  assert.equal(emptyListWords(goesHere, "dm", { archived: false, adds: true }), goesHere);
+  assert.equal(emptyListWords(goesHere, "dm", { archived: true, adds: false }), "This section has no pages.", "an archived campaign's");
+  assert.equal(emptyListWords(goesHere, "player", { archived: false, adds: true }), "Nothing in this section is shared with you yet. A page you add here is yours alone.");
+  assert.equal(emptyListWords(goesHere, "player", { archived: false, adds: false }), "Nothing in this section is shared with you yet.", "a preview's");
+  assert.equal(emptyListWords(goesHere, "viewer", { archived: false, adds: false }), "Nothing in this section is shared with you yet.");
+  for (const role of ["player", "viewer"] as const) assert.equal(emptyListWords(goesHere, role, { archived: true, adds: false }), "Nothing in this section is shared with you.");
 });

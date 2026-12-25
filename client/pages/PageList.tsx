@@ -111,7 +111,7 @@ export function PageList({ campaign, role, dmCount, section, type, count, narrow
           <TryAgain error={listed.error} again={(byItself) => (byItself ? void refresh() : load())} />
         </>
       ) : listed.rows.length === 0 ? (
-        <p style={muted}>{emptyListWords(section.empty, role, adds)}</p>
+        <p style={muted}>{emptyListWords(section.empty, role, { archived: campaign.archived, adds })}</p>
       ) : (
         <>
           <PageRows campaignId={campaign.id} dmCount={dmCount} rows={listed.rows} narrow={narrow} guard={guard} />
