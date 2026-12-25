@@ -31,6 +31,9 @@ export type PageTransport = {
   saveBody(req: SaveRequest, signal?: AbortSignal): Promise<unknown>;
 };
 
+/** One true value among all of a page's: a write gives every part it stores the same time, so the time alone would pass for another part's. */
+const partValue = (part: string, valueAt: string) => `${part} ${valueAt}`;
+
 /** A body save that never went: the store ended, or the editor gave up waiting. The editor counts it as no answer. */
 function noAnswer(): ApiError {
   return new ApiError(0, "network", null);
@@ -152,7 +155,7 @@ export class PageStore {
   readonly #readWaiters = new Map<number, Array<(page: Page | null) => void>>();
   /** The editor's body saves, by the number each call took. */
   readonly #bodyAsks = new Map<number, BodyAsk>();
-  /** The true values this screen's own writes stored (`wrote()`). */
+  /** The true values this screen's own writes stored, each by `partValue()` (`wrote()`). */
   readonly #wrote = new Set<string>();
   #asks = 0;
   /** What runs as the store starts to close: the editor's hand-over of its last save. */
@@ -643,12 +646,12 @@ export class PageStore {
   }
 
   /**
-   * Whether a true value was written on this screen, by which value it is
-   * (`TrueValuePart.valueAt`): the DM typed it here, so it is no surprise
-   * to a reveal that waited for it (`SharingDeps.wrote`).
+   * Whether a part's true value was written on this screen, by which value
+   * it is (`TrueValuePart.valueAt`): the DM typed it here, so it is no
+   * surprise to a reveal that waited for it (`SharingDeps.wrote`).
    */
-  wrote(valueAt: string): boolean {
-    return this.#wrote.has(valueAt);
+  wrote(part: string, valueAt: string): boolean {
+    return this.#wrote.has(partValue(part, valueAt));
   }
 
   /** A reveal's or a cover's turn: its own request, whose answer settles its caller and changes nothing on the page. */
@@ -969,7 +972,7 @@ export class PageStore {
     if ("page" in outcome && this.#behindFrom !== null && op.id > this.#behindFrom) this.#behindFrom = null;
     if ("properties" in outcome) {
       const written = partsOf(op);
-      for (const { part, valueAt } of outcome.properties.values?.parts ?? []) if (written.includes(part)) this.#wrote.add(valueAt);
+      for (const { part, valueAt } of outcome.properties.values?.parts ?? []) if (written.includes(part)) this.#wrote.add(partValue(part, valueAt));
     }
     this.#step({ type: "answer", id: op.id, outcome });
     if (!("error" in outcome) && Object.keys(typedOf(op)).length > 0) this.#deps.stored?.(typedOf(op));

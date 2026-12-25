@@ -54,7 +54,7 @@ export type RevealsDeps = {
   audience: (item: RevealItem) => PageAudience | null;
   /** Which value the screen shows of a real name or a field now, and whether one was written on it (`SharingDeps`). */
   valueAt: (item: RevealItem) => string | null;
-  wrote: (valueAt: string) => boolean;
+  wrote: (item: RevealItem, valueAt: string) => boolean;
   /** The item as the lines name it, "this secret", "the real name", "Status". */
   name: (item: RevealItem) => string;
   /** Shows the audience an item's change answered, with a read of the page behind it. */
@@ -130,7 +130,7 @@ export class ItemReveals {
       audience: () => deps.audience(item),
       title: () => deps.name(item),
       valueAt: () => deps.valueAt(item),
-      wrote: deps.wrote,
+      wrote: (valueAt) => deps.wrote(item, valueAt),
       changed: (audience) => deps.changed(item, audience),
       moved: deps.moved,
       stands: () => !this.#ended && deps.stands(),

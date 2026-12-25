@@ -41,7 +41,7 @@ function harness(opts: { change?: (body: AudienceInput) => Promise<PageAudience>
     },
     audience: (item) => shown.get(itemKey(item)) ?? { kind: "dms", readers: [] },
     valueAt: (item) => values.get(itemKey(item)) ?? null,
-    wrote: (valueAt) => wrote.has(valueAt),
+    wrote: (item, valueAt) => wrote.has(`${itemKey(item)} ${valueAt}`),
     changed: (item, audience) => {
       shown.set(itemKey(item), audience);
       reads += 1;
@@ -134,7 +134,7 @@ for (const item of [{ kind: "field", key: "status" }, { kind: "title" }] satisfi
     h.reads();
     await hides();
     h.writes("3.000001");
-    h.wrote.add("3.000001");
+    h.wrote.add(`${itemKey(item)} 3.000001`);
     const early = h.sent.length;
     assert.equal(await sharing.undo(), false, "tapped before the screen shows it as stored");
     assert.deepEqual([h.sent.length, h.stored()], [early + 1, "dms"]);
@@ -142,7 +142,7 @@ for (const item of [{ kind: "field", key: "status" }, { kind: "title" }] satisfi
     await sharing.share({ kind: "chosen", readers: ["b"] });
     await hides();
     h.writes("4.000001");
-    h.wrote.add("4.000001");
+    h.wrote.add(`${itemKey(item)} 4.000001`);
     h.reads();
     assert.equal(sharing.snapshot().notice, null, "gone once it is stored");
     // Removed and written anew.
@@ -173,8 +173,12 @@ for (const item of [{ kind: "field", key: "status" }, { kind: "title" }] satisfi
     h.reads();
     assert.equal(await sharing.share({ kind: "party", readers: [] }, { kind: "dms", readers: [] }, "3.000001"), false);
     assert.equal(h.sent.at(-1)?.valueAt, "3.000001");
+    // Another part typed here at the same time, as one write stores them, is not this one.
+    h.wrote.add("field/class 4.000001");
+    assert.equal(await sharing.share({ kind: "party", readers: [] }, { kind: "dms", readers: [] }, "3.000001"), false);
+    assert.equal(h.sent.at(-1)?.valueAt, "3.000001");
     // Typed here just before, and stored while the share waited for it.
-    h.wrote.add("4.000001");
+    h.wrote.add(`${itemKey(item)} 4.000001`);
     assert.equal(await sharing.share({ kind: "party", readers: [] }, { kind: "dms", readers: [] }, "3.000001"), true);
     assert.equal(h.stored(), "party");
   });
@@ -595,14 +599,19 @@ test("the page's store knows which values and which real name were written on th
   await settled();
   parts = [part("class", "2.000001"), part("status", "3.000001"), part("title", "1.000001")];
   await store.sendValues({ trueValues: { status: "missing" } });
-  assert.deepEqual(["1.000001", "2.000001", "3.000001"].map((at) => store.wrote(at)), [false, false, true], "another DM's class and real name came with it");
+  const wrote = () => parts.map((p) => store.wrote(p.part, p.valueAt));
+  assert.deepEqual(wrote(), [false, true, false], "another DM's class and real name came with it");
   parts = [part("status", "4.000001"), part("title", "5.000001")];
   store.dispatch({ type: "type", key: TITLE, value: "Vessa" });
   store.dispatch({ type: "submit", key: TITLE });
   await settled();
-  assert.deepEqual(["4.000001", "5.000001"].map((at) => store.wrote(at)), [false, true]);
+  assert.deepEqual(wrote(), [false, true]);
   await store.sendValues({ trueValues: { status: null } });
-  assert.equal(store.wrote("4.000001"), false, "a removal writes no value");
+  assert.deepEqual(wrote(), [false, true], "a removal writes no value");
+  // Another DM stored both at once, so both have one time, and the DM here then wrote the Status that was there already.
+  parts = [part("class", "6.000001"), part("status", "6.000001")];
+  await store.sendValues({ trueValues: { status: "missing" } });
+  assert.deepEqual(wrote(), [false, true], "the class of that time is still another DM's (MFL-SOL-12)");
 });
 
 test("a list of Other names only the DMs read reveals, hides again and undoes as a value does, by its field's key, and counts as a value (M4C4-ASTRA-08)", async () => {

@@ -60,9 +60,14 @@ export function itemValueAt(page: Pick<Page, "values">, item: RevealItem): strin
   return partOf(page, item)?.valueAt ?? null;
 }
 
+/** The part a real name or a field is among a page's true values, or null for another item. */
+export function partName(item: RevealItem): string | null {
+  return item.kind === "title" ? "title" : item.kind === "field" ? item.key : null;
+}
+
 function partOf(page: Pick<Page, "values">, item: RevealItem): TrueValuePart | null {
-  if (item.kind !== "title" && item.kind !== "field") return null;
-  return page.values?.parts.find((p) => p.part === (item.kind === "title" ? "title" : item.key)) ?? null;
+  const name = partName(item);
+  return page.values?.parts.find((p) => p.part === name) ?? null;
 }
 
 /**

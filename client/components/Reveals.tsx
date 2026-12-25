@@ -7,7 +7,7 @@ import { itemNamed } from "../lib/itemNamed.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { ItemReveals, itemKey, storeReveals, type OpenItem } from "../lib/reveals.ts";
-import { itemAudience, itemName, itemSubject, itemValueAt, REVEAL_WORDS } from "../lib/revealWords.ts";
+import { itemAudience, itemName, itemSubject, itemValueAt, partName, REVEAL_WORDS } from "../lib/revealWords.ts";
 import { pastPageWords } from "../lib/secretWords.ts";
 import { signedOut } from "../lib/session.ts";
 import { sharesPage, type SharingState } from "../lib/sharing.ts";
@@ -66,7 +66,7 @@ export function useItemReveals({
       },
       audience: (item) => (latest.current.page === null ? null : itemAudience(latest.current.page, item)),
       valueAt: (item) => (latest.current.page === null ? null : itemValueAt(latest.current.page, item)),
-      wrote: (valueAt) => store.wrote(valueAt),
+      wrote: (item, valueAt) => store.wrote(partName(item) ?? "", valueAt),
       name: (item) => (latest.current.page === null ? "" : itemSubject(item, latest.current.page)),
       changed: (item, audience) => {
         queued.changed(item, audience);
