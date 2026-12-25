@@ -2181,6 +2181,9 @@ describe("a checklist's targets", () => {
         const pressAt = async (x: number, y: number) => (size.phone ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
         const lineOf = async (text: string) => (await editorOf(page).locator("p", { hasText: text }).boundingBox())!;
         for (const [i, text] of ["Draw the board", "Pick a song"].entries()) {
+          // A taller one makes the item so, by a part of a pixel, and what stands under the list is off by as much for each item.
+          const box = (await editorOf(page).locator('ul[data-type="taskList"] li > label').nth(i).boundingBox())!;
+          assert.ok(Math.abs(box.height - (await lineOf(text)).height) < 0.02, `the box of "${text}" is ${box.height} px tall`);
           for (const edge of ["top", "bottom"] as const) {
             const line = await lineOf(text);
             const target = (await boxes.nth(i).boundingBox())!;
