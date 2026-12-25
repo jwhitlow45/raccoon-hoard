@@ -321,8 +321,8 @@ describe("where a form ends", () => {
         await button(page, "Delete campaign").click();
         const confirm = await ends(page.getByLabel("Type the campaign's name to confirm"));
         const [cancel, red] = [await ends(button(page, "Cancel")), await ends(button(page, "Delete for everyone"))];
-        // On a laptop the form is wide, so its step comes first, and at 320 px the two don't fit one line.
-        const before = size === LAPTOP ? red.right < cancel.left : size === PHONE ? cancel.right < red.left : cancel.top < red.top;
+        // On a laptop the form is wide, so its step comes first, and at 320 px the two don't fit one line, so Cancel stands under it.
+        const before = size === LAPTOP ? red.right < cancel.left : size === PHONE ? cancel.right < red.left : red.top < cancel.top;
         assert.ok(before && (size === SMALL || near(cancel.top, red.top)), `the order: ${JSON.stringify([cancel, red])}`);
         if (size.phone) assert.ok(near(red.right, confirm.right) && red.left > confirm.left && cancel.left > confirm.left, `Cancel, then the red step at the right, never wider than its words: ${JSON.stringify([confirm, cancel, red])}`);
       } finally {

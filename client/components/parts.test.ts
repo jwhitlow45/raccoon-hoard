@@ -185,9 +185,20 @@ describe("Foot", () => {
   });
 
   test("over the page it ends at the right with the main step last", () => {
-    const { order, line } = foot({ over: true });
+    const { order, line, markup } = foot({ over: true });
     assert.deepEqual(order, ["Cancel", "Save"]);
     assert.equal(line["justify-content"], "flex-end");
+    // On one line 8 px between the two targets.
+    assert.equal(line["column-gap"], "20px");
+    assert.match(markup, /margin-right:-12px[^>]*><i>Cancel/);
+  });
+
+  test("at the right the way out goes under a main step that takes the line, and the word that it worked under both", () => {
+    for (const props of [{ over: true }, { column: true }, { over: true, phone: true, column: true }]) assert.equal(foot(props).line["flex-wrap"], "wrap-reverse");
+    const said = html(FootOn, { phone: true, column: true, said: { word: "Saved", shown: true }, leave: createElement("i", null, "Cancel"), children: createElement("b", null, "Save") });
+    assert.match(said, /order:-1[^>]*>Saved/);
+    // Alone, on one line in any case, or with a red button that must stay under them, the lines go down.
+    for (const props of [{}, { over: true, oneLine: true }, { over: true, far: "Delete" }]) assert.equal(foot(props).line["flex-wrap"], "wrap");
   });
 
   test("a narrow column of the page ends at the right too, with the main step last", () => {
@@ -199,7 +210,7 @@ describe("Foot", () => {
   test("in a narrow column, and over a phone's page, the main step fills what the way out leaves, whose letters stand on the edge", () => {
     for (const props of [{ over: true, phone: true, column: true }, { phone: true, column: true }, { column: true }, { over: true, oneLine: true, column: true }]) {
       const { markup } = foot(props);
-      assert.match(markup, /margin-left:-12px/);
+      assert.match(markup, /margin-left:-12px[^>]*><i>Cancel/);
       assert.match(markup, /<span data-main-fills=""[^>]*justify-content:flex-end/);
     }
     // A dialog over a laptop's page is as narrow, and its button stays as wide as its words, as in a wide form and on a

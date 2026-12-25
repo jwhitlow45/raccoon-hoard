@@ -14,7 +14,9 @@ import { useNarrow } from "../lib/useNarrow.ts";
  * the main step last, where a thumb is. In a column that narrow the main
  * step fills what the way out leaves, but not in a dialog of a laptop. A
  * form of a page with more room ends at the left, under its fields, with
- * the main step first and the way out after it.
+ * the main step first and the way out after it. Where the two don't fit one
+ * line the way out stands under the main step on every side, so what a step
+ * is for comes first and nobody has to pass the way out to see it.
  *
  * `leave` is the way out, words without a box, whose target reaches 12 px
  * past them. Alone it stands on the edge the others would. `children` are
@@ -53,7 +55,11 @@ export function FootOn({ phone, column, line, over = false, oneLine = false, lea
   // The ends of the way out that can stand on the content's edge. At the left it is the right one once the line is full, and
   // the left one where a narrow line sends it under the main step, whose edge its letters then keep.
   const beside = !right && !alone;
-  const hangs: CSSProperties = beside ? { marginInline: -HANG } : right ? (alone ? { marginRight: -HANG } : fills || oneLine ? { marginLeft: -HANG } : {}) : { marginLeft: -HANG };
+  // At the right the lines fill from the bottom, so the way out, first on a shared line, is the lower of two. A red button at
+  // the far end would then stand over both.
+  const lifts = right && !alone && !oneLine && !shows(far);
+  const starts: CSSProperties = fills || oneLine ? { marginLeft: -HANG } : {};
+  const hangs: CSSProperties = beside ? { marginInline: -HANG } : right ? (alone ? { marginRight: -HANG } : { ...starts, ...(lifts ? { marginRight: -HANG } : {}) }) : { marginLeft: -HANG };
   const out = shows(leave) && (
     <span key="leave" data-hangs="" data-wraps="" style={{ display: "flex", minWidth: 0, ...hangs }}>
       {leave}
@@ -68,12 +74,12 @@ export function FootOn({ phone, column, line, over = false, oneLine = false, lea
   );
   // The form's status line has the whole sentence, for a screen reader.
   const worked = said && (
-    <span key="said" aria-hidden="true" style={{ color: color.textMuted, ...(beside ? { visibility: said.shown ? "visible" : "hidden" } : { flex: "0 0 100%", display: said.shown ? "block" : "none" }) }}>
+    <span key="said" aria-hidden="true" style={{ color: color.textMuted, ...(beside ? { visibility: said.shown ? "visible" : "hidden" } : { flex: "0 0 100%", order: lifts ? -1 : undefined, display: said.shown ? "block" : "none" }) }}>
       {said.word}
     </span>
   );
   return (
-    <div ref={line} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, alignSelf: "stretch", minWidth: 0, justifyContent: right ? "flex-end" : "flex-start" }}>
+    <div ref={line} style={{ display: "flex", flexWrap: lifts ? "wrap-reverse" : "wrap", alignItems: "center", columnGap: gap.within + (lifts ? HANG : 0), rowGap: gap.within, alignSelf: "stretch", minWidth: 0, justifyContent: right ? "flex-end" : "flex-start" }}>
       {beside && out ? (
         // The gap makes up for the left end, which hangs also while both stand on one line.
         <span style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: gap.within + HANG, rowGap: gap.within, minWidth: 0 }}>

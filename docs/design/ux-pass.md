@@ -406,7 +406,8 @@ one somebody came for.
   every width, so no words of Main move it. In a layout under 320 px that Main
   holds the room of two lines, since one is too short to say whom it shares
   with. Only a form of a page with more room ends at the left, Main and then
-  Cancel, under its fields. `Foot` knows all of it. Any other button is as
+  Cancel, under its fields. Where the two don't fit one line, Cancel stands
+  under Main on either side. `Foot` knows all of it. Any other button is as
   wide as its words, a red one always, since a wide red one looks like the
   thing to press.
 - **What takes a whole thing away stands at the right end** of the last
