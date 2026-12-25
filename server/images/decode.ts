@@ -11,10 +11,12 @@ import { ProcessingQueue } from "./queue.ts";
 /*
  * The decoder's parent (docs/design/m4b-images.md, sections 5.4 and 6,
  * D-261208-111): RaccoonVTT's queue in front of one child, which holds 8
- * jobs counting the running one, so one runs and at most 7 wait. The child
- * starts at the first image with an empty environment and ends after 5
- * minutes idle, or sooner when the decode gate refuses a job while it
- * idles (`#admit()`). Each job has 30 seconds, its child's start
+ * jobs counting the running one, so one runs and at most 7 wait. Each job
+ * runs in a child of its own, started with an empty environment and ended
+ * once the job is answered, as RaccoonVTT's is: a kept child grew from 93
+ * to 609 MiB at rest over ordinary uploads and peaked at 839 MiB, past the
+ * 450 MiB the decode gate keeps for it (DECODER-CHILD-GROWTH, D-261225-4).
+ * Each job has 30 seconds, its child's start
  * included: past them the parent kills the child, answers `503 busy` with
  * Retry-After 5, since the server may be the one that is slow, and the
  * next job starts a new child. A child that ends during a job answers
@@ -29,7 +31,7 @@ export const DECODER_MODULE = fileURLToPath(new URL("./decoder.ts", import.meta.
 /** How long a job may take, its child's start included (section 5.4). */
 export const JOB_MS = 30_000;
 
-/** How long the child lives without a job. */
+/** How long a child lives without a job: one a probe started, or a kept one. */
 export const IDLE_MS = 5 * 60_000;
 
 /**
@@ -118,6 +120,7 @@ export class Decoder {
   jobMs: number;
   readonly #idleMs: number;
   readonly #exitMs: number;
+  readonly #keepChild: boolean;
   #live: Live | null = null;
   #nextId = 1;
   /** The running job's handlers, which the child's messages and exit reach. */
@@ -127,7 +130,11 @@ export class Decoder {
   #onClose: (() => void) | null = null;
   #closed = false;
 
-  constructor(opts: { start?: StartChild; timers?: Timers; log?: DecoderLog; jobMs?: number; idleMs?: number; exitMs?: number; maxJobs?: number; gate?: DecodeGate } = {}) {
+  /**
+   * `keepChild` keeps a child between jobs, idle for up to `idleMs`, for the probe alone, which reads a child's peak
+   * after its job and measures what a kept child grows to (server/images/probe.ts).
+   */
+  constructor(opts: { start?: StartChild; timers?: Timers; log?: DecoderLog; jobMs?: number; idleMs?: number; exitMs?: number; maxJobs?: number; gate?: DecodeGate; keepChild?: boolean } = {}) {
     this.#start = opts.start ?? (() => startDecoder());
     // Read as each job leaves the queue, so a decode starts only while the container's memory leaves the decoder its peak (server/images/gate.ts).
     this.#gate = opts.gate ?? residentGate();
@@ -136,6 +143,7 @@ export class Decoder {
     this.jobMs = opts.jobMs ?? JOB_MS;
     this.#idleMs = opts.idleMs ?? IDLE_MS;
     this.#exitMs = opts.exitMs ?? CHILD_EXIT_MS;
+    this.#keepChild = opts.keepChild ?? false;
     this.queue = new ProcessingQueue(opts.maxJobs ?? 8);
   }
 
@@ -233,6 +241,9 @@ export class Decoder {
       };
     } finally {
       this.#settled();
+      // The child goes once it answered, so the memory a decode leaves behind never adds to the next one's peak, and the
+      // next job leaves the queue only after its exit, or `#exitMs`, since the gate counts a process until it is gone.
+      if (!this.#keepChild && this.#live !== null) await this.#endIdle();
       // The child deletes what it wrote when a job fails, but one killed or crashed midway cannot.
       const gone = answered ? [request.copy] : [request.copy, request.full, request.phone, request.small];
       await Promise.all(gone.map((p) => unlink(p).catch(() => undefined)));
@@ -240,11 +251,12 @@ export class Decoder {
   }
 
   /**
-   * The gate, read as the job leaves the queue. Only one job runs, so a
-   * child alive then is idle, and the gate counts its memory, which a large
+   * The gate, read as the job leaves the queue. Only one job runs, and a
+   * job's child ends with it, so a child alive then is an idle one a probe
+   * started or kept, and the gate counts its memory, which a large
    * picture's decode can leave high: refused while one lives, the job ends
    * that child and reads once more, or one large picture would refuse the
-   * next for the child's 5 idle minutes. The second read waits for the
+   * next for the child's idle minutes. The second read waits for the
    * child's exit, since the cgroup counts a process until it is gone, not
    * from the signal. A close during any of these waits starts no child
    * after shutdown, so each wait is followed by a check.
@@ -311,7 +323,7 @@ export class Decoder {
     return live.ready.then(() => live);
   }
 
-  /** A job or probe is over: the child waits idle for the next, and ends after 5 minutes without one. */
+  /** A job or probe is over: a child still alive, a probe's or a kept one, waits idle for the next, and ends after `idleMs` without one. */
   #settled(): void {
     this.#onReply = null;
     this.#onEnd = null;

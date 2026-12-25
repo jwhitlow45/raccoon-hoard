@@ -107,7 +107,41 @@ describe("the gate and the decoder's own child", () => {
     assert.equal(decoder.childAlive, false);
   });
 
-  test("a refusal while the idle child lives ends that child, waits for its exit, and reads again, so the next decode runs", async () => {
+  test("each job's child ends with its answer, which waits for its exit, so the next job's read never counts it (D-261225-4)", async () => {
+    const { decoder, children, reads } = idleChildCounted(undefined, false);
+    try {
+      const first = outcome(decoder.decode("/nowhere/a", "/nowhere"));
+      await until(() => children[0]?.killed != null, first);
+      assert.equal(children[0]!.killed, "SIGKILL", "the child is ended once it answered");
+      for (let i = 0; i < 5; i++) await flush();
+      const second = outcome(decoder.decode("/nowhere/b", "/nowhere"));
+      for (let i = 0; i < 5; i++) await flush();
+      assert.deepEqual(reads, ["open"], "the next job reads nothing before the first child's exit");
+      children[0]!.exit();
+      assert.equal(await first, "ok");
+      await until(() => children[1]?.killed != null, second);
+      children[1]!.exit();
+      assert.equal(await second, "ok");
+      assert.deepEqual(reads, ["open", "open"]);
+      assert.equal(children.length, 2, "each job ran on a child of its own");
+    } finally {
+      await decoder.close();
+    }
+  });
+
+  test("a job's child whose exit never comes is waited for a bounded time, and the next job's read decides", async () => {
+    const { decoder, children, reads } = idleChildCounted(50, false);
+    try {
+      assert.equal(await outcome(decoder.decode("/nowhere/a", "/nowhere")), "ok");
+      assert.equal(await outcome(decoder.decode("/nowhere/b", "/nowhere")), "503 busy");
+      assert.deepEqual(reads, ["open", "refused"]);
+      assert.equal(children.length, 1, "a refusal starts no child");
+    } finally {
+      await decoder.close();
+    }
+  });
+
+  test("a refusal while a kept child idles, the probe's, ends that child, waits for its exit, and reads again, so the next decode runs", async () => {
     const { decoder, children, reads } = idleChildCounted();
     try {
       assert.equal(await outcome(decoder.decode("/nowhere/a", "/nowhere")), "ok");
@@ -129,7 +163,7 @@ describe("the gate and the decoder's own child", () => {
     }
   });
 
-  test("an idle child whose exit never comes is waited for a bounded time, and the gate's second read decides", async () => {
+  test("a kept idle child whose exit never comes is waited for a bounded time, and the gate's second read decides", async () => {
     const { decoder, children, reads } = idleChildCounted(50);
     try {
       assert.equal(await outcome(decoder.decode("/nowhere/a", "/nowhere")), "ok");
@@ -145,7 +179,7 @@ describe("the gate and the decoder's own child", () => {
     }
   });
 
-  test("a close while the decoder waits for the idle child's exit reads nothing more and starts no child", async () => {
+  test("a close while the decoder waits for a kept idle child's exit reads nothing more and starts no child", async () => {
     const { decoder, children, reads } = idleChildCounted();
     assert.equal(await outcome(decoder.decode("/nowhere/a", "/nowhere")), "ok");
     const second = outcome(decoder.decode("/nowhere/b", "/nowhere"));
@@ -181,9 +215,10 @@ async function until(check: () => boolean, settled: Promise<unknown>): Promise<v
 /**
  * A decoder whose gate counts each child's memory until its process exits,
  * as the container's cgroup does, so it refuses while any child it started
- * is alive past its first job. `reads` holds each read's verdict.
+ * is alive past its first job. `reads` holds each read's verdict. It keeps
+ * its child between jobs, as the probe's does, unless `keepChild` is false.
  */
-function idleChildCounted(exitMs?: number): { decoder: Decoder; children: HeldChild[]; reads: string[] } {
+function idleChildCounted(exitMs?: number, keepChild = true): { decoder: Decoder; children: HeldChild[]; reads: string[] } {
   const children: HeldChild[] = [];
   const reads: string[] = [];
   const decoder = new Decoder({
@@ -194,6 +229,7 @@ function idleChildCounted(exitMs?: number): { decoder: Decoder; children: HeldCh
       if (refused) throw new ImageError(503, "busy", { retryAfter: 5 });
     },
     ...(exitMs === undefined ? {} : { exitMs }),
+    keepChild,
   });
   return { decoder, children, reads };
 }

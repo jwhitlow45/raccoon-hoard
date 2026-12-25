@@ -716,9 +716,10 @@ than 10, counts as 10. Uploads stop when `IMAGE_DIR`'s disk has less than
 2 GiB free, read once in 10 seconds, and go on by themselves once there is
 room.
 
-The decoder is a child process of the server, started at the first image
-and ended after 5 minutes idle, with an empty environment and a lower
-priority than the server. It decodes one image at a time, with 7 more
+The decoder is a child process of the server, started for each image and
+ended once it answers, so what one decode leaves in memory never adds to
+the next, with an empty environment and a lower priority than the
+server. It decodes one image at a time, with 7 more
 waiting, and a decode that takes more than 30 seconds is killed and
 answered "busy". Each image is held to a limit read from its header before
 any pixel is decoded: 100 million pixels for JPEG and PNG, 40 million for

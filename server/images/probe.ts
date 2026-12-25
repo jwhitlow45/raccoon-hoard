@@ -24,7 +24,8 @@ import * as t from "./testing.ts";
  *   node server/images/probe.ts --data-limit 640   every input under 640 MiB of RLIMIT_DATA
  *   node server/images/probe.ts --search           the least RLIMIT_DATA, in MiB, each passing input needs
  *   node server/images/probe.ts --only 'png'       the inputs whose names match
- *   node server/images/probe.ts --growth 200       one kept child through 200 ordinary uploads, its size at rest after each
+ *   node server/images/probe.ts --growth 200       200 ordinary uploads, a child each, with the container's memory after each
+ *   node server/images/probe.ts --growth 200 --kept   the same through one kept child, its size at rest and peak after each
  *
  * Each line it prints is one input as JSON. Inputs are made by script, flat
  * colors where a decoder's memory follows the header rather than the
@@ -319,11 +320,12 @@ async function containerMemory(): Promise<{ currentMiB: number; peakMiB: number 
 }
 
 /**
- * The growth run: one decoder whose child is kept between jobs, as the server keeps it for 5 minutes, through `jobs`
- * uploads of GROWTH_INPUTS in a seeded order, with the child's size at rest and at its peak after each, and whether a
- * job started a new child. Each input is made once, in a process of its own.
+ * The growth run: `jobs` uploads of GROWTH_INPUTS in a seeded order through one decoder as the server runs it, a child
+ * a job, or with `kept` through one child kept between jobs, as milestone 4b kept it for 5 minutes, with the kept
+ * child's size at rest and at its peak after each. Each line has the container's memory and how many children ran.
+ * Each input is made once, in a process of its own.
  */
-async function growth(jobs: number, seed: number): Promise<void> {
+async function growth(jobs: number, seed: number, kept: boolean): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), "hoard-growth-"));
   try {
     const inputs: Array<{ name: string; path: string; bytes: number }> = [];
@@ -341,7 +343,7 @@ async function growth(jobs: number, seed: number): Promise<void> {
       pid = (child as ChildProcess).pid ?? 0;
       return child;
     };
-    const decoder = new Decoder({ start });
+    const decoder = new Decoder({ start, keepChild: kept });
     await decoder.probe();
     const first = pid;
     process.stdout.write(`${JSON.stringify({ job: 0, name: "the child at rest, started", ...(await residentOf(pid)), container: await containerMemory() })}\n`);
@@ -379,7 +381,8 @@ async function growth(jobs: number, seed: number): Promise<void> {
 
 /** One run of one input in a fresh child: what it answered, its time and the child's peak. */
 async function runOnce(input: string, dir: string, start: StartChild): Promise<{ result: string; ms: number; peakMiB: number | null }> {
-  const decoder = new Decoder({ start });
+  // Kept past its job, so the probe below reads this child's peak, not a new one's.
+  const decoder = new Decoder({ start, keepChild: true });
   // The child starts and settles first, so the time is the decode's alone and the peak the child's own. Under too
   // small an RLIMIT_DATA it never starts.
   const ready = await decoder.probe().then(
@@ -443,7 +446,7 @@ async function main(): Promise<void> {
   }
   const growthJobs = option("--growth");
   if (growthJobs !== undefined) {
-    await growth(Number(growthJobs), Number(option("--seed") ?? "20261225"));
+    await growth(Number(growthJobs), Number(option("--seed") ?? "20261225"), args.includes("--kept"));
     return;
   }
   const make = option("--make");

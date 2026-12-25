@@ -13,8 +13,8 @@ import { flat, noise } from "./testing.ts";
  * section 12's Decoder row): an empty environment, a lower priority than
  * the server and, on Linux, the first place in line for the OOM killer,
  * and a child killed mid-job, one past its time, one that exits at start
- * and one that ends idle, each answered with its code while the next job
- * runs on a new child. The random sequences of the same events are
+ * and a kept one that ends idle, each answered with its code while the
+ * next job runs on a new child, and every job in a child of its own. The random sequences of the same events are
  * server/images/decode.prop.test.ts's.
  */
 
@@ -131,21 +131,22 @@ describe("the decoder child", () => {
     await assert.rejects(decoder.decode(small, dir), (err: unknown) => err instanceof ImageError && err.code === "busy", "a closed decoder takes no job");
   });
 
-  test("a child's own busy, sharp's timeout, answers 503 busy with Retry-After 5, and the child takes the next job", async () => {
+  test("a child's own busy, sharp's timeout, answers 503 busy with Retry-After 5, and the next job runs on a new child", async () => {
     const busy = join(dir, "busy.mjs");
-    writeFileSync(busy, "process.send({ ready: true }); let n = 0; process.on('message', (m) => process.send(n++ ? { id: m.id, ok: true, format: 'png', width: 1, height: 1, fullBytes: 1, phoneBytes: null, still: false } : { id: m.id, ok: false, code: 'busy' }));\n");
+    // The first child answers busy, and every later one decodes.
+    writeFileSync(busy, "process.send({ ready: true }); process.on('message', (m) => process.send(process.argv[2] === 'ok' ? { id: m.id, ok: true, format: 'png', width: 1, height: 1, fullBytes: 1, phoneBytes: null, still: false } : { id: m.id, ok: false, code: 'busy' }));\n");
     let started = 0;
     const decoder = new Decoder({
       start: () => {
         started++;
-        return fork(busy, [], { env: {}, execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"] });
+        return fork(busy, [started === 1 ? "busy" : "ok"], { env: {}, execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"] });
       },
     });
     try {
       await assert.rejects(decoder.decode(small, dir), (err: unknown) => err instanceof ImageError && err.status === 503 && err.code === "busy" && err.retryAfter === 5);
       noLeftovers(dir);
       assert.equal((await decoder.decode(small, dir)).width, 1);
-      assert.equal(started, 1, "a refusal the child answered keeps the child");
+      assert.equal(started, 2, "a refusal the child answered ends the child, as every answer does");
     } finally {
       await decoder.close();
     }
@@ -175,9 +176,28 @@ describe("the decoder child", () => {
     }
   });
 
-  test("a child idle past its time ends, and the next job starts a new one", async () => {
+  test("each job runs in a child of its own, ended once the job is answered, a refusal's too (D-261225-4)", async () => {
     const { start, children } = kept();
-    const decoder = new Decoder({ start, idleMs: 100 });
+    const text = join(dir, "text.txt");
+    writeFileSync(text, "just some text");
+    const decoder = new Decoder({ start });
+    try {
+      rmSync((await decoder.decode(small, dir)).full.path);
+      assert.equal(decoder.childAlive, false, "the child ends with its answer");
+      await assert.rejects(decoder.decode(text, dir), (err: unknown) => err instanceof ImageError && err.code === "unsupported_type");
+      assert.equal(decoder.childAlive, false);
+      rmSync((await decoder.decode(small, dir)).full.path);
+      assert.equal(children.length, 3, "each job started a child");
+      await new Promise((r) => setTimeout(r, 200));
+      for (const child of children) assert.ok(child.exitCode !== null || child.signalCode !== null, "every child exited");
+    } finally {
+      await decoder.close();
+    }
+  });
+
+  test("a kept child, the probe's, idle past its time ends, and the next job starts a new one", async () => {
+    const { start, children } = kept();
+    const decoder = new Decoder({ start, idleMs: 100, keepChild: true });
     try {
       rmSync((await decoder.decode(small, dir)).full.path);
       assert.ok(decoder.childAlive);
