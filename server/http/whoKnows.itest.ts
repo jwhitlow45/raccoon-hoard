@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import pg from "pg";
 import { PAGE_SESSION_HEADER, type HistoryChange, type Page, type PageAudience } from "#shared/pages.ts";
@@ -215,6 +216,41 @@ describe("who knows what", () => {
       assert.deepEqual(res.json(), { error: "not_a_player" });
     }
   });
+
+  for (const [what, demote, refusal] of [
+    ["made a Player", "update campaign_members set role = 'player' where campaign_id = $1 and account_id = $2", [403, { error: "dm_only" }]],
+    ["removed", "delete from campaign_members where campaign_id = $1 and account_id = $2", [404, { error: "not_found" }]],
+  ] as const) {
+    test(`a DM ${what} just before the list is read gets the refusal and no entry, not even of what a Player reads (MFL-SOL-14)`, async () => {
+      const { dm, dm2, bree, campaign } = await table();
+      const id = await page(campaign, { audience: "party" });
+      await insertTrueValue(owner, { campaign, page: id, part: "status", value: "dead" });
+      for (const item of [undefined, { kind: "field", key: "status" }]) await shared(dm, campaign, id, { audience: "party", ...(item && { item }) });
+      const read = () => knows(dm2, campaign, { member: "party" });
+      assert.equal((await read()).json<KnowsEntriesAnswer>().entries.length, 2);
+      // The list's statement waits for history, which the role check before it never reads.
+      const holder = await owner.connect();
+      try {
+        await holder.query("begin");
+        await holder.query("lock table reveals in access exclusive mode");
+        const pending = read();
+        let waits = false;
+        for (let i = 0; i < 500 && !waits; i++) {
+          waits = ((await owner.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")).rowCount ?? 0) > 0;
+          if (!waits) await delay(10);
+        }
+        assert.ok(waits, "the list waited for history");
+        await holder.query(demote, [campaign, dm2.id]);
+        await holder.query("commit");
+        const res = await pending;
+        assert.deepEqual([res.statusCode, res.json()], refusal);
+      } finally {
+        await holder.query("rollback").catch(() => undefined);
+        holder.release();
+      }
+      assert.equal((await knows(dm, campaign, { member: bree.id })).statusCode, 200);
+    });
+  }
 
   test("a Player's list and the party's: what each reads now by the change that gave it, then what they no longer read by the change that took it or the share before the trash, newest first", async () => {
     const { dm, dm2, bree, corin, campaign } = await table();

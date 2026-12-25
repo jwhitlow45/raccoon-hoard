@@ -803,7 +803,10 @@ const LETS_READ = (audience: string, readers: string) => `(${audience} = 'party'
  * a Player of the campaign now, else `"not_a_player"`, read in the same
  * statement as the list: a leave committed between two statements would
  * let the list read the lists a cleanup has not reached yet as theirs
- * (LEAVE-SOL-02). The cursor's place is read in the same statement too, so
+ * (LEAVE-SOL-02). So must the asker be a DM, else `"not_a_dm"`: the
+ * policies would still give one made a Player just before it the entries
+ * a Player reads, with who else reads them and which value each is of
+ * (MFL-SOL-14). The cursor's place is read in the same statement too, so
  * the next request starts after it as it stands then, and `"no_cursor"`
  * answers a cursor that names no entry of the member's list.
  *
@@ -811,9 +814,10 @@ const LETS_READ = (audience: string, readers: string) => `(${audience} = 'party'
  * own list says once for them all. `counts` says how many entries each
  * part holds, whatever this request sends of them.
  */
-export async function projectWhoKnows(q: Queryable, campaignId: string, member: string | null, after?: string): Promise<KnowsEntriesAnswer | "no_cursor" | "not_a_player"> {
+export async function projectWhoKnows(q: Queryable, campaignId: string, member: string | null, after?: string): Promise<KnowsEntriesAnswer | "no_cursor" | "not_a_player" | "not_a_dm"> {
   const { rows: answered } = await q.query<
     {
+      dm: boolean;
       player: boolean;
       count_reads: number;
       count_hidden: number;
@@ -841,7 +845,8 @@ export async function projectWhoKnows(q: Queryable, campaignId: string, member: 
     KNOWS_PAGE_SIZE + (after === undefined ? 1 : 2),
   ]);
   const first = answered[0];
-  if (first?.player !== true) return "not_a_player";
+  if (first?.dm !== true) return "not_a_dm";
+  if (!first.player) return "not_a_player";
   // Every row carries the counts, the cursor's own too, which may be the last one left.
   const counts = { reads: first.count_reads, hidden: first.count_hidden };
   // A Player with nothing listed comes back as the one row that carries the check, with no entry.
@@ -1005,10 +1010,11 @@ export const WHO_KNOWS_SQL = `with hist as (
         limit $4),
      -- Materialized as cur is, or the join below may count the whole list again for each row it sends.
      tally as materialized (select count(*) filter (where c.reads)::int as count_reads, count(*) filter (where not c.reads)::int as count_hidden from placed c),
-     -- Whether the member is a Player now, in this statement, which a list of no Player never reaches.
+     -- Whether the asker is a DM and the member a Player now, in this statement, which no other list ever reaches.
      who as materialized (
-       select $2::uuid is null or exists (select 1 from campaign_members m where m.campaign_id = $1 and m.account_id = $2::uuid and m.role = 'player') as player)
-select w.player, n.*, x.*
+       select coalesce(hoard_viewer_role() = 'dm', false) as dm,
+              $2::uuid is null or exists (select 1 from campaign_members m where m.campaign_id = $1 and m.account_id = $2::uuid and m.role = 'player') as player)
+select w.dm, w.player, n.*, x.*
   from who w
   cross join tally n
   left join lateral (
@@ -1027,7 +1033,7 @@ select w.player, n.*, x.*
                             and vi.part = case when s.item = 'title' then 'title' else s.ikey end
                          offset 0) vi on true
       ${COVER("p")}
-     where w.player) x on true
+     where w.dm and w.player) x on true
  order by x.part, x.sort_at desc, x.entry`;
 
 /**

@@ -299,7 +299,7 @@ test("every Player's list and the party's equal the model's, through shares, hid
       const members: Array<number | "party"> = ["party", ...roles.flatMap((r, i) => (r === "player" ? [i] : []))];
       for (const who of members) {
         const got = await withScope(app, dm, (tx) => projectWhoKnows(tx, campaign, who === "party" ? null : accounts[who]!));
-        assert.ok(got !== "no_cursor" && got !== "not_a_player");
+        assert.ok(typeof got !== "string");
         assert.equal(got.after, null);
         assert.deepEqual(got.counts, { reads: got.entries.filter((e) => e.reads).length, hidden: got.entries.filter((e) => !e.reads).length });
         const expected = modelList(pages, history, who)

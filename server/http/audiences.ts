@@ -85,6 +85,11 @@ export async function registerAudienceRoutes(app: FastifyInstance, deps: AuthDep
         await requireMember(tx, actor, ["dm"]);
         if (query.member === undefined) return { members: await projectKnowsMembers(tx, actor.campaign) };
         const answer = await projectWhoKnows(tx, actor.campaign, query.member === PARTY ? null : query.member, query.after);
+        // Made a Player or removed since the check above, so the same check says which.
+        if (answer === "not_a_dm") {
+          await requireMember(tx, actor, ["dm"]);
+          throw new HttpError(403, "dm_only");
+        }
         if (answer === "not_a_player") throw new HttpError(409, "not_a_player");
         if (answer === "no_cursor") throw new HttpError(400, "invalid_body", { extra: { field: "after" } });
         return answer;
