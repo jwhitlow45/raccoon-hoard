@@ -6,7 +6,7 @@ import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-c
 import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { asShown } from "../server/fixtures/asShown.ts";
-import { admin, clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
+import { admin, clearLoopbackLimits, makeInvite, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, askedOf, detailsOf, invitePanel, newCampaign, newInvite, REVOKE, roleButton } from "./campaigns.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, homeStep, launchChrome, openLine, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
@@ -1756,13 +1756,13 @@ describe("a sheet", () => {
 
 describe("what a press brings", () => {
   for (const size of [PHONE, LAPTOP]) {
-    /** Two taps on one spot, with `up` between them, which waits for what the first one brings. */
-    const twice = async (page: Page, target: Locator, up: () => Promise<unknown>) => {
+    /** Two taps on one spot, with `up` between them, which waits for what the first one brings. The second goes to `next` where one is given, as what comes up on the spot depends on the window. */
+    const twice = async (page: Page, target: Locator, up: () => Promise<unknown>, next?: Locator) => {
       const spot = await spotOf(target);
       await holdClock(page);
       await pressSpot(page, size, spot);
       await up();
-      await pressSpot(page, size, spot);
+      await pressSpot(page, size, next === undefined ? spot : await spotOf(next));
       await sleep(200);
       return spot;
     };
@@ -1799,6 +1799,38 @@ describe("what a press brings", () => {
         await waitFor("the campaign", async () => page.url() !== at || null);
       } finally {
         await context.close();
+      }
+    });
+
+    test(`a second tap on Forgot password?, which comes up under Delete my account, or on a field, which comes up under Sign out on Sign up, does nothing, at ${size.width} px`, async () => {
+      const gone = await signedUpAccount(server, { displayName: "Bree" });
+      const leaving = await open(size, "/account", gone);
+      try {
+        const card = leaving.page.getByRole("region", { name: "Delete account", exact: true });
+        await press(size, card.getByRole("button", { name: "Delete account", exact: true }));
+        await card.getByLabel("Current password", { exact: true }).fill(gone.password);
+        const forgot = leaving.page.getByRole("link", { name: "Forgot password?", exact: true });
+        await twice(leaving.page, card.getByRole("button", { name: "Delete my account", exact: true }), () => forgot.waitFor(), forgot);
+        assert.equal(new URL(leaving.page.url()).pathname, "/signin");
+        await pastDoubleTap(leaving.page);
+        await pressSpot(leaving.page, size, await spotOf(forgot));
+        await waitFor("Forgot password", async () => new URL(leaving.page.url()).pathname === "/forgot" || null);
+      } finally {
+        await leaving.context.close();
+      }
+
+      const invite = (await makeInvite(server)).slice(server.origin.length);
+      const joining = await open(size, invite, await signedUpAccount(server, { displayName: "Bree" }));
+      try {
+        const field = joining.page.getByLabel("Display name", { exact: true });
+        const typing = () => field.evaluate((el) => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement === (el as unknown));
+        await twice(joining.page, joining.page.getByRole("button", { name: "Sign out", exact: true }), () => field.waitFor(), field);
+        assert.equal(await typing(), false, "no keyboard comes up");
+        await pastDoubleTap(joining.page);
+        await pressSpot(joining.page, size, await spotOf(field));
+        assert.equal(await typing(), true);
+      } finally {
+        await joining.context.close();
       }
     });
 

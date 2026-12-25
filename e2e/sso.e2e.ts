@@ -9,7 +9,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { startOidcProvider, type OidcProvider, type Person } from "../server/fixtures/oidcProvider.ts";
 import { admin, clearLoopbackLimits, emailedAccount, makeInvite, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, openLine, SHOT_DIR, Shots, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -392,6 +392,45 @@ served("with passwords on", {}, () => {
       await said(sso, "Linking was cancelled.");
       assert.equal(await focused(page), "Linking was cancelled.");
       assert.deepEqual(await linksOf(account.email), []);
+    });
+  });
+
+  test("a second tap on what comes up under the question's Cancel, or under the line's Try again, does nothing", async () => {
+    person();
+    await on(PHONE, "/signin", undefined, async (page) => {
+      const provided = button(page, "Sign in with Example ID");
+      await provided.tap();
+      await atProvider(page);
+      const cancel = button(page, "Cancel");
+      await cancel.scrollIntoViewIfNeeded();
+      await holdClock(page);
+      await cancel.tap();
+      await provided.tap();
+      await sleep(300);
+      assert.equal(page.url(), `${server.origin}/signin`);
+      assert.equal(await provided.getAttribute("aria-busy"), null);
+      await pastDoubleTap(page);
+      await provided.tap();
+      await page.getByRole("heading", { name: "Test provider" }).waitFor();
+    });
+
+    const account = await signedUpAccount(server);
+    await on(PHONE, "/signin", undefined, async (page, context) => {
+      await context.route("**/api/account/sso", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "internal" }) }));
+      await useSession(context, server, account);
+      await page.goto(`${server.origin}/account`);
+      const sso = await opened(page, "Single sign-on");
+      const again = button(sso, "Try again");
+      await again.waitFor();
+      await context.unroute("**/api/account/sso");
+      await holdClock(page);
+      await again.tap();
+      const field = sso.getByLabel("Current password");
+      await field.tap();
+      assert.equal(await field.evaluate((el) => el === el.ownerDocument.activeElement), false);
+      await pastDoubleTap(page);
+      await field.tap();
+      assert.equal(await field.evaluate((el) => el === el.ownerDocument.activeElement), true);
     });
   });
 

@@ -10,13 +10,15 @@ import { OrLine, SsoButton, useTrip } from "../components/SsoButton.tsx";
 import { breaksAnywhere, card, cardHeading, cardRow, emailInput, type FormError, formFields, linkAlone, muted, NewPasswordField, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { LookSettings } from "../components/LookSettings.tsx";
 import { LostLine } from "../components/LostLine.tsx";
+import { openAfterPress } from "../components/openAfterPress.ts";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { guardPage, usePressGuard } from "../components/rowsInPlace.ts";
+import { TryAgain } from "../components/TryAgain.tsx";
 import { changeSent, changeWaiting, commonWords, emailChangeSlowed, onlyDmWords, PASSWORD_REASONS, passwordWords, reauthSlowedWords, splitLastCharacter, WORDS } from "../lib/accountWords.ts";
 import { onlyDmCampaignsOf } from "../lib/campaignWords.ts";
 import { ApiError, changeEmail, changeName, changePassword, deleteAccount, endSession, getAccountSso, getSessions, signOutOthers, unlinkSso } from "../lib/api.ts";
 import { deviceRows, type DeviceRow } from "../lib/deviceRows.ts";
-import { navigate, useOpenLines } from "../lib/navigation.ts";
+import { useOpenLines } from "../lib/navigation.ts";
 import { focusWaits, outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { useRowsBusy } from "../lib/rowsBusy.ts";
 import { accountChanged, accountFieldsChanged, sessionGeneration, signedOut, signOutFailed } from "../lib/session.ts";
@@ -750,9 +752,7 @@ function SsoLine({ line, session, account, config, name, link, notice, onUnlinke
           ) : (
             <>
               <StatusLine message={commonWords(link.error)} drawn />
-              <Button onClick={link.reload} style={{ alignSelf: "flex-start" }}>
-                Try again
-              </Button>
+              <TryAgain error={link.error} again={link.reload} />
             </>
           )
         ) : done !== null ? (
@@ -969,7 +969,7 @@ function DeleteCard({ proving }: { proving: Proving }) {
       await proving.session.run((id) => deleteAccount(id, proofSent(proof, password)));
       // The epoch and every copy of unsaved edits go with the account (docs/design/m3-pages.md, section 5.6).
       await accountDeleted();
-      navigate("/signin", { replace: true });
+      openAfterPress("/signin", { replace: true });
     } catch (err) {
       setBusy(false);
       if (signedOutHere(err, since)) return;

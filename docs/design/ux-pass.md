@@ -238,8 +238,9 @@ something that can't be taken back. So:
   **Forgot password?** comes up under **Save password**, and a second tap
   would leave Sign in and its "Password saved." for it. A second tap beside
   a field that has just opened would shut it again while it is empty. So the
-  page takes no press there either: `openAfterPress()`, `Add` and `TryAgain`
-  call the same guard. The buttons of the page's menu and of the account's
+  page takes no press there either: `openAfterPress()`, `Add`, `TryAgain`,
+  **Sign out** on a page for somebody signed out, and each answer to the
+  sign-in provider's questions on `/sso` call the same guard. The buttons of the page's menu and of the account's
   take one press for a double tap, so the menu it opened stays open. A line
   that opens and closes in place, such as **Details**, takes both, since
   nothing is lost with it.
