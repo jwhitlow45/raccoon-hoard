@@ -1,6 +1,6 @@
 # Milestone 7: the queue's rules, each taken out alone
 
-This table goes with [m7-queue-model.ts](m7-queue-model.ts), the model of section 5.7 of [m7-sessions.md](m7-sessions.md). Commit 4 ports both into the property test and takes them out of docs.
+This table goes with [m7-queue-model.ts](m7-queue-model.ts), the model of section 5.7 of [m7-sessions.md](m7-sessions.md). Commit 4b ports both into the property test and takes them out of docs.
 
 Each row takes one rule of section 5.7 out of the model, with `MUTATE=<name>`, and runs the fixed orders, 100,000 random orders on each of seeds 7 and 99, and 100,000 on seed 7 at each of the harsher rates (`STRESS=1`) and the rates aimed at a person's own words (`WORDS=1`):
 

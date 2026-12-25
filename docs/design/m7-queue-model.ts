@@ -7,7 +7,7 @@
 // MUTATE=<rule> takes one rule out, FIXED=1 runs only the fixed orders, FIXED_ONLY=<name> one of them, TRACE=1 prints a
 // fixed order that failed, SHARES=1 counts the shares each fixed order sent, SHOWN=<n> prints the first n random orders
 // that failed and ONLY=<text> only those whose failure names the text. STRESS=1 runs the harsher rates below. The
-// mutation table beside it (m7-queue-mutations.md) lists every rule with what fails without it. Commit 4 ports the
+// mutation table beside it (m7-queue-mutations.md) lists every rule with what fails without it. Commit 4b ports the
 // model as a property test, with its fixed orders and checks, and takes it out of docs. Here it lies outside every
 // tsconfig, so no type check reads it until the port brings it under them.
 //
