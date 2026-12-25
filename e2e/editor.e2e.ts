@@ -1234,7 +1234,7 @@ describe("autosave", () => {
     });
 
   for (const size of [PHONE, LAPTOP])
-    test(`the / and @ menus end inside a line while more follow, scroll to the line the arrows reach, and keep off a phone's keyboard, at ${size.width} px`, async () => {
+    test(`the / and @ menus end inside a line and fade while more follow, scroll to the line the arrows reach, and keep off a phone's keyboard, also one that comes once they are open, at ${size.width} px`, async () => {
       const dm = await signedUpAccount(server, { displayName: "Bree" });
       const campaign = await newCampaign(server, dm, "Lanterns of Vel");
       for (const n of Array.from({ length: 9 }, (_, i) => i + 1)) await newPage(dm, campaign.id, "place", `Harbor ${n}`);
@@ -1253,26 +1253,32 @@ describe("autosave", () => {
           const lines = [...(list as unknown as El).querySelectorAll('[role="option"]')].map((el) => ({ words: el.textContent, chosen: el.getAttribute("aria-selected") === "true", top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom }));
           return { top, bottom, lines };
         });
+      // Whether the menu fades out at its end.
+      const fades = () => page.locator("[data-more]").count();
+      /** What an iPhone tells the page as its keyboard comes or goes. */
+      const keyboardLeaves = (height: number) =>
+        page.evaluate((height) => {
+          const { visualViewport } = globalThis as unknown as { visualViewport: { dispatchEvent(e: Event): void } };
+          Object.defineProperty(visualViewport, "height", { configurable: true, value: height });
+          visualViewport.dispatchEvent(new Event("resize"));
+        }, height);
       const endsInside = ({ bottom, lines }: Awaited<ReturnType<typeof seen>>) => lines.some((line) => bottom > line.top + 14 && bottom < line.bottom - 14);
       try {
         await editorOf(page).click();
-        if (size.phone)
-          await page.evaluate((height) => {
-            const { visualViewport } = globalThis as unknown as { visualViewport: { dispatchEvent(e: Event): void } };
-            Object.defineProperty(visualViewport, "height", { configurable: true, value: height });
-            visualViewport.dispatchEvent(new Event("resize"));
-          }, inView);
+        if (size.phone) await keyboardLeaves(inView);
         await page.keyboard.type("/");
         let blocks = await seen("Blocks");
         assert.equal(blocks.lines.length, 12);
         assert.equal(blocks.lines[1]!.words, "Secret");
         assert.ok(endsInside(blocks), `more lines follow: ${JSON.stringify(blocks)}`);
+        assert.equal(await fades(), 1);
         await shots.take(page, `m3c-slash-ends-inside-${size.width}`, { fullPage: false });
         for (let i = 0; i < 11; i++) await page.keyboard.press("ArrowDown");
         blocks = await seen("Blocks");
         const last = blocks.lines.at(-1)!;
         assert.deepEqual([last.words, last.chosen], ["Divider", true]);
         assert.ok(last.top >= blocks.top && last.bottom <= blocks.bottom, `the arrows' line shows: ${JSON.stringify(blocks)}`);
+        await waitFor("no fade at the end", async () => (await fades()) === 0 || null);
         // Few enough to show whole, so the menu ends under the last.
         await page.keyboard.type("head");
         blocks = await seen("Blocks");
@@ -1286,6 +1292,16 @@ describe("autosave", () => {
         await page.keyboard.type("/");
         blocks = await seen("Blocks");
         assert.ok(blocks.bottom <= inView, `over the keyboard: ${JSON.stringify([blocks.top, blocks.bottom, inView])}`);
+        if (size.phone) {
+          // A keyboard that grows a row of suggestions, or comes, with the menu open (WORDS-04).
+          await keyboardLeaves(size.height);
+          await waitFor("the menu under its line", async () => (await seen("Blocks")).top > (await cursorLine(page)).top || null);
+          await keyboardLeaves(inView);
+          await waitFor("the menu over the keyboard", async () => (await seen("Blocks")).bottom <= inView || null);
+          await keyboardLeaves(inView - 100);
+          await waitFor("the menu over a taller keyboard, which covers its line", async () => (await seen("Blocks")).bottom <= inView - 100 || null);
+          await keyboardLeaves(inView);
+        }
         await page.keyboard.press("Backspace");
         await page.keyboard.type("@Harbor");
         await page.getByRole("listbox", { name: "Pages" }).getByRole("option", { name: /^Harbor 1/ }).waitFor();

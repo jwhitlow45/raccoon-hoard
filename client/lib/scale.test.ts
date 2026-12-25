@@ -76,6 +76,7 @@ const MAY: Readonly<Record<string, ReadonlyArray<{ why: string; uses: readonly s
       uses: ["{ width: inLayout(innerWidth), height: inLayout(innerHeight) }", "const seen = window.visualViewport;", "inLayout(seen?.height ?? innerHeight)", "calc(${percent}vw / var(", "calc(${percent}dvh / var(", "calc(${percent}vh / var(", "calc(env(safe-area-inset-${side}, 0px) / var("],
     },
     { why: "scales it", uses: ["(width >= ${Math.round(px * scale * 100) / 100}px)"] },
+    { why: "hears it and reads nothing", uses: ["[window.visualViewport, \"resize\"]", "[window.visualViewport, \"scroll\"]"] },
   ],
   "lib/look.ts": [{ why: "measures whether this browser scales at all", uses: ["probe.getBoundingClientRect().width"] }],
   "lib/imageAddress.ts": [{ why: "an image's `sizes`, a hint for the browser's choice of file", uses: ["`(max-width: 800px) 100vw, ${"] }],
@@ -132,7 +133,7 @@ const MAY: Readonly<Record<string, ReadonlyArray<{ why: string; uses: readonly s
     { why: "what it covers, as the editor counts it, and how far the page scrolls", uses: ["const height = el.getBoundingClientRect().height;", "hangs.current?.getBoundingClientRect().height", "editor.view.dom.getBoundingClientRect().top"] },
   ],
   "editor/pageLinks.ts": [
-    { why: "where the menu of pages opens, which divides as it is placed", uses: ["const rect = latest.clientRect?.();"] },
+    { why: "where the menu of pages opens, which divides as it is placed", uses: ["line: () => props.clientRect?.() ?? null"] },
     {
       why: "the link's edges, which the preview's card divides as it is placed",
       uses: ["const at = () => element.getBoundingClientRect();", "previews.enter(pageId, link.getBoundingClientRect())", "previews.enter(pageId, link.getBoundingClientRect(), true)"],
@@ -144,7 +145,7 @@ const MAY: Readonly<Record<string, ReadonlyArray<{ why: string; uses: readonly s
       uses: ["const box = text.getBoundingClientRect();", "return e.clientY > box.bottom && e.clientX >= box.left && e.clientX <= box.right;"],
     },
   ],
-  "editor/slash.ts": [{ why: "where the menu of blocks opens, which divides as it is placed", uses: ["const rect = props.clientRect?.();"] }],
+  "editor/slash.ts": [{ why: "where the menu of blocks opens, which divides as it is placed", uses: ["line: () => props.clientRect?.() ?? null"] }],
   "editor/plugins.ts": [
     { why: "the editor finds what is there on the screen", uses: ["view.posAtCoords({ left: event.clientX, top: event.clientY })", "view.posAtCoords({ left: event.clientX, top: event.clientY })"] },
   ],

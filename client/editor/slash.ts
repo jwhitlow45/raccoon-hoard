@@ -1,6 +1,7 @@
 import { Extension, type Editor, type Range } from "@tiptap/core";
 import { PluginKey } from "@tiptap/pm/state";
 import { Suggestion, type SuggestionProps } from "@tiptap/suggestion";
+import type { MenuLine } from "../lib/menuPlace.ts";
 import { makeBlock, matchingBlocks, type BlockItem } from "./blocks.ts";
 
 /*
@@ -13,7 +14,7 @@ import { makeBlock, matchingBlocks, type BlockItem } from "./blocks.ts";
  */
 
 /** What the menu shows: its blocks, the highlighted one, and where the slash is on the screen. */
-export type SlashState = { open: false } | { open: true; items: BlockItem[]; index: number; rect: { left: number; top: number; bottom: number }; choose: (item: BlockItem) => void };
+export type SlashState = { open: false } | { open: true; items: BlockItem[]; index: number; line: () => MenuLine | null; choose: (item: BlockItem) => void };
 
 /** One menu's state for one editor, which the menu reads with useSyncExternalStore. */
 export class SlashStore {
@@ -38,12 +39,6 @@ export class SlashStore {
     const n = this.state.items.length;
     this.set({ ...this.state, index: (this.state.index + by + n) % n });
   }
-}
-
-/** Where the slash is, from the suggestion's rectangle, or nowhere when it has none yet. */
-function rectOf(props: SuggestionProps<BlockItem, BlockItem>): { left: number; top: number; bottom: number } {
-  const rect = props.clientRect?.();
-  return rect ? { left: rect.left, top: rect.top, bottom: rect.bottom } : { left: 0, top: 0, bottom: 0 };
 }
 
 /** Deletes the slash and what was typed after it, then makes the block, or for Image opens **Add an image**, and for Secret adds one. */
@@ -77,7 +72,7 @@ export const SlashMenu = Extension.create<{ store: SlashStore; image: () => void
           const open = (props: SuggestionProps<BlockItem, BlockItem>, keep: boolean) => {
             const before = store.get();
             const index = keep && before.open ? Math.min(before.index, Math.max(0, props.items.length - 1)) : 0;
-            store.set({ open: true, items: props.items, index, rect: rectOf(props), choose: (item) => props.command(item) });
+            store.set({ open: true, items: props.items, index, line: () => props.clientRect?.() ?? null, choose: (item) => props.command(item) });
           };
           return {
             onStart: (props) => open(props, false),

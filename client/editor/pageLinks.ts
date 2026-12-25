@@ -12,6 +12,7 @@ import { MENTION_COVER_CLASS, mentionCoverStyle } from "../components/coverAvata
 import { markIconNode } from "../components/markIcons.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { canHover, type LinkPreviews } from "../lib/linkPreview.ts";
+import type { MenuLine } from "../lib/menuPlace.ts";
 import { PageMenu, rememberType, type Current } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { LinkView, mentionText } from "./linkView.ts";
@@ -242,7 +243,7 @@ function pageLinksPlugin(view: LinkView, actions: LinkActions): Plugin {
 /** The `@` menu at the cursor, which client/editor/MentionMenuView.tsx draws. */
 export type MentionMenuState =
   | { open: false }
-  | { open: true; menu: PageMenu; rect: { left: number; top: number; bottom: number }; choose: (row: MatchRow) => void; create: (type: PageType, title: string) => void; error: string | null; busy: boolean };
+  | { open: true; menu: PageMenu; line: () => MenuLine | null; choose: (row: MatchRow) => void; create: (type: PageType, title: string) => void; error: string | null; busy: boolean };
 
 export class MentionMenuStore {
   #state: MentionMenuState = { open: false };
@@ -285,8 +286,8 @@ function menuSuggestion(deps: MenuDeps): Omit<SuggestionOptions<MatchRow, Mentio
       let busy = false;
       const show = () => {
         if (menu === null || latest === null) return;
-        const rect = latest.clientRect?.();
-        deps.store.set({ open: true, menu, rect: rect ? { left: rect.left, top: rect.top, bottom: rect.bottom } : { left: 0, top: 0, bottom: 0 }, choose, create, error, busy });
+        const props = latest;
+        deps.store.set({ open: true, menu, line: () => props.clientRect?.() ?? null, choose, create, error, busy });
         // The cursor stays in the text, so the text names the menu and its highlighted row, as a combobox's field would (B5-OPUS-10).
         const dom = latest.editor.view.dom;
         dom.setAttribute("aria-controls", MENU_ID);

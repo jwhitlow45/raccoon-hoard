@@ -26,7 +26,7 @@ export function MentionMenuView({ store, audience, focusEditor }: { store: Menti
     state.create(type, title);
   };
   return (
-    <CursorMenu rect={state.rect} width={340} tallest={320}>
+    <CursorMenu line={state.line} width={340} tallest={320}>
       <PageMenuList menu={state.menu} audience={audience} label="Pages" id={MENU_ID} pick={pick} create={create} typeChosen={focusEditor} />
       {state.error !== null && (
         <p role="status" style={{ margin: 0, padding: space(2), color: color.dangerText, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body) }}>

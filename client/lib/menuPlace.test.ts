@@ -23,12 +23,17 @@ test("it keeps its margin from both sides of the window, and narrows on a phone"
 test("a window with room for neither gives it the side with more, and never more than that room", () => {
   const low = whole(649, 300);
   assert.deepEqual(menuPlace(line(60), low, SIZE), { left: 100, width: 260, maxHeight: 212, top: 88 });
-  assert.deepEqual(menuPlace(line(200), low, SIZE), { left: 100, width: 260, maxHeight: 196, bottom: 104 });
+  assert.deepEqual(menuPlace(line(200), low, SIZE), { left: 100, width: 260, maxHeight: 180, bottom: 104 }, "16 px off the window's top");
 });
 
 test("a phone's keyboard counts as the end of the window, and so does what scrolled off above", () => {
   const phone = { width: 390, height: 844, top: 0, bottom: 508 };
   assert.deepEqual(menuPlace(line(320), phone, SIZE), { left: 100, width: 260, maxHeight: 280, bottom: 528 }, "over a line that the keyboard stands close under");
   assert.deepEqual(menuPlace(line(120), phone, SIZE), { left: 100, width: 260, maxHeight: 280, top: 148 });
-  assert.deepEqual(menuPlace(line(320), { ...phone, top: 100, bottom: 608 }, SIZE), { left: 100, width: 260, maxHeight: 260, top: 348 }, "216 px of the page are in view over the line, and 260 under it");
+  assert.deepEqual(menuPlace(line(320), { ...phone, top: 100, bottom: 608 }, SIZE), { left: 100, width: 260, maxHeight: 260, top: 348 }, "200 px of the page are in view over the line but for the margin, and 260 under it");
+});
+
+test("a line out of view, under a keyboard that just came or scrolled off, leaves the menu at that end of the view", () => {
+  assert.deepEqual(menuPlace(line(700), { width: 390, height: 844, top: 0, bottom: 508 }, SIZE), { left: 100, width: 260, maxHeight: 280, bottom: 340 });
+  assert.deepEqual(menuPlace(line(-90), whole(1280, 800), SIZE), { left: 100, width: 260, maxHeight: 280, top: 4 });
 });

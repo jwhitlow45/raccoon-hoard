@@ -11,7 +11,7 @@ export function SlashMenuView({ store }: { store: SlashStore }) {
   const pressedLine = useGuardBehindLine(state.open);
   if (!state.open) return null;
   return (
-    <CursorMenu role="listbox" aria-label="Blocks" rect={state.rect} width={260} tallest={300}>
+    <CursorMenu role="listbox" aria-label="Blocks" line={state.line} width={260} tallest={300}>
       {state.items.length === 0 ? (
         <p style={{ margin: 0, padding: space(2), color: color.textMuted, fontSize: font.small }}>{EDITOR_WORDS.noBlock}</p>
       ) : (

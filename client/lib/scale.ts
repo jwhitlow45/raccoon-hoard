@@ -48,6 +48,15 @@ export function layoutSeen(): { width: number; height: number; top: number; bott
   return { ...layoutView(), top, bottom: top + inLayout(seen?.height ?? innerHeight) };
 }
 
+/** Calls back as the part of the window that is in view changes, as a phone's keyboard comes or goes or its page is panned, and as the page scrolls. Returns what stops that. */
+export function onSeen(changed: () => void): () => void {
+  const parts: [EventTarget | null, string][] = [[window.visualViewport, "resize"], [window.visualViewport, "scroll"], [window, "scroll"]];
+  for (const [part, type] of parts) part?.addEventListener(type, changed);
+  return () => {
+    for (const [part, type] of parts) part?.removeEventListener(type, changed);
+  };
+}
+
 /** `percent` of the window's width, for an inline style. */
 export function screenWidth(percent: number): string {
   return `calc(${percent}vw / var(${SCALE_PROPERTY}, 1))`;
