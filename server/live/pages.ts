@@ -9,7 +9,7 @@ import { projectDocuments, projectLive, projectLiveFacts, type LiveAccess, type 
 import { deliverPage, type OverloadLog, type SendBuffers, type Subscriber, type SubscriptionMessage } from "./deliver.ts";
 import type { Executors } from "./executor.ts";
 import type { Seat } from "./registry.ts";
-import { roomState, sameHistories, servesStored, storedState, type Have, type Loaded, type Room, type Rooms } from "./rooms.ts";
+import { roomState, sameHistories, servesStored, storedState, type Have, type Loaded, type Room, type RoomDoc, type Rooms } from "./rooms.ts";
 
 /**
  * Pages opened over the socket (docs/design/m5-coediting.md, sections 1,
@@ -232,7 +232,8 @@ export class LivePages {
         group.subs.push({ s, sub });
       }
     }
-    for (const { viewer, subs } of viewers.values()) await this.#apply(campaign, viewer, subs, loads);
+    const states = new Map<RoomDoc, string>();
+    for (const { viewer, subs } of viewers.values()) await this.#apply(campaign, viewer, subs, loads, states);
     for (const room of this.#d.rooms.list(campaign, page)) this.#editors(campaign, room.page, null);
   }
 
@@ -440,6 +441,7 @@ export class LivePages {
   #loaded(opener: PageSocket | null, loaded: Extract<Loaded, { room: Room }>): void {
     const { room, changed, anchors } = loaded;
     if (changed.size === 0 && anchors.size === 0) return;
+    const states = new Map<RoomDoc, string>();
     for (const s of this.#d.socketsOf(room.campaign)) {
       if (s === opener) continue;
       const sub = s.pages.get(room.page);
@@ -450,7 +452,7 @@ export class LivePages {
         if (!held) continue;
         sub.docs.set(doc, held.history);
         if (doc === "body") sub.bodyState = true;
-        this.#send(s, { t: "reset", page: room.page, doc, history: held.history, state: Buffer.from(Y.encodeStateAsUpdate(held.ydoc)).toString("base64"), rebase: false });
+        this.#send(s, { t: "reset", page: room.page, doc, history: held.history, state: wholeState(states, held), rebase: false });
       }
       // A body built again or given a history resets every subscription holding it, so each now holds a state its
       // anchors point into.
@@ -516,7 +518,7 @@ export class LivePages {
    * is no longer the one stored, as a write of its JSON outside a room leaves when no load followed, closes `busy`, so
    * its tab opens the page again and takes the document as it now is.
    */
-  async #apply(campaign: string, viewer: Viewer, subs: ReadonlyArray<{ s: PageSocket; sub: Subscription }>, loads: ReadonlyMap<string, Extract<Loaded, { room: Room }>>): Promise<void> {
+  async #apply(campaign: string, viewer: Viewer, subs: ReadonlyArray<{ s: PageSocket; sub: Subscription }>, loads: ReadonlyMap<string, Extract<Loaded, { room: Room }>>, states: Map<RoomDoc, string>): Promise<void> {
     const pages = [...new Set(subs.map((x) => x.sub.page))];
     // Facts are read in the same transaction for each page whose mode, reason or secrets changed for any of the viewer's
     // subscriptions, and the stored documents of each secret one gains that no room holds.
@@ -547,7 +549,7 @@ export class LivePages {
         continue;
       }
       const load = loads.get(sub.page);
-      if (load && this.#d.rooms.get(campaign, sub.page) === load.room) this.#resetDocs(s, sub, load, access);
+      if (load && this.#d.rooms.get(campaign, sub.page) === load.room) this.#resetDocs(s, sub, load, access, states);
       if (staleDocs(sub, access)) {
         this.#lost(s, sub.page, sub.o, "busy", BUSY_RETRY_S);
         continue;
@@ -598,14 +600,14 @@ export class LivePages {
   }
 
   /** The `reset` of each document a reload built that the subscription holds and its viewer's access, just read, still lists. */
-  #resetDocs(s: PageSocket, sub: Subscription, load: Extract<Loaded, { room: Room }>, access: LiveAccess): void {
+  #resetDocs(s: PageSocket, sub: Subscription, load: Extract<Loaded, { room: Room }>, access: LiveAccess, states: Map<RoomDoc, string>): void {
     for (const doc of load.changed) {
       if (!sub.docs.has(doc) || (doc !== "body" && !access.histories.secrets.has(doc))) continue;
       const held = doc === "body" ? load.room.body : load.room.secrets.get(doc);
       if (!held) continue;
       sub.docs.set(doc, held.history);
       if (doc === "body") sub.bodyState = true;
-      this.#send(s, { t: "reset", page: sub.page, doc, history: held.history, state: Buffer.from(Y.encodeStateAsUpdate(held.ydoc)).toString("base64"), rebase: false });
+      this.#send(s, { t: "reset", page: sub.page, doc, history: held.history, state: wholeState(states, held), rebase: false });
     }
   }
 
@@ -622,6 +624,16 @@ export class LivePages {
   #closed(s: PageSocket, page: string, o: number, why: ClosedWhy, retry?: number): void {
     this.#send(s, retry === undefined ? { t: "closed", page, o, why } : { t: "closed", page, o, why, retry });
   }
+}
+
+/**
+ * A document's whole state, base64, encoded once in a task for every subscription its `reset` goes to: a full body
+ * takes about 1.4 ms, so 400 readers of one would hold the executor for over half a second (ROOMS-OPUS-15).
+ */
+function wholeState(states: Map<RoomDoc, string>, doc: RoomDoc): string {
+  let state = states.get(doc);
+  if (state === undefined) states.set(doc, (state = Buffer.from(Y.encodeStateAsUpdate(doc.ydoc)).toString("base64")));
+  return state;
 }
 
 /**

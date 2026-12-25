@@ -12,6 +12,7 @@ import { SendBuffers } from "./deliver.ts";
 import { Executors, SYSTEM, WaitingInput } from "./executor.ts";
 import { LivePages, type AccessRead, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
+import { buildDocument } from "../pages/secrets.ts";
 import { Rooms, type Loaded } from "./rooms.ts";
 
 /**
@@ -460,6 +461,54 @@ describe("a recheck of a room", () => {
     assert.equal(sockets[1]!.pages.get("p1")?.mode, "edit");
     assert.notEqual(rooms.get(CAMPAIGN, "p1"), null, "the room stays for the editor who still writes the page");
     rooms.stop();
+  });
+});
+
+describe("a load's resets", () => {
+  /** The reads of the body's store while a writer's open loads a room `readers` other subscriptions hold the page of. */
+  async function storeReads(readers: number): Promise<number> {
+    const ydoc = buildDocument({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Harbor lights" }] }] }, 42);
+    const store = ydoc.store;
+    let reads = 0;
+    Object.defineProperty(ydoc, "store", {
+      get: () => {
+        reads++;
+        return store;
+      },
+    });
+    const histories: LiveAccess["histories"] = { body: null, secrets: new Map() };
+    const rooms = new Rooms({
+      load: async (campaign, account, page): Promise<Loaded> => ({ room: { campaign, page, loader: account, body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map() }, changed: new Set(["body"]), anchors: new Map(), rev: 1 }),
+      executors: new Executors(),
+      log: { warn: () => undefined, error: () => undefined },
+    });
+    const others = Array.from({ length: readers }, (_, i) => socket(`r${i}`));
+    for (const s of others) held(s, "p1");
+    const writer = socket("w");
+    const pages = new LivePages({
+      read: async (_campaign, _viewer, ids, factsFor) => {
+        const found = new Map(ids.map((id) => [id, { edit: true, why: null, rev: 1, secrets: [], histories } satisfies LiveAccess] as const));
+        return { access: found, facts: new Map(factsFor(found).map((id) => [id, { links: {}, images: [] }] as const)), docs: new Map() };
+      },
+      followed: () => false,
+      executors: new Executors(),
+      rooms,
+      socketsOf: () => [...others, writer],
+      buffers: new SendBuffers(),
+      log: { warn: () => undefined, error: () => undefined },
+      close: () => undefined,
+      now: () => 0,
+    });
+    const before = reads;
+    pages.open(writer, "p1", null, 1, 10);
+    await new Promise((resolve) => setImmediate(resolve));
+    for (const s of others) assert.equal((s.ws.sent.at(-1) as { t?: string }).t, "reset");
+    rooms.stop();
+    return reads - before;
+  }
+
+  test("encode each document once, whatever the number of subscriptions they go to (ROOMS-OPUS-15)", async () => {
+    assert.equal(await storeReads(5), await storeReads(1));
   });
 });
 
