@@ -1094,7 +1094,7 @@ const MOVED_ON = ["campaign_archived", "read_only", "not_found", "page_in_trash"
 const noSubscribe = () => () => undefined;
 const noView = (): SessionView | null => null;
 
-/** What a line's red button takes away for good: its words, what it asks first, and the words and the act of the button that does it. */
+/** What a line's red button takes away for good: its words, what it asks first, and the words and the act of the button that does it. A line that can come to hold another thing under the same words has a `key` for it, so no question goes on to that one. */
 type Removes = { word: string; question: string; act: string; onAct: () => void };
 
 /**
@@ -1646,7 +1646,7 @@ function EditorSurface({
         </Line>
       ))}
       {kept.map((field) => (
-        <KeptLine key={field.key} field={field} type={type} drop={dropField} />
+        <KeptLine key={`${field.key} ${JSON.stringify(field.value)}`} field={field} type={type} drop={dropField} />
       ))}
       {note && !halt && <Line tone={note.over ? "warning" : "quiet"}>{note.text}</Line>}
       {(said !== null || busy) && (

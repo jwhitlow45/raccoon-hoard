@@ -22,7 +22,7 @@ import { DetailsFold, PageFacts } from "../components/PageFacts.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
 import { AudienceControl, ChangeHeard, ChangeRefused, useSharing } from "../components/Sharing.tsx";
 import { ItemHeard, RevealingContext, RevealPicker, useItemReveals, usePicking, type Revealing } from "../components/Reveals.tsx";
-import { guardPage } from "../components/rowsInPlace.ts";
+import { guardPage, usePressGuard } from "../components/rowsInPlace.ts";
 import { ALIAS_NAME, AliasBox, AliasCard, aliasWords, useTrueValues, writesValues } from "../components/TrueValues.tsx";
 import { SAVES_ITSELF, useUnsaved } from "../live/reload.ts";
 import { AudienceGroups, AudienceWord } from "../components/Audience.tsx";
@@ -809,18 +809,12 @@ function PageActions({
         ))}
       />
       {to !== null && (
-        // Only once another type is picked: the step that changes it, under what the page would lose. The words hold the
-        // room of the longest step any type has, so another choice moves nothing.
-        <div style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: `${gap.within}px ${MENU_STEP_EDGE}px ${gap.within}px ${MENU_WORDS_EDGE}px` }}>
-          <HeldRoom id="type-step" room={PAGE_TYPE_KEYS.filter((t) => t !== page.type).map(stepWords)} style={{ lineHeight: leading.body, overflowWrap: "anywhere" }}>
-            {stepWords(to)}
-          </HeldRoom>
-          <Foot>
-            <Button kind="main" disabled={copying} aria-describedby="type-step" aria-busy={busy || undefined} doing="Changing the type" onClick={() => void change(to)}>
-              Change type
-            </Button>
-          </Foot>
-        </div>
+        // Only once another type is picked.
+        <TypeStep key={to} words={stepWords(to)} room={PAGE_TYPE_KEYS.filter((t) => t !== page.type).map(stepWords)}>
+          <Button kind="main" disabled={copying} aria-describedby="type-step" aria-busy={busy || undefined} doing="Changing the type" onClick={() => void change(to)}>
+            Change type
+          </Button>
+        </TypeStep>
       )}
       {error !== null && <MenuWords tone="refused">{error}</MenuWords>}
       <MenuDivider />
@@ -839,5 +833,24 @@ function PageActions({
         {TRASH_WORDS.deletePage}
       </MenuLine>
     </>
+  );
+}
+
+/**
+ * The step that changes the type, under what the page would lose. The words
+ * hold the room of the longest step any type has, so another choice moves
+ * nothing. What another DM fills in or shares meanwhile adds to them in
+ * place, so no press counts for a moment after they change. Another choice
+ * is a step of its own, by its `key`, whose words the DM asked for.
+ */
+function TypeStep({ words, room, children }: { words: string; room: string[]; children: ReactNode }) {
+  const guard = usePressGuard([words]);
+  return (
+    <div {...guard} style={{ display: "flex", flexDirection: "column", gap: gap.between, padding: `${gap.within}px ${MENU_STEP_EDGE}px ${gap.within}px ${MENU_WORDS_EDGE}px` }}>
+      <HeldRoom id="type-step" room={room} style={{ lineHeight: leading.body, overflowWrap: "anywhere" }}>
+        {words}
+      </HeldRoom>
+      <Foot>{children}</Foot>
+    </div>
   );
 }

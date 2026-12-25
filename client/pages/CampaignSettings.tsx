@@ -283,6 +283,10 @@ function LeaveCard({ campaign, session, dm, onlyMePages, retry }: { campaign: Ca
   // A last_dm refusal's words stand until the picker shows, under a question that says the same.
   const shown = lastDm && error?.field === null && error.text === MEMBER_WORDS.lastDmLeave ? null : error;
 
+  // Who else is a DM, whom it can go to and what of the reader's own goes with them each turn the step's question or its
+  // button into another in place.
+  const guard = usePressGuard([lastDm ? `last DM ${others.map((m) => m.accountId).join()}` : "", String(onlyMePages), readFailed === null ? "" : "failed", shown?.text ?? ""]);
+
   // The question changes once the members say this account is the last DM, as after a refusal, so it is asked again.
   useEffect(() => {
     if (confirming && lastDm) questionRef.current?.focus();
@@ -380,7 +384,7 @@ function LeaveCard({ campaign, session, dm, onlyMePages, retry }: { campaign: Ca
             </Button>
           </LostLine>
           {confirming && (
-            <form noValidate onSubmit={submit}>
+            <form noValidate onSubmit={submit} {...guard}>
               <AskStep
                 question={leaveWords(campaign.name, lastDm)}
                 questionRef={questionRef}

@@ -658,8 +658,9 @@ function SsoLine({ line, session, account, config, name, link, notice, onUnlinke
   const ready = link.sso !== null;
   // The server's answer says so too, a moment later.
   const linked = done === "unlinked" ? null : (link.sso?.link ?? null);
-  // Another tab's change turns one form into the other, and the other's button comes up under the finger.
-  const guard = usePressGuard([linked === null ? "link" : "unlink"]);
+  // Another tab's change turns one form into the other, and the other's button comes up under the finger, or links
+  // somebody else, whom **Unlink** then speaks of.
+  const guard = usePressGuard([linked === null ? "link" : `unlink ${linked.label}`]);
   // "Linked." shows at once, before the server says with whom.
   const shown = ready || done !== null;
   useEffect(() => {
@@ -938,6 +939,10 @@ function DeleteCard({ proving }: { proving: Proving }) {
     if (onlyDm) onlyDmRef.current?.focus();
   }, [onlyDm]);
 
+  // **Delete my account** comes where the step's own **Cancel** or a sign-in's button stood, once it is known what proves
+  // who this is, as when a trip for it ends in another tab.
+  const guard = usePressGuard([formShows(proof) ? proof : ""]);
+
   function close() {
     // The page can grow shorter than where it was scrolled to, so what stands over the step comes down under the finger.
     guardPage();
@@ -993,7 +998,7 @@ function DeleteCard({ proving }: { proving: Proving }) {
             onLeave={close}
             act={
               formShows(proof) && (
-                <Button kind="remove" armed sign="trash-2" type="submit" aria-busy={busy || undefined} doing={DOING.delete}>
+                <Button {...guard} kind="remove" armed sign="trash-2" type="submit" aria-busy={busy || undefined} doing={DOING.delete}>
                   Delete my account
                 </Button>
               )
