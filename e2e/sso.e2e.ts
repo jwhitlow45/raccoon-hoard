@@ -177,6 +177,20 @@ async function opened(page: Page, name: string): Promise<Locator> {
   await openLine(line);
   return line;
 }
+/** With every line of Account open, no ID stands twice, and each **Confirm with** is described by the words of its own line. */
+async function oneOfEachId(page: Page, words: string): Promise<void> {
+  // Delete account's too, whose button is no heading.
+  for (const shut = page.locator('main [aria-expanded="false"]'); (await shut.count()) > 0; ) await shut.first().click();
+  const found = await page.evaluate(() => {
+    type El = { id: string; textContent: string | null; getAttribute(name: string): string | null };
+    const { document } = globalThis as unknown as { document: { querySelectorAll(of: string): Iterable<El>; getElementById(id: string): El | null } };
+    const ids = [...document.querySelectorAll("[id]")].map((el) => el.id);
+    const confirms = [...document.querySelectorAll("button")].filter((b) => b.textContent?.startsWith("Confirm with"));
+    return { twice: ids.filter((id, i) => ids.indexOf(id) !== i), described: confirms.map((b) => document.getElementById(b.getAttribute("aria-describedby") ?? "")?.textContent) };
+  });
+  assert.deepEqual(found.twice, []);
+  assert.deepEqual([...new Set(found.described)], [words]);
+}
 /** What a line of Account says while it is shut. */
 const holds = (line: Locator, value: string) => line.getByRole("heading").getByText(value, { exact: true }).waitFor();
 /** At the provider's own page, the person agrees or cancels there. */
@@ -937,6 +951,7 @@ served("with passwords on", {}, () => {
       await confirm(email);
       await said(email, "Confirmed. Make this change within 5 minutes.");
       await layoutOk(page, PHONE, "confirmed");
+      await oneOfEachId(page, "Confirm it's you by signing in to Example ID again.");
       await db.query("delete from sso_proofs where user_id = $1", [await idOf(account.email)]);
       await email.getByLabel("New email").fill(newAddress("late"));
       await button(email, "Change email").tap();
@@ -1333,6 +1348,7 @@ describe("with passwords off", () => {
       await said(email, "or with your current password");
       await email.getByLabel("Current password").waitFor();
       await layoutOk(page, PHONE, "account-either");
+      await oneOfEachId(page, "Confirm it's you by signing in to Example ID again.");
     });
   });
 

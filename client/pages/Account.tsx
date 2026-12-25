@@ -237,7 +237,7 @@ function ProveHere({ proving, open, lapsed, leave }: { proving: Proving; open: b
   return (
     <>
       {why}
-      <p ref={words} id={`${change}-about`} role={confirmed ? "status" : undefined} tabIndex={-1} style={{ ...muted, ...(confirmed ? { color: color.text } : {}), ...breaksAnywhere, outline: "none" }}>
+      <p ref={words} id={`${change}-proof`} role={confirmed ? "status" : undefined} tabIndex={-1} style={{ ...muted, ...(confirmed ? { color: color.text } : {}), ...breaksAnywhere, outline: "none" }}>
         {confirmed ? SSO_WORDS.confirmed : atProvider ? confirmWith(name) : proof === "none" ? noWayWords(canForgot(config)) : unread ? SSO_WORDS.unread : SSO_WORDS.loading}
       </p>
       {proof === "none" && <ForgotLink config={config} />}
@@ -246,7 +246,7 @@ function ProveHere({ proving, open, lapsed, leave }: { proving: Proving; open: b
           {trip.status}
           {/* Beside the current password it only stands in for the field. The form's own button is the main step. */}
           <Foot leave={proof === "provider" && leave}>
-            <SsoButton kind={proof === "either" ? "act" : "main"} aria-describedby={`${change}-about`} {...trip.waiting} onClick={() => trip.go(() => confirmAtProvider(session, change))}>
+            <SsoButton kind={proof === "either" ? "act" : "main"} aria-describedby={`${change}-proof`} {...trip.waiting} onClick={() => trip.go(() => confirmAtProvider(session, change))}>
               Confirm with {name}
             </SsoButton>
           </Foot>
