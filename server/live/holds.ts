@@ -150,13 +150,18 @@ export async function roleFirst(pool: pg.Pool, actor: { account: string; campaig
  */
 export const SHORT_READ = { readsOnly: true } as const;
 
-/** Marks the work of a running hold, so a hold inside it is refused. */
-const holding = new AsyncLocalStorage<true>();
+/**
+ * Marks the work of a running hold, so a hold inside it is refused. The
+ * mark ends with the hold's write, as its watch does, so work started
+ * inside that outlives it, as the reader cleanups' loop, may take a hold
+ * of its own.
+ */
+const holding = new AsyncLocalStorage<{ ended: boolean }>();
 
 /** Refuses a hold inside a transaction or inside another hold. */
 function outside(): void {
   if (insideTx()) throw new Error("a live hold inside a transaction");
-  if (holding.getStore()) throw new Error("a live hold inside another hold");
+  if (holding.getStore()?.ended === false) throw new Error("a live hold inside another hold");
 }
 
 /** A hold refused for load: past the capacity, its account's bounds, its wait or its connection. */
@@ -257,8 +262,9 @@ export class Holds {
   async #write<T>(need: HoldRequest, fn: () => Promise<T>): Promise<T> {
     const records: CommitRecord[] = [];
     let outcome: Outcome = "known";
+    const mark = { ended: false };
     try {
-      return await holding.run(true, () => watchCommits((record) => records.push(record), fn));
+      return await holding.run(mark, () => watchCommits((record) => records.push(record), fn));
     } catch (err) {
       const lost = err instanceof CommitOutcomeUnknown ? err.record : null;
       if (lost !== null) {
@@ -271,6 +277,7 @@ export class Holds {
       }
       throw err;
     } finally {
+      mark.ended = true;
       if (records.length > 0) {
         for (const campaign of need.campaigns) await this.#recheck(campaign, need.campaigns.length === 1 ? (need.page ?? null) : null, outcome);
       }
@@ -288,7 +295,6 @@ export class Holds {
     const watch = { records: [record], page };
     this.#late.set(campaign, watch);
     const started = Date.now();
-    // The follow outlives the hold that started it, so it runs outside that hold's mark.
     // A recheck queued and not yet started reads after every outcome that is final by then, so one waits at a time.
     let queued = false;
     const recheck = () => {
@@ -300,7 +306,7 @@ export class Holds {
         })
         .catch((err: unknown) => this.#log.error({ err, campaignId: campaign }, "membership recheck failed"));
     };
-    void holding.exit(async () => {
+    void (async () => {
       while (watch.records.length > 0) {
         const outcome = await this.#settler.follow(watch.records[0]!);
         if (outcome === null) break;
@@ -309,7 +315,7 @@ export class Holds {
         if (!queued) recheck();
       }
       this.#late.delete(campaign);
-    }).catch((err: unknown) => this.#log.error({ err, campaignId: campaign }, "membership recheck failed"));
+    })().catch((err: unknown) => this.#log.error({ err, campaignId: campaign }, "membership recheck failed"));
   }
 
   /** Takes each campaign's executor in ascending ID, releasing those it took when a later one is refused or its wait ends. */

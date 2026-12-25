@@ -152,19 +152,25 @@ export class Rechecks {
   /** A timed check: a read that fails is tried once more after `retryMs`, and only a second failure ends the seats it was reading. */
   async #timed(campaign: string, again: boolean): Promise<void> {
     const seats = this.#d.seatsOf(campaign).filter((seat) => !seat.ended);
+    // The check stays under way while its second read waits, and ends however its reads end, so no campaign stays marked for good.
+    let reading = false;
     try {
       await this.#read(campaign, seats);
     } catch (err) {
       if (!again) {
         this.#d.log.warn({ err, campaignId: campaign }, "membership check failed, reading again");
         this.#after(this.#d.retryMs ?? CHECK_RETRY_MS, () => this.#queue(campaign, true));
+        reading = true;
         return;
       }
       this.#d.log.error({ err, campaignId: campaign }, "membership recheck failed");
       for (const seat of seats) end(seat);
+    } finally {
+      if (!reading) {
+        this.#checking.delete(campaign);
+        if (this.#due.delete(campaign)) this.#start(campaign);
+      }
     }
-    this.#checking.delete(campaign);
-    if (this.#due.delete(campaign)) this.#start(campaign);
   }
 
   /** Sets the campaign's next timed check `ms` from now, in place of any it had, while it has sockets. */
@@ -195,6 +201,7 @@ export class Rechecks {
   }
 
   #after(ms: number, fn: () => void): void {
+    if (this.#stopped) return;
     const timer = setTimeout(() => {
       this.#later.delete(timer);
       fn();

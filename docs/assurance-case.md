@@ -1903,13 +1903,15 @@ first-release requirement.
 - A removal, a leave, a campaign's deletion and an account's deletion
   close the departed account's sockets in the campaign at once, and a
   role change takes effect on the open socket at once, no older read
-  replacing a newer one's role. A recheck whose read fails ends the
-  sockets it was reading
+  replacing a newer one's role. A recheck after a change whose read
+  fails ends the sockets it was reading
   ([tests](../server/live/sessions.itest.ts)). Every 60 seconds each
   campaign checks every socket's session and role, so a session that ran
   out and a change another process made, as the admin command's, reach
-  open sockets within a minute
+  open sockets within a minute, and a timed check whose read fails reads
+  once more 10 seconds later before it ends those sockets
   ([rechecks.ts](../server/live/rechecks.ts),
+  [tests](../server/live/rechecks.test.ts),
   [tests](../server/live/sessions.itest.ts),
   [tests](../server/live/holds.itest.ts)). The check of each socket's
   open pages, and at once on an audience change, must arrive with the

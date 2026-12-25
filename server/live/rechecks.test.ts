@@ -85,6 +85,15 @@ describe("a timed check whose read fails", () => {
     }
   });
 
+  test("sets no second read once the server stopped", async () => {
+    const seats = [seat("c1", "s1")];
+    const { r, reads } = rechecks(seats, { failures: 2 });
+    r.stop();
+    await r.checkNow("c1");
+    await sleep(150);
+    assert.equal(reads.length, 1, "the failed read alone");
+  });
+
   test("while a hold's recheck that fails ends its seats at once", async () => {
     const seats = [seat("c1", "s1")];
     const { r, lines } = rechecks(seats, { failures: 1 });

@@ -337,16 +337,27 @@ describe("every hold the catalog declares is taken", () => {
   });
 
   for (const [key, c] of Object.entries(cases)) {
-    test(`${key} waits behind its campaign's executor with its room taken, and answers once the executor is free`, async () => {
+    test(`${key} waits behind its campaign's executor with its room taken, narrowing as declared, and answers once the executor is free`, async () => {
+      const decl = ROUTE_HOLDS.get(key)!;
+      const narrows = decl.hold !== "none" && decl.narrows;
       const t = await table();
       const send = await c.prepare(t);
-      const release = await stall(t.campaign);
-      const answer = send();
-      assert.ok(await pending(answer), "the request waits for the executor");
-      const used = (["common", "others", "own"] as const).reduce((n, part) => n + liveOf(app).holds.capacity.used(part).count, 0);
-      assert.equal(used, 1, "its hold's room is taken while it waits");
-      release();
-      assert.equal((await within(answer, key)).status, c.status);
+      const capacity = liveOf(app).holds.capacity;
+      // With the common part full, only a hold that narrows finds room, in its own reserve, so where its room comes from shows that it narrows.
+      const common = capacity.limits.count - 2 * capacity.limits.reserveCount;
+      const filled = narrows ? common - capacity.used("common").count : 0;
+      for (let i = 0; i < filled; i++) assert.equal(capacity.take(0, null), "common");
+      try {
+        const release = await stall(t.campaign);
+        const answer = send();
+        assert.ok(await pending(answer), "the request waits for the executor");
+        if (narrows) assert.equal(capacity.used("others").count + capacity.used("own").count, 1, "its hold narrows, taking its reserve's room while it waits");
+        else assert.equal(capacity.used("common").count, 1, "its hold's room is taken while it waits");
+        release();
+        assert.equal((await within(answer, key)).status, c.status);
+      } finally {
+        for (let i = 0; i < filled; i++) capacity.give("common", 0);
+      }
     });
   }
 

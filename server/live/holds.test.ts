@@ -583,6 +583,18 @@ describe("holds and transactions", () => {
     assert.equal(executors.find("c1")?.idle ?? true, true);
   });
 
+  test("work a hold started that outlives its write may take a hold of its own, as its mark ends with the write", async () => {
+    const { holds } = setup();
+    let go!: () => void;
+    const gate = new Promise<void>((resolve) => (go = resolve));
+    let later!: Promise<string>;
+    await holds.system("c1", async () => {
+      later = gate.then(() => holds.system("c2", async () => "held"));
+    });
+    go();
+    assert.equal(await later, "held");
+  });
+
   test("a hold inside a transaction is refused, and nothing is queued or charged", async () => {
     const { executors, holds } = setup();
     const { pool } = fakePool({ xid: null });

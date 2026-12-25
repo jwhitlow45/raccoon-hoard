@@ -470,7 +470,7 @@ describe("a password change gives the session a new token, and the old one's soc
   });
 });
 
-describe("a change of membership reads the named members again", () => {
+describe("a change of membership reads every seat of the campaign again", () => {
   async function party() {
     const dm = await person();
     const player = await person();
