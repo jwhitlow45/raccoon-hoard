@@ -362,7 +362,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
             <PageView key={page.id} campaignId={campaign.id} pageId={page.id} role={role} archived={campaign.archived} dmCount={dmCount} narrow={narrow} shown={setShown} retry={retry} preview={previewing !== null} />
           ) : at.type !== undefined ? (
             // Keyed by the role and the archive too, so a change to either drops the rows at once and reads again (M3B-SEC-01).
-            <PageList key={`${at.slug}:${role}:${campaign.archived}`} campaign={campaign} role={role} section={at} type={at.type} count={pageCounts[at.type]} narrow={narrow} retry={retry} preview={previewing !== null} />
+            <PageList key={`${at.slug}:${role}:${campaign.archived}`} campaign={campaign} role={role} dmCount={dmCount} section={at} type={at.type} count={pageCounts[at.type]} narrow={narrow} retry={retry} preview={previewing !== null} />
           ) : at === SETTINGS ? (
             <CampaignSettings campaign={campaign} role={role} onlyMePages={onlyMePages} narrow={narrow} change={change} retry={retry} />
           ) : at === TRASH ? (

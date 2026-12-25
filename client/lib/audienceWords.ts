@@ -55,6 +55,16 @@ export function playersWords(names: readonly string[]): string {
 
 const playersCount = (n: number) => `${n.toLocaleString("en-US")} players`;
 
+/** Who reads what only the DMs may, in a sentence: "only you", or "only you and the other DMs". The label **Only you** is short and means the same (D-261224-3). */
+export function onlyDms(dmCount: number): string {
+  return dmCount > 1 ? "only you and the other DMs" : "only you";
+}
+
+/** The chosen Players by name, and the DMs, who read it too: "Bree", "Corin", "you". */
+function withDms(names: readonly string[], dmCount: number): string {
+  return allNames([...names, dmCount > 1 ? "the DMs" : "you"]);
+}
+
 /** Every name, "Bree", "Bree and Corin", "Bree, Corin and Ash", for a line that names them all. */
 function allNames(names: readonly string[]): string {
   if (names.length <= 1) return names[0] ?? "";
@@ -73,7 +83,7 @@ export function audienceInWords(audience: PageAudience): string {
     case "author":
       return "Only me";
     case "dms":
-      return "Only you";
+      return AUDIENCE_WORDS.onlyYou;
     case "party":
       return "The party sees this page";
     case "chosen":
@@ -93,17 +103,19 @@ export function whoSeesWords(audience: PageAudience, dmCount: number): string {
     case "author":
       return "Only you see this page. Not even the DM sees it.";
     case "dms":
-      return dmCount > 1 ? "Only you and the other DMs see this page." : "Only you see this page.";
+      return `${capital(onlyDms(dmCount))} see this page.`;
     case "party":
       return "Every player and Viewer sees this page.";
     case "chosen":
-      return `${allNames([...(audience.readers ?? []).map((r) => r.displayName), dmCount > 1 ? "the DMs" : "you"])} see this page.`;
+      return `${withDms(namesOf(audience), dmCount)} see this page.`;
   }
 }
 
-/** The box as a button's name, which a screen reader reads before the words it shows. */
-export function audienceBoxName(audience: PageAudience): string {
-  return `Who sees this page: ${audienceInWords(audience)}`;
+const namesOf = (audience: PageAudience) => (audience.readers ?? []).map((r) => r.displayName);
+
+/** The box as a button's name, which a screen reader reads in place of the words it shows, so it names the other DMs too. */
+export function audienceBoxName(audience: PageAudience, dmCount: number): string {
+  return `Who sees this page: ${audience.kind === "dms" ? capital(onlyDms(dmCount)) : audienceInWords(audience)}`;
 }
 
 /** The picker's heading, the same however it was opened. The line under it names which (`named`). */
@@ -120,22 +132,50 @@ export function ledTo(audience: PageAudience, change: HistoryChange | null): cha
   return change !== null && change.to.kind === audience.kind && ids(change.to.readers) === ids(audience.readers ?? []);
 }
 
+/** Who can read an item at this moment: its own audience, cut to those who read its page. */
+export function readsNow(item: PageAudience, page: PageAudience): PageAudience {
+  if (page.kind === "party" || (item.kind !== "party" && item.kind !== "chosen")) return item;
+  const onPage = page.kind === "chosen" ? (page.readers ?? []) : [];
+  const readers = item.kind === "party" ? onPage : onPage.filter((r) => (item.readers ?? []).some((i) => i.id === r.id));
+  return readers.length === 0 ? { kind: "dms", readers: [] } : { kind: "chosen", readers };
+}
+
 /**
- * Who sees it as the picker opens, and since when: "Now: Bree and Corin,
- * since Dec 6, 9:41 pm · Ash", and who may remember it when that change hid
- * it from somebody. `last` is the newest change the history keeps of it, and
- * `none` says what a history without one can't.
+ * The picker's line as it opens: who can read it at this moment, and since
+ * when, "Now: Bree, Corin and you, since Dec 6, 9:41 pm · Ash", and who may
+ * remember it when that change hid it from somebody. `set` is the audience
+ * the page or the item has, and `reads` who can read it by that, which for
+ * an item its page may cut (`readsNow()`). While the page is still being
+ * read `reads` is null, and the line says how the item is shared and
+ * nothing of now. `past` says who its page keeps from it, as the warning at
+ * a wider choice does, and the item's own change then tells no since when.
+ * `last` is the newest change the history keeps of it, and `none` says what
+ * a history without one can't.
  */
-export function nowWords(audience: PageAudience, last: HistoryChange | null, none: string | null, now: Date = new Date()): string {
-  const readers = audience.readers ?? [];
-  const who = audience.kind === "party" ? "the party" : audience.kind !== "chosen" ? "only you" : readers.length === 0 ? "chosen players" : readers.length > NAMED_NOW ? playersWords(readers.map((r) => r.displayName)) : allNames(readers.map((r) => r.displayName));
-  if (ledTo(audience, last)) return `Now: ${who}, since ${[historyWhen(last.at, now), ...changedBy(last)].join(" · ")}`;
-  return none === null ? `Now: ${who}` : `Now: ${who}. ${none}`;
+export function nowWords({ set, reads, dmCount, past = null }: { set: PageAudience; reads: PageAudience | null; dmCount: number; past?: string | null }, last: HistoryChange | null, none: string | null, now: Date = new Date()): string {
+  const since = past === null && ledTo(set, last) ? `, since ${[historyWhen(last.at, now), ...changedBy(last)].join(" · ")}` : "";
+  const more = [none, past].filter((words) => words !== null);
+  return `${whoNow(set, reads, dmCount)}${since}${more.length === 0 ? "" : `. ${more.join(" ")}`}`;
+}
+
+function whoNow(set: PageAudience, reads: PageAudience | null, dmCount: number): string {
+  const see = reads ?? set;
+  const names = namesOf(see);
+  const players = names.length === 0 ? ["chosen players"] : names.length > NAMED_NOW ? [playersWords(names)] : names;
+  switch (see.kind) {
+    case "party":
+      return reads === null ? "Shared with the party" : "Now: the party";
+    case "chosen":
+      return reads === null ? `Shared with ${allNames(players)}` : `Now: ${withDms(players, dmCount)}`;
+    default:
+      // No page can let more people read it than these.
+      return `Now: ${onlyDms(dmCount)}`;
+  }
 }
 
 /** **Only you**'s line in the picker. */
 export function onlyYouLine(dmCount: number): string {
-  return dmCount > 1 ? "Only you and the other DMs see it." : "Only you see it.";
+  return `${capital(onlyDms(dmCount))} see it.`;
 }
 
 /** Each account's name for the picker's lines, from the Players and the page's own readers. */

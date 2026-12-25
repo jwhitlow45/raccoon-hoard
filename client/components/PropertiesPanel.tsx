@@ -9,7 +9,6 @@ import { editable, heldNameOf, namesLocked, namesOf, readsAlone, textOf, type Pa
 import type { PageStore } from "../lib/pageStore.ts";
 import { removalHistory, type SharingState } from "../lib/sharing.ts";
 import type { TrueValues, TrueValuesState } from "../lib/trueValues.ts";
-import { whoSeesWords } from "../lib/audienceWords.ts";
 import { heldNameWords, PAGE_WORDS, shownValue } from "../lib/pageWords.ts";
 import { itemName, partWords } from "../lib/revealWords.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
@@ -151,7 +150,7 @@ export function PropertiesPanel({
       )}
       {!reader && (
         <Group title="Who sees this">
-          <WhoSeesThis page={page} words={whoSeesWords(page.audience, dmCount)} state={sharing} />
+          <WhoSeesThis page={page} dmCount={dmCount} state={sharing} />
           {canEdit && ((values !== null && valuesState !== null) || aliasReveal !== null) && (
             <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, width: "100%", marginTop: gap.between - gap.within, minWidth: 0 }}>
               {values !== null && valuesState !== null ? <AliasControl page={page} values={values} state={valuesState} reveal={aliasReveal} /> : aliasReveal?.(undefined)}

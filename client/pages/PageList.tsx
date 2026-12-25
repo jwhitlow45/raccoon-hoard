@@ -16,7 +16,7 @@ import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
 import { Words } from "../components/Words.tsx";
 import { ApiError, listPages } from "../lib/api.ts";
-import { audienceInWords, audienceLook } from "../lib/audienceWords.ts";
+import { audienceInWords, audienceLook, onlyDms } from "../lib/audienceWords.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { ReadDropped, viewerRead } from "../lib/preview.ts";
 import { changedWords, markOf, newOfTypeWords, PAGE_WORDS, pageCountWords, pageReadWords, pageRefusal, statusWords } from "../lib/pageWords.ts";
@@ -54,7 +54,7 @@ type Listed = { status: "loading" } | { status: "failed"; error: unknown } | { s
  * rows again once the page has moved and again once it is back
  * (docs/design/m3-pages.md, section 5.10, Appendix G).
  */
-export function PageList({ campaign, role, section, type, count, narrow, retry, preview = false }: { campaign: Pick<Campaign, "id" | "archived">; role: Role; section: Section; type: PageType; count: number; narrow: boolean; retry: () => void; preview?: boolean }) {
+export function PageList({ campaign, role, dmCount, section, type, count, narrow, retry, preview = false }: { campaign: Pick<Campaign, "id" | "archived">; role: Role; dmCount: number; section: Section; type: PageType; count: number; narrow: boolean; retry: () => void; preview?: boolean }) {
   const [sort, setSort] = useState<PageSort>("name");
   const [listed, setListed] = useState<Listed>({ status: "loading" });
   const [restarted, setRestarted] = useState(false);
@@ -231,7 +231,7 @@ export function PageList({ campaign, role, section, type, count, narrow, retry, 
           <ul {...guard} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within }}>
             {listed.rows.map((row) => (
               <li key={row.id}>
-                <Row campaignId={campaign.id} row={row} covers={covers} narrow={narrow} />
+                <Row campaignId={campaign.id} dmCount={dmCount} row={row} covers={covers} narrow={narrow} />
               </li>
             ))}
           </ul>
@@ -298,7 +298,7 @@ const wordsStart = (covers: boolean) => (covers ? ROW.coverSide + AVATAR.list : 
  * every row keeps the cover's slot, so the names line up
  * (docs/design/m4b-covers.md, section 5.3).
  */
-function Row({ campaignId, row, covers, narrow }: { campaignId: string; row: PageListRow; covers: boolean; narrow: boolean }) {
+function Row({ campaignId, dmCount, row, covers, narrow }: { campaignId: string; dmCount: number; row: PageListRow; covers: boolean; narrow: boolean }) {
   const status = statusWords(row.type, row.status);
   const also = row.otherName === null ? null : `also ${row.otherName}`;
   const changed = <span style={{ ...(narrow ? { minWidth: 0 } : { flex: "0 0 auto", whiteSpace: "nowrap" }), fontSize: font.small, color: color.textMuted }}>{changedWords(row.updatedAt)}</span>;
@@ -319,7 +319,7 @@ function Row({ campaignId, row, covers, narrow }: { campaignId: string; row: Pag
           )}
           {(status !== null || also !== null) && (
             <span style={{ minWidth: 0, ...(narrow ? { overflowWrap: "anywhere" } : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }) }}>
-              {status !== null && (row.statusOnlyDms ? <OnlyYourStatus words={status} /> : status)}
+              {status !== null && (row.statusOnlyDms ? <OnlyYourStatus words={status} dmCount={dmCount} /> : status)}
               {status !== null && also !== null && " · "}
               {also}
             </span>
@@ -337,12 +337,12 @@ function Row({ campaignId, row, covers, narrow }: { campaignId: string; row: Pag
 const TITLE_LINE = 20;
 
 /** A Status only the DMs read, with the lock and the color of only you, so the list never says it as if everybody knew. */
-function OnlyYourStatus({ words }: { words: string }) {
+function OnlyYourStatus({ words, dmCount }: { words: string; dmCount: number }) {
   return (
     <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), color: audience.only.text }}>
       <Icon name={audience.only.icon} size={12} />
       <Words>{words}</Words>
-      <span style={visuallyHidden}>{PAGE_WORDS.onlyYouSeeIt}</span>
+      <span style={visuallyHidden}>{`, ${onlyDms(dmCount)} see it`}</span>
     </span>
   );
 }

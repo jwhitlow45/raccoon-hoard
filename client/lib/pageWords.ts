@@ -18,8 +18,6 @@ export const PAGE_WORDS = {
   shortOfSpace: "The server is short of space, so pages can't be made right now. Try again later.",
   nothingShared: "Nothing is shared yet.",
   upToTen: "Up to 10 names.",
-  /** Read after a Status in a list that only the DMs see, whose lock is drawn and not read. */
-  onlyYouSeeIt: ", only you see it",
   // Words Appendix G leaves out.
   loading: "Loading the page…",
   loadingList: "Loading…",

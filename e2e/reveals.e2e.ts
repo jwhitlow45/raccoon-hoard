@@ -294,7 +294,7 @@ describe("revealing and hiding again", () => {
         // Who sees it since that Undo, and under it the reveal and the hide before.
         await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} the real name`, exact: true }));
         const picker = pickerOf(again.page);
-        await picker.getByText(new RegExp(`^Now: ${LONG_NAME}, since .* · Ash$`)).waitFor();
+        await picker.getByText(new RegExp(`^Now: ${LONG_NAME} and you, since .* · Ash$`)).waitFor();
         await press(size, picker.getByRole("button", { name: "Earlier changes", exact: true }));
         await picker.getByRole("list", { name: "History" }).getByRole("listitem").nth(1).waitFor();
         await layoutOk(again.page, size, "item-history", { fullPage: false });
@@ -320,6 +320,27 @@ describe("revealing and hiding again", () => {
         await press(size, picker.getByRole("button", { name: `Share with ${LONG_NAME}`, exact: true }));
         await picker.waitFor({ state: "hidden" });
         await dm.page.getByText(`${LONG_NAME} sees this once ${LONG_NAME} can read the page.`, { exact: true }).waitFor();
+
+        // Opened again, it says who reads the secret now, whatever its own audience says.
+        const secret = { kind: "secret", id: w.secret };
+        const notYet = `${LONG_NAME} can't read this page yet, so ${LONG_NAME} sees this once you share the page.`;
+        const party = "Not every player can read this page yet, so each sees this once you share the page with them.";
+        for (const [page, item, label, now] of [
+          [null, null, `Shared with ${LONG_NAME}`, `Now: only you. ${notYet}`],
+          [{ audience: "dms" }, { audience: "party" }, "The party sees this", `Now: only you. ${party}`],
+          [{ audience: "chosen", readers: [w.breeId] }, { audience: "party" }, "The party sees this", `Now: ${LONG_NAME} and you. ${party}`],
+          [{ audience: "chosen", readers: [w.breeId] }, { audience: "chosen", readers: [w.breeId, w.corinId] }, `Shared with ${LONG_NAME} and Corin`, `Now: ${LONG_NAME} and you. Corin can't read this page yet, so Corin sees this once you share the page.`],
+        ] as const) {
+          for (const change of [page, item && { ...item, item: secret }]) if (change !== null) await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, change));
+          if (page !== null) await dm.page.reload();
+          const shown = dm.page.getByRole("group", { name: `Secret: ${label}`, exact: true });
+          await press(size, shown.getByRole("button", { name: SECRET_WORDS.menu, exact: true }));
+          await press(size, shown.getByRole("button", { name: SECRET_WORDS.reveal, exact: true }));
+          await picker.getByText(now, { exact: true }).waitFor();
+          await layoutOk(dm.page, size, `reveal-now-${label.replaceAll(/[^A-Za-z]+/g, "-").toLowerCase().slice(0, 24)}-${page === null ? "own" : page.audience}`, { fullPage: false });
+          await press(size, picker.getByRole("button", { name: "Cancel", exact: true }));
+          await picker.waitFor({ state: "hidden" });
+        }
       } finally {
         await done(dm.context);
       }
@@ -504,6 +525,8 @@ describe("a list of Other names only the DM sees", () => {
         await waitFor("the list Bree's again", async () => (await namesAudience()) === "chosen" || null);
         // Its history in the picker: the Undo, which says who sees it now, and the reveal and the hide before it.
         await press(size, panel.getByRole("button", { name: `${REVEAL_WORDS.reveal} Other names`, exact: true }));
+        // The page is read again after the Undo, and until then the picker has the audience before it.
+        await picker.getByText(new RegExp(`^Now: ${LONG_NAME} and you, since .* · Ash$`)).waitFor();
         await press(size, picker.getByRole("button", { name: "Earlier changes", exact: true }));
         await picker.getByRole("list", { name: "History" }).getByRole("listitem").nth(1).waitFor();
         assert.equal(await picker.getByRole("list", { name: "History" }).getByRole("listitem").count(), 2);

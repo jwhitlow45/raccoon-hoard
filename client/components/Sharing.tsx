@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalSto
 import type { CampaignMember } from "#shared/campaigns.ts";
 import type { Audience, AudienceIds, HistoryChange, Page, PageAudience, RevealItem } from "#shared/pages.ts";
 import { changeAudience, getPageHistory, listMembers } from "../lib/api.ts";
-import { AUDIENCE_WORDS, audienceBoxName, audienceInWords, audienceLook, changeKind, changeLabel, changeLine, choiceRoom, historyLine, ledTo, nowWords, onlyYouLine, pickerHeading } from "../lib/audienceWords.ts";
+import { AUDIENCE_WORDS, audienceBoxName, audienceInWords, audienceLook, changeKind, changeLabel, changeLine, choiceRoom, historyLine, ledTo, nowWords, onlyYouLine, pickerHeading, readsNow, whoSeesWords } from "../lib/audienceWords.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
@@ -130,7 +130,7 @@ export function AudienceControl({ page, sharing, state, dmCount, wide }: { page:
         ref={button}
         kind={audienceLook(page.audience.kind)}
         open={open}
-        aria-label={audienceBoxName(page.audience)}
+        aria-label={audienceBoxName(page.audience, dmCount)}
         onClick={() => setOpen(true)}
       >
         {audienceInWords(page.audience)}
@@ -316,10 +316,12 @@ export function AudiencePicker({
   // What the history keeps of it: the newest change stands in the line of who sees it now, and what came before under its own button.
   const { changes, none } = state.history === null ? { changes: [], none: null } : historyOf(state.history, item, shown.kind, state.historyTrimmed);
   const [past, setPast] = useState(false);
-  const earlier = ledTo(shown, changes[0] ?? null) ? changes.slice(1) : changes;
-
   const players = state.players ?? [];
   const names = namesFrom(shown, state.players);
+  // Who can read it now, null while an item's page is still being read, and what its page keeps from whom.
+  const reads = item.kind === "page" ? shown : page === null ? null : readsNow(shown, page);
+  const kept = page === null ? null : notYetWords(page, from, names);
+  const earlier = kept === null && ledTo(shown, changes[0] ?? null) ? changes.slice(1) : changes;
   const noPlayers = state.players !== null && players.length === 0;
   // A chosen reader the members list no longer names stays listed, ticked, so the DM sees who the page names until they pick again.
   const listed: Array<Pick<CampaignMember, "accountId" | "displayName">> = [...players, ...(shown.readers ?? []).filter((r) => !players.some((p) => p.accountId === r.id)).map((r) => ({ accountId: r.id, displayName: r.displayName }))];
@@ -405,7 +407,7 @@ export function AudiencePicker({
           </h2>
           <div id={namedId} style={{ display: "flex", flexDirection: "column", gap: gap.line, minWidth: 0 }}>
             {named !== null && <p style={{ margin: 0, fontWeight: weight.strong, lineHeight: leading.body, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{named}</p>}
-            <p style={{ ...muted, overflowWrap: "anywhere" }}>{nowWords(shown, changes[0] ?? null, none)}</p>
+            <p style={{ ...muted, overflowWrap: "anywhere" }}>{nowWords({ set: shown, reads, dmCount, past: kept }, changes[0] ?? null, none)}</p>
           </div>
           {state.historyError !== null && <p style={{ ...muted, color: color.dangerText }}>{state.historyError}</p>}
         </div>
@@ -549,13 +551,13 @@ function Choice({ name, kind, checked, disabled = false, onPick, line, children 
 const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHeight: leading.body };
 
 /** Who sees this, in the properties panel: the audience, its line, and for a DM the page's history. */
-export function WhoSeesThis({ page, words, state }: { page: Page; words: string; state: SharingState | null }): ReactNode {
+export function WhoSeesThis({ page, dmCount, state }: { page: Page; dmCount: number; state: SharingState | null }): ReactNode {
   return (
     <>
       <AudienceWord kind={audienceLook(page.audience.kind)} body>
         {audienceInWords(page.audience)}
       </AudienceWord>
-      <p style={{ ...muted, overflowWrap: "anywhere" }}>{words}</p>
+      <p style={{ ...muted, overflowWrap: "anywhere" }}>{whoSeesWords(page.audience, dmCount)}</p>
       {state !== null && <HistoryList state={state} audience={page.audience.kind} />}
     </>
   );

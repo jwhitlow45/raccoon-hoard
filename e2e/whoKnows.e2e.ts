@@ -491,6 +491,37 @@ describe("Share again asks first (D-261223-41)", () => {
 });
 
 describe("Who knows what, refused and gated", () => {
+  test("its picker says how a secret is shared until its page is read, and then who reads it now", async () => {
+    const w = await campaignWithCast();
+    const [bree, corin] = await Promise.all(w.players.map(accountId));
+    const mira = await newPage(w.dm, w.id, "person", "Mira Vell");
+    const secret = randomUUID();
+    const doc = { type: "doc", content: [{ type: "secret", attrs: { id: secret }, content: [{ type: "paragraph", content: [{ type: "text", text: "The ledgers are forged." }] }] }] };
+    const saved = await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${mira.id}/body`, { baseRev: 0, saveId: randomUUID(), doc });
+    assert.equal(saved.status, 200, await saved.clone().text());
+    // Hidden from Bree, and still Corin's, who can't read its page.
+    await share(w.dm, w.id, mira.id, { audience: "party" });
+    for (const readers of [[bree, corin], [corin]]) await share(w.dm, w.id, mira.id, { audience: "chosen", readers, item: { kind: "secret", id: secret } });
+    await share(w.dm, w.id, mira.id, { audience: "dms" });
+    const { context, page } = await open(PHONE, `/c/${w.id}/who-knows-what`, w.dm);
+    try {
+      await press(PHONE, page.getByRole("button", { name: "Bree · Player", exact: true }));
+      let answer = () => {};
+      const held = new Promise<void>((resolve) => (answer = resolve));
+      await page.route(`**/api/campaigns/${w.id}/pages/${mira.id}`, async (route) => {
+        await held;
+        await route.continue();
+      });
+      const picker = await openAgain(page, PHONE, "Mira Vell, secret: The ledgers are forged.");
+      await picker.getByText(/^Shared with Corin, since /).waitFor();
+      assert.equal(await picker.getByText(/^Now:/).count(), 0);
+      answer();
+      await picker.getByText("Now: only you. Corin can't read this page yet, so Corin sees this once you share the page.", { exact: true }).waitFor();
+    } finally {
+      await done(context);
+    }
+  });
+
   test("a Player who left before their Share again's picker opens is offered no share, and their list closes to the members read again", async () => {
     const w = await campaignWithCast();
     const p = await seedPages(w, 4);

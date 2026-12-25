@@ -15,10 +15,12 @@ import {
   historyLine,
   historyWhen,
   nowWords,
+  onlyDms,
   onlyYouLine,
   pickedGoneWords,
   pickerHeading,
   playersWords,
+  readsNow,
   undoneWords,
   whoSeesWords,
 } from "./audienceWords.ts";
@@ -48,7 +50,7 @@ test("the box: a DM reads who it is shared with, a chosen Player only that it is
   assert.equal(audienceInWords(forDm([bree, corin])), "Shared with Bree and Corin");
   assert.equal(audienceInWords(forDm([ash, bree, corin])), "Shared with 3 players");
   assert.equal(audienceInWords({ kind: "chosen", you: true }), "Shared with you");
-  assert.equal(audienceBoxName(forDm([bree])), "Who sees this page: Shared with Bree");
+  assert.equal(audienceBoxName(forDm([bree]), 1), "Who sees this page: Shared with Bree");
 });
 
 test("each audience's look: amber with a lock for only you and only me, plain for the party, blue for chosen Players", () => {
@@ -164,13 +166,53 @@ test("who sees it now and since when, by the change that led there, and what a h
   const none = { kind: "dms" as const, readers: [] };
   const change = (to: HistoryChange["to"], by: string | null = "Ash"): HistoryChange => ({ id: "h", item: "page", at, by, from: none, to });
   const readers = [bree, corin];
-  assert.equal(nowWords({ kind: "chosen", readers }, change({ kind: "chosen", readers: [corin, bree] }), null, now), "Now: Bree and Corin, since Dec 23, 2:15 am · Ash");
-  assert.equal(nowWords({ kind: "chosen", readers: [ash, bree, corin] }, null, null, now), "Now: Ash, Bree and Corin");
-  assert.equal(nowWords({ kind: "chosen", readers: [ash, bree, corin, { id: "d", displayName: "Dana" }] }, null, null, now), "Now: 4 players");
-  assert.equal(nowWords({ kind: "party", readers: [] }, change({ kind: "party", readers: [] }, null), null, now), "Now: the party, since Dec 23, 2:15 am · by a former member");
-  assert.equal(nowWords(none, { ...change(none), from: { kind: "chosen", readers: [bree] } }, null, now), "Now: only you, since Dec 23, 2:15 am · Ash · Bree may remember", "hidden again");
-  assert.equal(nowWords(none, null, AUDIENCE_WORDS.notShared, now), "Now: only you. Not shared yet.");
-  assert.equal(nowWords({ kind: "chosen", readers }, change({ kind: "party", readers: [] }), null, now), "Now: Bree and Corin", "a change that led elsewhere tells nothing of now");
+  /** The page's own line, or an item's whose page lets everyone read it. */
+  const of = (set: PageAudience, dmCount = 1) => ({ set, reads: set, dmCount });
+  assert.equal(nowWords(of({ kind: "chosen", readers }), change({ kind: "chosen", readers: [corin, bree] }), null, now), "Now: Bree, Corin and you, since Dec 23, 2:15 am · Ash");
+  assert.equal(nowWords(of({ kind: "chosen", readers: [bree] }), null, null, now), "Now: Bree and you");
+  assert.equal(nowWords(of({ kind: "chosen", readers: [ash, bree, corin] }), null, null, now), "Now: Ash, Bree, Corin and you");
+  assert.equal(nowWords(of({ kind: "chosen", readers: [ash, bree, corin, { id: "d", displayName: "Dana" }] }), null, null, now), "Now: 4 players and you");
+  assert.equal(nowWords(of({ kind: "party", readers: [] }), change({ kind: "party", readers: [] }, null), null, now), "Now: the party, since Dec 23, 2:15 am · by a former member");
+  assert.equal(nowWords(of(none), { ...change(none), from: { kind: "chosen", readers: [bree] } }, null, now), "Now: only you, since Dec 23, 2:15 am · Ash · Bree may remember", "hidden again");
+  assert.equal(nowWords(of(none), null, AUDIENCE_WORDS.notShared, now), "Now: only you. Not shared yet.");
+  assert.equal(nowWords(of({ kind: "chosen", readers }), change({ kind: "party", readers: [] }), null, now), "Now: Bree, Corin and you", "a change that led elsewhere tells nothing of now");
+  // Every DM reads it, so a campaign with more than one names them.
+  assert.equal(nowWords(of(none, 2), null, AUDIENCE_WORDS.notShared, now), "Now: only you and the other DMs. Not shared yet.");
+  assert.equal(nowWords(of({ kind: "chosen", readers: [bree] }, 2), null, null, now), "Now: Bree and the DMs");
+});
+
+test("who can read an item now: its own audience, cut to those who read its page", () => {
+  const party = { kind: "party" as const, readers: [] };
+  const only = { kind: "dms" as const, readers: [] };
+  const to = (...readers: Array<typeof bree>) => ({ kind: "chosen" as const, readers });
+  assert.deepEqual(readsNow(to(bree), party), to(bree));
+  assert.deepEqual(readsNow(party, party), party);
+  assert.deepEqual(readsNow(only, party), only);
+  assert.deepEqual(readsNow(to(bree), only), only, "shared with Bree on a page only the DMs see");
+  assert.deepEqual(readsNow(party, only), only);
+  assert.deepEqual(readsNow(party, to(bree)), to(bree), "the party, on a page only Bree reads");
+  assert.deepEqual(readsNow(to(bree, corin), to(corin, ash)), to(corin));
+  assert.deepEqual(readsNow(to(bree), to(corin)), only);
+});
+
+test("an item whose page keeps it from somebody says so after who reads it now, and says nothing of now while the page is still being read", () => {
+  const now = new Date(2026, 11, 24, 12, 0);
+  const last: HistoryChange = { id: "h", item: "secret", at: new Date(2026, 11, 23, 2, 15).toISOString(), by: "Ash", from: { kind: "dms", readers: [] }, to: { kind: "chosen", readers: [bree] } };
+  const set = { kind: "chosen" as const, readers: [bree] };
+  const past = "Bree can't read this page yet, so Bree sees this once you share the page.";
+  assert.equal(nowWords({ set, reads: readsNow(set, { kind: "dms", readers: [] }), dmCount: 1, past }, last, null, now), `Now: only you. ${past}`, "no since when, which would be the item's");
+  assert.equal(nowWords({ set, reads: null, dmCount: 1 }, last, null, now), "Shared with Bree, since Dec 23, 2:15 am · Ash");
+  assert.equal(nowWords({ set: { kind: "party", readers: [] }, reads: null, dmCount: 1 }, null, AUDIENCE_WORDS.sharedBeforeHistory, now), "Shared with the party. Shared before the history kept.");
+  assert.equal(nowWords({ set: { kind: "dms", readers: [] }, reads: null, dmCount: 2 }, null, null, now), "Now: only you and the other DMs", "which no page can change");
+});
+
+test("the label Only you is short, and every sentence that says who can read it names the other DMs (D-261224-3)", () => {
+  const only = { kind: "dms" as const, readers: [] };
+  assert.equal(audienceInWords(only), "Only you");
+  assert.equal(audienceBoxName(only, 1), "Who sees this page: Only you");
+  assert.equal(audienceBoxName(only, 2), "Who sees this page: Only you and the other DMs");
+  assert.equal(audienceBoxName({ kind: "author" }, 2), "Who sees this page: Only me");
+  assert.deepEqual([onlyDms(1), onlyDms(2)], ["only you", "only you and the other DMs"]);
 });
 
 test("the line a change leaves, and Undo's", () => {

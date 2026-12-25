@@ -624,6 +624,27 @@ describe("what comes in while the audience picker is open", () => {
     await waitFor("a tap that counts", async () => (await names(picker, ":checked")).includes(now) !== before.includes(now) || null);
   }
 
+  test("with another DM, the box keeps its short label, and its spoken name, the picker, the panel and a list's Status name that DM too (D-261224-3)", async () => {
+    const w = await smallTable();
+    const other = await signedUpAccount(server, { displayName: "Wren" });
+    await addMember(w.id, other.email, "dm");
+    const mira = await newPage(w.dm, w.id, "person", "Mira Vell");
+    for (const change of [{ fields: { status: "alive" } }, { trueValues: { status: "dead" } }]) assert.equal((await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${mira.id}/properties`, change)).status, 200);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${mira.id}`, w.dm);
+    try {
+      assert.equal(((await boxButton(page, "Only you and the other DMs").textContent()) ?? "").trim(), "Only you");
+      const picker = await openPicker(page, LAPTOP, "Only you and the other DMs", "Mira Vell");
+      await picker.getByText("Now: only you and the other DMs. Not shared yet.", { exact: true }).waitFor();
+      await picker.getByText("Only you and the other DMs see it.", { exact: true }).waitFor();
+      await press(LAPTOP, picker.getByRole("button", { name: "Cancel", exact: true }));
+      await page.getByRole("complementary", { name: "Properties" }).getByText("Only you and the other DMs see this page.", { exact: true }).waitFor();
+      await page.goto(`${server.origin}/c/${w.id}/people`);
+      await page.getByRole("link", { name: /Mira Vell/ }).getByText(", only you and the other DMs see it").waitFor();
+    } finally {
+      await done(context);
+    }
+  });
+
   test("another DM's change moves the rows as the tab shows again, and a tap where a Player stood picks nobody, on a phone", async () => {
     const w = await smallTable();
     const other = await signedUpAccount(server, { displayName: "Wren" });
@@ -649,7 +670,7 @@ describe("what comes in while the audience picker is open", () => {
         const { document, Event } = globalThis as unknown as { document: { dispatchEvent(e: object): void }; Event: new (type: string) => object };
         document.dispatchEvent(new Event("visibilitychange"));
       });
-      await picker.getByText(/^Now: Bree and Corin, since /).waitFor();
+      await picker.getByText(/^Now: Bree, Corin and the DMs, since /).waitFor();
       await picker.getByRole("button", { name: "Earlier changes", exact: true }).waitFor();
       // Corin, whom the other DM added, joins the tick this one made.
       await waitFor("Corin ticked too", async () => (await names(picker, ":checked")).join() === "Bree,Corin,Dana" || null);
