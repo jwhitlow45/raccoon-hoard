@@ -13,7 +13,7 @@ Status: design, 2026-12-22, revised after review round 1. Section 5.12, the inte
 
 ## 1. Data model
 
-These go into `db/schema.sql` in milestone 6a's commit 1, with the grants and policies of section 2 ([Appendix E](#appendix-e-the-schemas-security-sql)), except the users' look columns, which go in with milestone 6b's commit 9. No release has shipped, so the database format stays 1 (D-261206-9).
+These go into `db/schema.sql` in milestone 6a's commit 1, with the grants and policies of section 2 ([Appendix E](#appendix-e-the-schemas-security-sql)), except the users' look columns, which milestone 6b's commit 9 put on main. No release has shipped, so the database format stays 1 (D-261206-9).
 
 ```sql
 -- Pages: an owned page gains audiences, any page the party reads can let the party edit its text, and a page's
@@ -79,6 +79,7 @@ create table if not exists page_pins (     -- a DM page on the homes of its read
   pinned_by uuid references users on delete set null, pinned_at timestamptz not null default now(),
   unique (campaign_id, place) deferrable initially deferred,
   foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade);
+create index if not exists page_pins_pinned_by on page_pins (pinned_by) where pinned_by is not null;  -- an account's cascade
 create table if not exists page_favorites (  -- a member's own list
   campaign_id uuid not null, account_id uuid not null, page_id uuid not null, added_at timestamptz not null default now(),
   primary key (account_id, page_id),
@@ -91,7 +92,6 @@ create table if not exists note_choices (    -- the picker's memory of a member'
   primary key (campaign_id, account_id),
   foreign key (campaign_id, account_id) references campaign_members (campaign_id, account_id) on delete cascade);
 
--- Milestone 6b's commit 9 added users.ui_scale and users.easy_font, which main holds.
 ```
 
 - **Owned pages.** `owner_id` says who writes a page and `audience` who else reads it, as milestone 4 set out, and an owned page may now be `dms` (**Me and the DM**), `party` or `chosen` as well as `author` (D-261222-207). Its owner alone changes its audience, through the audience module, as a DM changes a DM page's. A DM who was a Player keeps the pages they own, and these rules apply to them as to any owner.

@@ -47,6 +47,9 @@ create table if not exists game_sessions (
   check (started_at = date_trunc('milliseconds', started_at, 'UTC') and ended_at = date_trunc('milliseconds', ended_at, 'UTC'))
 );
 create unique index if not exists game_sessions_running on game_sessions (campaign_id) where state = 'running';
+-- An account's columns, each indexed where it is set, so an account's deletion and hoard_named_campaigns() find them.
+create index if not exists game_sessions_started_by on game_sessions (started_by) where started_by is not null;
+create index if not exists game_sessions_ended_by on game_sessions (ended_by) where ended_by is not null;
 
 -- A session's plan: a part of its page kept in its own tab rather than in the body, the DMs' alone (section 5.3).
 alter table page_secrets add column if not exists tab text constraint page_secrets_tab_kind check (tab in ('plan'));
@@ -80,6 +83,7 @@ create table if not exists session_log (
   foreign key (campaign_id, filed_to) references pages (campaign_id, id) on delete set null (filed_to),
   check ((audience = 'chosen') = (cardinality(readers) > 0) and cardinality(readers) <= 500)
 );
+create index if not exists session_log_created_by on session_log (created_by) where created_by is not null;
 create table if not exists session_log_deleted (
   campaign_id uuid not null, page_id uuid not null, id uuid not null, primary key (page_id, id),
   foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade);
@@ -114,6 +118,7 @@ create table if not exists session_clues (
            and (target_item is not distinct from 'secret') = (target_secret_id is not null)
            and coalesce(target_item in ('title', 'field'), false) = (target_part is not null))
 );
+create index if not exists session_clues_created_by on session_clues (created_by) where created_by is not null;
 
 -- Each change's session, and a log entry as an item of history (sections 5.6 and 5.8).
 alter table reveals add column if not exists session_id uuid;  -- the session running when it was made
