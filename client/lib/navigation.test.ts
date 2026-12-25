@@ -73,6 +73,22 @@ test("Forward opens a line shut by hand again, and Back shuts it", async () => {
   assert.deepEqual([page.openLines(), at], [[], 1]);
 });
 
+test("a link to the page on show leaves its lines open, and Back shuts them one by one", async () => {
+  const page = await load();
+  page.subscribe(() => undefined);
+  page.toggleLine("email");
+  page.toggleLine("password");
+  page.navigate("/account");
+  assert.deepEqual([page.openLines(), at], [["email", "password"], 3], "no entry of its own");
+  asked.push(-1);
+  settle();
+  assert.deepEqual([page.openLines(), at], [["email"], 2]);
+  page.navigate("/account", { line: "sso" });
+  assert.deepEqual(page.openLines(), ["sso"], "a line that is named stands open alone");
+  page.navigate("/campaigns");
+  assert.deepEqual(page.openLines(), [], "another page has none of them");
+});
+
 test("whatever is opened and shut, by hand, by Back and by Forward, no two neighboring steps show the same lines, and the page shows what was asked for", async () => {
   const lines = ["email", "name", "password", "sso"];
   const does = fc.oneof({ weight: 4, arbitrary: fc.constantFrom(...lines) }, fc.constantFrom("settles", "back", "forward"));

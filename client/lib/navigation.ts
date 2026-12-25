@@ -59,14 +59,15 @@ export function subscribe(listener: () => void): () => void {
 
 /**
  * Goes to `path`, a path on this origin. A link to the page on show adds no
- * entry, as with any link, so one step back always leaves it. `line` stands
- * open when the page shows, as the one that a trip to the sign-in provider
- * began on (lib/ssoTrip.ts).
+ * entry, as with any link, so one step back always leaves it, and what is
+ * open there stays open. `line` stands open when the page shows, as the one
+ * that a trip to the sign-in provider began on (lib/ssoTrip.ts).
  */
 export function navigate(path: string, options: { replace?: boolean; line?: string | undefined } = {}): void {
-  const { came = false, over = 0 } = entry();
-  const lines = options.line === undefined ? {} : { lines: [options.line] };
-  if (options.replace || path === location.pathname + location.search) history.replaceState({ came, over, ...lines }, "", path);
+  const { came = false, over = 0, lines: open } = entry();
+  const here = path === location.pathname + location.search;
+  const lines = options.line !== undefined ? { lines: [options.line] } : here && open !== undefined ? { lines: open } : {};
+  if (options.replace || here) history.replaceState({ came, over, ...lines }, "", path);
   else history.pushState({ came: true, ...lines }, "", path);
   history.scrollRestoration = "auto";
   notify();
