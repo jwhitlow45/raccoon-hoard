@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -24,6 +24,7 @@ import * as t from "./testing.ts";
  *   node server/images/probe.ts --data-limit 640   every input under 640 MiB of RLIMIT_DATA
  *   node server/images/probe.ts --search           the least RLIMIT_DATA, in MiB, each passing input needs
  *   node server/images/probe.ts --only 'png'       the inputs whose names match
+ *   node server/images/probe.ts --growth 200       one kept child through 200 ordinary uploads, its size at rest after each
  *
  * Each line it prints is one input as JSON. Inputs are made by script, flat
  * colors where a decoder's memory follows the header rather than the
@@ -268,6 +269,114 @@ async function gifToCap(gifBytes: Buffer): Promise<Buffer> {
   }
 }
 
+/**
+ * Ordinary uploads up to 4b's limits for the growth run (DECODER-CHILD-GROWTH): phone photos, screenshots, scans and
+ * maps, each format at sizes people send and at its pixel limit, made from blurred noise where a photo's content sets
+ * the decoder's work and flat where the header does. Each stays under the upload's 10 MiB.
+ */
+const GROWTH_INPUTS: Input[] = [
+  { name: "JPEG photo 12 MP 4032x3024", make: async () => t.noise(4_032, 3_024).blur(2).jpeg({ quality: 85 }).toBuffer() },
+  { name: "JPEG photo 8 MP 3264x2448 progressive", make: async () => t.noise(3_264, 2_448).blur(2).jpeg({ quality: 85, progressive: true }).toBuffer() },
+  { name: "JPEG photo 2 MP 1920x1080", make: async () => t.noise(1_920, 1_080).blur(1.5).jpeg({ quality: 80 }).toBuffer() },
+  { name: "JPEG scan 24 MP 6000x4000 grey", make: jpeg(6_000, 4_000, { grey: true }) },
+  { name: "JPEG map 100 MP 10000x10000", make: jpeg(10_000, 10_000) },
+  { name: "JPEG map 64 MP 8000x8000 progressive, near its whole copy's limit", make: jpeg(8_000, 8_000, { progressive: true }) },
+  { name: "PNG screenshot 2560x1440 RGBA", make: async () => t.noise(2_560, 1_440, 4).blur(3).png({ compressionLevel: 9 }).toBuffer() },
+  { name: "PNG screenshot 1170x2532 RGB", make: async () => t.noise(1_170, 2_532).blur(3).png({ compressionLevel: 9 }).toBuffer() },
+  { name: "PNG map 8-bit RGB 100 MP 10240x9765", make: png(10_240, 9_765) },
+  { name: "PNG map 8-bit RGBA 52.4 MP 10240x5120 interlaced", make: png(10_240, 5_120, { interlaced: true, alpha: true }) },
+  { name: "PNG 16-bit RGBA 26.2 MP 10240x2560 interlaced, at its whole copy's limit", make: png(10_240, 2_560, { interlaced: true, bits16: true, alpha: true }) },
+  { name: "PNG palette 4096x4096", make: png(4_096, 4_096, { palette: true }) },
+  { name: "GIF 40 MP 10240x3906", make: gif(10_240, 3_906) },
+  { name: "GIF of noise 2000x2000", make: async () => t.noise(2_000, 2_000).gif().toBuffer() },
+  { name: "GIF of 60 frames on 1000x1000", make: animatedGif(1_000, 1_000, 60) },
+  { name: "WebP photo 12 MP 4032x3024", make: async () => t.noise(4_032, 3_024).blur(2).webp({ quality: 80 }).toBuffer() },
+  { name: "WebP 32 MP 8000x4000", make: webp(8_000, 4_000) },
+  { name: "WebP of 40 frames on a 2000x2000 canvas", make: async () => t.animatedWebp(40, 2_000, 2_000) },
+];
+
+/** The kept child's resident size now and at its peak, in MiB, from Linux's own record of the process. */
+async function residentOf(pid: number): Promise<{ restMiB: number; peakMiB: number } | null> {
+  try {
+    const status = await readFile(`/proc/${pid}/status`, "utf8");
+    const kib = (field: string) => Number(new RegExp(`^${field}:\\s+(\\d+) kB$`, "m").exec(status)?.[1] ?? Number.NaN);
+    return { restMiB: Math.round(kib("VmRSS") / 1_024), peakMiB: Math.round(kib("VmHWM") / 1_024) };
+  } catch {
+    return null;
+  }
+}
+
+/** The container's memory now and at its peak, in MiB, from its cgroup, or null off a cgroup v2 container. */
+async function containerMemory(): Promise<{ currentMiB: number; peakMiB: number | null; anonMiB: number } | null> {
+  try {
+    const current = Number(await readFile("/sys/fs/cgroup/memory.current", "utf8"));
+    const peak = await readFile("/sys/fs/cgroup/memory.peak", "utf8").then(Number, () => null);
+    const anon = Number(/^anon (\d+)$/m.exec(await readFile("/sys/fs/cgroup/memory.stat", "utf8"))?.[1] ?? Number.NaN);
+    return { currentMiB: Math.round(current / MIB), peakMiB: peak === null ? null : Math.round(peak / MIB), anonMiB: Math.round(anon / MIB) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The growth run: one decoder whose child is kept between jobs, as the server keeps it for 5 minutes, through `jobs`
+ * uploads of GROWTH_INPUTS in a seeded order, with the child's size at rest and at its peak after each, and whether a
+ * job started a new child. Each input is made once, in a process of its own.
+ */
+async function growth(jobs: number, seed: number): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), "hoard-growth-"));
+  try {
+    const inputs: Array<{ name: string; path: string; bytes: number }> = [];
+    for (const [i, input] of GROWTH_INPUTS.entries()) {
+      const path = join(dir, `input-${i}`);
+      const made = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--make-growth", String(i), path], { stdio: "inherit" });
+      if (made.status !== 0) throw new Error(`${input.name} not made: exit ${made.status} ${made.signal ?? ""}`);
+      const bytes = (await readFile(path)).length;
+      if (bytes > 10 * MIB) throw new Error(`${input.name} is ${bytes} bytes, past the upload's 10 MiB`);
+      inputs.push({ name: input.name, path, bytes });
+    }
+    let pid = 0;
+    const start: StartChild = () => {
+      const child = startDecoder();
+      pid = (child as ChildProcess).pid ?? 0;
+      return child;
+    };
+    const decoder = new Decoder({ start });
+    await decoder.probe();
+    const first = pid;
+    process.stdout.write(`${JSON.stringify({ job: 0, name: "the child at rest, started", ...(await residentOf(pid)), container: await containerMemory() })}\n`);
+    let state = seed >>> 0 || 1;
+    const next = () => {
+      // xorshift32, so a run's order is the same on every machine.
+      state ^= state << 13;
+      state >>>= 0;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      state >>>= 0;
+      return state;
+    };
+    const children = new Set([first]);
+    for (let job = 1; job <= jobs; job++) {
+      const input = inputs[next() % inputs.length]!;
+      const started = performance.now();
+      let result: string;
+      try {
+        const d = await decoder.decode(input.path, dir);
+        result = `${d.format} ${d.width}x${d.height}`;
+        for (const f of [d.full, d.phone, d.small]) if (f) await rm(f.path, { force: true });
+      } catch (err) {
+        result = err instanceof ImageError ? `refused ${err.code}` : `failed ${String(err)}`;
+      }
+      const ms = Math.round(performance.now() - started);
+      children.add(pid);
+      process.stdout.write(`${JSON.stringify({ job, name: input.name, bytes: input.bytes, result, ms, child: children.size, ...(await residentOf(pid)), container: await containerMemory() })}\n`);
+    }
+    await decoder.close();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 /** One run of one input in a fresh child: what it answered, its time and the child's peak. */
 async function runOnce(input: string, dir: string, start: StartChild): Promise<{ result: string; ms: number; peakMiB: number | null }> {
   const decoder = new Decoder({ start });
@@ -325,6 +434,16 @@ async function main(): Promise<void> {
       else lo = mid;
     }
     process.stdout.write(`${JSON.stringify({ name: "node with sharp loaded, at rest", leastDataMiB: hi })}\n`);
+    return;
+  }
+  const makeGrowth = option("--make-growth");
+  if (makeGrowth !== undefined) {
+    await writeFile(args[args.indexOf("--make-growth") + 2]!, await GROWTH_INPUTS[Number(makeGrowth)]!.make());
+    return;
+  }
+  const growthJobs = option("--growth");
+  if (growthJobs !== undefined) {
+    await growth(Number(growthJobs), Number(option("--seed") ?? "20261225"));
     return;
   }
   const make = option("--make");
