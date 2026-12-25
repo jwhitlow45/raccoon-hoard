@@ -70,6 +70,8 @@ export function Account({ account, narrow, config }: { account: AccountData; nar
   const { isOpen, toggle } = useOpenLines();
   const line = (id: string): Line => ({
     id: `account-${id}`,
+    level: 2,
+    whole: true,
     open: isOpen(id),
     toggle: () => {
       // What stands under it comes up to where the second tap of the same finger lands.
@@ -96,7 +98,7 @@ export function Account({ account, narrow, config }: { account: AccountData; nar
 }
 
 /** What a line of the card knows of itself (components/Folds.tsx). */
-type Line = { id: string; open: boolean; toggle: () => void };
+type Line = { id: string; level: 2; whole: true; open: boolean; toggle: () => void };
 
 /** What stands in an open line, clear of the raised fill that its line has under a mouse. */
 const linePart: CSSProperties = { ...formFields, paddingTop: gap.line };
@@ -125,14 +127,15 @@ function LineCancel({ line, drop }: { line: Line; drop: () => void }) {
 
 /**
  * The end of a line's form: its main step, **Cancel**, and the word that
- * says it worked, whose whole sentence a screen reader hears. What takes a
+ * says it worked, whose whole sentence a screen reader hears. `about` is
+ * the id of the words above the form, which the step says with its own. What takes a
  * sentence to say stands under them, so neither button moves.
  */
-function LineFoot({ line, busy, guard, act, drop, worked, error, words = null, statusRef }: { line: Line; busy: boolean; guard?: ReturnType<typeof usePressGuard>; act: string; drop: () => void; worked: { word: string; sentence: string | null; shown: boolean }; error: FormError | null; words?: string | null; statusRef: Ref<HTMLParagraphElement> }) {
+function LineFoot({ line, busy, guard, act, about, drop, worked, error, words = null, statusRef }: { line: Line; busy: boolean; guard?: ReturnType<typeof usePressGuard>; act: string; about?: string; drop: () => void; worked: { word: string; sentence: string | null; shown: boolean }; error: FormError | null; words?: string | null; statusRef: Ref<HTMLParagraphElement> }) {
   return (
     <>
       <Foot leave={<LineCancel line={line} drop={drop} />} said={{ word: worked.word, shown: worked.shown }}>
-        <Button {...guard} kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.save}>
+        <Button {...guard} kind="main" type="submit" aria-describedby={about} aria-busy={busy || undefined} doing={DOING.save}>
           {act}
         </Button>
       </Foot>
@@ -234,7 +237,7 @@ function ProveHere({ proving, open, lapsed, leave }: { proving: Proving; open: b
   return (
     <>
       {why}
-      <p ref={words} role={confirmed ? "status" : undefined} tabIndex={-1} style={{ ...muted, ...(confirmed ? { color: color.text } : {}), ...breaksAnywhere, outline: "none" }}>
+      <p ref={words} id={`${change}-about`} role={confirmed ? "status" : undefined} tabIndex={-1} style={{ ...muted, ...(confirmed ? { color: color.text } : {}), ...breaksAnywhere, outline: "none" }}>
         {confirmed ? SSO_WORDS.confirmed : atProvider ? confirmWith(name) : proof === "none" ? noWayWords(canForgot(config)) : unread ? SSO_WORDS.unread : SSO_WORDS.loading}
       </p>
       {proof === "none" && <ForgotLink config={config} />}
@@ -243,7 +246,7 @@ function ProveHere({ proving, open, lapsed, leave }: { proving: Proving; open: b
           {trip.status}
           {/* Beside the current password it only stands in for the field. The form's own button is the main step. */}
           <Foot leave={proof === "provider" && leave}>
-            <SsoButton kind={proof === "either" ? "act" : "main"} {...trip.waiting} onClick={() => trip.go(() => confirmAtProvider(session, change))}>
+            <SsoButton kind={proof === "either" ? "act" : "main"} aria-describedby={`${change}-about`} {...trip.waiting} onClick={() => trip.go(() => confirmAtProvider(session, change))}>
               Confirm with {name}
             </SsoButton>
           </Foot>
@@ -410,14 +413,16 @@ function EmailLine({ line, account, email, proving, onChanged, passwordChanges }
   return (
     <Fold {...line} title="Email" value={<Address email={account.email} />} under={pending && !line.open ? changeWaiting(pending) : undefined} types>
       <div style={linePart}>
-        <p style={muted}>{WORDS.emailPrivate}</p>
+        <p id="email-about" style={muted}>
+          {WORDS.emailPrivate}
+        </p>
         {pending && <p style={{ ...muted, ...breaksAnywhere }}>{changeWaiting(pending)}</p>}
         <ProveHere proving={proving} open={line.open} lapsed={lapsed} leave={<LineCancel line={line} drop={drop} />} />
         {formShows(proof) ? (
           <form noValidate onSubmit={submit} style={formFields}>
             <TextField id="newEmail" label="New email" autoComplete="email" {...emailInput} value={next} onChange={(e) => setNext(e.target.value)} error={error} inputRef={nextRef} />
             {proof !== "confirmed" && <TextField id="emailPassword" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />}
-            <LineFoot line={line} busy={busy} guard={guard} act="Change email" drop={drop} worked={{ word: "Changed", sentence: done, shown: done === WORDS.emailChanged }} error={error} words={done === WORDS.emailChanged ? null : done} statusRef={statusRef} />
+            <LineFoot line={line} busy={busy} guard={guard} act="Change email" about="email-about" drop={drop} worked={{ word: "Changed", sentence: done, shown: done === WORDS.emailChanged }} error={error} words={done === WORDS.emailChanged ? null : done} statusRef={statusRef} />
           </form>
         ) : (
           <StatusLine message={done} drawn={done !== null} tone="info" statusRef={statusRef} />
@@ -598,7 +603,7 @@ function PasswordLine({ line, proving, link, onChanged }: { line: Line; proving:
   }
 
   return (
-    <Fold {...line} title="Password" types>
+    <Fold {...line} title="Password" value={hasPassword ? undefined : WORDS.noPasswordYet} types>
       <div style={linePart}>
         {!had && changed !== null ? (
           <StatusLine message={changed} drawn tone="info" statusRef={statusRef} />
@@ -729,7 +734,7 @@ function SsoLine({ line, session, account, config, name, link, notice, onUnlinke
   const leave = <LineCancel line={line} drop={drop} />;
   const person = linked !== null && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{linkedTo(linked.label, name)}</p>;
   return (
-    <Fold {...line} lineRef={lineRef} title={SSO_WORDS.cardTitle} value={ready ? (linked === null ? SSO_WORDS.notLinked : linked.label) : undefined} cuts types>
+    <Fold {...line} lineRef={lineRef} title={SSO_WORDS.cardTitle} value={ready ? (linked === null ? SSO_WORDS.notLinked : linked.label) : undefined} cuts types={linked === null}>
       <div style={linePart}>
         {link.sso === null && done === null ? (
           link.error === null ? (
@@ -756,10 +761,12 @@ function SsoLine({ line, session, account, config, name, link, notice, onUnlinke
         ) : linked !== null ? (
           <form noValidate onSubmit={(e) => void startUnlink(e)} style={formFields}>
             {person}
-            <p style={muted}>{SSO_WORDS.unlinks}</p>
+            <p id="sso-about" style={muted}>
+              {SSO_WORDS.unlinks}
+            </p>
             {field}
             <Foot leave={leave}>
-              <Button {...guard} kind="remove" armed sign="unlink" type="submit" aria-busy={busy || undefined} doing={DOING.unlink}>
+              <Button {...guard} kind="remove" armed sign="unlink" type="submit" aria-describedby="sso-about" aria-busy={busy || undefined} doing={DOING.unlink}>
                 Unlink
               </Button>
             </Foot>
@@ -767,10 +774,12 @@ function SsoLine({ line, session, account, config, name, link, notice, onUnlinke
           </form>
         ) : account.hasPassword ? (
           <form noValidate onSubmit={startLink} style={formFields}>
-            <p style={{ ...muted, ...breaksAnywhere }}>{linkOffer(name, config.passwordLogin)}</p>
+            <p id="sso-about" style={{ ...muted, ...breaksAnywhere }}>
+              {linkOffer(name, config.passwordLogin)}
+            </p>
             {field}
             <Foot leave={leave}>
-              <SsoButton {...guard} kind="main" type="submit" {...trip.waiting}>
+              <SsoButton {...guard} kind="main" type="submit" aria-describedby="sso-about" {...trip.waiting}>
                 Link {name}
               </SsoButton>
             </Foot>

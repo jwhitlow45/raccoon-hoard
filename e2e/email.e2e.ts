@@ -798,6 +798,12 @@ describe("flows end to end", () => {
       await emailArea(page).getByText(`Check your email at ${to} to finish.`).waitFor();
       await emailArea(page).getByText(`Waiting for you to confirm ${to}.`).waitFor();
       await emailArea(page).getByText(account.email, { exact: true }).waitFor();
+      // Shut, its line says what waits in a row of its own, under the title and the address.
+      await emailArea(page).getByRole("button", { name: /^Email/ }).click();
+      const waits = (await emailArea(page).getByRole("button", { name: /^Email/ }).getByText(`Waiting for you to confirm ${to}.`).boundingBox())!;
+      const address = (await emailArea(page).getByText(account.email, { exact: true }).boundingBox())!;
+      assert.ok(waits.y >= address.y + address.height, "what waits stands under the address");
+      assert.ok(waits.width > PHONE.width / 2, "and has the whole line");
       assert.equal(await stillSignedIn(server, elsewhere), true, "nothing changes before Confirm");
 
       const link = await nextLink(to, "/confirm", sent, "change");

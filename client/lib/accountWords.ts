@@ -61,6 +61,8 @@ export const WORDS = {
   moveTaken: "This address already has an account, so it can't be added to yours.",
   changeLinkGone: "This link no longer works. Each link works once, until it expires, and only while you stay signed in on the device that asked.",
   // An email change on a server without email, made at once, which Appendix F leaves out.
+  /** What the shut line **Password** says of an account that has none. */
+  noPasswordYet: "Not set",
   emailChanged: "Email changed. Every other device is signed out.",
   // Words Appendix F leaves out.
   checkingLink: "Checking your link…",

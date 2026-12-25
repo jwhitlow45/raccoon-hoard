@@ -259,8 +259,10 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   for a screen reader. A box that is drawn like one to tap makes a reader afraid of
   changing somebody's list.
 - **One solid yellow button is in view at a time**, a card, a banner and a
-  step counted together, but for two whole ways to one thing (rule 5). On a
-  new campaign's Home the step to do next has it, and a finished one doesn't.
+  step counted together, but for two whole ways to one thing (rule 5). An
+  open line of a card of lines counts as an area of its own, since its person
+  opened it and folding another would move what they tapped. On a new
+  campaign's Home the step to do next has it, and a finished one doesn't.
 - **A sign means one thing.** The eye shows something to players, the lock
   hides it from them again, the bin deletes, the door lets somebody or a
   device leave, the broken chain unlinks, the mask is the name players see in place of the real one,
@@ -329,13 +331,17 @@ arrow at the end. One line in it sets apart what takes something away.
 one somebody came for.
 
 - A line is 56 px tall and all of it is the button. While it is shut it says
-  what is in it: a value, a count, or **Done** and what came of it.
+  what is in it: a value, a count, or **Done** and what came of it. On Account
+  the title keeps one line, and a value that doesn't fit beside it goes under
+  it. An account without a password reads "Not set".
 - A tap opens the part right under its line, and more than one may stand
   open. What was typed in a part is still there after its line was shut.
 - Nothing in the card opens or folds by itself while somebody looks at it. A
   step that gets done stays open until the page is opened again.
 - On a page that is mostly such lines, as Account, a tap puts the cursor in
-  the first field, **Cancel** shuts the line and drops what was typed, and the
+  the first field, unless the part also shows what somebody may only want to
+  read, as who is linked. A screen reader says the words above a form with its
+  button. **Cancel** shuts the line and drops what was typed, and the
   browser's Back shuts the line opened last before it leaves the page, since
   people press it to shut what they opened (`useOpenLines()`). Forward opens it
   again, and no two steps of that history show the same lines.

@@ -268,7 +268,8 @@ served("with passwords on", {}, () => {
 
       await holds(sso, who.label);
       await openLine(sso);
-      assert.equal(await sso.getByLabel("Current password").evaluate((el) => el === el.ownerDocument.activeElement), true, "the line opens with the cursor in its field");
+      assert.equal(await sso.getByLabel("Current password").evaluate((el) => el === el.ownerDocument.activeElement), false, "who only looks at who is linked gets no keyboard over it");
+      await page.getByRole("button", { name: "Unlink", description: "Unlinking signs out your other devices.", exact: true }).waitFor();
       for (const text of [`Linked to ${who.label} on Example ID.`, "Unlinking signs out your other devices."]) await said(sso, text);
       await layoutOk(page, DESK, "line-unlink");
       await button(sso, "Unlink").click();
@@ -985,6 +986,21 @@ served("with passwords on", {}, () => {
       await openLine(email);
       await email.getByLabel("Current password").waitFor();
       assert.equal(await button(email, "Confirm with Example ID").count(), 0, "its password proves it from now on");
+    });
+  });
+
+  test("a shut line's title keeps one line at 320 px, with its value under it where both don't fit, as another heading of the page", async () => {
+    const who = person();
+    await on({ width: 320, height: 640, phone: true }, "/account", await withoutPassword(who), async (page) => {
+      await holds(card(page, "Password"), "Not set");
+      await holds(card(page, "Single sign-on"), who.label);
+      await card(page, "Signed-in devices").getByRole("heading").getByText("1", { exact: true }).waitFor();
+      for (const title of ["Email", "Display name", "Password", "Single sign-on", "Signed-in devices"]) {
+        const words = page.getByRole("heading", { level: 2 }).getByText(title, { exact: true });
+        const { height } = (await words.boundingBox())!;
+        assert.ok(height < 30, `${title} is ${height} px high`);
+      }
+      await layoutOk(page, { width: 320, height: 640, phone: true }, "account-lines");
     });
   });
 

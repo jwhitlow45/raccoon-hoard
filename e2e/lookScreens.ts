@@ -173,7 +173,7 @@ export function lookScreens(w: LookWorld): LookScreenshot[] {
       as: "dm",
       path: "/account",
       async open(page) {
-        for (const line of await page.getByRole("heading", { level: 3 }).getByRole("button").all()) await line.click();
+        for (const line of await page.getByRole("heading", { level: 2 }).getByRole("button").all()) await line.click();
         await page.getByText("This device").first().waitFor();
       },
     },

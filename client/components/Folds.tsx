@@ -24,10 +24,12 @@ export function FoldCard({ children }: { children: ReactNode }) {
  * the title breaks where it did before. A value that `cuts` keeps to one
  * line, for one that can be long and stands whole in the part. A part that was open once stays in
  * the page while its line is shut, so what was typed in it is still there.
+ * `whole` is a title that keeps one line wherever the card has the room,
+ * with the value under it where both don't fit. `level` is the heading's.
  * `types` puts the cursor in the part's first field as a tap opens it. A
  * part that shuts with the focus in it gives the focus to its line.
  */
-export function Fold({ id, label, title, mark, under, value, holds, cuts = false, open, toggle, types = false, lineRef, children }: { id: string; label?: string; title: string; mark?: ReactNode; under?: string | undefined; value?: ReactNode; holds?: ReactNode; cuts?: boolean; open: boolean; toggle: () => void; types?: boolean; lineRef?: RefObject<HTMLButtonElement | null>; children: ReactNode }) {
+export function Fold({ id, label, title, mark, under, value, holds, cuts = false, open, toggle, types = false, whole = false, level = 3, lineRef, children }: { id: string; label?: string; title: string; mark?: ReactNode; under?: string | undefined; value?: ReactNode; holds?: ReactNode; cuts?: boolean; open: boolean; toggle: () => void; types?: boolean; whole?: boolean; level?: 2 | 3; lineRef?: RefObject<HTMLButtonElement | null>; children: ReactNode }) {
   const [opened, setOpened] = useState(open);
   if (open && !opened) setOpened(true);
   const ownLine = useRef<HTMLButtonElement>(null);
@@ -39,9 +41,11 @@ export function Fold({ id, label, title, mark, under, value, holds, cuts = false
     if (!open && part.current?.contains(document.activeElement)) line.current?.focus();
     tapped.current = false;
   }, [open, types, line]);
+  const Heading = `h${level}` as const;
+  const says = under === undefined ? null : <span style={{ fontSize: font.small, fontWeight: weight.regular, color: color.textMuted, lineHeight: leading.body, overflowWrap: "break-word" }}>{under}</span>;
   return (
     <section aria-label={label ?? title} style={{ borderTop: `1px solid ${color.border}`, marginTop: -1, minWidth: 0 }}>
-      <h3 style={{ margin: 0, font: "inherit" }}>
+      <Heading style={{ margin: 0, font: "inherit" }}>
         <button
           ref={line}
           type="button"
@@ -55,17 +59,19 @@ export function Fold({ id, label, title, mark, under, value, holds, cuts = false
         >
           {mark}
           <span style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: gap.within + gap.line }}>
-            <span style={{ flex: `1 1 ${space(24)}px`, minWidth: "min-content", display: "flex", flexDirection: "column" }}>
+            <span style={{ flex: whole ? "1 1 auto" : `1 1 ${space(24)}px`, minWidth: "min-content", display: "flex", flexDirection: "column" }}>
               <Words style={{ fontWeight: weight.bold, lineHeight: leading.tight }}>{title}</Words>
-              {under !== undefined && <span style={{ fontSize: font.small, fontWeight: weight.regular, color: color.textMuted, lineHeight: leading.body }}>{under}</span>}
+              {!whole && says}
             </span>
             {(value ?? holds) !== undefined && (
               <Words style={{ flex: "0 1 auto", maxWidth: "100%", overflowWrap: "break-word", fontSize: font.body, fontWeight: weight.regular, lineHeight: leading.tight, color: color.textMuted, visibility: value === undefined ? "hidden" : undefined, ...(cuts ? { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } : {}) }}>{value ?? holds}</Words>
             )}
+            {/* The value stands beside the title alone, so what is said under the two has the whole line. */}
+            {whole && says !== null && <span style={{ flex: "1 0 100%", display: "flex", flexDirection: "column", minWidth: 0 }}>{says}</span>}
           </span>
           <OpenArrow open={open} />
         </button>
-      </h3>
+      </Heading>
       <div ref={part} id={id} hidden={!open} style={{ padding: `0 ${cardPadding}px ${cardPadding}px` }}>
         {(open || opened) && children}
       </div>
