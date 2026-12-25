@@ -284,9 +284,9 @@ function confirmLapsed(err: unknown): boolean {
   return err instanceof ApiError && err.code === "sso_confirm_needed";
 }
 
-function Card({ id, title, style, children }: { id: string; title: string; style?: CSSProperties; children: ReactNode }) {
+function Card({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
-    <section aria-labelledby={id} style={{ ...card(), ...style }}>
+    <section aria-labelledby={id} style={card()}>
       <h2 id={id} style={cardHeading}>
         {title}
       </h2>
@@ -962,7 +962,7 @@ function DeleteCard({ proving }: { proving: Proving }) {
   }
 
   return (
-    <Card id="account-delete" title="Delete account" style={{ marginTop: gap.section - gap.between }}>
+    <Card id="account-delete" title="Delete account">
       <LostLine lost={WORDS.deleteWarning}>
         <Button ref={openRef} kind="remove" sign="trash-2" aria-expanded={confirming !== null} onClick={() => (confirming !== null ? close() : setConfirming("asked"))}>
           Delete account

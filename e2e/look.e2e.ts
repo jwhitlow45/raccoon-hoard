@@ -730,6 +730,25 @@ describe("the controls at every interface size", () => {
     assert.deepEqual(ends, { "sign-in": LOOK_SCALES.map(() => "fills"), "account-open": LOOK_SCALES.map(() => "its own width") });
   });
 
+  test("the cards of Account and of a campaign's Settings stand 16 px apart, the one that deletes too", async () => {
+    const { context, page } = await openContext(LAPTOP);
+    const apart: Record<string, number[]> = {};
+    try {
+      for (const [name, last] of [["account", "Delete account"], ["settings", "Delete campaign"]] as const) {
+        await opened(page, name, 100);
+        apart[name] = await page.getByRole("region", { name: last, exact: true }).evaluate((el) => {
+          type Box = { getBoundingClientRect(): { top: number; bottom: number } };
+          // The first child is the page's title, and each after it a card.
+          const cards = [...(el as unknown as { parentElement: { children: Iterable<Box> } }).parentElement.children].slice(1).map((card) => card.getBoundingClientRect());
+          return cards.slice(1).map((card, i) => Math.round((card.top - cards[i]!.bottom) * 100) / 100);
+        });
+      }
+    } finally {
+      await context.close();
+    }
+    assert.deepEqual(apart, { account: [16, 16], settings: [16, 16, 16] });
+  });
+
   for (const scale of [85, 130] as const) {
     test(`a step that opens at the window's edge comes up until it shows with 16 px under it, or its nearest control stands 4 px from the finger, at ${scale}%`, async () => {
       const { context, page } = await openContext({ width: 390, height: 640, phone: true });
