@@ -336,7 +336,7 @@ export async function leaveCampaign(
 
 /**
  * Leave's box: frees the departure the leave just recorded, through the
- * same function as a DM's **Free this seat now**. The departure freed, or
+ * same function as a DM's **Delete now** in Members. The departure freed, or
  * null when there was none to free.
  */
 async function freeOwnSeat(tx: Queryable, actor: { account: string; campaign: string }): Promise<string | null> {
@@ -359,7 +359,7 @@ export async function heldSeats(q: Queryable): Promise<HeldSeat[]> {
 }
 
 /**
- * **Free this seat now** (D-261202-30): `hoard_free_seat()` marks the
+ * Members' **Delete now** (D-261202-30): `hoard_free_seat()` marks the
  * departure freed, under the campaign's lock and only for a DM of the
  * scope's campaign or the account itself, and touches no page, so it takes
  * the same time whatever the account owned (OPUS-31). The account freed,

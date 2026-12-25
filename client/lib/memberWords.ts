@@ -34,8 +34,8 @@ export const MEMBER_WORDS = {
   noLongerDm: "You're no longer a DM.",
   // docs/design/m3-pages.md, Appendix G.
   deletePrivatePages: "Delete my private pages here now",
-  freeSeatNow: "Free this seat now",
-  freeSeat: "Free seat",
+  deleteNow: "Delete now",
+  deleteForGood: "Delete for good",
 } as const;
 
 /** **Leave campaign**'s step: "Leave Lanterns of Vel? You lose access at once.", or for the last DM who runs it next. */
@@ -87,43 +87,50 @@ export function removeWords(name: string): string {
  * What Remove's step adds about a removed member's only-me pages
  * (docs/design/m3-pages.md, section 5.11, Appendix G), never saying
  * whether they own any: "Any pages only Corin can read here are deleted 30
- * days after the removal, unless Corin rejoins. Corin's seat stays taken
- * until then, unless you free it from Members."
+ * days after the removal, unless Corin rejoins. Until then Corin still
+ * counts as a member, unless you delete them from Members."
  */
 export function removePagesWords(name: string): string {
-  return `Any pages only ${name} can read here are deleted 30 days after the removal, unless ${name} rejoins. ${name}'s seat stays taken until then, unless you free it from Members.`;
+  return `Any pages only ${name} can read here are deleted 30 days after the removal, unless ${name} rejoins. Until then ${name} still counts as a member, unless you delete them from Members.`;
 }
 
 /**
  * What Leave's step says to anyone who owns only-me pages here (Appendix
- * G): "Your 12 pages only you can read here stay for up to 30 days after
- * you leave, unless you rejoin, and are deleted sooner if a DM frees your
- * seat." One page, which Appendix G leaves out, reads in the singular.
+ * G): "Your 12 private pages here are kept for 30 days, so they're there if
+ * you come back. A DM can delete them sooner."
  */
 export function leavePagesWords(count: number): string {
-  if (count === 1) return "Your 1 page only you can read here stays for up to 30 days after you leave, unless you rejoin, and is deleted sooner if a DM frees your seat.";
-  return `Your ${count.toLocaleString("en-US")} pages only you can read here stay for up to 30 days after you leave, unless you rejoin, and are deleted sooner if a DM frees your seat.`;
+  if (count === 1) return "Your private page here is kept for 30 days, so it's there if you come back. A DM can delete it sooner.";
+  return `Your ${count.toLocaleString("en-US")} private pages here are kept for 30 days, so they're there if you come back. A DM can delete them sooner.`;
 }
 
-/** Members' line over the held seats, for a DM (Appendix G): "3 seats are held for members who left in the last 30 days." One seat, which Appendix G leaves out, reads in the singular. */
+/**
+ * Members' words over the held seats, for a DM (Appendix G). Everyone who
+ * leaves or is removed holds one, whether or not they kept a page private,
+ * and a DM is never told who did (D-261202-30), so these words and the
+ * step's say "anything". They name neither a seat nor a page, since what
+ * a DM decides on is what the person kept and whether they still count as
+ * a member (D-261225-22). One person, which Appendix G leaves out, reads
+ * in the singular.
+ */
 export function heldSeatsWords(count: number): string {
-  if (count === 1) return "1 seat is held for a member who left in the last 30 days.";
-  return `${count.toLocaleString("en-US")} seats are held for members who left in the last 30 days.`;
+  if (count === 1) return "This person left or was removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then they still count as a member.";
+  return "These people left or were removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then each still counts as a member.";
 }
 
-/** A held seat's row: "Corin · held until Jan 1". */
+/** A held seat's row: "Corin · until Jan 1". */
 export function heldSeatWords(name: string, until: string): string {
-  return `${name}${DOT}held until ${until}`;
+  return `${name}${DOT}until ${until}`;
 }
 
-/** **Free this seat now**'s step (D-261202-30): "Free Corin's seat now? Anything Corin kept private in this campaign is deleted for good. This can't be undone." */
+/** **Delete now**'s step (D-261202-30): "Delete anything Corin kept private here? This can't be undone. Corin no longer counts as a member then." */
 export function freeSeatWords(name: string): string {
-  return `Free ${name}'s seat now? Anything ${name} kept private in this campaign is deleted for good. This can't be undone.`;
+  return `Delete anything ${name} kept private here? This can't be undone. ${name} no longer counts as a member then.`;
 }
 
-/** "Corin's seat is free." */
+/** "Anything Corin kept private here is deleted." */
 export function seatFreedWords(name: string): string {
-  return `${name}'s seat is free.`;
+  return `Anything ${name} kept private here is deleted.`;
 }
 
 /**

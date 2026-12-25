@@ -1532,7 +1532,7 @@ itself, these must not leak:
   ([pages.ts](../server/pages/pages.ts),
   [tests](../server/http/pages.itest.ts)). A join counts members and
   departures, never pages, so its `409 campaign_full` answers the same
-  whatever pages departed members own. **Free this seat now** only marks a
+  whatever pages departed members own. Members' **Delete now** only marks a
   departure, leaving its pages to the purge, so it answers `204` with the
   same statements whatever the account owned, and the held seats a DM
   reads come from departure rows alone

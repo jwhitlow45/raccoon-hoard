@@ -17,7 +17,7 @@ import { LogCapture } from "../testing.ts";
 /**
  * Departures and held seats through their routes (docs/design/m3-pages.md,
  * sections 4, 5.11 and 5.12, Appendices I and J, D-261202-25, 29 and 30):
- * Members' held seats, **Free this seat now**, Leave's box, a removal's
+ * Members' held seats, their **Delete now**, Leave's box, a removal's
  * departure, the joins that count held seats, the account's own count of
  * only-me pages, and the cleanup's run after boot. Section 12's Caps and
  * departures row through the routes, with Every route every role,
@@ -29,7 +29,7 @@ let db: Awaited<ReturnType<typeof scratchDatabase>>;
 let pool: pg.Pool;
 let owner: pg.Pool;
 let app: FastifyInstance;
-/** An instance whose statements are recorded, for the same-statements check of Free this seat now. */
+/** An instance whose statements are recorded, for the same-statements check of Members' Delete now. */
 let recorded: FastifyInstance;
 let statements: string[];
 const log = new LogCapture();
@@ -133,7 +133,7 @@ describe("held seats", () => {
     assert.deepEqual((await membersOf(dm, c)).heldSeats, answer.heldSeats, "the same list with pages");
   });
 
-  test("Free this seat now answers a DM 204 in an open and an archived campaign, freeing the seat with one line, and the next purge deletes the account's pages", async () => {
+  test("Members' Delete now answers a DM 204 in an open and an archived campaign, freeing the seat with one line, and the next purge deletes the account's pages", async () => {
     for (const archived of [false, true]) {
       const [dm, gone] = [await member(), await member()];
       const c = await seeded([
@@ -159,7 +159,7 @@ describe("held seats", () => {
     }
   });
 
-  test("Free this seat now is refused to a Player and a Viewer, and answers a DM 204 touching nothing for a stale, freed, made-up or malformed ID (SEC-15)", async () => {
+  test("Members' Delete now is refused to a Player and a Viewer, and answers a DM 204 touching nothing for a stale, freed, made-up or malformed ID (SEC-15)", async () => {
     const [dm, player, viewer, gone] = [await member(), await member(), await member(), await member()];
     const c = await seeded([
       [dm, "dm"],
@@ -193,7 +193,7 @@ describe("held seats", () => {
     assert.equal((await freeSeat(dm, c, fresh.id)).statusCode, 204, "twice the same");
   });
 
-  test("Free this seat now runs the same statements whatever pages the account owned (OPUS-31)", async () => {
+  test("Members' Delete now runs the same statements whatever pages the account owned (OPUS-31)", async () => {
     const runs: string[][] = [];
     for (const pages of [0, 3]) {
       const [dm, gone] = [await member(), await member()];
@@ -342,7 +342,7 @@ describe("the cleanup", () => {
 });
 
 describe("CSRF, personal data and logs", () => {
-  test("Free this seat now refuses a cross-site request, changing nothing", async () => {
+  test("Members' Delete now refuses a cross-site request, changing nothing", async () => {
     const [dm, gone] = [await member(), await member()];
     const c = await seeded([
       [dm, "dm"],

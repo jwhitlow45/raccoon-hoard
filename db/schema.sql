@@ -2341,7 +2341,7 @@ end $$;
 drop trigger if exists campaign_member_departs on campaign_members;
 create trigger campaign_member_departs after delete on campaign_members
   for each row execute function hoard_record_departure();
--- Free this seat now, by a DM, and Leave's box, by the account itself once it is out (D-261202-30). It marks one
+-- Members' Delete now, by a DM, and Leave's box, by the account itself once it is out (D-261202-30). It marks one
 -- departure freed, in the same time whatever the account owns, and the next purge deletes the pages (OPUS-31). It
 -- refuses missing input and a preview first, checks after the campaign's lock, and goes on only when the check is
 -- true, never null (M3-ASTRA-15, SEC-14). A stale or freed ID matches nothing (SEC-15). Returns the freed account

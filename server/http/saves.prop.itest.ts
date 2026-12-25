@@ -31,7 +31,7 @@ import { LogCapture } from "../testing.ts";
  * Section 6's randomized test for section 12's Saves row
  * (docs/design/m3-pages.md): body saves, properties, **Delete page**,
  * **Restore**, **Delete now**, the purge, role changes, removals, leaves
- * with and without Leave's box, **Free this seat now**, account and
+ * with and without Leave's box, Members' **Delete now**, account and
  * campaign deletions, archives and reopens, sent at once by four accounts
  * through two app instances, each with its own pool, while rows age 31
  * days so the purge has work. The named invariants:
@@ -46,7 +46,7 @@ import { LogCapture } from "../testing.ts";
  * - **Counts hold after every commit**: each page's `text_bytes` equals
  *   `hoard_page_bytes()` and each `page_bytes` row the sum of its
  *   audience's `text_bytes`, read in one statement while the requests run
- *   and again after them, Leave's box, Delete now, Free this seat now,
+ *   and again after them, Leave's box, the trash's Delete now, Members',
  *   freed departures' pages awaiting the purge, the purge and account and
  *   campaign deletions included (OPUS-27).
  * - **Link maps and Linked from name only readable pages outside the

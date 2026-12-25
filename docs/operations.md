@@ -533,7 +533,7 @@ after each start, the server deletes for good the pages that have been in
 the trash for 30 days, archived campaigns included, the links a save
 dropped 30 days ago, and the only-me pages of members who left or were
 removed 30 days ago, or sooner once their seat was freed, by a DM's
-**Free this seat now** or by the box in **Leave campaign**, with the
+**Delete now** in Members or by the box in **Leave campaign**, with the
 images they added to their own pages. It never deletes the pages or
 images of someone who is a member again. It works one
 campaign at a time, at most 1,000 pages and 5,000 links in one

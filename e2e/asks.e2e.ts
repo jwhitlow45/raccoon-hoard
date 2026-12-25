@@ -319,8 +319,8 @@ describe("a double tap on what asks", () => {
         await nothingDone(account, size, "Account", ["Delete account"]);
         const members = await goTo(context, `/c/${w.id}/members`);
         await members.getByRole("button", { name: REVOKE }).waitFor();
-        await members.getByRole("button", { name: "Free this seat now", exact: true }).waitFor();
-        await nothingDone(members, size, "Members", ["Free this seat now", REVOKE]);
+        await members.getByRole("button", { name: "Delete now", exact: true }).waitFor();
+        await nothingDone(members, size, "Members", ["Delete now", REVOKE]);
         const trash = await goTo(context, `/c/${w.id}/trash`);
         await trash.getByRole("button", { name: "Delete now", exact: true }).waitFor();
         await nothingDone(trash, size, "Trash", ["Delete now"]);
@@ -922,7 +922,7 @@ describe("an answer given while another is on its way", () => {
     try {
       const list = page.getByRole("region", { name: "Members", exact: true });
       // Not the seat held for a member once they are removed.
-      const row = (name: string) => list.getByRole("listitem").filter({ hasText: name }).filter({ hasNotText: "held until" });
+      const row = (name: string) => list.getByRole("listitem").filter({ hasText: name }).filter({ hasNotText: /·\suntil / });
       const step = (name: string) => row(name).getByRole("group");
       await roleButton(list, "Corin").waitFor();
       const removed = await holds(page, "DELETE", /\/members\/[^/]+$/);

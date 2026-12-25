@@ -418,7 +418,7 @@ export async function getMembers(campaignId: string): Promise<MembersAnswer> {
 }
 
 /**
- * **Free this seat now**: a DM frees a held seat at once, and the next
+ * Members' **Delete now**: a DM frees a held seat at once, and the next
  * purge deletes that account's only-me pages here (D-261202-30). It
  * answers the same whatever happened, a seat already freed included.
  */

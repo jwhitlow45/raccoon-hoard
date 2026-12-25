@@ -52,7 +52,7 @@ export async function registerMemberRoutes(app: FastifyInstance, deps: AuthDeps)
       });
     });
 
-    // Free this seat now: 204 whatever happened, for a stale, freed or made-up departure too, so a DM learns nothing
+    // Members' Delete now: 204 whatever happened, for a stale, freed or made-up departure too, so a DM learns nothing
     // of whether any page existed. The function takes the campaign's lock and checks the DM again under it.
     r.delete("/api/campaigns/:id/held-seats/:departureId", async (req, reply) => {
       const session = await requireBoundSession(sessions, req, PAGE_SESSION_HEADER);

@@ -31,22 +31,22 @@ test("Remove's box counts the shared invites, one alone and a count not known ye
 /** Departures and held seats (docs/design/m3-pages.md, section 5.11, Appendix G). */
 
 test("Remove says what becomes of a member's only-me pages and seat, without saying whether there are any", () => {
-  assert.equal(removePagesWords("Corin"), "Any pages only Corin can read here are deleted 30 days after the removal, unless Corin rejoins. Corin's seat stays taken until then, unless you free it from Members.");
+  assert.equal(removePagesWords("Corin"), "Any pages only Corin can read here are deleted 30 days after the removal, unless Corin rejoins. Until then Corin still counts as a member, unless you delete them from Members.");
 });
 
 test("Leave counts the leaver's only-me pages, one alone included, and offers the box", () => {
-  assert.equal(leavePagesWords(12), "Your 12 pages only you can read here stay for up to 30 days after you leave, unless you rejoin, and are deleted sooner if a DM frees your seat.");
-  assert.equal(leavePagesWords(1), "Your 1 page only you can read here stays for up to 30 days after you leave, unless you rejoin, and is deleted sooner if a DM frees your seat.");
-  assert.equal(leavePagesWords(1500), "Your 1,500 pages only you can read here stay for up to 30 days after you leave, unless you rejoin, and are deleted sooner if a DM frees your seat.");
+  assert.equal(leavePagesWords(12), "Your 12 private pages here are kept for 30 days, so they're there if you come back. A DM can delete them sooner.");
+  assert.equal(leavePagesWords(1), "Your private page here is kept for 30 days, so it's there if you come back. A DM can delete it sooner.");
+  assert.equal(leavePagesWords(1500), "Your 1,500 private pages here are kept for 30 days, so they're there if you come back. A DM can delete them sooner.");
   assert.equal(MEMBER_WORDS.deletePrivatePages, "Delete my private pages here now");
 });
 
 test("Members' held seats, their step and its outcome", () => {
-  assert.equal(heldSeatsWords(3), "3 seats are held for members who left in the last 30 days.");
-  assert.equal(heldSeatsWords(1), "1 seat is held for a member who left in the last 30 days.");
-  assert.equal(heldSeatWords("Corin", "Jan 1"), "Corin ·\u00a0held until Jan 1");
-  assert.equal(freeSeatWords("Corin"), "Free Corin's seat now? Anything Corin kept private in this campaign is deleted for good. This can't be undone.");
-  assert.equal(seatFreedWords("Corin"), "Corin's seat is free.");
-  assert.equal(MEMBER_WORDS.freeSeatNow, "Free this seat now");
-  assert.equal(MEMBER_WORDS.freeSeat, "Free seat");
+  assert.equal(heldSeatsWords(3), "These people left or were removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then each still counts as a member.");
+  assert.equal(heldSeatsWords(1), "This person left or was removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then they still count as a member.");
+  assert.equal(heldSeatWords("Corin", "Jan 1"), "Corin ·\u00a0until Jan 1");
+  assert.equal(freeSeatWords("Corin"), "Delete anything Corin kept private here? This can't be undone. Corin no longer counts as a member then.");
+  assert.equal(seatFreedWords("Corin"), "Anything Corin kept private here is deleted.");
+  assert.equal(MEMBER_WORDS.deleteNow, "Delete now");
+  assert.equal(MEMBER_WORDS.deleteForGood, "Delete for good");
 });

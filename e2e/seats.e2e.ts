@@ -16,7 +16,7 @@ import { checkSideways, checkTargets } from "./layout.ts";
  * frees the seat as they go. A Player who owns none sees no box. Remove
  * says what becomes of a removed member's only-me pages without saying
  * whether there are any. Members shows a DM the seats held for members
- * who left, and **Free this seat now** frees one after its warning, in an
+ * who left, and **Delete now** frees one after its warning, in an
  * open and an archived campaign, while a Player sees none. Every screen
  * and state is checked at 320, 360, 390 and 768 px with an 80-character
  * campaign name and 40-character display names.
@@ -120,7 +120,7 @@ async function seatFreed(campaignId: string, email: string): Promise<boolean> {
   return found === null || found.freed;
 }
 
-const HELD = (name: string) => new RegExp(`^${name} ·\\sheld until [A-Z][a-z]{2} \\d{1,2}(, \\d{4})?$`);
+const HELD = (name: string) => new RegExp(`^${name} ·\\suntil [A-Z][a-z]{2} \\d{1,2}(, \\d{4})?$`);
 
 describe("departures, end to end", () => {
   test("a Player's only-me page stays theirs: the DM never sees it, Leave says what becomes of it, and its box frees the seat as they go", async () => {
@@ -148,7 +148,7 @@ describe("departures, end to end", () => {
 
       const card = asCorin.page.getByRole("region", { name: "Leave campaign" });
       await card.getByRole("button", { name: "Leave campaign" }).tap();
-      await card.getByText("Your 1 page only you can read here stays for up to 30 days after you leave, unless you rejoin, and is deleted sooner if a DM frees your seat.").waitFor();
+      await card.getByText("Your private page here is kept for 30 days, so it's there if you come back. A DM can delete it sooner.").waitFor();
       const box = card.getByRole("checkbox", { name: "Delete my private pages here now" });
       assert.equal(await box.isChecked(), false, "the box starts unticked");
       await box.tap();
@@ -164,9 +164,9 @@ describe("departures, end to end", () => {
       assert.deepEqual(await departure(campaign.id, dana.email), { freed: false });
       await dm.page.goto(`${server.origin}/c/${campaign.id}/members`);
       const list = dm.page.getByRole("region", { name: "Members" });
-      await list.getByText("1 seat is held for a member who left in the last 30 days.").waitFor();
-      assert.match(((await list.getByText(/·\sheld until/).textContent()) ?? "").trim(), HELD("Dana"));
-      assert.equal(await list.getByText(/^Corin ·\sheld until/).count(), 0, "a freed seat holds nothing");
+      await list.getByText("This person left or was removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then they still count as a member.").waitFor();
+      assert.match(((await list.getByText(/·\suntil/).textContent()) ?? "").trim(), HELD("Dana"));
+      assert.equal(await list.getByText(/^Corin ·\suntil/).count(), 0, "a freed seat holds nothing");
     } finally {
       await Promise.all([dm.context.close(), asCorin.context.close(), asDana.context.close()]);
     }
@@ -187,32 +187,32 @@ describe("departures, end to end", () => {
       await roleButton(list, "Corin").waitFor();
       const corinRow = list.getByRole("listitem").filter({ hasText: "Corin" });
       await pickInRow(list, "Corin", "Remove from campaign");
-      await list.getByText("Any pages only Corin can read here are deleted 30 days after the removal, unless Corin rejoins. Corin's seat stays taken until then, unless you free it from Members.").waitFor();
+      await list.getByText("Any pages only Corin can read here are deleted 30 days after the removal, unless Corin rejoins. Until then Corin still counts as a member, unless you delete them from Members.").waitFor();
       await corinRow.getByRole("button", { name: "Remove", exact: true }).tap();
       await corinRow.getByText("Removed", { exact: true }).waitFor();
-      await list.getByText("1 seat is held for a member who left in the last 30 days.").waitFor();
-      assert.match(((await list.getByText(/·\sheld until/).textContent()) ?? "").trim(), HELD("Corin"));
+      await list.getByText("This person left or was removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then they still count as a member.").waitFor();
+      assert.match(((await list.getByText(/·\suntil/).textContent()) ?? "").trim(), HELD("Corin"));
 
-      // Free this seat now, after its warning, with Cancel first.
-      await list.getByRole("button", { name: "Free this seat now" }).tap();
-      const warning = "Free Corin's seat now? Anything Corin kept private in this campaign is deleted for good. This can't be undone.";
+      // Delete now, after its question, with Cancel first.
+      await list.getByRole("button", { name: "Delete now" }).tap();
+      const warning = "Delete anything Corin kept private here? This can't be undone. Corin no longer counts as a member then.";
       await list.getByText(warning).waitFor();
       assert.equal(await focusedText(page), warning);
       // One step shows at a time: a member's Remove closes the seat's step, and the seat's closes Remove's again.
       const eliRow = list.getByRole("listitem").filter({ hasText: "Eli" });
       await pickInRow(list, "Eli", "Remove from campaign");
       await list.getByText(warning).waitFor({ state: "detached" });
-      await list.getByRole("button", { name: "Free this seat now" }).tap();
+      await list.getByRole("button", { name: "Delete now" }).tap();
       await list.getByText(warning).waitFor();
       assert.equal(await eliRow.getByRole("button", { name: "Remove", exact: true }).count(), 0, "the seat's step closed Remove's");
       await list.getByRole("button", { name: "Cancel" }).tap();
       await list.getByText(warning).waitFor({ state: "detached" });
       assert.deepEqual(await departure(campaign.id, corin.email), { freed: false });
-      await list.getByRole("button", { name: "Free this seat now" }).tap();
-      await list.getByRole("button", { name: "Free seat" }).tap();
-      await list.getByText("Corin's seat is free.").waitFor();
-      assert.equal(await focusedText(page), "Corin's seat is free.");
-      await list.getByText("1 seat is held", { exact: false }).waitFor({ state: "detached" });
+      await list.getByRole("button", { name: "Delete now" }).tap();
+      await list.getByRole("button", { name: "Delete for good" }).tap();
+      await list.getByText("Anything Corin kept private here is deleted.").waitFor();
+      assert.equal(await focusedText(page), "Anything Corin kept private here is deleted.");
+      await list.getByText(/^This person left or was removed/).waitFor({ state: "detached" });
       assert.equal(await seatFreed(campaign.id, corin.email), true);
 
       // A Player sees no held seat, and in an archived campaign the DM still frees one.
@@ -220,18 +220,18 @@ describe("departures, end to end", () => {
       const asEli = await open(PHONE, `/c/${campaign.id}/members`, eli);
       try {
         await asEli.page.getByRole("region", { name: "Members" }).getByText("Eli").waitFor();
-        assert.equal(await asEli.page.getByText(/seats? (is|are) held/).count(), 0);
-        assert.equal(await asEli.page.getByRole("button", { name: "Free this seat now" }).count(), 0);
+        assert.equal(await asEli.page.getByText(/ left or (was|were) removed/).count(), 0);
+        assert.equal(await asEli.page.getByRole("button", { name: "Delete now" }).count(), 0);
       } finally {
         await asEli.context.close();
       }
       const archived = await fetch(`${server.origin}/api/campaigns/${campaign.id}/archive`, { method: "POST", headers: await pageHeaders(server, bree), body: "{}" });
       assert.equal(archived.status, 200);
       await page.reload();
-      await list.getByText("1 seat is held for a member who left in the last 30 days.").waitFor();
-      await list.getByRole("button", { name: "Free this seat now" }).tap();
-      await list.getByRole("button", { name: "Free seat" }).tap();
-      await list.getByText("Dana's seat is free.").waitFor();
+      await list.getByText("This person left or was removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then they still count as a member.").waitFor();
+      await list.getByRole("button", { name: "Delete now" }).tap();
+      await list.getByRole("button", { name: "Delete for good" }).tap();
+      await list.getByText("Anything Dana kept private here is deleted.").waitFor();
       await waitFor("Dana's seat freed", () => seatFreed(campaign.id, dana.email));
     } finally {
       await context.close();
@@ -257,7 +257,7 @@ describe("narrow screens", () => {
       const asEli = await open(size, `/c/${campaign.id}/settings`, eli);
       try {
         const list = page.getByRole("region", { name: "Members" });
-        await list.getByText("1 seat is held for a member who left in the last 30 days.").waitFor();
+        await list.getByText("This person left or was removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then they still count as a member.").waitFor();
         await layoutOk(page, size, "members-held-seat");
 
         const corinRow = list.getByRole("listitem").filter({ hasText: LONG_NAME });
@@ -265,19 +265,19 @@ describe("narrow screens", () => {
         await list.getByText(`Any pages only ${LONG_NAME} can read here are deleted 30 days after the removal`, { exact: false }).waitFor();
         await layoutOk(page, size, "members-remove-pages");
         await press(size, corinRow.getByRole("button", { name: "Remove", exact: true }));
-        await list.getByText("2 seats are held for members who left in the last 30 days.").waitFor();
+        await list.getByText("These people left or were removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then each still counts as a member.").waitFor();
         await layoutOk(page, size, "members-held-seats");
 
-        await press(size, list.getByRole("button", { name: "Free this seat now" }).first());
-        await list.getByRole("button", { name: "Free seat" }).waitFor();
+        await press(size, list.getByRole("button", { name: "Delete now" }).first());
+        await list.getByRole("button", { name: "Delete for good" }).waitFor();
         await layoutOk(page, size, "members-free-step");
-        await press(size, list.getByRole("button", { name: "Free seat" }));
-        await list.getByText(/'s seat is free\.$/).waitFor();
+        await press(size, list.getByRole("button", { name: "Delete for good" }));
+        await list.getByText(/^Anything .* kept private here is deleted\.$/).waitFor();
         await layoutOk(page, size, "members-seat-freed");
 
         const card = asEli.page.getByRole("region", { name: "Leave campaign" });
         await press(size, card.getByRole("button", { name: "Leave campaign" }));
-        await card.getByText("Your 12 pages only you can read here stay for up to 30 days after you leave, unless you rejoin, and are deleted sooner if a DM frees your seat.").waitFor();
+        await card.getByText("Your 12 private pages here are kept for 30 days, so they're there if you come back. A DM can delete them sooner.").waitFor();
         await press(size, card.getByRole("checkbox", { name: "Delete my private pages here now" }));
         await layoutOk(asEli.page, size, "settings-leave-box");
       } finally {

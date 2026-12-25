@@ -183,7 +183,7 @@ describe("a DM's Members, end to end", () => {
 
       // Remove, with its box: ticked to start, its words when unticked, and the words for an invite for one person.
       // What a removed member left is listed under the members, by name too.
-      const danaRow = list.getByRole("listitem").filter({ hasText: "Dana", hasNotText: "held until" });
+      const danaRow = list.getByRole("listitem").filter({ hasText: "Dana", hasNotText: /·\suntil / });
       await pickInRow(list, "Dana", "Remove from campaign");
       await list.getByText("Remove Dana? Dana loses access to this campaign at once.").waitFor();
       assert.equal(await focusedText(page), "Remove Dana? Dana loses access to this campaign at once.");

@@ -199,7 +199,7 @@ describe("the trash", () => {
 });
 
 describe("Members", () => {
-  test("a double tap on the second held seat's Free this seat now, while the first one's step is open, frees no seat, on a phone", async () => {
+  test("a double tap on the second held seat's Delete now, while the first one's step is open, frees no seat, on a phone", async () => {
     const w = await table();
     for (const displayName of ["Bree", "Corin", "Dana"]) {
       const player = await signedUpAccount(server, { displayName });
@@ -210,11 +210,11 @@ describe("Members", () => {
     }
     const { context, page, asked } = await open(PHONE, `/c/${w.id}/members`, w.dm);
     try {
-      const frees = page.getByRole("button", { name: "Free this seat now", exact: true });
+      const frees = page.getByRole("button", { name: "Delete now", exact: true });
       await press(PHONE, frees.first());
-      await page.getByRole("button", { name: "Free seat", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Delete for good", exact: true }).waitFor();
       const spot = await spotOf(frees.nth(1));
-      const step = page.getByText(/^Free .*'s seat now\? /);
+      const step = page.getByText(/^Delete anything .* kept private here\? /);
       const first = await step.textContent();
       await holdClock(page);
       await pressSpot(page, PHONE, spot);

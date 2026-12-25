@@ -629,7 +629,7 @@ describe("a tab left open", () => {
             await tap("Members", "Remove");
           },
         ],
-        ["free a held seat", members, async () => (await tap("Members", "Free this seat now"), await tap("Members", "Free seat"))],
+        ["free a held seat", members, async () => (await tap("Members", "Delete now"), await tap("Members", "Delete for good"))],
         ["make an invite", members, async () => (await invitePanel(page, (button) => button.tap()), await tap("Invite people", "Make invite"))],
         ["make a new code", members, () => tap("Invites that still work", "New code")],
         ["revoke an invite", members, () => tapTwice(card("Invites that still work").getByRole("button", { name: /^Revoke/ }), (button) => button.tap())],

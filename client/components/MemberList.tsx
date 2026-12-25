@@ -31,6 +31,7 @@ import { useRowsBusy } from "../lib/rowsBusy.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, gap, leading, touch, weight } from "../lib/theme.ts";
 import { shortDayWords } from "../lib/trashWords.ts";
+import { DOING } from "../lib/working.ts";
 import { AskStep } from "./AskStep.tsx";
 import { Button } from "./Button.tsx";
 import { drawnWidth } from "./drawnWidth.ts";
@@ -63,15 +64,15 @@ type Step = { accountId: string; kind: "role"; to: Role } | { accountId: string;
  * so no other row comes up under the finger (`memberRows()`). The shell
  * asks again meanwhile, so a DM who stepped down, whose page then changes
  * as a whole, reads so over the list. Below the
- * members a DM sees the seats held for members who left or were removed in
- * the last 30 days, each with **Free this seat now**, whose step warns
- * that anything they kept private here is deleted for good
+ * members a DM sees who left or was removed in the last 30 days and still
+ * holds a seat, each with **Delete now**, whose step warns that anything
+ * they kept private here is deleted for good and frees the seat
  * (docs/design/m3-pages.md, section 5.11, D-261202-30).
  */
 export function MemberList({ campaign, dm, invites, reloadInvites, session, retry }: { campaign: Campaign; dm: boolean; invites: InvitesState | null; reloadInvites: () => void; session: ScreenSession; retry: () => void }) {
   const [state, setState] = useState<{ status: "loading" } | { status: "ready"; members: MemberRow[]; heldSeats: HeldSeat[] } | { status: "failed"; error: unknown }>({ status: "loading" });
   const [step, setStep] = useState<Step | null>(null);
-  // The held seat whose **Free this seat now** step is open, by its departure's ID. One step shows at a time, a member's or this.
+  // The held seat whose **Delete now** step is open, by its departure's ID. One step shows at a time, a member's or this.
   const [freeing, setFreeing] = useState<string | null>(null);
   const { busy, during } = useRowsBusy();
   const [message, setMessage] = useState<{ text: string; tone: "info" | "error" } | null>(null);
@@ -110,7 +111,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, session, retr
   const asked = step === null ? undefined : members.find((m) => m.accountId === step.accountId && !m.removed);
   const lastDm = step?.kind === "role" && asked?.role === "dm" && step.to !== "dm" && !members.some((m) => m.accountId !== asked.accountId && m.role === "dm" && !m.removed);
   // A step that opens closes the one above it, and a row that goes or the line over the rows moves them, which each put a
-  // step's own **Free seat** or another member's button where the finger aimed. So does a role another DM changed, which
+  // step's own **Delete for good** or another member's button where the finger aimed. So does a role another DM changed, which
   // turns the open step's question into another in place.
   const guard = usePressGuard([step !== null ? `${step.accountId} ${step.kind} ${step.kind === "role" ? `${step.to} ${asked?.role} ${lastDm}` : ""}` : (freeing ?? ""), message?.text ?? "", ...members.map((m) => m.accountId), ...heldSeats.map((seat) => seat.id)]);
 
@@ -161,7 +162,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, session, retr
     };
   }
 
-  /** **Free seat**: the seat frees at once, and the answer is the same whatever happened, so the list is read again. */
+  /** **Delete for good**: the seat frees at once, and the answer is the same whatever happened, so the list is read again. */
   async function free(seat: HeldSeat) {
     const say = answers();
     const since = sessionGeneration();
@@ -325,8 +326,8 @@ export function MemberList({ campaign, dm, invites, reloadInvites, session, retr
                 <li key={seat.id} style={{ display: "flex", flexDirection: "column", gap: gap.within, ...cardRow(i, heldSeats.length) }}>
                   <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, minHeight: touch }}>
                     <span style={{ flex: "1 1 160px", minWidth: 0, ...breaksAnywhere }}>{heldSeatWords(seat.displayName, shortDayWords(seat.until))}</span>
-                    <Button kind="remove" sign="log-out" aria-expanded={opened} onClick={(e) => (opened ? close() : openFree(seat, e.currentTarget))} style={{ marginLeft: "auto" }}>
-                      {MEMBER_WORDS.freeSeatNow}
+                    <Button kind="remove" sign="trash-2" aria-expanded={opened} onClick={(e) => (opened ? close() : openFree(seat, e.currentTarget))} style={{ marginLeft: "auto" }}>
+                      {MEMBER_WORDS.deleteNow}
                     </Button>
                   </div>
                   {opened && (
@@ -335,8 +336,8 @@ export function MemberList({ campaign, dm, invites, reloadInvites, session, retr
                       opener={opener}
                       onLeave={close}
                       act={
-                        <Button kind="remove" armed sign="log-out" aria-busy={busy.has(seat.id) || undefined} onClick={() => send(seat.id, () => free(seat))}>
-                          {MEMBER_WORDS.freeSeat}
+                        <Button kind="remove" armed sign="trash-2" aria-busy={busy.has(seat.id) || undefined} doing={DOING.delete} onClick={() => send(seat.id, () => free(seat))}>
+                          {MEMBER_WORDS.deleteForGood}
                         </Button>
                       }
                     />
