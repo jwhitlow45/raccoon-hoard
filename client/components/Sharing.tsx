@@ -511,28 +511,28 @@ export function AudiencePicker({
   /** What the foot covers, which a row that the keyboard reaches stands clear of. */
   const [covered, setCovered] = useState(0);
   const choices = useRef<HTMLFieldSetElement>(null);
-  const foot = useRef<HTMLDivElement>(null);
   const footWords = useRef<HTMLDivElement>(null);
   const footRoom = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const measure = () => {
-      const [dialog, box, words, room] = [ref.current, foot.current, footWords.current, footRoom.current];
-      if (dialog === null || box === null || words === null || room === null) return;
-      const second = choices.current?.children[1] as HTMLElement | undefined;
-      const choicesEnd = second === undefined ? 0 : second.offsetTop + second.offsetHeight;
-      const buttons = box.offsetHeight - (footIs === "over" ? 0 : words.offsetHeight);
-      const left = dialog.clientHeight - buttons - WORDS_EDGE;
-      const is = left - room.offsetHeight >= Math.max(choicesEnd, 180) ? "held" : left - lineHeight >= 180 ? "over" : "flows";
-      setFootIs(is);
-      setCovered(is === "flows" ? 0 : buttons + words.offsetHeight);
-    };
-    measure();
-    // At once, or the foot would be drawn once at the end of a list that has just come, past the screen's edge. The buttons
-    // and the room are as tall wherever the words stand, so what this decides never changes the answer.
-    const sizes = new ResizeObserver(() => flushSync(measure));
-    for (const box of [ref.current, foot.current, footWords.current]) if (box !== null) sizes.observe(box);
-    return () => sizes.disconnect();
-  }, [ready, footIs]);
+  const footButtons = useRef<HTMLDivElement>(null);
+  /** Reads the sheet, its choices, the buttons and the room, none of which is another size for where the words stand. */
+  const placeFoot = () => {
+    const [dialog, words, room, buttons] = [ref.current, footWords.current, footRoom.current, footButtons.current];
+    if (dialog === null || words === null || room === null || buttons === null) return;
+    const second = choices.current?.children[1] as HTMLElement | undefined;
+    const choicesEnd = second === undefined ? 0 : second.offsetTop + second.offsetHeight;
+    const left = dialog.clientHeight - buttons.offsetHeight - WORDS_EDGE;
+    const is = left - room.offsetHeight >= Math.max(choicesEnd, 180) ? "held" : left - lineHeight >= 180 ? "over" : "flows";
+    setFootIs(is);
+    setCovered(is === "flows" ? 0 : buttons.offsetHeight + words.offsetHeight);
+  };
+  // As it is drawn, or the foot would show once at the end of a list that has just come, past the screen's edge.
+  useLayoutEffect(placeFoot);
+  // And in the frame after a size changed with nothing drawn, as with the window's or the letters'. It reads elements alone,
+  // so the first drawing's own does.
+  useEffect(() => {
+    const unwatch = [ref.current, footWords.current, footButtons.current].flatMap((box) => (box === null ? [] : [watchSize(box, () => flushSync(placeFoot))]));
+    return () => unwatch.forEach((stop) => stop());
+  }, []);
   /** The lines for the audience picked, as said now, with the room of the longest where they hold it, or that room alone. */
   const footLines = (says: boolean, holds: boolean) => (
     <>
@@ -618,32 +618,34 @@ export function AudiencePicker({
           </div>
         )}
         {/* Its ground reaches the sheet's edges. */}
-        <div ref={foot} style={{ position: footIs === "flows" ? "relative" : "sticky", bottom: 0, zIndex: 1, margin: `0 -${space(5)}px ${under(-1)}`, padding: `0 ${space(5)}px ${under(1)}`, background: color.surface }}>
+        <div style={{ position: footIs === "flows" ? "relative" : "sticky", bottom: 0, zIndex: 1, margin: `0 -${space(5)}px ${under(-1)}`, background: color.surface }}>
           <div
             ref={footWords}
-            style={{ ...lines, padding: `${gap.between}px ${space(5)}px`, borderTop: `1px solid ${color.border}`, background: color.surface, ...(footIs === "over" ? { position: "absolute", right: 0, bottom: "100%", left: 0 } : { margin: `0 -${space(5)}px` }) }}
+            style={{ ...lines, padding: `${gap.between}px ${space(5)}px`, borderTop: `1px solid ${color.border}`, background: color.surface, ...(footIs === "over" ? { position: "absolute", right: 0, bottom: "100%", left: 0 } : {}) }}
           >
             <div ref={footIs === "over" ? undefined : footRoom} style={lines}>
               {footLines(true, footIs !== "over")}
             </div>
             {state.error !== null && <ChangeRefused>{state.error}</ChangeRefused>}
           </div>
-          <Foot
-            over
-            oneLine
-            // From 1,024 px it hangs under its box as a picker, `PICKER_WIDTH` wide.
-            small={wide}
-            edge={space(5) + 1}
-            leave={
-              <Button kind="leave" onClick={onClose}>
-                Cancel
+          <div ref={footButtons} style={{ padding: `0 ${space(5)}px ${under(1)}` }}>
+            <Foot
+              over
+              oneLine
+              // From 1,024 px it hangs under its box as a picker, `PICKER_WIDTH` wide.
+              small={wide}
+              edge={space(5) + 1}
+              leave={
+                <Button kind="leave" onClick={onClose}>
+                  Cancel
+                </Button>
+              }
+            >
+              <Button kind="main" sign={what === "hide" ? "lock" : "eye"} disabled={what === null || !ready} aria-describedby={ready && what === null ? whyId : undefined} aria-busy={state.busy || undefined} onClick={() => void share()} cuts>
+                {what === null ? AUDIENCE_WORDS.share : changeLabel(from, to, names)}
               </Button>
-            }
-          >
-            <Button kind="main" sign={what === "hide" ? "lock" : "eye"} disabled={what === null || !ready} aria-describedby={ready && what === null ? whyId : undefined} aria-busy={state.busy || undefined} onClick={() => void share()} cuts>
-              {what === null ? AUDIENCE_WORDS.share : changeLabel(from, to, names)}
-            </Button>
-          </Foot>
+            </Foot>
+          </div>
         </div>
       </div>
     </dialog>
