@@ -8,6 +8,7 @@ import type { Config } from "../config.ts";
 import { ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { liveConfig } from "./live.ts";
+import { recordedDraw } from "./liveStates.ts";
 import { TWIN_CAPS, type Twin } from "./twins.ts";
 
 /*
@@ -22,8 +23,8 @@ import { TWIN_CAPS, type Twin } from "./twins.ts";
  */
 
 /** A twin that listens, on `port`. Close it with `closeTwin()`. */
-/** A twin's app, listening, with the config it reads, which a test may change for a step. */
-export type LiveTwin = Twin & { port: number; config: Config };
+/** A twin's app, listening, with the config it reads, which a test may change for a step, and every client its rooms drew for a build. */
+export type LiveTwin = Twin & { port: number; config: Config; drawn: ReadonlySet<number> };
 
 /** A clock the twins' sockets read, in milliseconds, which the test moves. */
 export type TwinClock = { ms: number };
@@ -47,7 +48,8 @@ export async function openLiveTwin(clock: TwinClock): Promise<LiveTwin> {
     const log = new LogCapture();
     const caps = Object.fromEntries(Object.entries(TWIN_CAPS).map(([k, v]) => [k, String(v)]));
     const config = liveConfig(db.url, { IMAGE_DIR: imageDir, ...caps });
-    const app = await buildApp({ config, pool, log, dist: null, live: { now: () => clock.ms, checkMs: NO_TIMED_CHECK_MS } });
+    const { draw, drawn } = recordedDraw();
+    const app = await buildApp({ config, pool, log, dist: null, live: { now: () => clock.ms, checkMs: NO_TIMED_CHECK_MS, rooms: { draw } } });
     try {
       await app.listen({ port: 0, host: "127.0.0.1" });
     } catch (err) {
@@ -55,7 +57,7 @@ export async function openLiveTwin(clock: TwinClock): Promise<LiveTwin> {
       throw err;
     }
     const port = (app.server.address() as AddressInfo).port;
-    return { url: db.url, owner, pool, app, log, imageDir, egress: null, drop: db.drop, port, config };
+    return { url: db.url, owner, pool, app, log, imageDir, egress: null, drop: db.drop, port, config, drawn };
   } catch (err) {
     await pool?.end();
     await owner?.end();

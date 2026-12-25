@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { DRAWN_CLIENT_MIN } from "../live/rooms.ts";
+import { DRAWN_CLIENT_MIN, drawClient } from "../live/rooms.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
 
 /**
@@ -198,8 +198,9 @@ export function haveOf(messages: readonly Message[], page: string): Array<[strin
 }
 
 /**
- * Every client number a message carries, in each state's structs and delete set, each state vector and each anchor.
- * A build draws each client from `DRAWN_CLIENT_MIN` up, so any other is a number that came from data.
+ * Every client number a message carries, in each state's structs and delete set, each state vector and each anchor,
+ * each of which a test holds to be one its rooms' draw gave out (`recordedDraw()`), so a number that came from data,
+ * even one from `DRAWN_CLIENT_MIN` up, shows (ROOMS-FABLE-14).
  */
 export function clientsOf(msg: Message): number[] {
   const out: number[] = [];
@@ -218,4 +219,17 @@ export function clientsOf(msg: Message): number[] {
     for (const x of [pos.type, pos.item]) if (x !== null) out.push(x.client);
   }
   return out;
+}
+
+/** A draw of each build's client for the rooms, `live.rooms.draw`, that records every number it gives out. */
+export function recordedDraw(): { draw: () => number; drawn: ReadonlySet<number> } {
+  const drawn = new Set<number>();
+  return {
+    draw: () => {
+      const n = drawClient();
+      drawn.add(n);
+      return n;
+    },
+    drawn,
+  };
 }

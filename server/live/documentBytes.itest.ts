@@ -9,12 +9,11 @@ import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { liveConfig, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
-import { bytesHold, bytesOf, clientsOf, comparableStream, docsOf } from "../fixtures/liveStates.ts";
+import { bytesHold, bytesOf, clientsOf, comparableStream, docsOf, recordedDraw } from "../fixtures/liveStates.ts";
 import { freshIp, insertPage, insertSecret, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { buildAnchors } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { LogCapture } from "../testing.ts";
-import { DRAWN_CLIENT_MIN } from "./rooms.ts";
 import { liveOf } from "./socket.ts";
 
 /**
@@ -28,7 +27,8 @@ import { liveOf } from "./socket.ts";
  * after it. Each planted word and each hidden ID is searched in the raw
  * bytes of every state, state vector and anchor, where Yjs would keep
  * deleted text and old names, and never in a decoded document. Every
- * client number they carry must be one a build drew, and the three
+ * client number they carry must be one the rooms' draw gave out
+ * (ROOMS-FABLE-14), and the three
  * readers' first documents compare alike by their structs, so a number
  * that carried what a reader may not read would show (ROOMS-FABLE-6).
  */
@@ -39,13 +39,14 @@ let owner: pg.Pool;
 let app: FastifyInstance;
 let port: number;
 const log = new LogCapture();
+const { draw, drawn } = recordedDraw();
 
 before(async () => {
   db = await scratchDatabase();
   await prepareTestDatabase(db.url);
   pool = testPool({ connectionString: db.url });
   owner = ownerPool(db.url);
-  app = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { rooms: { leftMs: 300 } } });
+  app = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { rooms: { leftMs: 300, draw } } });
   await app.listen({ port: 0, host: "127.0.0.1" });
   port = (app.server.address() as AddressInfo).port;
 });
@@ -211,7 +212,7 @@ describe("the bytes of every state a reader receives", () => {
     }
 
     // Throughout: every client a reader met is one a build drew, and the readers' first documents are alike, struct by struct.
-    for (const [name, s] of Object.entries(readers)) for (const m of s.messages) for (const n of clientsOf(m)) assert.ok(n >= DRAWN_CLIENT_MIN, `${name}: a ${String(m.t)} holds client ${n}, which no build drew`);
+    for (const [name, s] of Object.entries(readers)) for (const m of s.messages) for (const n of clientsOf(m)) assert.ok(drawn.has(n), `${name}: a ${String(m.t)} holds client ${n}, which no build drew`);
     const docsAlike = (name: string) => {
       const [first] = comparableStream([firsts.get(name)!]) as Array<{ body: unknown; secrets: unknown }>;
       return { body: first!.body, secrets: first!.secrets };
@@ -269,7 +270,7 @@ describe("the bytes of every state a reader receives", () => {
       writer.ws.terminate();
       for (const m of opened) {
         assert.equal(m.t, "opened");
-        for (const n of clientsOf(m)) assert.ok(n >= DRAWN_CLIENT_MIN, `${what}: client ${n}, which no build drew`);
+        for (const n of clientsOf(m)) assert.ok(drawn.has(n), `${what}: client ${n}, which no build drew`);
         assert.equal(carries([m], hiddenText, true), null, `${what}: the hidden secret's text`);
       }
       const seen = (m: Record<string, unknown>) => {

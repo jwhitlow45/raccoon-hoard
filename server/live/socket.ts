@@ -84,8 +84,8 @@ export type LiveOptions = {
   settle?: SettleOptions;
   /** How often each campaign's executor checks its sockets. */
   checkMs?: number;
-  /** A room's unload timers: after its last subscription in edit mode closes, and after its load. */
-  rooms?: { leftMs?: number; idleMs?: number };
+  /** A room's unload timers, after its last subscription in edit mode closes and after its load, and the draw of each build's client. */
+  rooms?: { leftMs?: number; idleMs?: number; draw?: () => number };
 };
 
 export type LiveDeps = { config: Config; pool: pg.Pool; sessions: SessionStore; connections: HttpConnections; options?: LiveOptions };
@@ -251,7 +251,8 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   // The pool's own settings, so the settler reaches the same database as the same role, outside the pool.
   const settler = new Settler(pool.options, app.log, opts.settle);
   // The holds are made below, from the rechecks these pages feed, and asked only once a socket opens a page.
-  const rooms = new Rooms({ load: loadRoom(pool, app.log), executors, log: app.log, ...opts.rooms });
+  const { draw, ...roomTimers } = opts.rooms ?? {};
+  const rooms = new Rooms({ load: loadRoom(pool, app.log, undefined, draw), executors, log: app.log, ...roomTimers });
   const pages = new LivePages({
     read: readAccess(pool),
     followed: (campaign, page) => holds.followed(campaign, page),

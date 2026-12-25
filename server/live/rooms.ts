@@ -93,6 +93,11 @@ export const ROOM_LEFT_MS = 60_000;
  */
 export const DRAWN_CLIENT_MIN = 2 ** 28;
 
+/** A build's client, drawn at random from `DRAWN_CLIENT_MIN` up (D-261222-152). */
+export function drawClient(): number {
+  return randomInt(DRAWN_CLIENT_MIN, 2 ** 32);
+}
+
 /** How often a page whose JSON cannot be built writes its error line again, while its tabs retry the open. */
 export const UNBUILDABLE_LOG_MS = 600_000;
 
@@ -294,7 +299,7 @@ class StoreRefused extends Error {}
  * reader would learn that from its number and its size (ROOMS-FABLE-11).
  * Throws Unbuildable for JSON the schema refuses.
  */
-function take(doc: string, stored: StoredDocument): Taken {
+function take(doc: string, stored: StoredDocument, draw: () => number): Taken {
   const count = stored.state === null || stored.history === null ? null : stored.structs ?? countOf(stored.state);
   let differed = false;
   if (stored.state !== null && stored.history !== null && count !== null && count >= 0) {
@@ -313,7 +318,7 @@ function take(doc: string, stored: StoredDocument): Taken {
   if (stored.json === null) throw new Unbuildable(doc, new Error("no JSON read"));
   let ydoc: Y.Doc;
   try {
-    ydoc = buildDocument(stored.json, randomInt(DRAWN_CLIENT_MIN, 2 ** 32));
+    ydoc = buildDocument(stored.json, draw());
   } catch (err) {
     throw new Unbuildable(doc, err);
   }
@@ -336,9 +341,11 @@ function countOf(state: Uint8Array): number | null {
  * campaign's lock comes first, as a save's does (section 6, rule 1): the
  * reader cleanup takes it alone and then secrets' rows before their
  * page's, the order opposite a load's, so without it the two deadlock
- * (ROOMS-OPUS-4).
+ * (ROOMS-OPUS-4). Each build's client comes from `draw`, which a test
+ * records to hold that every client a reader meets is one it gave out
+ * (ROOMS-FABLE-14).
  */
-export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.now): RoomLoad {
+export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.now, draw: () => number = drawClient): RoomLoad {
   const unbuildable = new Map<string, number>();
   /** Whether an unbuildable page's line is due: once a while a page, since its tabs retry each open after `busy`. */
   const due = (campaign: string, page: string): boolean => {
@@ -361,8 +368,8 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
         if (stored === null) return { refused: "gone" } as const;
         const taken: Array<[string, Taken]> = [];
         try {
-          taken.push(["body", take("body", stored.body)]);
-          for (const [id, doc] of stored.secrets) taken.push([id, take(id, doc)]);
+          taken.push(["body", take("body", stored.body, draw)]);
+          for (const [id, doc] of stored.secrets) taken.push([id, take(id, doc, draw)]);
         } catch (err) {
           for (const [, t] of taken) t.ydoc.destroy();
           throw err;

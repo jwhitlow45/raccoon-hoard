@@ -15,7 +15,6 @@ import { insertPage, insertSecret, seedWorld, type SeedPage, type SeedWorld } fr
 import { buildAnchors } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { MESSAGE_CLASSES } from "./deliver.ts";
-import { DRAWN_CLIENT_MIN } from "./rooms.ts";
 import { liveOf } from "./socket.ts";
 
 /**
@@ -243,7 +242,7 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
           clean(`${VIEWER_LABELS[name]} ${where}`, p.b.messages, canaries, c.campaign);
           // Every client the viewer meets is one a build drew, never a number from data, as a stored state with no history
           // built as the fixed client 1 would carry (ROOMS-FABLE-11).
-          for (const s of [p.a, p.b]) for (const m of s.messages) for (const n of clientsOf(m)) assert.ok(n >= DRAWN_CLIENT_MIN, `${VIEWER_LABELS[name]} ${where}: a ${String(m.t)} holds client ${n}, which no build drew`);
+          for (const [s, t] of [[p.a, a], [p.b, b]] as const) for (const m of s.messages) for (const n of clientsOf(m)) assert.ok(t.drawn.has(n), `${VIEWER_LABELS[name]} ${where}: a ${String(m.t)} holds client ${n}, which no build drew`);
           for (const msg of p.a.messages) seen.add(String(msg.t));
         };
         try {
@@ -398,7 +397,7 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
                   dmSocket.send({ t: "close", page });
                   viewer.send({ t: "close", page });
                 }
-                for (const m of got) for (const n of clientsOf(m)) assert.ok(n >= DRAWN_CLIENT_MIN, `${VIEWER_LABELS[name]}: a ${String(m.t)} of a page 4c or Duplicate stored holds client ${n}, which no build drew`);
+                for (const m of got) for (const n of clientsOf(m)) assert.ok(t.drawn.has(n), `${VIEWER_LABELS[name]}: a ${String(m.t)} of a page 4c or Duplicate stored holds client ${n}, which no build drew`);
                 clean(`${VIEWER_LABELS[name]}: a page 4c or Duplicate stored`, got, canaries, c.campaign);
                 assert.ok(!JSON.stringify(got).includes(hiddenWords.content[0]!.content[0]!.text), "the hidden secret's words");
                 opens.push(got.map((m) => ({ ...m, page: "the page" })));

@@ -13,14 +13,14 @@ import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { liveConfig, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
-import { clientsOf, contentOf, decoded } from "../fixtures/liveStates.ts";
+import { clientsOf, contentOf, decoded, recordedDraw } from "../fixtures/liveStates.ts";
 import { freshIp, insertPage, insertSecret, insertTrueValue, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { LogCapture } from "../testing.ts";
 import { asOneRequest, workDoneInRequest } from "../auth/tx.ts";
 import { liveOf } from "./socket.ts";
-import { DRAWN_CLIENT_MIN, loadRoom } from "./rooms.ts";
+import { loadRoom } from "./rooms.ts";
 
 /**
  * Rooms that load and serve (docs/design/m5-coediting.md, sections 1, 5.3
@@ -41,6 +41,7 @@ let owner: pg.Pool;
 let app: FastifyInstance;
 let port: number;
 const log = new LogCapture();
+const { draw, drawn } = recordedDraw();
 const opened: TestSocket[] = [];
 
 before(async () => {
@@ -48,7 +49,7 @@ before(async () => {
   await prepareTestDatabase(db.url);
   pool = testPool({ connectionString: db.url });
   owner = ownerPool(db.url);
-  app = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { rooms: { leftMs: LEFT_MS } } });
+  app = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { rooms: { leftMs: LEFT_MS, draw } } });
   await app.listen({ port: 0, host: "127.0.0.1" });
   port = (app.server.address() as AddressInfo).port;
 });
@@ -255,7 +256,7 @@ describe("a writer's open", () => {
     assert.equal(row.ydoc_id, taken.history);
     assert.equal(row.ydoc_build_structs, structCount(row.body_ydoc!), "its build count is the build's own count");
     assert.equal(clients(taken.sv).length, 1);
-    assert.ok(clients(taken.sv)[0]! >= DRAWN_CLIENT_MIN, "a drawn client, never 1 (ROOMS-FABLE-11)");
+    assert.ok(drawn.has(clients(taken.sv)[0]!), "a client the rooms drew, never 1 (ROOMS-FABLE-11, ROOMS-FABLE-14)");
     assert.ok(contentOf(taken.state!).includes("Built from the JSON"));
 
     const GARBAGE = Buffer.from([0x00, 0x09, 0x01]);
@@ -342,7 +343,7 @@ describe("a writer's open", () => {
     const reset = player.messages.find((m) => m.t === "reset" && m.doc === "body");
     assert.equal(reset?.history, (taken.body as Doc).history, "the body's new history");
     assert.ok(!Buffer.from(reset!.state as string, "base64").equals(state), "and the state built from its JSON, not the one stored");
-    assert.ok(clientsOf(reset!).every((n) => n >= DRAWN_CLIENT_MIN), "under a drawn client");
+    assert.ok(clientsOf(reset!).every((n) => drawn.has(n)), "under a client the rooms drew");
     const built = (await owner.query<{ anchor: Buffer }>("select anchor from page_secrets where id = $1", [shared])).rows[0]!.anchor;
     assert.ok(!built.equals(anchor), "the anchor built again with it");
     assert.equal(anchorIndex(Buffer.from(reset!.state as string, "base64"), built), 1);
