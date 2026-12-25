@@ -397,7 +397,7 @@ describe("revealing and hiding again", () => {
           [{ audience: "chosen", readers: [w.breeId] }, { audience: "party" }, "The party sees this", `Now: ${LONG_NAME} and you. ${party}`],
           [{ audience: "chosen", readers: [w.breeId] }, { audience: "chosen", readers: [w.breeId, w.corinId] }, `Shared with ${LONG_NAME} and Corin`, `Now: ${LONG_NAME} and you. Corin can't read this page yet, so Corin sees this once you share the page.`],
         ] as const) {
-          for (const change of [page, item && { ...item, item: secret }]) if (change !== null) await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, change));
+          for (const body of [page, item && { ...item, item: secret }]) if (body !== null) await change(w.dm, w.id, w.mira.id, body);
           if (page !== null) await dm.page.reload();
           const shown = dm.page.getByRole("group", { name: `Secret: ${label}`, exact: true });
           await press(size, labelOf(shown, "this secret"));

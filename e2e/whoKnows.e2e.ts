@@ -587,7 +587,7 @@ describe("Share again asks first (D-261223-41)", () => {
         ["Ledger", ["Bree", "Corin"]],
         ["Mira Vell", ["Bree"]],
         ["Mira Vell, secret: The ledgers are forged.", ["Bree"]],
-        ["Mira Vell, status", ["Bree"]],
+        ["Mira Vell, status: Dead", ["Bree"]],
       ] as const) {
         const picker = await openAgain(page, PHONE, list, entry);
         assert.equal(await picker.getByRole("radio", { name: "Chosen players" }).isChecked(), true, entry);
