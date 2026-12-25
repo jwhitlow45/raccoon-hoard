@@ -23,17 +23,23 @@ type Entry = {
 
 const entry = (): Entry => (history.state as Entry | null) ?? {};
 
-/** What stands open while the browser is on its way back from a line shut by hand, for the entry it lands on. */
-let settling: readonly string[] | null = null;
+/**
+ * Where the browser is on its way back to from a line shut by hand, and what
+ * stands open there: the lines `kept`, and those `opened` since. The entry
+ * it leaves still says what stood open on it, so each step of the history
+ * shows another view, and Forward opens the line again.
+ */
+let settling: { over: number; kept: readonly string[]; opened: readonly string[] } | null = null;
 
 function moved(): void {
   if (settling !== null) {
     const { over = 0 } = entry();
-    history.replaceState({ ...entry(), lines: settling }, "");
     // Two lines shut within that moment leave two entries to go back.
-    const left = over - settling.length;
-    if (left > 0) history.go(-left);
-    else settling = null;
+    if (over > settling.over) return history.go(settling.over - over);
+    const { kept, opened } = settling;
+    settling = null;
+    history.replaceState({ ...entry(), lines: kept }, "");
+    opened.forEach(openLine);
   }
   notify();
 }
@@ -42,7 +48,7 @@ function notify(): void {
   for (const listener of listeners) listener();
 }
 
-function subscribe(listener: () => void): () => void {
+export function subscribe(listener: () => void): () => void {
   if (listeners.size === 0) window.addEventListener("popstate", moved);
   listeners.add(listener);
   return () => {
@@ -80,25 +86,34 @@ export function goBack(otherwise: string): void {
  * A line shut by hand takes its entry with it, so Back never does nothing.
  */
 export function useOpenLines(): { isOpen: (line: string) => boolean; toggle: (line: string) => void } {
-  const lines = useSyncExternalStore(subscribe, () => (entry().lines ?? []).join(" ")).split(" ");
+  const lines = useSyncExternalStore(subscribe, () => openLines().join(" ")).split(" ");
   return { isOpen: (line) => lines.includes(line), toggle: toggleLine };
 }
 
-function toggleLine(line: string): void {
+/** The lines that stand open, before the browser has gone back from one that shut. */
+export function openLines(): readonly string[] {
+  return settling === null ? (entry().lines ?? []) : [...settling.kept, ...settling.opened];
+}
+
+function openLine(line: string): void {
   const at = entry();
-  const { over = 0, lines = [] } = at;
-  const open = lines.includes(line) ? lines.filter((l) => l !== line) : [...lines, line];
+  history.pushState({ ...at, over: (at.over ?? 0) + 1, lines: [...(at.lines ?? []), line] }, "");
+}
+
+export function toggleLine(line: string): void {
   // Else the browser would scroll to where the page stood when the entry was last on show.
   history.scrollRestoration = "manual";
-  if (settling !== null) settling = open;
-  if (open.length > lines.length) history.pushState({ ...at, over: over + 1, lines: open }, "");
+  const others = (lines: readonly string[]) => lines.filter((l) => l !== line);
+  const { over = 0, lines = [] } = entry();
+  if (settling !== null) {
+    const { over: to, kept, opened } = settling;
+    if (kept.includes(line)) settling = { over: Math.max(0, to - 1), kept: others(kept), opened };
+    else settling = { over: to, kept, opened: opened.includes(line) ? others(opened) : [...opened, line] };
+  } else if (!lines.includes(line)) openLine(line);
+  else if (over === 0) history.replaceState({ ...entry(), lines: others(lines) }, "");
   else {
-    // At once, since the browser takes a moment to go back.
-    history.replaceState({ ...at, lines: open }, "");
-    if (over > 0 && settling === null) {
-      settling = open;
-      history.back();
-    }
+    settling = { over: over - 1, kept: others(lines), opened: [] };
+    history.back();
   }
   notify();
 }

@@ -348,6 +348,19 @@ describe("two devices and the account's changes", () => {
         await press(back);
         await atCampaigns();
 
+        // Forward from there opens the line that was shut, and Back shuts it, so each step shows something else.
+        await visit();
+        await press(line("Email"));
+        await press(line("Password"));
+        await press(line("Email"));
+        await sleep(200);
+        for (const [go, open] of [["goForward", ["Email", "Password"]], ["goBack", ["Password"]], ["goBack", []]] as const) {
+          await page[go]();
+          await waitFor(`${go} to ${open.join(" and ") || "no line"}`, async () => (await isOpen()).join() === open.join() || null);
+        }
+        await page.goBack();
+        await atCampaigns();
+
         // Opened by its address, the page has none before it.
         const fresh = await context.newPage();
         await fresh.goto(`${server.origin}/account`);

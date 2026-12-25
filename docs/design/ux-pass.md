@@ -337,7 +337,8 @@ one somebody came for.
 - On a page that is mostly such lines, as Account, a tap puts the cursor in
   the first field, **Cancel** shuts the line and drops what was typed, and the
   browser's Back shuts the line opened last before it leaves the page, since
-  people press it to shut what they opened (`useOpenLines()`).
+  people press it to shut what they opened (`useOpenLines()`). Forward opens it
+  again, and no two steps of that history show the same lines.
 - A form in a line says it worked in one word at the end of its buttons,
   "Saved", whose room is kept. On a phone, where the main button fills that
   line, the word stands under it. What takes a sentence, as an error, stands
