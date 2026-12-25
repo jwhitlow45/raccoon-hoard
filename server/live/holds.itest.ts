@@ -615,6 +615,32 @@ describe("a page hold whose outcome a settle left unknown", () => {
     for (const s of [dmSocket, playerSocket]) assert.equal(await reopen(s, page), "opened");
   });
 
+  test("of two hidden pages left unknown shows on no other page: a Player opens a page it reads while both are followed", async () => {
+    const { dm, player, campaign } = await table();
+    const [first, second] = [await insertPage(owner, { campaign }), await insertPage(owner, { campaign })];
+    const shown = await insertPage(owner, { campaign, audience: "party" });
+    const playerSocket = await socket(player, campaign);
+    // Trashes, which touch no row but their page's, so the second write never waits on the first's open transaction.
+    const lostTrash = async (page: string) => {
+      loseCommit = "late";
+      settleBlind = true;
+      const res = await within(call("DELETE", `/api/campaigns/${campaign}/pages/${page}`, dm), "the trash's answer", 15_000);
+      settleBlind = false;
+      assert.equal(res.status, 500);
+    };
+    await lostTrash(first);
+    // Each kept COMMIT holds its own connection, which this test lands or drops, as afterEach does for the last.
+    const firstKept = kept!;
+    kept = null;
+    try {
+      await lostTrash(second);
+      assert.equal(await reopen(playerSocket, shown), "opened");
+      assert.deepEqual([await reopen(playerSocket, first), await reopen(playerSocket, second)], ["closed gone", "closed gone"]);
+    } finally {
+      firstKept.drop();
+    }
+  });
+
   test("answers a Player's open of a page it may not read as it answers a missing one, queued behind the settle and while the follow waits", async () => {
     const { dm, player, campaign } = await table();
     const hidden = await insertPage(owner, { campaign });

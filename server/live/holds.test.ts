@@ -710,17 +710,17 @@ describe("a hold's recheck", () => {
     assert.deepEqual(rechecks, [["c1", null, "unknown"]]);
   });
 
-  /** Two page holds of c1 whose COMMITs were lost and stay unknown, with each record's outcome landing when the test says. */
-  async function twoLost() {
+  /** Two page holds of c1, on `pages`, whose COMMITs were lost and stay unknown, with each record's outcome landing when the test says. */
+  async function twoLost(pages: readonly [string, string] = ["p1", "p1"]) {
     const lands = new Map<string, (outcome: "committed") => void>();
     const s = setup({ settles: "unknown", follows: (record) => new Promise((resolve) => lands.set(record.xid, resolve)) });
-    for (const xid of ["98", "99"]) {
+    for (const [n, xid] of ["98", "99"].entries()) {
       const { pool } = fakePool({ xid, commitFails: true });
-      await assert.rejects(s.holds.run(request(PAGE_NARROWS), "a", need(["c1"], "others", "p1"), () => withTx(pool, async () => "x")), CommitOutcomeUnknown);
+      await assert.rejects(s.holds.run(request(PAGE_NARROWS), "a", need(["c1"], "others", pages[n]), () => withTx(pool, async () => "x")), CommitOutcomeUnknown);
     }
     assert.deepEqual(s.rechecks, [
-      ["c1", "p1", "unknown"],
-      ["c1", "p1", "unknown"],
+      ["c1", pages[0], "unknown"],
+      ["c1", pages[1], "unknown"],
     ]);
     await turn();
     return { ...s, land: (xid: string) => lands.get(xid)!("committed") };
@@ -741,6 +741,23 @@ describe("a hold's recheck", () => {
     await until(() => rechecks.length === 4);
     assert.deepEqual(rechecks[3], ["c1", null, "known"]);
     assert.equal(logged.filter((m) => m === "commit settled").length, 4);
+  });
+
+  test("each followed write covers its own page alone until its outcome reads final, though the recheck widens to the campaign (D-261225-2)", async () => {
+    const { holds, rechecks, followed, land } = await twoLost(["p1", "p2"]);
+    const covered = () => ["p1", "p2", "p3"].filter((page) => holds.followed("c1", page));
+    assert.deepEqual(covered(), ["p1", "p2"], "a page no write touched opens");
+    assert.equal(holds.followed("c2", "p1"), false);
+    land("98");
+    await until(() => followed.length === 2);
+    assert.deepEqual(covered(), ["p2"]);
+    land("99");
+    await until(() => rechecks.length === 4);
+    assert.deepEqual(rechecks.slice(2), [
+      ["c1", null, "known"],
+      ["c1", null, "known"],
+    ]);
+    assert.deepEqual(covered(), []);
   });
 
   test("outcomes that read final while a late recheck waits for its turn queue no second one", async () => {

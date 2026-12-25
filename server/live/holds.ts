@@ -202,12 +202,14 @@ export class Holds {
   /**
    * Each campaign's writes whose outcome a settle left unknown, followed
    * until each reads final and then rechecked once, with what the recheck
-   * covers: a page, or the whole campaign once a second write joins. One
-   * watch a campaign, whose list grows by at most one write for each 20
-   * seconds of its executor's time, since each unknown outcome holds the
-   * executor that long.
+   * covers: a page, or the whole campaign once a second write joins. Each
+   * write keeps the page it covers, null for the whole campaign, which an
+   * open asks about, so a write on one hidden page never shows on another
+   * (D-261225-2). One watch a campaign, whose list grows by at most one
+   * write for each 20 seconds of its executor's time, since each unknown
+   * outcome holds the executor that long.
    */
-  readonly #late = new Map<string, { records: CommitRecord[]; page: string | null }>();
+  readonly #late = new Map<string, { records: Array<{ record: CommitRecord; page: string | null }>; page: string | null }>();
 
   readonly #log: HoldsLog;
 
@@ -289,11 +291,11 @@ export class Holds {
   #follow(campaign: string, page: string | null, record: CommitRecord): void {
     const waiting = this.#late.get(campaign);
     if (waiting) {
-      waiting.records.push(record);
+      waiting.records.push({ record, page });
       waiting.page = null;
       return;
     }
-    const watch = { records: [record], page };
+    const watch = { records: [{ record, page }], page };
     this.#late.set(campaign, watch);
     const started = Date.now();
     // A recheck queued and not yet started reads after every outcome that is final by then, so one waits at a time.
@@ -309,7 +311,7 @@ export class Holds {
     };
     void (async () => {
       while (watch.records.length > 0) {
-        const outcome = await this.#settler.follow(watch.records[0]!);
+        const outcome = await this.#settler.follow(watch.records[0]!.record);
         if (outcome === null) break;
         watch.records.shift();
         this.#log.info({ campaignId: campaign, task: "hold", outcome, late: true, tookMs: Date.now() - started }, "commit settled");
@@ -321,12 +323,11 @@ export class Holds {
 
   /**
    * Whether a write on `page`, or on the whole campaign, whose outcome stayed unknown is still followed. An open of such a
-   * page answers `busy` until then (server/live/pages.ts, D-261225-2). Set before the hold's executor is released and
-   * cleared once the last write reads final, after its recheck is queued, so an open that reads after it reads that write.
+   * page answers `busy` until then (server/live/pages.ts, D-261225-2). Each write is set before its hold's executor is
+   * released and cleared once its outcome reads final, so an open that reads after it reads that write.
    */
   followed(campaign: string, page: string): boolean {
-    const watch = this.#late.get(campaign);
-    return watch !== undefined && (watch.page === null || watch.page === page);
+    return this.#late.get(campaign)?.records.some((r) => r.page === null || r.page === page) ?? false;
   }
 
   /** Takes each campaign's executor in ascending ID, releasing those it took when a later one is refused or its wait ends. */
