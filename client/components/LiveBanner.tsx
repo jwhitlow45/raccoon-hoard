@@ -4,6 +4,7 @@ import type { PressView, Unsaved } from "../live/reload.ts";
 import { useReloadPress } from "../live/tabReload.ts";
 import type { LiveView } from "../live/useLive.ts";
 import { LIVE_WORDS } from "../lib/liveWords.ts";
+import { useBackShuts } from "../lib/navigation.ts";
 import { screenWidth } from "../lib/scale.ts";
 import { color, font, leading, radius, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
@@ -129,6 +130,7 @@ export function ReloadQuestion({ question, busy, answer, stay }: { question: Uns
   const text = questionWords(question);
   // Mounted only while it asks, so it is open for as long as it is drawn.
   const guard = useSheetGuard(true, [text], content);
+  useBackShuts(true, () => ref.current?.close());
 
   useEffect(() => {
     const dialog = ref.current;

@@ -338,6 +338,15 @@ arrow at the end. One line in it sets apart what takes something away.
 - It is plain buttons and links and no `role="menu"`, which would take the
   arrow keys and leave Tab out.
 
+**A sheet over the page closes on the browser's Back,** as on Escape, since a
+swipe from a phone's edge is how people get rid of what lies over a page. The
+index on a phone, the audience picker, a cover's sheet, an image's, an
+invite's QR code and the question before **Reload** hold one step of the
+browser's history while they are open (`useBackShuts()` in
+`client/lib/navigation.ts`). Closed any other way, a sheet takes its step with
+it, so no Back does nothing, and a page opened from the index takes the
+step's place.
+
 **A card of lines shows what is there and opens one thing at a time**
 (`client/components/Folds.tsx`), where every form at once would bury the
 one somebody came for.

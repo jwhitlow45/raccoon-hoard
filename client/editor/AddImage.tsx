@@ -5,6 +5,7 @@ import { Foot } from "../components/Foot.tsx";
 import { useSheetGuard } from "../components/rowsInPlace.ts";
 import { PICKER_TYPES } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
+import { useBackShuts } from "../lib/navigation.ts";
 import { safeArea, useLayoutFrom } from "../lib/scale.ts";
 import { color, font, gap, leading, radius, space, weight } from "../lib/theme.ts";
 
@@ -114,6 +115,7 @@ function Sheet({ close, first, children }: { close: () => void; first: RefObject
     return () => dialog?.close();
   }, [first]);
   const guard = useSheetGuard(true);
+  useBackShuts(true, close);
   return (
     <dialog
       ref={ref}

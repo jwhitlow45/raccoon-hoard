@@ -1,13 +1,14 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 
 /**
  * History-based navigation for the small path router (lib/router.ts).
  * `popstate` covers back and forward, and `navigate` notifies directly,
  * because pushState fires no event.
  *
- * From raccoon-vtt's client/lib/navigation.ts at commit d2768be0258d,
- * without its sheet entries, and with the query in the location, which
- * the sign-in page reads its return path from.
+ * From raccoon-vtt's client/lib/navigation.ts at commit d2768be0258d, with
+ * the query in the location, which the sign-in page reads its return path
+ * from. Its sheet entries are this module's own, since an entry here also
+ * says which lines stand open on the page.
  */
 const listeners = new Set<() => void>();
 
@@ -19,29 +20,60 @@ type Entry = {
   over?: number;
   /** The lines open on the page, the first opened first. */
   lines?: readonly string[];
+  /** It stands for the sheets open over the page, which it takes with it. */
+  sheet?: true;
 };
 
 const entry = (): Entry => (history.state as Entry | null) ?? {};
 
 /**
- * Where the browser is on its way back to from a line shut by hand, and what
- * stands open there: the lines `kept`, and those `opened` since. The entry
- * it leaves still says what stood open on it, so each step of the history
- * shows another view, and Forward opens the line again.
+ * Where the browser is on its way back to from a line or a sheet shut by
+ * hand, and what stands open there: the lines `kept`, and those `opened`
+ * since. The entry it leaves still says what stood open on it, so each step
+ * of the history shows another view, and Forward opens the line again.
  */
 let settling: { over: number; kept: readonly string[]; opened: readonly string[] } | null = null;
 
-function moved(): void {
+/** Where the page was asked to go meanwhile. It waits, or the step back under way would leave the page it came to. */
+let after: (() => void) | null = null;
+
+/** What shuts each sheet that is open, the first opened first. */
+const sheets: Array<() => void> = [];
+
+/** The page is about to be loaded again. A step of the history now would take the place of that, and nothing would load. */
+let reloading = false;
+
+function moved(event: Event): void {
   if (settling !== null) {
+    // Nobody pressed Back for this step, so a menu that has opened meanwhile stays open (components/Menu.tsx).
+    event.stopImmediatePropagation();
     const { over = 0 } = entry();
     // Two lines shut within that moment leave two entries to go back.
     if (over > settling.over) return history.go(settling.over - over);
-    const { kept, opened } = settling;
-    settling = null;
-    history.replaceState({ ...entry(), lines: kept }, "");
-    opened.forEach(openLine);
+    settled(over);
+  } else if (entry().sheet !== true && sheets.length > 0) {
+    sheets.at(-1)!();
+    // One that asks first, or one under it, is still open once the page is drawn again, and the next Back is for that.
+    setTimeout(sheetEntry);
   }
   notify();
+}
+
+/** The browser stands where it was on its way to, or goes nowhere, with `over` entries of the page under it: its entry says what is open on it. */
+function settled(over: number): void {
+  if (settling === null) return;
+  const { kept, opened } = settling;
+  settling = null;
+  history.replaceState({ ...withoutSheet(entry()), over, lines: kept }, "");
+  opened.forEach(openLine);
+  sheetEntry();
+  const go = after;
+  after = null;
+  go?.();
+}
+
+function withoutSheet({ sheet: _sheet, ...at }: Entry): Entry {
+  return at;
 }
 
 function notify(): void {
@@ -49,7 +81,10 @@ function notify(): void {
 }
 
 export function subscribe(listener: () => void): () => void {
-  if (listeners.size === 0) window.addEventListener("popstate", moved);
+  if (listeners.size === 0) {
+    window.addEventListener("popstate", moved);
+    leaveSheetEntry();
+  }
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -61,13 +96,20 @@ export function subscribe(listener: () => void): () => void {
  * Goes to `path`, a path on this origin. A link to the page on show adds no
  * entry, as with any link, so one step back always leaves it, and what is
  * open there stays open. `line` stands open when the page shows, as the one
- * that a trip to the sign-in provider began on (lib/ssoTrip.ts).
+ * that a trip to the sign-in provider began on (lib/ssoTrip.ts). A page
+ * opened from a sheet, as from the index on a phone, takes the place of the
+ * sheet's entry, or Back would come to one with nothing open.
  */
 export function navigate(path: string, options: { replace?: boolean; line?: string | undefined } = {}): void {
-  const { came = false, over = 0, lines: open } = entry();
+  if (settling !== null) {
+    after = () => navigate(path, options);
+    return;
+  }
+  const { came = false, over = 0, lines: open, sheet } = entry();
   const here = path === location.pathname + location.search;
   const lines = options.line !== undefined ? { lines: [options.line] } : here && open !== undefined ? { lines: open } : {};
-  if (options.replace || here) history.replaceState({ came, over, ...lines }, "", path);
+  if (options.replace || here) history.replaceState({ came, over, ...lines, ...(here && sheet ? { sheet } : {}) }, "", path);
+  else if (sheet) history.replaceState({ came: true, ...lines }, "", path);
   else history.pushState({ came: true, ...lines }, "", path);
   history.scrollRestoration = "auto";
   notify();
@@ -75,6 +117,10 @@ export function navigate(path: string, options: { replace?: boolean; line?: stri
 
 /** Goes back to the page before this one, whatever was opened here since, or to `otherwise` where this tab has shown no other. */
 export function goBack(otherwise: string): void {
+  if (settling !== null) {
+    after = () => goBack(otherwise);
+    return;
+  }
   const { came = false, over = 0 } = entry();
   if (came) history.go(-1 - over);
   else navigate(otherwise);
@@ -97,7 +143,7 @@ export function openLines(): readonly string[] {
 }
 
 function openLine(line: string): void {
-  const at = entry();
+  const at = withoutSheet(entry());
   history.pushState({ ...at, over: (at.over ?? 0) + 1, lines: [...(at.lines ?? []), line] }, "");
 }
 
@@ -117,6 +163,80 @@ export function toggleLine(line: string): void {
     history.back();
   }
   notify();
+}
+
+/** The entry on show stands for the open sheets, or for none once the last has closed. */
+function sheetEntry(): void {
+  if (settling !== null || reloading) return;
+  const { over = 0, lines = [], sheet = false } = entry();
+  if (sheets.length > 0 === sheet) return;
+  if (sheets.length > 0) history.pushState({ ...entry(), over: over + 1, sheet: true }, "");
+  else {
+    settling = { over: over - 1, kept: lines, opened: [] };
+    history.back();
+  }
+}
+
+/** The part of the browser's Navigation API that names an entry, which TypeScript has no types for yet. */
+type Entries = { currentEntry: { index: number; url: string | null } | null; entries(): Array<{ key: string; url: string | null }>; traverseTo(key: string): { finished: Promise<unknown> } };
+
+/**
+ * A page loaded again with a sheet open stands on the sheet's entry, with
+ * no sheet. It goes to the page's own entry by name and never by a step
+ * back: a reload within a few ms of the sheet's opening leaves Chrome one
+ * entry off, and that step would leave the page. A browser that can't name
+ * the entry, or won't go, stays and drops the mark, so one Back there shows
+ * nothing new.
+ */
+function leaveSheetEntry(): void {
+  const { over = 0, lines = [], sheet } = entry();
+  if (sheet !== true || sheets.length > 0 || settling !== null) return;
+  const browser = (window as unknown as { navigation?: Entries }).navigation;
+  const now = browser?.currentEntry ?? null;
+  const under = browser === undefined || now === null ? undefined : browser.entries()[now.index - 1];
+  settling = { over: over - 1, kept: lines, opened: [] };
+  if (browser === undefined || under === undefined || under.url !== now?.url) settled(over);
+  // It won't go where it already stands, one entry off.
+  else browser.traverseTo(under.key).finished.catch(() => settled(over - 1));
+}
+
+/**
+ * Loads the page again. The question that asked for it goes meanwhile, and
+ * leaves its entry for the page loaded again, which takes it back
+ * (`leaveSheetEntry()`).
+ */
+export function reloadPage(): void {
+  reloading = true;
+  location.reload();
+}
+
+/** Stops a reload that never came, on a page that then goes on as it was. */
+export function stopReload(): void {
+  window.stop();
+  reloading = false;
+  sheetEntry();
+}
+
+/** A sheet opened over the page, which Back shuts with `shut` before it leaves the page. Returns what says that it closed. */
+export function sheetOpened(shut: () => void): () => void {
+  sheets.push(shut);
+  sheetEntry();
+  return () => {
+    const at = sheets.indexOf(shut);
+    if (at !== -1) sheets.splice(at, 1);
+    sheetEntry();
+  };
+}
+
+/**
+ * While `open`, Back shuts the sheet as Escape does, since people press it,
+ * or swipe from the edge on a phone, to be rid of what lies over the page.
+ * `shut` may leave it open, as a sheet that goes back a step of its own.
+ */
+export function useBackShuts(open: boolean, shut: () => void): void {
+  const latest = useRef(shut);
+  latest.current = shut;
+  useEffect(() => (open ? sheetOpened(() => latest.current()) : undefined), [open]);
 }
 
 /** The current path and query, re-rendering on every change. */

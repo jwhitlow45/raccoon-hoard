@@ -4,16 +4,17 @@ import fc from "fast-check";
 import type * as Navigation from "./navigation.ts";
 
 /**
- * The lines open on a page as steps of the browser's history
+ * The lines open on a page and the sheets over it as steps of the browser's history
  * (lib/navigation.ts), against a stand-in for that history. As in a
  * browser, it goes back a moment after it is asked to, and tells of it then.
  */
 
-type State = { came?: boolean; over?: number; lines?: string[] } | null;
+type State = { came?: boolean; over?: number; lines?: string[]; sheet?: true } | null;
 
 let entries: State[] = [];
 let at = 0;
-let told: (() => void) | null = null;
+let told: ((event: unknown) => void) | null = null;
+const event = { stopImmediatePropagation: () => {} };
 /** How far each `go()` still out will move. */
 let asked: number[] = [];
 const globals = globalThis as unknown as Record<string, unknown>;
@@ -24,7 +25,7 @@ function settle(): void {
     const to = at + asked.shift()!;
     if (to < 0 || to >= entries.length) continue;
     at = to;
-    told?.();
+    told?.(event);
   }
 }
 
@@ -37,7 +38,7 @@ async function load(lines?: string[]): Promise<typeof Navigation> {
 }
 
 beforeEach(() => {
-  globals.window = { addEventListener: (_: string, listener: () => void) => void (told = listener), removeEventListener: () => void (told = null) };
+  globals.window = { addEventListener: (_: string, listener: (event: unknown) => void) => void (told = listener), removeEventListener: () => void (told = null) };
   globals.location = { pathname: "/account", search: "" };
   const copy = (state: State) => JSON.parse(JSON.stringify(state)) as State;
   globals.history = {
@@ -116,6 +117,162 @@ test("whatever is opened and shut, by hand, by Back and by Forward, no two neigh
       settle();
       const shown = entries.slice(1).map((state) => linesOf(state).split(" ").sort().join(" "));
       assert.ok(shown.every((view, i) => view !== shown[i - 1]), JSON.stringify(shown));
+      assert.deepEqual(entries.slice(1).map((state) => state?.over ?? 0), entries.slice(1).map((_, i) => i), "each knows how many of the page's are under it");
+    }),
+    { numRuns: 500 },
+  );
+});
+
+/** A sheet as a component has one: open until its own `shut`, or Back, closes it. */
+function sheetOn(page: typeof Navigation) {
+  const sheet = { open: true, shut: () => {} };
+  const closed = page.sheetOpened(() => sheet.shut());
+  sheet.shut = () => {
+    sheet.open = false;
+    closed();
+  };
+  return sheet;
+}
+
+test("Back shuts the sheet opened last and stays on the page, and a sheet shut by hand leaves nothing for Back", async () => {
+  const page = await load(["email"]);
+  page.subscribe(() => undefined);
+  const [under, over] = [sheetOn(page), sheetOn(page)];
+  assert.equal(at, 2, "one step for both");
+  asked.push(-1);
+  settle();
+  assert.deepEqual([under.open, over.open, at], [true, false, 2], "with a step for the one that is left");
+  under.shut();
+  settle();
+  assert.deepEqual([at, page.openLines(), entries[at]?.sheet], [1, ["email"], undefined]);
+});
+
+test("a sheet that only goes back a step of its own is there for the next Back", async () => {
+  const page = await load();
+  page.subscribe(() => undefined);
+  let asks = 0;
+  const closed = page.sheetOpened(() => {
+    if (++asks === 2) closed();
+  });
+  for (const times of [1, 2]) {
+    asked.push(-1);
+    settle();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual([asks, at], [times, times === 1 ? 2 : 1]);
+  }
+});
+
+test("a page opened from a sheet takes the place of the sheet's step, and a link to the page on show doesn't", async () => {
+  const page = await load();
+  page.subscribe(() => undefined);
+  const sheet = sheetOn(page);
+  page.navigate("/account");
+  assert.deepEqual([at, entries[at]?.sheet], [2, true]);
+  page.navigate("/campaigns");
+  sheet.shut();
+  settle();
+  assert.deepEqual([at, entries.length, entries[at]], [2, 3, { came: true }]);
+  page.goBack("/campaigns");
+  settle();
+  assert.equal(at, 1, "one step back is the page the sheet was over");
+});
+
+test("where the page is asked to go while a sheet's step is still being taken back, it goes once that is done, and one step back is the page it left", async () => {
+  for (const go of ["navigate", "goBack"] as const) {
+    const page = await load();
+    page.subscribe(() => undefined);
+    sheetOn(page).shut();
+    page[go]("/campaigns");
+    assert.deepEqual([at, asked], [2, [-1]], "only the sheet's own step is under way");
+    settle();
+    if (go === "navigate") assert.deepEqual([at, entries.length, entries[at], entries[1]?.sheet], [2, 3, { came: true }, undefined]);
+    else assert.equal(at, 0, "the page before this one");
+  }
+});
+
+test("a page loaded again with a sheet open goes to its own step by name, and stays where the browser can't or won't", async () => {
+  const again = async (navigation?: object) => {
+    const page = await load();
+    entries = [{ came: false }, { came: true }, { came: true, over: 1, lines: ["email"], sheet: true }];
+    at = 2;
+    (globals.window as Record<string, unknown>).navigation = navigation;
+    page.subscribe(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return { page, at, now: entries[at] };
+  };
+  const names = (url: string, traverseTo: (key: string) => { finished: Promise<unknown> }) => ({ currentEntry: { index: 2, url: "/account" }, entries: () => ["/campaigns", url, "/account"].map((of, i) => ({ key: `k${i}`, url: of })), traverseTo });
+  const goes = (key: string) => {
+    at = Number(key.slice(1));
+    told?.(event);
+    return { finished: Promise.resolve() };
+  };
+  const refuses = () => ({ finished: Promise.reject(new Error("InvalidStateError")) });
+
+  const went = await again(names("/account", goes));
+  assert.deepEqual([went.at, went.now?.lines, went.now?.over], [1, ["email"], 0]);
+  assert.deepEqual(await again(names("/account", refuses)).then(({ at, now }) => [at, now]), [2, { came: true, over: 0, lines: ["email"] }], "it stood on the page's own step all along");
+  assert.deepEqual(await again().then(({ at, now }) => [at, now]), [2, { came: true, over: 1, lines: ["email"] }]);
+  assert.deepEqual(await again(names("/campaigns", goes)).then(({ at, now }) => [at, now]), [2, { came: true, over: 1, lines: ["email"] }], "the step under it is another page");
+});
+
+test("a page that loads again is asked for no step back as the sheet that asked for it goes, and takes one if it never does", async () => {
+  const page = await load();
+  const done: string[] = [];
+  globals.location = { pathname: "/account", search: "", reload: () => void done.push("reload") };
+  (globals.window as { stop?: () => void }).stop = () => void done.push("stop");
+  page.subscribe(() => undefined);
+  const closed = page.sheetOpened(() => undefined);
+  page.reloadPage();
+  closed();
+  assert.deepEqual([done, asked], [["reload"], []], "the step would be taken in place of the reload");
+  assert.equal(entries[at]?.sheet, true, "which the page loaded again takes back");
+  page.stopReload();
+  settle();
+  assert.deepEqual([done, at, entries[at]?.sheet], [["reload", "stop"], 1, undefined]);
+});
+
+test("whatever is opened and shut over lines, a Back with a sheet open shuts it and nothing else, and no step is left for a sheet shut by hand", async () => {
+  const does = fc.oneof({ weight: 3, arbitrary: fc.constant("sheet") }, fc.constantFrom("email", "name", "settles", "back", "forward"));
+  await fc.assert(
+    fc.asyncProperty(fc.array(does, { maxLength: 24 }), async (steps) => {
+      const page = await load();
+      page.subscribe(() => undefined);
+      let sheet: ReturnType<typeof sheetOn> | null = null;
+      let forward = false;
+      for (const step of steps) {
+        if (step === "sheet") {
+          if (sheet === null) sheet = sheetOn(page);
+          else {
+            sheet.shut();
+            sheet = null;
+          }
+          forward = false;
+          continue;
+        }
+        // A sheet lies over the page's lines.
+        if ((step === "email" || step === "name") && sheet === null) {
+          page.toggleLine(step);
+          forward = false;
+          continue;
+        }
+        settle();
+        const lines = [...page.openLines()];
+        assert.equal(entries[at]?.sheet === true, sheet !== null || (forward && entries[at]?.sheet === true));
+        if (step === "back" && at > 1) {
+          asked.push(-1);
+          settle();
+          if (sheet === null) forward = true;
+          else {
+            assert.deepEqual([sheet.open, page.openLines()], [false, lines]);
+            sheet = null;
+          }
+        } else if (step === "forward" && sheet === null) {
+          asked.push(1);
+          settle();
+          forward = true;
+        }
+      }
+      settle();
       assert.deepEqual(entries.slice(1).map((state) => state?.over ?? 0), entries.slice(1).map((_, i) => i), "each knows how many of the page's are under it");
     }),
     { numRuns: 500 },

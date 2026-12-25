@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { formatInviteCode } from "#shared/inviteCode.ts";
 import { INVITE_WORDS, scanWords } from "../lib/inviteWords.ts";
+import { useBackShuts } from "../lib/navigation.ts";
 import { screenWidth } from "../lib/scale.ts";
 import { color, font, leading, radius, space, weight } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
@@ -32,6 +33,7 @@ export function QrSheet({ open, link, code, campaignName, onClose }: { open: boo
     if (!open && dialog.open) dialog.close();
   }, [open]);
   const guard = useSheetGuard(open);
+  useBackShuts(open, onClose);
 
   return (
     <dialog

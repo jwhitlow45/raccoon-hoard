@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { changesLanded, changesOutNow } from "../lib/api.ts";
 import { keptUnsaved } from "../lib/keptText.ts";
+import { reloadPage, stopReload } from "../lib/navigation.ts";
 import { closedUnsaved } from "../lib/pageStore.ts";
 import { onPreviewChange, readGeneration } from "../lib/preview.ts";
 import { FieldChanges, ReloadPress, SAVES_ITSELF_SELECTOR, settleSources, sourcesUnsaved, type FieldReader, type PressDeps, type PressView, type Unsaved } from "./reload.ts";
@@ -126,8 +127,8 @@ const browser: PressDeps = {
   unsaved: tabUnsaved,
   reachable: (signal) => indexAnswers(signal),
   freeze,
-  reload: () => location.reload(),
-  stop: () => window.stop(),
+  reload: reloadPage,
+  stop: stopReload,
   schedule(run, ms) {
     const timer = setTimeout(run, ms);
     return () => clearTimeout(timer);

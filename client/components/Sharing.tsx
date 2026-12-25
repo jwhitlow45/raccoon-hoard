@@ -5,6 +5,7 @@ import type { Audience, AudienceIds, HistoryChange, Page, PageAudience, RevealIt
 import { changeAudience, getPageHistory, listMembers } from "../lib/api.ts";
 import { AUDIENCE_WORDS, audienceBoxName, audienceInWords, audienceLook, changeKind, changeLabel, changeLine, choiceRoom, historyLine, ledTo, nowWords, onceRestored, onlyYouLine, pickerHeading, readsNow, whoSeesWords } from "../lib/audienceWords.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
+import { useBackShuts } from "../lib/navigation.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { layoutBox, layoutView, safeArea, screenHeight, screenWidth, steadyHeight } from "../lib/scale.ts";
@@ -447,6 +448,7 @@ export function AudiencePicker({
   // Whatever an answer moves, the content's height tells, so none has to be thought of here. Beside it stands what changes
   // the meaning of a button or the order of the Players at one height: the audience it builds on, and the Players.
   const guard = useSheetGuard(opens, [`${from.kind} ${from.readers.join()}`, ...ids], content);
+  useBackShuts(opens, onClose);
 
   const tick = (id: string, on: boolean) => {
     // The boxes stand unticked under another choice, so the first tick there starts from none.

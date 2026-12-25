@@ -5,7 +5,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign, onlyDmLinks } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -358,6 +358,8 @@ describe("narrow screens", () => {
           await page.getByRole("dialog", { name: "Index" }).waitFor();
           await layoutOk(page, size, "menu-long-name");
           await page.keyboard.press("Escape");
+          // The browser still goes back from the menu's step for a moment, and a page loaded meanwhile would lose to that.
+          await waitFor("the menu's step gone", () => page.evaluate(() => (globalThis as unknown as { history: { state: { sheet?: true } | null } }).history.state?.sheet !== true));
         }
         await page.goto(`${server.origin}/c/${worded}/people`);
         await page.getByRole("heading", { level: 1, name: "People" }).waitFor();

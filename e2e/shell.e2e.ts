@@ -548,6 +548,54 @@ describe("the index while things load", () => {
       await context.close();
     }
   });
+
+  test("on a phone Back closes the index and stays on the page, and no step of the history is left where it was closed by hand, a page was opened from it or it was open as the page loaded again", async () => {
+    const { context, page } = await open(WIDTHS[2], "/campaigns");
+    const [first, people] = [server.origin + home, `${server.origin}${home}/people`];
+    try {
+      await page.locator(`main a[href="${home}"]`).first().tap();
+      await page.waitForURL(first);
+      const sheet = page.getByRole("dialog", { name: "Index" });
+      const opened = async () => {
+        await page.getByRole("button", { name: "Menu" }).tap();
+        await waitFor("the sheet in place", async () => (await sheet.boundingBox())?.x === 0);
+        // The sheet takes no press for the moment that a second tap on Menu would come in.
+        await sleep(600);
+      };
+      // The browser steps back from a sheet that Back didn't close in a moment of its own.
+      const step = () => page.evaluate(() => (globalThis as unknown as { history: { state: { sheet?: true } | null } }).history.state?.sheet);
+      const closed = async (stands: string) => {
+        await sheet.waitFor({ state: "hidden" });
+        await waitFor("the page's own step", async () => (await step()) === undefined);
+        assert.equal(page.url(), stands);
+      };
+      await opened();
+      await page.goBack();
+      await closed(first);
+
+      await opened();
+      await sheet.getByRole("link", { name: /^People/ }).tap();
+      await page.waitForURL(people);
+      await page.goBack();
+      await closed(first);
+      await page.goForward();
+      await page.waitForURL(people);
+
+      await opened();
+      await sheet.getByRole("button", { name: "Close" }).tap();
+      await closed(people);
+      await opened();
+      await page.reload();
+      await closed(people);
+      await page.getByRole("button", { name: "Menu" }).waitFor();
+      await page.goBack();
+      await closed(first);
+      await page.goBack();
+      await page.waitForURL(`${server.origin}/campaigns`);
+    } finally {
+      await context.close();
+    }
+  });
 });
 
 describe("the checks themselves", () => {

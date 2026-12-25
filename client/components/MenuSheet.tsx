@@ -1,4 +1,5 @@
 import { useEffect, useRef, type PointerEvent, type ReactNode } from "react";
+import { useBackShuts } from "../lib/navigation.ts";
 import { inLayout, safeArea, screenHeight, screenWidth } from "../lib/scale.ts";
 import { color, space } from "../lib/theme.ts";
 import { IconButton } from "./IconButton.tsx";
@@ -17,7 +18,8 @@ type Pull = { id: number; x: number; y: number; at: number; intent: "pull" | "sc
  * The index on a phone: a modal dialog over the page, from the left edge.
  * showModal gives it the browser's own focus trap, Escape and top layer,
  * and its backdrop is styled in globals.css, which an inline style cannot
- * reach. A tap on the backdrop closes it too. It slides in from the edge
+ * reach. A tap on the backdrop closes it too, and so does the browser's
+ * Back. It slides in from the edge
  * and, closed by **Close**, the backdrop or a pull, back out, and a finger
  * can pull it back toward the edge, which it follows: let go far or fast
  * enough, it closes, and otherwise it springs back (sheetSwipe.ts).
@@ -30,6 +32,7 @@ export function MenuSheet({ open, onClose, children }: { open: boolean; onClose:
   // When a pull's finger last let go, whose lift can still click what was under it, which is not a tap on it (liftsClick).
   const lifted = useRef<number | null>(null);
   const guard = useSheetGuard(open);
+  useBackShuts(open, onClose);
 
   // Closed by the shell, as when a link in it opens another page, it goes at once, with the page it opened.
   useEffect(() => {

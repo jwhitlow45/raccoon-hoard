@@ -9,6 +9,7 @@ import { CoverSheetFlow, point, type Picked, type SheetFacts, type SheetStep } f
 import { imageAddress, previewQuery } from "../lib/imageAddress.ts";
 import { PICKER_TYPES } from "../lib/imageUpload.ts";
 import { descriptionCount, IMAGE_WORDS } from "../lib/imageWords.ts";
+import { useBackShuts } from "../lib/navigation.ts";
 import { PressGuard } from "../lib/pressAgain.ts";
 import { safeArea, screenHeight, screenWidth, steadyHeight, useLayoutFrom } from "../lib/scale.ts";
 import { color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
@@ -123,6 +124,7 @@ export function CoverSheet({ campaignId, page, budget, covers, state, open, wide
   const error = said ?? state.error;
   // A picture's step takes the sheet's place at once, on a phone with its **Save** where a picture was.
   const guard = useSheetGuard(true, [view, error ?? ""]);
+  useBackShuts(true, () => flow.leave());
 
   return (
     <dialog
