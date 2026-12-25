@@ -369,6 +369,9 @@ export class Sharing {
     return new Map([...(this.#deps.known?.() ?? []), ...namesFrom(audience, this.#state.players)]);
   }
 
+  /** Those the last refusal said are no players any more, none for any other. */
+  left: readonly string[] = [];
+
   /** Sends one change, made on `shown` and of what `about` names once the page's writes are stored, and leaves the line that `notice` says after it. */
   async #send(to: AudienceIds, shown: PageAudience | null, about: () => Shows, notice: () => SharingState["notice"]): Promise<boolean> {
     // An item's change with no audience on screen could not say what it was built on, so it is refused, never sent
@@ -404,6 +407,7 @@ export class Sharing {
       if (!this.#stands()) return false;
       // What the last change left is no longer what stands, so there is nothing to undo.
       const gone = err instanceof ApiError && err.code === "audience_changed" ? { notice: null } : {};
+      this.left = leftIds(err);
       this.#set({ busy: false, error: this.#refusal(err, names), ...gone });
       if (err instanceof ApiError && err.code === "no_session") this.#deps.signedOut();
       else if (err instanceof ApiError && err.code === "readers_changed") void this.readPlayers();
@@ -415,13 +419,18 @@ export class Sharing {
 
   #refusal(err: unknown, names: Names): string {
     if (err instanceof ApiError && err.code === "readers_changed") {
-      const ids = Array.isArray(err.detail.ids) ? err.detail.ids.filter((id): id is string => typeof id === "string") : [];
-      return pickedGoneWords(ids, names);
+      return pickedGoneWords(leftIds(err), names);
     }
     if (err instanceof ApiError && err.code === "read_only") return AUDIENCE_WORDS.readOnly;
     if (err instanceof ApiError && err.code === "audience_changed") return this.#deps.stale?.words() ?? audienceChangedWords(this.#deps.title(), this.#deps.item);
     return pageRefusal(err, { change: true });
   }
+}
+
+/** Those a `409 readers_changed` says are no players any more. */
+function leftIds(err: unknown): string[] {
+  const ids = err instanceof ApiError && err.code === "readers_changed" ? err.detail.ids : [];
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
 }
 
 /** What goes out with a page as one text, which another one differs from. */

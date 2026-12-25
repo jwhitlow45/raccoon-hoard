@@ -45,9 +45,9 @@ export function MoreSeeStep({ item, asks, page, opener, questionId, says = false
   const hide = async () => {
     if (hiding || reveals === null) return;
     setHiding(true);
-    const left = withoutMore(asks.saw, asks.now);
+    const left = await reveals.change(item, withoutMore(asks.saw, asks.now), asks.now);
     // The text goes by itself once the value is hidden, but for one that another DM's newer value still holds back.
-    if (await reveals.change(item, left, asks.now)) save(left, asks.stored);
+    if (left !== null) save(left, asks.stored);
     setHiding(false);
   };
   return (

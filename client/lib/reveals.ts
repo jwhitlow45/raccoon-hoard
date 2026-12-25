@@ -1,5 +1,6 @@
 import type { AudienceIds, AudienceInput, PageAudience, RevealItem } from "#shared/pages.ts";
 import { itemKey, type Own } from "./goesAlong.ts";
+import { DMS_ALONE } from "./moreSee.ts";
 import type { PageStore } from "./pageStore.ts";
 import { Sharing, type SharingDeps, type SharingTransport } from "./sharing.ts";
 import type { TrueValues } from "./trueValues.ts";
@@ -116,10 +117,17 @@ export class ItemReveals {
   /**
    * Changes whom an item is set for with no picker, as the question under a
    * field does (client/components/MoreSee.tsx), from the audience it
-   * `shown` there. True once it is stored.
+   * `shown` there. Nobody picked those it is left for here, so any of them
+   * who are no players any more, as the server's refusal says, are left out.
+   * Answers whom it is set for once stored, or null.
    */
-  change(item: RevealItem, to: AudienceIds, shown: PageAudience): Promise<boolean> {
-    return this.#sharingOf(item, false).share(to, shown);
+  async change(item: RevealItem, to: AudienceIds, shown: PageAudience): Promise<AudienceIds | null> {
+    const sharing = this.#sharingOf(item, false);
+    if (await sharing.share(to, shown)) return to;
+    const readers = to.readers.filter((id) => !sharing.left.includes(id));
+    if (readers.length === to.readers.length) return null;
+    const rest: AudienceIds = readers.length === 0 ? DMS_ALONE : { kind: "chosen", readers };
+    return (await sharing.share(rest, shown)) ? rest : null;
   }
 
   #sharingOf(item: RevealItem, picking: boolean): Sharing {

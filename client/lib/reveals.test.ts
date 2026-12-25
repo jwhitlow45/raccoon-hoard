@@ -70,6 +70,29 @@ test("a reveal made on an audience a read has replaced since names that one, so 
   assert.deepEqual(sent[0], { audience: "chosen", readers: ["b"], item: secret, from: { kind: "dms", readers: [] } });
 });
 
+test("hiding a value from a question leaves out those the server says are no players any more, and any other refusal stands", async () => {
+  const party: PageAudience = { kind: "party", readers: [] };
+  const [bree, both] = [{ kind: "chosen" as const, readers: ["b"] }, { kind: "chosen" as const, readers: ["b", "c"] }];
+  const without = (gone: readonly string[]) =>
+    harness({
+      change: async (body) => {
+        const ids = (body.readers ?? []).filter((id) => gone.includes(id));
+        if (ids.length > 0) throw new ApiError(409, "readers_changed", null, { ids });
+        return { kind: body.audience, readers: (body.readers ?? []).map((id) => ({ id, displayName: id })) };
+      },
+    });
+  const corin = without(["c"]);
+  assert.deepEqual(await corin.reveals.change(secret, both, party), bree);
+  assert.deepEqual(corin.sent.map((b) => b.readers), [["b", "c"], ["b"]]);
+  assert.equal(corin.reveals.snapshot()?.sharing.snapshot().error, null);
+  const nobody = without(["b", "c"]);
+  assert.deepEqual(await nobody.reveals.change(secret, both, party), { kind: "dms", readers: [] });
+  assert.equal(nobody.sent.at(-1)?.audience, "dms");
+  const stale = harness({ change: () => Promise.reject(new ApiError(409, "audience_changed", null)) });
+  assert.equal(await stale.reveals.change(secret, both, party), null);
+  assert.equal(stale.sent.length, 1);
+});
+
 test("a reveal names its item and the audience its screen showed, reads the page again, and Undo builds on what it answered", async () => {
   const { reveals, sent, reads, shown } = harness();
   const sharing = reveals.open(secret);
