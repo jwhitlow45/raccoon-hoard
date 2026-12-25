@@ -473,7 +473,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.within}px ${gap.between}px`, marginTop: gap.within - gap.between }}>
           {shares && <AudienceControl page={page} sharing={sharing} state={shared} dmCount={dmCount} wide={wide} />}
           {(alias !== null || itemCounts(page).length > 0) && (
-            <div style={{ flex: "1 1 200px", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.line}px ${gap.between}px` }}>
+            // Beside the box where they all fit in its row, else the whole row under it.
+            <div style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.line}px ${gap.between}px` }}>
               {alias !== null && (
                 <AudienceWord kind="party" quiet>
                   {valueWords.playersSee(alias)}
