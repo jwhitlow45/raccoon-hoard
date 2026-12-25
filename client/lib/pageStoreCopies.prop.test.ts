@@ -12,7 +12,7 @@ import { OTHER_NAMES } from "#shared/pageTypes.ts";
 import { EDITOR_WORDS, keptFieldWords } from "./editorWords.ts";
 import { followProps, Replay } from "./copyProps.ts";
 import { DeviceStore, EPOCH_KEY, MAX_KEPT, parseRecord, type CopyDrafts, type CopyProps, type Guard, type KeptField } from "./deviceStore.ts";
-import { heldNameOf, namesLocked, namesOf, otherNamesOf, unsentDrafts, unsentProperties, type PageState } from "./pageState.ts";
+import { goesAgain, heldNameOf, namesLocked, namesOf, otherNamesOf, unsentDrafts, unsentProperties, type PageState } from "./pageState.ts";
 import { carryHeldName, closedUnsaved, closeStore, heldNameWaiting, PageStore } from "./pageStore.ts";
 import type { Typed } from "./typedEdits.ts";
 import { sessionGeneration, signedOut } from "./session.ts";
@@ -995,6 +995,31 @@ test("a write held for the connection tries again on autosave's steps while the 
   await flush();
   await m.answer("network");
   assert.equal(m.timers.at(-1)?.ms, 2_000);
+});
+
+test("the page counts its requests in a row that met no answer, an answer ends the row, and what failed offline counts as one once the connection is back (D-261225-25)", async () => {
+  const m = await opened();
+  const counts = () => [m.store.snapshot().unanswered, goesAgain(m.store.snapshot())];
+  const again = async () => {
+    const timer = m.timers.at(-1)!;
+    m.timers.splice(m.timers.indexOf(timer), 1);
+    timer.run();
+    await flush();
+  };
+  m.submit("class", "F2");
+  await flush();
+  assert.deepEqual(counts(), [0, false], "a first try is no news");
+  await m.answer("network");
+  assert.deepEqual(counts(), [1, true]);
+  await again();
+  assert.deepEqual(counts(), [1, true], "out again, it is still not stored");
+  await m.answer("network");
+  assert.deepEqual(counts(), [2, true]);
+  m.store.dispatch({ type: "connected" });
+  assert.deepEqual(counts(), [1, true]);
+  await again();
+  await m.answer("ok");
+  assert.deepEqual(counts(), [0, false]);
 });
 
 test("a copy's drafts show in their fields at once and go once its properties are settled, the title with those: one that parses is submitted, one that does not stays a draft, and one the type lacks is kept apart (M3D-ASTRA-06)", async () => {

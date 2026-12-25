@@ -22,7 +22,7 @@ import { SECRET_WORDS } from "../lib/secretWords.ts";
 import type { Edits, KeptField, KnownRecord } from "../lib/deviceStore.ts";
 import { dmAnswer, fencedAsk, fenceNow, stands, type Fence } from "../lib/fence.ts";
 import { Hold } from "../lib/hold.ts";
-import { EDITOR_WORDS, haltWords, keptFieldWords, keptTitleWords, statusWords, strayWords, waitingWords, type StatusLine } from "../lib/editorWords.ts";
+import { EDITOR_WORDS, haltWords, keptFieldWords, keptTitleWords, shownStatus, statusWords, strayWords, waitingWords, type StatusLine } from "../lib/editorWords.ts";
 import { deletesInCopy, dropKept, onKept, peekKept, tabDeletes, type Kept } from "../lib/keptText.ts";
 import type { SecretDeletes } from "../lib/secretDeletes.ts";
 import { holdsDeletionsAlone, keptLabel, PageCopy, takenAt, type Carried, type PageRead } from "../lib/pageCopy.ts";
@@ -39,7 +39,7 @@ import { pagePath } from "../lib/router.ts";
 import { TRASH_WORDS, trashedMeanwhileWords } from "../lib/trashWords.ts";
 import { sizeNote } from "../lib/pageSize.ts";
 import { takePageMade } from "../lib/pageMade.ts";
-import { strays, TITLE, unsentDrafts, unsentProperties } from "../lib/pageState.ts";
+import { goesAgain, strays, TITLE, unsentDrafts, unsentProperties } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { inLayout } from "../lib/scale.ts";
 import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
@@ -782,17 +782,18 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   const view = useSyncExternalStore(session?.subscribe ?? noSubscribe, session?.view ?? noView);
   const halt = view?.halt ?? null;
   const copyKept = view === null || view.copy !== "unkept";
-  // Property writes that met no answer wait for the connection whatever the body's state, so the status says offline
-  // for them too, and warns when the device could not keep them (M3D-ASTRA-07). A copy the device refused while it
+  // Property writes that met no answer go again later whatever the body's state, so the status says so for
+  // them too, and warns when the device could not keep them (M3D-ASTRA-07). A copy the device refused while it
   // would hold properties, or text typed into them and not yet saved, as a field that never blurs, warns too,
   // whatever the body and the connection say, since closing the tab loses them: offline as the body would, and online
   // with words of its own that do not say offline.
-  const propsHeld = useSyncExternalStore(store.subscribe, () => store.snapshot().held.length > 0);
+  const propsHeld = useSyncExternalStore(store.subscribe, () => goesAgain(store.snapshot()));
   const propsUnsaved = useSyncExternalStore(store.subscribe, () => {
     const s = store.snapshot();
     return unsentProperties(s) !== null || unsentDrafts(s) !== null;
   });
   const browserOffline = useSyncExternalStore(onConnection, () => !navigator.onLine);
+  const unanswered = useSyncExternalStore(store.subscribe, () => store.snapshot().unanswered);
   const propsUnkept = copyRef.current !== null && !copyKept && propsUnsaved;
 
   // A page no longer available deletes its copy (section 5.6).
@@ -880,12 +881,12 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     // A session that stopped for good still says its last changes are not saved, over the page read only.
     if (mode !== "edit" || !view) return onStatus(stopped ? { words: statusWords("not_saved"), detail: null, tone: "warning" } : null);
     if (propsUnkept && !browserOffline && view.status !== "not_saved") return onStatus({ words: EDITOR_WORDS.propsUnkept, detail: null, tone: "warning" });
-    const status = view.status === "saved" && (propsHeld || propsUnkept) ? "offline" : view.status;
+    const status = shownStatus({ body: view.status, held: propsHeld || propsUnkept, offline: browserOffline, unanswered });
     const detail = status === "saving" && view.waiting ? waitingWords(view.waiting.why, view.waiting.at, now, copyKept) : null;
-    // Offline with no copy on the device, closing the tab loses the text, so the status warns as Not saved does.
-    const warns = status === "not_saved" || (status === "offline" && !copyKept);
+    // With no copy on the device and no way to the server, closing the tab loses the text, so the status warns as Not saved does.
+    const warns = status === "not_saved" || ((status === "offline" || status === "unreached") && !copyKept);
     onStatus({ words: statusWords(status, copyKept), detail, tone: warns ? "warning" : "quiet", keeps: kept.length > 0 });
-  }, [mode, view, now, stopped, propsHeld, propsUnkept, browserOffline, kept]);
+  }, [mode, view, now, stopped, propsHeld, propsUnkept, browserOffline, kept, unanswered]);
   useEffect(() => () => onStatus(null), []);
 
   /** **Edit here**, from a tab that shows the page read only. Its fence is taken before it asks (M3D-SEC-12). */

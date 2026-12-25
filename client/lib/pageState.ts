@@ -282,6 +282,12 @@ export type PageState = {
   sent: readonly Op[];
   /** Property writes that met no answer while the device keeps a copy, waiting for the connection (`resend`). */
   held: readonly Op[];
+  /**
+   * How many requests of this page in a row met no answer. From the second
+   * on, the status of what waits says that the server can't be reached
+   * (`shownStatus()` in client/lib/editorWords.ts). Any answer ends the row.
+   */
+  unanswered: number;
   /** The last edit of the title and each field on this screen, by key. */
   typed: Typed;
   /**
@@ -419,6 +425,8 @@ export type PageEvent =
   | { type: "cover"; cover: PageCover | null; updatedAt: string }
   /** The connection came back, or the tab was shown again: held writes go again. */
   | { type: "resend" }
+  /** The connection came back. What failed without it counts as one failed try. */
+  | { type: "connected" }
   | { type: "membership"; role: Role; archived: boolean }
   | { type: "close" }
   | { type: "sending"; id: number }
@@ -471,6 +479,7 @@ export function initialPage(membership: Membership, deviceTexts: PageState["devi
     queue: [{ id: 1, epoch: 0, kind: "read" }],
     sent: [],
     held: [],
+    unanswered: 0,
     typed: {},
     owed: null,
     owedDrafts: null,
@@ -699,6 +708,11 @@ export function partsOf(op: Op): string[] {
 /** The edit of the title a write sets, or undefined for none, as from a copy written before copies kept edits. */
 function titleEdit(op: Op): Edit | undefined {
   return op.kind === "set" ? op.edit : op.kind === "props" ? op.input.typed?.[TITLE] : undefined;
+}
+
+/** Whether a property write that met no answer waits to go again, or is out again now. */
+export function goesAgain(state: PageState): boolean {
+  return state.held.length > 0 || (state.unanswered > 0 && [...state.sent, ...state.queue].some((op) => "kept" in op));
 }
 
 /** The titles a title of this screen's may go over, as its page's copy keeps them. */
@@ -1209,6 +1223,8 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       // The held writes are older than anything queued since, so they go first.
       if (state.held.length === 0) return state;
       return { ...state, queue: [...state.held, ...state.queue], held: [] };
+    case "connected":
+      return state.unanswered > 1 ? { ...state, unanswered: 1 } : state;
     case "membership":
       return membershipChanged(state, event.role, event.archived);
     case "audience": {
@@ -1247,7 +1263,8 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
     case "answer": {
       const op = state.sent.find((o) => o.id === event.id);
       if (op === undefined) return state;
-      return answered({ ...state, sent: state.sent.filter((o) => o.id !== event.id) }, op, event.outcome);
+      const unanswered = "error" in event.outcome && noAnswer(event.outcome.error) ? state.unanswered + 1 : 0;
+      return answered({ ...state, unanswered, sent: state.sent.filter((o) => o.id !== event.id) }, op, event.outcome);
     }
     case "end":
       return { ...state, ended: true, queue: [], sent: [] };

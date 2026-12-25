@@ -18,6 +18,8 @@ export const EDITOR_WORDS = {
   saving: "Saving…",
   offline: "Offline, saved on this device",
   offlineUnkept: "Offline, and this device couldn't keep a copy. Keep this page open until you're back online.",
+  unreached: "Can't reach the server, saved on this device",
+  unreachedUnkept: "Can't reach the server, and this device couldn't keep a copy. Keep this page open until you're back online.",
   propsUnkept: "This device couldn't keep a copy of your changes. Keep this page open until they're saved.",
   keptDropped: "This page had more values kept apart than this device keeps, so the oldest of them went.",
   notSaved: "Not saved",
@@ -88,8 +90,26 @@ export function pageStatusLine(editor: StatusLine | null, { writes, waits }: { w
   return waits ? { words: EDITOR_WORDS.notSavedYet, detail: null, tone: "warning" } : editor;
 }
 
-/** The status beside the page's title row. Offline, it says whether the device keeps the edits (`kept`). */
-export function statusWords(status: SaveStatus, kept = true): string {
+/** What the page's status can say: the body's own, or that the server can't be reached. */
+export type ShownStatus = SaveStatus | "unreached";
+
+/**
+ * The page's status, from the body's and what else waits: `held` for
+ * changes of the title or a field that go again later, `offline` for a
+ * browser with no connection, and `unanswered` for the page's requests in a
+ * row that met no answer. The first is most often over in a moment, so it
+ * reads as a save under way does. From the second on the page says why
+ * nothing is stored, which a browser that calls itself online would not:
+ * the server is down, or a network has no way out (D-261225-25).
+ */
+export function shownStatus({ body, held, offline, unanswered }: { body: SaveStatus; held: boolean; offline: boolean; unanswered: number }): ShownStatus {
+  if (body === "not_saved" || body === "offline" || (body === "saved" && !held)) return body;
+  if (offline) return "offline";
+  return unanswered > 1 ? "unreached" : "saving";
+}
+
+/** The status beside the page's title row. While nothing reaches the server, it says whether the device keeps the edits (`kept`). */
+export function statusWords(status: ShownStatus, kept = true): string {
   switch (status) {
     case "saved":
       return EDITOR_WORDS.saved;
@@ -97,6 +117,8 @@ export function statusWords(status: SaveStatus, kept = true): string {
       return EDITOR_WORDS.saving;
     case "offline":
       return kept ? EDITOR_WORDS.offline : EDITOR_WORDS.offlineUnkept;
+    case "unreached":
+      return kept ? EDITOR_WORDS.unreached : EDITOR_WORDS.unreachedUnkept;
     case "not_saved":
       return EDITOR_WORDS.notSaved;
   }

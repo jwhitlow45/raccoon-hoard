@@ -321,6 +321,97 @@ describe("unsaved edits kept on the device", () => {
       }
     });
 
+  for (const size of [PHONE, LAPTOP])
+    test(`a page whose server can't be reached says so from the second failed try on, though the browser is online, for a field as for the text, at ${size.width} px (D-261225-25)`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const made = await newPage(dm, campaign.id, "character", "Corin Ash");
+      const lines = Array.from({ length: 60 }, (_, i) => ({ type: "paragraph", content: [{ type: "text", text: `Line ${i + 1}.` }] }));
+      await db.query("update pages set body = $2 where id = $1", [made.id, JSON.stringify({ type: "doc", content: lines })]);
+      const context = await newContext(size, dm);
+      const words = "Can't reach the server, saved on this device";
+      try {
+        const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
+        await adopted(page);
+        /** Loses every request of one kind until the words show, and counts them. */
+        const lost = async (path: string, change: () => Promise<unknown>) => {
+          let tries = 0;
+          await page.route(`**/${path}`, (route) => {
+            tries++;
+            return route.abort("connectionrefused");
+          });
+          await change();
+          await waitFor("the first try lost", async () => tries > 0 || null);
+          await sleep(500);
+          assert.deepEqual([tries, await status(page)], [1, "Saving…"], "most often it is over in a moment");
+          await waitFor("the words", async () => (await status(page)) === words || null);
+          assert.equal(tries, 2);
+          await sleep(500);
+          await page.unrouteAll({ behavior: "wait" });
+        };
+
+        await addField(page, "Class and level");
+        const field = page.getByLabel("Class and level", { exact: true });
+        await lost("properties", async () => {
+          await field.fill("Fighter 3");
+          await field.press("Enter");
+        });
+        await layoutOk(page, size, "unreached");
+        await waitFor("the field stored", async () => (await storedField(made.id, "class")) === "Fighter 3" || null);
+        await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
+
+        const last = editorOf(page).getByText(/^Line 60\./);
+        const barSays = page.getByRole("toolbar", { name: "Formatting" }).locator("[data-bar-status]");
+        await last.click();
+        const before = (await last.boundingBox())!;
+        await lost("body", () => page.keyboard.type("Low tide. "));
+        await barSays.getByText(words, { exact: true }).waitFor();
+        assert.ok(Math.abs((await last.boundingBox())!.y - before.y) < 1, "the text stays");
+        await layoutOk(page, size, "bar-unreached");
+        await waitFor("the text stored", async () => (await storedText(made.id)).text.includes("Low tide.") || null);
+        await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
+        assert.equal(await barSays.count(), 0);
+      } finally {
+        await context.close();
+      }
+    });
+
+  test("tries that failed with no connection don't say that the server can't be reached once the connection is back (D-261225-25)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "The Tide");
+    const context = await newContext(LAPTOP, dm);
+    try {
+      const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
+      await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
+      await editorOf(page).click();
+      await page.keyboard.type("Low tide.");
+      await waitFor("the first words stored", async () => (await storedText(made.id)).text.includes("Low tide.") || null);
+      await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
+
+      let failed = 0;
+      page.on("requestfailed", (request) => void (request.url().endsWith("/body") && failed++));
+      await context.setOffline(true);
+      await page.keyboard.type(" High");
+      await waitFor("the words", async () => (await status(page)) === "Offline, saved on this device" || null);
+      await waitFor("two tries failed", async () => failed > 1 || null);
+      assert.equal(await status(page), "Offline, saved on this device");
+
+      const held: Route[] = [];
+      await page.route("**/body", (route) => void held.push(route));
+      await context.setOffline(false);
+      await waitFor("the save out again", async () => held.length > 0 || null);
+      assert.equal(await status(page), "Saving…");
+      await held[0]!.continue();
+      await page.unroute("**/body");
+      await waitFor("the rest stored", async () => (await storedText(made.id)).text.includes("Low tide. High") || null);
+      await waitFor("Saved", async () => (await status(page)) === "Saved" || null);
+    } finally {
+      await context.close();
+    }
+  });
+
   test("a save the server stored, whose answer was lost before a reload, goes again first and unchanged, and the edits since build on it", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
@@ -991,7 +1082,7 @@ describe("unsaved edits kept on the device", () => {
     }
   });
 
-  test("a device that refuses to keep a copy says so while offline, and the edit still saves once back online", async () => {
+  test("a device that refuses to keep a copy says so while offline and while the server can't be reached, and the edit still saves once either is back", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const made = await newPage(dm, campaign.id, "lore", "Full device");
@@ -1014,6 +1105,14 @@ describe("unsaved edits kept on the device", () => {
       await layoutOk(page, PHONE, "could-not-keep");
       await context.setOffline(false);
       await waitFor("stored", async () => (await storedText(made.id)).text.includes("Only in this tab.") || null);
+
+      // Online, with a server that can't be reached, it says that in place of Offline (D-261225-25).
+      await page.route("**/body", (route) => route.abort("connectionrefused"));
+      await page.keyboard.type(" Still.");
+      await waitFor("the words", async () => (await status(page)) === "Can't reach the server, and this device couldn't keep a copy. Keep this page open until you're back online." || null);
+      await layoutOk(page, PHONE, "unreached-not-kept");
+      await page.unrouteAll({ behavior: "wait" });
+      await waitFor("stored", async () => (await storedText(made.id)).text.includes("Still.") || null);
     } finally {
       await context.close();
     }

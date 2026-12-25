@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { barSays, EDITOR_WORDS, haltWords, keptFieldWords, pageStatusLine, strayWords, type StatusLine, statusWords, waitingWords } from "./editorWords.ts";
+import { barSays, EDITOR_WORDS, haltWords, keptFieldWords, pageStatusLine, strayWords, type StatusLine, shownStatus, statusWords, waitingWords } from "./editorWords.ts";
 
 test("the formatting bar says every state of the save but Saved and a plain Saving…", () => {
   const says = (words: string, detail: string | null = null) => barSays({ words, detail });
@@ -10,7 +10,19 @@ test("the formatting bar says every state of the save but Saved and a plain Savi
   assert.equal(says(statusWords("saving"), waitingWords("busy", 30_000, 0)), "Saving… Trying again in 30 seconds.");
   assert.equal(says(statusWords("offline")), "Offline, saved on this device");
   assert.equal(says(statusWords("offline", false)), EDITOR_WORDS.offlineUnkept);
+  assert.equal(says(statusWords("unreached")), "Can't reach the server, saved on this device");
+  assert.equal(says(statusWords("unreached", false)), "Can't reach the server, and this device couldn't keep a copy. Keep this page open until you're back online.");
   assert.equal(says(statusWords("not_saved")), "Not saved");
+});
+
+test("the status says that the server can't be reached from the second try in a row without an answer on, for the text and for a field alike (D-261225-25)", () => {
+  const shown = (over: Partial<Parameters<typeof shownStatus>[0]>) => shownStatus({ body: "saving", held: false, offline: false, unanswered: 0, ...over });
+  assert.deepEqual([0, 1, 2, 9].map((unanswered) => shown({ unanswered })), ["saving", "saving", "unreached", "unreached"]);
+  assert.deepEqual([1, 2].map((unanswered) => shown({ body: "saved", held: true, unanswered })), ["saving", "unreached"], "a field that goes again, beside stored text");
+  assert.equal(shown({ body: "saved", held: true, unanswered: 0 }), "saving", "names a busy server put off");
+  assert.equal(shown({ body: "saved", unanswered: 9 }), "saved", "with nothing left to store");
+  assert.deepEqual([shown({ body: "offline", offline: true, unanswered: 9 }), shown({ body: "saved", held: true, offline: true, unanswered: 9 })], ["offline", "offline"], "a browser with no connection says that first");
+  assert.equal(shown({ body: "not_saved", unanswered: 9 }), "not_saved");
 });
 
 test("a refusal an edit can fix says to undo the last change, and any other says to copy the text and reload (M3C-OPUS-5)", () => {

@@ -1401,7 +1401,10 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
       made.resend();
       made.dispatch({ type: "read" });
     };
-    const online = () => made.resend();
+    const online = () => {
+      made.dispatch({ type: "connected" });
+      made.resend();
+    };
     const stopCopies = onCopies(() => made.copiesChanged());
     document.addEventListener("visibilitychange", again);
     addEventListener("online", online);
