@@ -338,11 +338,24 @@ export class Holds {
 
   /**
    * Whether a room holds the page or a socket holds or is opening it, which a save asks before it takes its page's
-   * hold (section 6, rule 3). Asked outside the executor, so an open that starts after it may read the page before the
-   * save commits, and the next recheck closes that subscription `busy` once what it holds is no longer stored.
+   * hold (section 6, rule 3). Asked outside the executor, so an open that starts after it may read the page, or load
+   * its room, before the save commits: a save that took no hold asks again once it commits, and has the page rechecked
+   * with `recheckSoon()` when the answer is now yes (D-261225-11).
    */
   live(campaign: string, page: string): boolean {
     return this.#live(liveKey(campaign), liveKey(page));
+  }
+
+  /**
+   * Queues the page's recheck on its campaign's executor, as a page hold's recheck runs, for a save that took no hold
+   * and found the page held once it committed. The recheck loads a room an open left stale again and sends `reset`, or
+   * closes `busy`, each subscription holding a document the save changed (ROOMS-FABLE-1).
+   */
+  recheckSoon(campaign: string, page: string): void {
+    const key = liveKey(campaign);
+    this.#executors
+      .run(key, SYSTEM, 0, () => this.#recheck(key, liveKey(page), "known"))
+      .catch((err: unknown) => this.#log.error({ err, campaignId: key, pageId: page }, "membership recheck failed"));
   }
 
   /** Takes each campaign's executor in ascending ID, releasing those it took when a later one is refused or its wait ends. */

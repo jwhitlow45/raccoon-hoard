@@ -10,6 +10,7 @@ import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp, imageCleanupOf } from "../app.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { insertSession, liveConfig, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
+import { contentOf } from "../fixtures/liveStates.ts";
 import { accountWithPassword, freshIp, insertPage, insertSecret, ownerPool, prepareTestDatabase, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
 import { ROUTE_HOLDS } from "../http/holds.ts";
 import { LogCapture } from "../testing.ts";
@@ -423,6 +424,30 @@ describe("a save that deletes a secret", () => {
     } finally {
       await blocker.query("rollback").catch(() => undefined);
       blocker.release();
+    }
+  });
+});
+
+describe("a save that took no hold", () => {
+  test("has the page rechecked after its commit when an open took the page after its ask, so a room loaded before the commit serves the old text for a moment alone (ROOMS-FABLE-1, D-261225-11)", async () => {
+    const { dm, player, campaign } = await table();
+    const page = await insertPage(owner, { campaign, audience: "party", body: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Public words" }] }] } });
+    const s = await socket(dm, campaign);
+    assert.equal((await answerTo(s, s.open(page))).t, "opened");
+    const p = await socket(player, campaign);
+    assert.equal((await answerTo(p, p.open(page))).t, "opened");
+    // The save's ask answers as it would just before those opens: nothing holds the page, so it takes no hold.
+    const { holds } = liveOf(app);
+    const live = holds.live.bind(holds);
+    let asks = 0;
+    holds.live = (c: string, pg: string) => (asks++ === 0 ? false : live(c, pg));
+    try {
+      const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Public words, cut" }] }] };
+      assert.equal((await call("POST", `/api/campaigns/${campaign}/pages/${page}/body`, dm, { body: { baseRev: 0, saveId: randomUUID(), doc, newLinks: {}, deleted: [] } })).status, 200);
+      await until("the Player's reset with the saved text", () => p.messages.some((m) => m.t === "reset" && m.doc === "body" && contentOf(m.state as string).includes("cut")));
+      assert.ok(asks >= 2, "the save asked again after its commit");
+    } finally {
+      delete (holds as unknown as { live?: unknown }).live;
     }
   });
 });
