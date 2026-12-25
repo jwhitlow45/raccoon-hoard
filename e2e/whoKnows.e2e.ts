@@ -398,7 +398,6 @@ describe("Who knows what, end to end", () => {
       // Bree's line shut and opened again keeps the row and its Undo.
       const line = hers.getByRole("heading", { level: 2 }).getByRole("button");
       for (const state of ["hidden", "visible"] as const) {
-        await pastDoubleTap(page);
         await press(LAPTOP, line);
         await undo.waitFor({ state });
       }
