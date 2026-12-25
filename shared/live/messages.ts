@@ -2,6 +2,7 @@ import { z } from "zod";
 import { SECRETS_MAX } from "../editor/check.ts";
 import type { PageImage } from "../images.ts";
 import type { LinkMap } from "../pages.ts";
+import { MAX_FRAME_BYTES } from "./limits.ts";
 
 /**
  * The live socket's messages (docs/design/m5-coediting.md, section 4 and
@@ -59,6 +60,43 @@ export const OpenMessage = z.strictObject({
     .refine((have) => Object.keys(have).length <= DOCS_A_PAGE)
     .optional(),
 });
+
+export type OpenMessage = z.infer<typeof OpenMessage>;
+
+/** What a tab holds of a document, as `have` names it: its history and its state vector, base64. */
+export type HeldDoc = { history: string; sv: string };
+
+/**
+ * The `open` a tab sends, whose `have` names as many of the documents it holds as fit in one frame of
+ * `MAX_FRAME_BYTES`: the body first, then the secrets in the order given, which is the page's, up to the first that
+ * does not fit. It counts the frame's own bytes, never a number of documents, since a state vector grows with every
+ * client that ever wrote in its document, so a page many people edited still fits. A document left out, or one whose
+ * state vector passes `STATE_VECTOR_MAX`, comes whole, as with no `have`. Part C, which raises the frame's bound for
+ * edits, brings a cap on received bytes across the server with it, and `have` may then name every document
+ * (ROOMS-OPUS-13).
+ */
+export function openMessage(open: { page: string; o: number; preview?: z.infer<typeof LivePreview> }, held: ReadonlyArray<readonly [string, HeldDoc]>): OpenMessage {
+  const base: OpenMessage = { t: "open", page: open.page, o: open.o, ...(open.preview === undefined ? {} : { preview: open.preview }) };
+  const have: Record<string, HeldDoc> = {};
+  const ordered = [...held.filter(([doc]) => doc === "body"), ...held.filter(([doc]) => doc !== "body")];
+  let bytes = utf8Bytes(JSON.stringify({ ...base, have: {} }));
+  let named = 0;
+  for (const [doc, h] of ordered) {
+    if (h.sv.length > STATE_VECTOR_MAX) continue;
+    const entry = utf8Bytes(JSON.stringify(doc)) + 1 + utf8Bytes(JSON.stringify({ history: h.history, sv: h.sv })) + (named > 0 ? 1 : 0);
+    if (bytes + entry > MAX_FRAME_BYTES) break;
+    have[doc] = { history: h.history, sv: h.sv };
+    bytes += entry;
+    named++;
+  }
+  return named > 0 ? { ...base, have } : base;
+}
+
+const encoder = new TextEncoder();
+
+function utf8Bytes(text: string): number {
+  return encoder.encode(text).length;
+}
 
 export const CloseMessage = z.strictObject({ t: z.literal("close"), page: LiveId });
 

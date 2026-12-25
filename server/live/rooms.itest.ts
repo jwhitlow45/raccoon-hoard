@@ -5,8 +5,10 @@ import { after, afterEach, before, describe, test } from "node:test";
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import * as Y from "yjs";
-import type { BodyJson } from "#shared/editor/check.ts";
-import { BUSY_RETRY_S } from "#shared/live/limits.ts";
+import WebSocket from "ws";
+import { SECRETS_MAX, type BodyJson } from "#shared/editor/check.ts";
+import { BUSY_RETRY_S, MAX_FRAME_BYTES } from "#shared/live/limits.ts";
+import { openMessage } from "#shared/live/messages.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
@@ -458,6 +460,51 @@ describe("what an open sends", () => {
     assert.equal(stored.diff, true);
     assert.equal(stored.history, built.history);
     assert.equal(stored.sv, built.sv);
+  });
+});
+
+describe("an open of a page at the cap of secrets", () => {
+  test(`names in have what fits one frame, so its socket stays open, and each document left out arrives whole and right (ROOMS-OPUS-13)`, async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, body: doc(paragraph(text("Harbor lights"))) });
+    const ids: string[] = [];
+    for (let i = 0; i < SECRETS_MAX; i++) ids.push(await insertSecret(owner, { campaign: w.campaign, page, at: 0, place: i, body: doc(paragraph(text(`Secret number ${i}`))) }));
+    const dm = await connect(w, w.dm);
+    const first = await answer(dm, dm.open(page));
+    const docs = [["body", first.body as Doc] as const, ...(first.secrets as SecretDoc[]).map((x) => [x.id, x] as const)];
+    assert.deepEqual(docs.slice(1).map(([id]) => id), ids);
+    dm.send({ t: "close", page });
+    // The tab's vectors name clients of its own beside the room's, as a tab several people wrote in holds them.
+    const held = docs.map(([id, d]) => {
+      const tab = decoded(d.state!);
+      for (let c = 1; c <= 5; c++) {
+        tab.clientID = 1_000 + c;
+        tab.getMap("tab").set("k", c);
+      }
+      const sv = Buffer.from(Y.encodeStateVector(tab)).toString("base64");
+      tab.destroy();
+      return [id, { history: d.history!, sv }] as const;
+    });
+    const msg = openMessage({ page, o: 0 }, held);
+    assert.ok(Buffer.byteLength(JSON.stringify(msg)) <= MAX_FRAME_BYTES);
+    const named = new Set(Object.keys(msg.have ?? {}));
+    assert.ok(named.has("body") && named.size < docs.length, `${named.size} of ${docs.length} named`);
+    const again = await answer(dm, dm.open(page, undefined, msg.have));
+    assert.equal(again.t, "opened", "the frame fit");
+    const answered = [["body", again.body as Doc] as const, ...(again.secrets as SecretDoc[]).map((x) => [x.id, x] as const)];
+    for (const [i, [id, d]] of answered.entries()) {
+      const whole = docs[i]![1];
+      assert.equal(d.history, whole.history, id);
+      if (named.has(id)) {
+        assert.equal(d.diff, true, `${id} named, so only what the tab lacks`);
+      } else {
+        assert.equal(d.diff, undefined, `${id} left out, so whole`);
+        assert.equal(contentOf(d.state!), contentOf(whole.state!), `${id} as the room holds it`);
+        assert.ok(contentOf(d.state!).includes(`Secret number ${i - 1}`));
+      }
+    }
+    await settled(dm);
+    assert.equal(dm.ws.readyState, WebSocket.OPEN);
   });
 });
 
