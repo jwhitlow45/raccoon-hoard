@@ -561,7 +561,7 @@ test("a text whose field another DM's Change type takes away waits apart, asking
     await settled();
     assert.deepEqual([waiting(), s.asks("status"), textWaits(s.store.snapshot()), s.store.snapshot().notice, s.writes.length], [typed, null, true, null, 1]);
     if (s.device !== null) assert.deepEqual([s.device.held.drafts?.fields, s.device.held.drafts?.asks], [Object.fromEntries(typed), { [status]: true, class: true }], "the header leads there from another page");
-    else assert.deepEqual(typedLeft(key)?.fields, { [status]: "alive" });
+    else assert.deepEqual(typedLeft(key)?.fields, Object.fromEntries(typed));
     // The field left, as it leaves the page, and another read change nothing.
     s.store.dispatch({ type: "leave", key: "class" });
     s.read();
@@ -600,7 +600,7 @@ test("a text whose write finds its field gone stands in its line alone, and a va
   s.store.end();
 });
 
-test("a text whose field is back is saved, or asks again, and one its page's copy or its tab held is shown once as the page opens again", async () => {
+test("a text whose field is back is saved, or asks again, and one its page's copy or its tab held is shown once as the page opens again, a page-wide one too (WYS-SOL-10)", async () => {
   const status = keyOf("status");
   for (const asks of [false, true]) {
     const server = new Server();
@@ -623,6 +623,7 @@ test("a text whose field is back is saved, or asks again, and one its page's cop
     const key = pageKey("c1", `again-${keeps}`);
     const s = keeps ? await copied(server, undefined, { key }) : { ...(await opened(server, { key })), device: null };
     s.type("status", "alive");
+    s.store.dispatch({ type: "type", key: "class", value: "Rogue 3" });
     server.type = "lore";
     s.read();
     await settled();
@@ -631,10 +632,11 @@ test("a text whose field is back is saved, or asks again, and one its page's cop
     await settled();
     const next = keeps ? await copied(server, { props: null, drafts: left }, { key }) : { ...(await opened(server, { key })), device: null };
     const shown = [...strays(next.store.snapshot()), ...(next.device?.held.kept ?? []).map((field) => [field.key, field.value])];
-    assert.deepEqual([shown, server.stored.status], [[[status, "alive"]], "dead"]);
+    assert.deepEqual([shown, server.stored.status, server.plain], [[[status, "alive"], ["class", "Rogue 3"]], "dead", {}]);
     next.drop("status");
+    next.store.dispatch({ type: "drop", key: "class" });
+    assert.equal(typedUnsaved(), false);
     next.store.end();
-    dropTyped(key);
   }
 });
 

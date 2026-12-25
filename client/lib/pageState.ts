@@ -787,12 +787,14 @@ function withDraftOf(state: PageState, drafts: CopyDrafts | null, key: string, d
 
 /**
  * The real name's text and those of the values only some read that this
- * screen holds unsaved, but for the edits `recorded`, which the device
- * holds. Every other text may go over a newer one, as it always did there.
+ * screen holds unsaved, and every text whose field is gone (`strays()`),
+ * but for the edits `recorded`, which the device holds. Every other text
+ * may go over a newer one, as it always did there.
  */
 export function textsLeft(state: PageState, recorded: ReadonlySet<string>): CopyDrafts | null {
-  if (state.server?.values === undefined) return null;
-  const goes = (key: string, sawAlias: boolean | undefined, edit: Edit | undefined) => (key === TITLE ? sawAlias === true : onlyOf(key) !== null) && !recorded.has(edit?.id ?? "");
+  const { server } = state;
+  if (server?.values === undefined) return null;
+  const goes = (key: string, sawAlias: boolean | undefined, edit: Edit | undefined) => (key === TITLE ? sawAlias === true : onlyOf(key) !== null || fieldless(server, key)) && !recorded.has(edit?.id ?? "");
   const owed = state.owed ?? {};
   let left: CopyDrafts | null = null;
   for (const key of keysOf(owed)) if (textIn(owed, key) !== "" && goes(key, owed.sawAlias, owed.typed?.[key])) left = withDraft(left, key, textIn(owed, key), { ...seenIn(owed, key), edit: owed.typed?.[key] });
