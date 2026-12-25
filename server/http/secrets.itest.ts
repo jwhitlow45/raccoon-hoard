@@ -640,53 +640,88 @@ describe("saving secrets", () => {
     await anchorsHold(page.id);
   });
 
-  test("on a short disk a save that leaves the page's bytes equal is taken and one byte more is refused, with a kept body state, a kept secret's state, a renewed one's, a changed one's, a deleted one's and the deleted IDs all counted as the save leaves them (STORED-DOCS-OPUS-4)", async () => {
+  test("a save that leaves the body equal over a state marked −1, one whose bytes apply included, or over a counted one whose bytes do not apply answers 200, keeps it for a room's load to build again, and makes every anchor in a build of the body (STORED-DOCS-OPUS-10)", async () => {
+    const { dm, campaign } = await table();
+    const unbuilt = (body: unknown, clientId: number) => {
+      const ydoc = new Y.Doc();
+      ydoc.clientID = clientId;
+      prosemirrorJSONToYXmlFragment(editorSchema, body, ydoc.getXmlFragment(BODY_FRAGMENT));
+      const state = Buffer.from(Y.encodeStateAsUpdate(ydoc));
+      ydoc.destroy();
+      return state;
+    };
+    const body = doc(paragraph("Harbor"), paragraph("Docks"));
+    // Bytes that apply but count −1 are never read, and bytes counted that do not apply are left for the build.
+    for (const [name, state, structs] of [
+      ["marked −1", unbuilt(body, 7), -1],
+      ["counted and not applying", Buffer.from([0xff, 0xff, 0xff, 0xff, 0xff]), 5],
+    ] as const) {
+      const page = await made(dm, campaign);
+      const [s, t] = [randomUUID(), randomUUID()];
+      assert.equal((await save(dm, campaign, page.id, newSave(0, doc(paragraph("Harbor"), secret(s, paragraph("one")), paragraph("Docks"), secret(t, paragraph("two")))))).statusCode, 200);
+      await owner.query("update pages set body_ydoc = $2, ydoc_structs = $3 where id = $1", [page.id, state, structs]);
+      await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page.id]);
+      const before = await bodyState(page.id);
+      const res = await save(dm, campaign, page.id, newSave(1, doc(paragraph("Harbor"), secret(s, paragraph("one, changed")), paragraph("Docks"), secret(t, paragraph("two")))));
+      assert.equal(res.statusCode, 200, `${name}: ${res.body}`);
+      assert.deepEqual(await bodyState(page.id), before, `${name}: the body keeps the state for a room's load`);
+      const built = buildAnchors(body as BodyJson, []).state;
+      for (const row of await storedSecrets(page.id)) assert.equal(anchorIndex(built, row.anchor), row.at, `${name}: secret ${row.id}'s anchor resolves in a build of the body`);
+    }
+  });
+
+  test("on a short disk a save that leaves the page's bytes equal is taken and one byte more is refused, with the body kept or changed, and a kept body state, a kept secret's state, one sent unchanged, a renewed one's, a changed one's, a deleted one's and the deleted IDs all counted as the save leaves them (STORED-DOCS-OPUS-4, STORED-DOCS-OPUS-10)", async () => {
     const { dm, campaign } = await table();
     const target = await made(dm, campaign);
-    const [held, other, gone, changed, taker] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const [held, other, same, gone, changed, taker] = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
     const h = randomUUID();
     const said = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }, mention(h, "them")] });
-    /** A page in the same state each time: four secrets with states, a body state and two deleted IDs. */
+    /** A page in the same state each time: five secrets with states, a body state and two deleted IDs. */
     async function planted(): Promise<string> {
       const page = await made(dm, campaign);
-      const first = doc(paragraph("a"), secret(held, said("Met ")), secret(other, paragraph("two")), secret(gone, paragraph("gone")), secret(changed, paragraph("y".repeat(2_000))));
+      const first = doc(paragraph("a"), secret(held, said("Met ")), secret(other, paragraph("two")), secret(same, paragraph("three")), secret(gone, paragraph("gone")), secret(changed, paragraph("y".repeat(2_000))));
       assert.equal((await save(dm, campaign, page.id, newSave(0, first, { newLinks: { [h]: target.id } }))).statusCode, 200);
       await owner.query("insert into page_deleted_secrets (campaign_id, page_id, id, deleted_rev) values ($1, $2, $3, 1), ($1, $2, $4, 1)", [campaign, page.id, randomUUID(), randomUUID()]);
-      await plantStates(page.id, [held, other, gone, changed]);
+      await plantStates(page.id, [held, other, same, gone, changed]);
       return page.id;
     }
-    // The save keeps the body, renews the held secret's handle in the new one, changes one secret, deletes one and
-    // leaves one out, its changed secret's text `length` bytes long, where it was 2,000, so some length leaves the
-    // page's bytes equal.
-    const second = (length: number) => newSave(1, doc(paragraph("a"), secret(changed, paragraph("x".repeat(length))), secret(taker, said("Saw "))), { deleted: [gone] });
     const bytes = async (page: string) => (await owner.query<{ text_bytes: number; counted: number }>("select text_bytes, hoard_page_bytes(id) as counted from pages where id = $1", [page])).rows[0]!;
     // The stamps a save's deletions write count in the page's bytes and never refuse it (B4-FABLE-18).
     const stamped = async (page: string) => STAMP_BYTES * Number((await owner.query<{ n: string }>("select count(*) as n from secret_stamps where page_id = $1", [page])).rows[0]!.n);
 
-    const measured = await planted();
-    const before = await bytes(measured);
-    assert.equal(before.text_bytes, before.counted);
-    assert.equal(await stamped(measured), 0);
-    const START = 4_000;
-    assert.equal((await save(dm, campaign, measured, second(START))).statusCode, 200);
-    const stamps = await stamped(measured);
-    const grew = (await bytes(measured)).counted - before.text_bytes - stamps;
-    const equal = START - grew;
-    assert.ok(equal > 0 && equal < 8_000, `a growth of ${grew} bytes`);
+    for (const body of ["a", "b"]) {
+      // The save keeps the body or changes it, renews the held secret's handle in the new one, sends one secret
+      // unchanged, changes one, deletes one and leaves one out, its changed secret's text `length` bytes long, where it
+      // was 2,000, so some length leaves the page's bytes equal.
+      const second = (length: number) =>
+        newSave(1, doc(paragraph(body), secret(same, paragraph("three")), secret(changed, paragraph("x".repeat(length))), secret(taker, said("Saw "))), { deleted: [gone] });
+      const measured = await planted();
+      const before = await bytes(measured);
+      assert.equal(before.text_bytes, before.counted);
+      assert.equal(await stamped(measured), 0);
+      const START = 4_000;
+      assert.equal((await save(dm, campaign, measured, second(START))).statusCode, 200);
+      const stamps = await stamped(measured);
+      const grew = (await bytes(measured)).counted - before.text_bytes - stamps;
+      const equal = START - grew;
+      assert.ok(equal > 0 && equal < 8_000, `body ${body}: a growth of ${grew} bytes`);
 
-    const taken = await planted();
-    const takenBefore = await bytes(taken);
-    const res = await save(dm, campaign, taken, second(equal), lowDisk);
-    assert.equal(res.statusCode, 200, res.body);
-    const takenAfter = takenBefore.text_bytes + stamps;
-    assert.deepEqual(await bytes(taken), { text_bytes: takenAfter, counted: takenAfter }, "the save left the page's bytes equal but for its stamps");
-    await anchorsHold(taken);
+      const taken = await planted();
+      const takenBefore = await bytes(taken);
+      const res = await save(dm, campaign, taken, second(equal), lowDisk);
+      assert.equal(res.statusCode, 200, `body ${body}: ${res.body}`);
+      const takenAfter = takenBefore.text_bytes + stamps;
+      assert.deepEqual(await bytes(taken), { text_bytes: takenAfter, counted: takenAfter }, `body ${body}: the save left the page's bytes equal but for its stamps`);
+      assert.notDeepEqual(await secretState(taken, same), NO_STATE, `body ${body}: the secret sent unchanged kept its state`);
+      assert.equal((await bodyState(taken)).body_ydoc === null, body !== "a", `body ${body}: the body's state stays only with its JSON`);
+      await anchorsHold(taken);
 
-    const refused = await planted();
-    const refusedBefore = await bytes(refused);
-    const over = await save(dm, campaign, refused, second(equal + 1), lowDisk);
-    assert.equal(over.statusCode, 507, over.body);
-    assert.deepEqual(await bytes(refused), refusedBefore, "and one byte more changed nothing");
+      const refused = await planted();
+      const refusedBefore = await bytes(refused);
+      const over = await save(dm, campaign, refused, second(equal + 1), lowDisk);
+      assert.equal(over.statusCode, 507, `body ${body}: ${over.body}`);
+      assert.deepEqual(await bytes(refused), refusedBefore, `body ${body}: and one byte more changed nothing`);
+    }
   });
 
   test("Duplicate stores its copy's body state with its struct count and no history, each copied anchor resolving there, and no secret's state (docs/design/m5-coediting.md, Appendix J)", async () => {
