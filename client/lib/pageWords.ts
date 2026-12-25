@@ -14,7 +14,7 @@ export const PAGE_WORDS = {
   /** The same, when this tab deleted the page's unsaved edits from the device with it (Appendix G, section 5.6). */
   notAvailableCopyDeleted: "This page isn't available to you any more, so your unsaved changes were deleted from this device.",
   /** A page that couldn't be read, while its unsaved edits wait on this device (section 5.6). */
-  copyKept: "Your unsaved changes to this page are kept on this device.",
+  copyKept: "Your changes to this page are saved on this device.",
   /** The signed-out screen, after the sign-out a password change's late answer needs (D-261202-36). */
   copiesDeletedAtSignOut: "This device is signed out, so the unsaved changes kept on it were deleted.",
   offline: "Connect to the internet to make a page.",

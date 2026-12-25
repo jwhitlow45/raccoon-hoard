@@ -25,7 +25,7 @@ import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { drawn, kinds, stateOf } from "../lib/kinds.ts";
 import { inLayout, safeArea, useLayoutFrom, useScale } from "../lib/scale.ts";
-import { color, fade, font, gap, layout, leading, radius, space, touch, wholeLine } from "../lib/theme.ts";
+import { color, fade, font, gap, layout, leading, space, touch, wholeLine } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { useNarrowest } from "../lib/useNarrow.ts";
@@ -131,8 +131,10 @@ export type BarSecret = { make: () => void };
  * What the page's status says of the save while it is out of sight
  * (`barSays` in client/lib/editorWords.ts), as further down a page nothing
  * else says that the text waits on this device. It moves nothing: on a
- * phone it stands at the bar's top, and on a laptop it hangs from the bar's
- * end over the text. A screen reader heard it from the page's own.
+ * phone it stands at the bar's top, and on a laptop in a row of the bar's
+ * own under the icons, over the text. A row as wide as the bar, since words
+ * at its end alone read as the end of the line they cover (WORDS-FABLE-3).
+ * A screen reader heard it from the page's own.
  */
 export type BarStatus = { words: string; warns: boolean };
 
@@ -298,10 +300,10 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
         color: status.warns ? color.dangerText : color.textMuted,
         borderStyle: "solid",
         borderColor: color.border,
-        borderWidth: narrow ? "0 0 1px" : "0 1px 1px",
+        borderWidth: "0 0 1px",
         ...(narrow
-          ? { flex: "0 0 auto", padding: `${space(1)}px ${space(3)}px` }
-          : { position: "absolute", top: "100%", right: 0, maxWidth: "100%", boxSizing: "border-box", padding: `${space(1)}px ${space(2)}px`, background: color.surface, borderRadius: `0 0 ${radius.sm}px ${radius.sm}px`, pointerEvents: "none" }),
+          ? { flex: "0 0 auto", padding: `${space(1)}px ${space(4)}px` }
+          : { position: "absolute", top: "100%", insetInline: 0, padding: `${space(1)}px ${space(3)}px`, background: color.surface, pointerEvents: "none" }),
       }}
     >
       {status.words}

@@ -220,7 +220,7 @@ describe("unsaved edits kept on the device", () => {
   });
 
   for (const size of [PHONE, LAPTOP])
-    test(`offline, a page with unsaved changes that is opened again says they are kept on this device, and it opens by itself once the connection is back, at ${size.width} px`, async () => {
+    test(`offline, a page with unsaved changes that is opened again says they are saved on this device, and it opens by itself once the connection is back, at ${size.width} px`, async () => {
       const dm = await signedUpAccount(server, { displayName: "Bree" });
       const campaign = await newCampaign(server, dm, "Lanterns of Vel");
       const made = await newPage(dm, campaign.id, "lore", "The Tide");
@@ -228,7 +228,7 @@ describe("unsaved edits kept on the device", () => {
       try {
         const page = await openPage(context, `/c/${campaign.id}/lore`);
         const lost = page.getByText("Can't reach the server. Check your connection and try again.", { exact: true });
-        const keptHere = page.getByText("Your unsaved changes to this page are kept on this device.", { exact: true });
+        const keptHere = page.getByText("Your changes to this page are saved on this device.", { exact: true });
         await page.getByRole("link", { name: "The Tide" }).click();
         await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
         await editorOf(page).click();
@@ -338,6 +338,9 @@ describe("unsaved edits kept on the device", () => {
         const box = (await barSays.boundingBox())!;
         assert.ok(box.y >= 0 && box.y + box.height <= size.height && box.x >= 0 && box.x + box.width <= size.width, `in the window: ${JSON.stringify(box)}`);
         assert.equal((await last.boundingBox())!.y, before.y, "the text stays");
+        // A row of the bar's own and not a few words over a line's end, which would read as the line's.
+        const whole = (await page.getByRole("toolbar", { name: "Formatting" }).boundingBox())!;
+        assert.deepEqual([box.x, box.width], [whole.x, whole.width]);
         await layoutOk(page, size, "bar-offline");
 
         // At the page's top its own status says it, and the bar no longer does.
