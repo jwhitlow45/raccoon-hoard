@@ -49,3 +49,22 @@ describe("whether a press landed on the list that hears it", () => {
     assert.equal(on(inDialog, new Box("button", new Box("[popover]", itsRow))), false);
   });
 });
+
+test("where the finger pressed is known until a key is pressed, whether or not the key makes a click (MEMBERS-FIRST-OPUS-6)", async () => {
+  const heard = new Map<string, Array<(e: unknown) => void>>();
+  const globals = globalThis as { window?: unknown };
+  const had = globals.window;
+  globals.window = { addEventListener: (type: string, hears: (e: unknown) => void) => void heard.set(type, [...(heard.get(type) ?? []), hears]) };
+  try {
+    const { pressedPlace } = (await import(`./rowsInPlace.ts?${"keys"}`)) as typeof import("./rowsInPlace.ts");
+    const does = (type: string, e: object) => heard.get(type)?.forEach((hears) => hears({ type, isTrusted: true, timeStamp: 5_000, ...e }));
+    const box = { top: 100, left: 16, right: 116, bottom: 144, width: 100, height: 44 };
+    does("pointerdown", {});
+    does("click", { target: { closest: () => ({ getBoundingClientRect: () => box }) }, detail: 1 });
+    assert.deepEqual(pressedPlace(), box);
+    does("keydown", { key: "Enter" });
+    assert.equal(pressedPlace(), null);
+  } finally {
+    globals.window = had;
+  }
+});

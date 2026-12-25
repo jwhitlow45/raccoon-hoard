@@ -244,10 +244,10 @@ function useHeightMoves(open: boolean, content: RefObject<HTMLElement | null> | 
 const WINDOW = "window";
 const behind = new PressGuard();
 
-/** Where the control stood that was last pressed, as it was pressed, or null after a press by keys. */
+/** Where the control stood that was last pressed, as it was pressed, or null once a key was pressed since. */
 let pressed: LayoutBox | null = null;
 
-/** Where the finger is, for what opens at a press and must not lie there. Null where the last press was one by keys. */
+/** Where the finger is, for what opens at a press and must not lie there. Null where a key was pressed since the last press. */
 export function pressedPlace(): LayoutBox | null {
   return pressed;
 }
@@ -281,6 +281,8 @@ if (typeof window !== "undefined") {
     (e) => {
       presses.key(e.key);
       byKeys = true;
+      // What a key opens without a click, as Enter in a field, has no finger to stand clear of.
+      pressed = null;
     },
     true,
   );
