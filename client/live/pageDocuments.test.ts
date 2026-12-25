@@ -556,6 +556,9 @@ test("a secret hidden, saved and shown again never shows its words from the text
   await settled();
   assert.deepEqual(h.store.page(PAGE)?.text?.secrets.map((x) => x.id), [SECRET], "shown from the read after the add");
   assert.ok(h.shown.slice(shownBefore).every((t) => !t.includes(NAME)));
+  // Whatever came before: an add of a secret the text holds, under a new history, cuts it at once too.
+  h.store.receive({ t: "update", page: PAGE, secrets: { add: [{ id: SECRET, history: HISTORY, sv: EMPTY_SV, state: null }], order: [SECRET] } });
+  assert.deepEqual(JSON.parse(h.shown.at(-1)!).secrets, [], "at the very onChange");
 });
 
 test("facts a message brings give the read text its links and images, so a page hidden since is no link in it (TAB-OPUS-2)", async () => {
