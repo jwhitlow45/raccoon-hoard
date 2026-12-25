@@ -12,6 +12,8 @@ export const CAMPAIGN_WORDS = {
   nameHint: "You can change it later.",
   gone: "This campaign isn't available to you. A DM may have removed you, or deleted it.",
   nothingShared: "Nothing is shared yet.",
+  /** The same in an archived campaign, where nothing will be. */
+  nothingSharedArchived: "Nothing is shared.",
   unconfirmed: "Confirm your email address before you start a campaign.",
   archivedBanner: "This campaign is archived, so it's read only for everyone.",
   archivedOthers: "A DM can reopen it.",
@@ -49,12 +51,20 @@ export function roleWord(role: Role): string {
   return role === "dm" ? "DM" : role === "player" ? "Player" : "Viewer";
 }
 
-/** What a Player's or Viewer's Home says their role reads and where that is, until milestone 6 builds the homes: in the index beside the page, or on a phone (`narrow`) in the one Menu opens. */
-export function memberHomeWords(role: Exclude<Role, "dm">, { narrow, archived }: { narrow: boolean; archived: boolean }): string {
+/** What a Player's or Viewer's Home says their role reads and where that is, until milestone 6 builds the homes: in the index beside the page, or on a phone (`narrow`) in the one Menu opens. `adds` says whether the reader can add pages here, which nobody can in an archived campaign or a preview. */
+export function memberHomeWords(role: Exclude<Role, "dm">, { narrow, adds, dmCount }: { narrow: boolean; adds: boolean; dmCount: number }): string {
   const where = `in the sections ${narrow ? "under Menu" : "on the left"}`;
   if (role === "viewer") return `You're a Viewer, so you read what the party reads. It's ${where}.`;
-  return `You're a Player. What your DM shares with you is ${where}.${archived ? "" : " You can write pages of your own there too, and only you see them."}`;
+  return `You're a Player. What your ${dmsShare(dmCount)} with you is ${where}.${adds ? " You can write pages of your own there too, and only you see them." : ""}`;
 }
+
+/** Under the index, for whoever can add pages: what fills the sections that are empty. */
+export function emptySectionsWords(role: Role, dmCount: number): string {
+  if (role === "dm") return "Empty sections fill in as you add pages. Nothing to set up first.";
+  return `Empty sections fill in as your ${dmsShare(dmCount)} pages or you add your own.`;
+}
+
+const dmsShare = (dmCount: number): string => (dmCount > 1 ? "DMs share" : "DM shares");
 
 /** What New campaign says of a name it refuses before sending it. */
 export function nameProblemWords(problem: CampaignNameProblem): string {

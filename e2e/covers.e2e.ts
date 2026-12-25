@@ -1507,7 +1507,7 @@ describe("flows end to end", () => {
       assert.equal(await b.locator(".hoard-mention-cover").count(), 0, "the mention reads as words");
       await b.goto(`${server.origin}/c/${campaign.id}/people`);
       // The list's empty words, once it has answered, so a slow list cannot pass for an empty one.
-      await b.getByText(/^No people yet\./).waitFor();
+      await b.getByText(/^Nothing in this section is shared with you yet\./).waitFor();
       assert.equal(await b.locator(`img[data-cover="${portrait.image}"]`).count(), 0);
       assert.equal((await fetch(`${server.origin}${small}`, { headers: { cookie: `hoard=${bree.cookie}` } })).status, 404);
 

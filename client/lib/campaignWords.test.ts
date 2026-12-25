@@ -1,15 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ApiError } from "./api.ts";
-import { campaignLimitWords, createdWords, deletedWords, deleteWarning, initials, joinedWords, memberCountWords, memberHomeWords, nameProblemWords, newCampaignsSpentWords, onlyDmCampaignsOf, roleWord } from "./campaignWords.ts";
+import { campaignLimitWords, createdWords, deletedWords, deleteWarning, emptySectionsWords, initials, joinedWords, memberCountWords, memberHomeWords, nameProblemWords, newCampaignsSpentWords, onlyDmCampaignsOf, roleWord } from "./campaignWords.ts";
 
 /** The campaign screens' words (docs/design/m2-campaigns.md, Appendix F). */
 
+test("under the index a DM reads that empty sections fill in as they add pages, and a Player that a DM's shares fill them too (WORDS-FABLE-10)", () => {
+  assert.equal(emptySectionsWords("dm", 2), "Empty sections fill in as you add pages. Nothing to set up first.");
+  assert.equal(emptySectionsWords("player", 1), "Empty sections fill in as your DM shares pages or you add your own.");
+  assert.equal(emptySectionsWords("player", 2), "Empty sections fill in as your DMs share pages or you add your own.");
+});
+
 test("roles, a member's Home and the index's member count say Appendix F's words", () => {
   assert.deepEqual([roleWord("dm"), roleWord("player"), roleWord("viewer")], ["DM", "Player", "Viewer"]);
-  const at = { narrow: false, archived: false };
+  const at = { narrow: false, adds: true, dmCount: 1 };
   assert.equal(memberHomeWords("player", at), "You're a Player. What your DM shares with you is in the sections on the left. You can write pages of your own there too, and only you see them.");
-  assert.equal(memberHomeWords("player", { narrow: true, archived: true }), "You're a Player. What your DM shares with you is in the sections under Menu.", "nobody writes in an archived campaign");
+  assert.equal(memberHomeWords("player", { ...at, dmCount: 2 }), "You're a Player. What your DMs share with you is in the sections on the left. You can write pages of your own there too, and only you see them.");
+  assert.equal(memberHomeWords("player", { narrow: true, adds: false, dmCount: 1 }), "You're a Player. What your DM shares with you is in the sections under Menu.", "nobody writes in an archived campaign or a preview");
   assert.equal(memberHomeWords("viewer", at), "You're a Viewer, so you read what the party reads. It's in the sections on the left.");
   assert.equal(memberHomeWords("viewer", { ...at, narrow: true }), "You're a Viewer, so you read what the party reads. It's in the sections under Menu.");
   assert.equal(memberCountWords(1), "Just you so far");

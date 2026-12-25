@@ -1,8 +1,9 @@
+import type { Role } from "#shared/campaigns.ts";
 import type { Audience, FieldValue, PageTitleProblem, TextFieldProblem } from "#shared/pages.ts";
 import { type Field, fieldOf, PAGE_TYPES, statusMark, type PageType, type StatusMark } from "#shared/pageTypes.ts";
 import { commonWords } from "./accountWords.ts";
 import { ApiError } from "./api.ts";
-import { onlyDmsLabel } from "./audienceWords.ts";
+import { notEvenDms, onlyDmsLabel } from "./audienceWords.ts";
 
 /**
  * The words of the page screens, from docs/design/m3-pages.md, Appendix G,
@@ -20,7 +21,9 @@ export const PAGE_WORDS = {
   offline: "Connect to the internet to make a page.",
   shortOfSpace: "The server is short of space, so pages can't be made right now. Try again later.",
   /** An empty list, for somebody who writes none. Other lists may hold what is shared. */
-  nothingShared: "Nothing in this section is shared yet.",
+  nothingShared: "Nothing in this section is shared with you yet.",
+  yoursAlone: "A page you add here is yours alone.",
+  noPages: "This section has no pages.",
   upToTen: "Up to 10 names.",
   // Words Appendix G leaves out.
   loading: "Loading the page…",
@@ -113,8 +116,14 @@ export function onlyWords(audience: Audience, dmCount: number): string {
 
 /** Who sees a new page, on New page, by the maker's role. */
 export function newPageAudienceWords(role: "dm" | "player", dmCount: number): string {
-  if (role === "player") return "Only you see a new page. Not even the DM sees it.";
+  if (role === "player") return `Only you see a new page. ${notEvenDms(dmCount)}`;
   return dmCount > 1 ? "Only you and the other DMs see a new page." : "Only you see a new page.";
+}
+
+/** What a type's empty list says: to a DM what goes there, by the section's own words, and to anyone else that nothing is shared with them. Whoever can't add a page (`adds`) isn't told to, nor what one of theirs would be (WORDS-OPUS-7). */
+export function emptyListWords(goesHere: string, role: Role, adds: boolean): string {
+  if (role === "dm") return adds ? goesHere : PAGE_WORDS.noPages;
+  return adds ? `${PAGE_WORDS.nothingShared} ${PAGE_WORDS.yoursAlone}` : PAGE_WORDS.nothingShared;
 }
 
 /** Day one's hint under step 2, which says where a new page is shared from (docs/design/m4-audiences.md, Appendix C). */

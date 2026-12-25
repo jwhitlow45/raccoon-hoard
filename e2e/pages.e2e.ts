@@ -412,7 +412,7 @@ describe("audiences", () => {
       await dming.page.getByText("This page isn't available. It may have been deleted.").waitFor();
       assert.equal(await dming.page.getByRole("link", { name: "Characters 0 pages", exact: true }).count(), 1, "the DM counts no character");
       assert.equal(await dming.page.getByRole("link", { name: "People 1 page", exact: true }).count(), 1);
-      await viewing.page.getByText("Nothing in this section is shared yet.", { exact: true }).waitFor();
+      await viewing.page.getByText("Nothing in this section is shared with you yet.", { exact: true }).waitFor();
       assert.equal(await viewing.page.getByRole("link", { name: "New person" }).count(), 0, "a Viewer makes nothing");
       await layoutOk(viewing.page, PHONE, "viewer-list");
     } finally {
@@ -482,6 +482,11 @@ describe("an open page and list follow the campaign", () => {
       await page.getByRole("button", { name: "Page actions" }).click();
       await shownAgain(list);
       await list.getByRole("link", { name: "New person" }).waitFor({ state: "detached" });
+      // An empty section tells nobody to add what no one can (WORDS-OPUS-7).
+      await list.goto(`${server.origin}/c/${campaign.id}/factions`);
+      await list.getByText("This section has no pages.", { exact: true }).waitFor();
+      await list.goto(`${server.origin}/c/${campaign.id}/people`);
+      await list.getByRole("link", { name: /Mira Vell/ }).waitFor();
       await setArchived(false);
       await shownAgain(page);
       await title.waitFor();

@@ -270,7 +270,10 @@ describe("Preview as, end to end", () => {
           await page.getByText(NOT_AVAILABLE, { exact: true }).waitFor();
         }
         await goWithin(page, `/c/${w.id}/members`);
-        await page.getByText(/^You're a Player\. What your DM shares with you is in the sections /).waitFor();
+        // As Bree reads it, but for what a preview can't do (WORDS-01).
+        await page.getByText(`You're a Player. What your DM shares with you is in the sections ${size.phone ? "under Menu" : "on the left"}.`, { exact: true }).waitFor();
+        await goWithin(page, `/c/${w.id}/factions`);
+        await page.getByText("Nothing in this section is shared with you yet.", { exact: true }).waitFor();
         await goWithin(page, `/c/${w.id}/people`);
         await page.getByRole("link", { name: w.mira.title }).waitFor();
         assert.equal(await page.getByRole("link", { name: "Bree's diary" }).count(), 0);

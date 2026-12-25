@@ -106,6 +106,11 @@ export function audienceInWords(audience: PageAudience, dmCount: number): string
   }
 }
 
+/** What a Player's own page adds to **Only me**: that no DM reads it either. */
+export function notEvenDms(dmCount: number): string {
+  return dmCount > 1 ? "Not even the DMs see it." : "Not even the DM sees it.";
+}
+
 /**
  * Who sees the page, under **Who sees this** in the panel (Appendix C),
  * which stands there for a DM and for whoever writes the page. A DM's
@@ -118,7 +123,7 @@ export function whoSeesWords(audience: PageAudience, dmCount: number, trashed = 
   if (restored !== null) return `${capital(onlyDms(dmCount))} see this page. ${restored}`;
   switch (audience.kind) {
     case "author":
-      return "Only you see this page. Not even the DM sees it.";
+      return `Only you see this page. ${notEvenDms(dmCount)}`;
     case "dms":
       return `${capital(onlyDms(dmCount))} see this page.`;
     case "party":

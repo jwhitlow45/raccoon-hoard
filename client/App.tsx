@@ -16,6 +16,7 @@ import { SignedOutShell } from "./components/SignedOutShell.tsx";
 import { SignOutFailed } from "./components/SignOutFailed.tsx";
 import { TryAgain } from "./components/TryAgain.tsx";
 import { commonWords } from "./lib/accountWords.ts";
+import { emptySectionsWords } from "./lib/campaignWords.ts";
 import { ApiError, getCampaign, getSignedIn } from "./lib/api.ts";
 import { campaignAsk, campaignTold } from "./lib/fence.ts";
 import { forgetCampaign, lastCampaign } from "./lib/lastCampaign.ts";
@@ -336,6 +337,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
   const hidden = previewing !== null && (page?.kind === "new" || section === TRASH || section === MEMBERS || section === SETTINGS || section === WHO_KNOWS);
   const at = hidden || (section === WHO_KNOWS && role !== "dm") ? HOME : section;
   if (hidden) page = null;
+  const adds = previewing === null && makesPages(role, campaign.archived);
   // Until the page says its type, the shell keeps the section it showed before, and a page gone or failed has none.
   const shellSection = page?.kind === "page" ? (opened === "none" ? "none" : opened ? sectionOfType(opened.type) : null) : at;
   const crumb = page?.kind === "page" ? (opened === "none" ? undefined : (opened?.title ?? null)) : page?.kind === "new" ? "New page" : undefined;
@@ -348,7 +350,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
       counts={pageCounts}
       trash={previewing === null && role !== "viewer"}
       whoKnows={previewing === null && role === "dm"}
-      adds={previewing === null && makesPages(role, campaign.archived)}
+      fills={adds ? emptySectionsWords(role, dmCount) : null}
       preview={previewBanner}
       pathname={pathname}
     >
@@ -381,7 +383,7 @@ function CampaignPage({ account, id, section, page, pathname, banner }: { accoun
             ) : role === "dm" ? (
               <DayOne campaign={campaign} pages={pages} dmCount={dmCount} narrow={narrow} retry={retry} />
             ) : (
-              <MemberHome campaign={campaign} role={role} pages={pages} narrow={narrow} />
+              <MemberHome campaign={campaign} role={role} adds={adds} dmCount={dmCount} pages={pages} narrow={narrow} />
             )}
           </DmCount>
         </>

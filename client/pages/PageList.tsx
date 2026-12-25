@@ -18,10 +18,11 @@ import { TryAgain } from "../components/TryAgain.tsx";
 import { Words } from "../components/Words.tsx";
 import { ApiError, listPages } from "../lib/api.ts";
 import { audienceInWords, audienceLook } from "../lib/audienceWords.ts";
+import { makesPages } from "../lib/newPage.ts";
 import { AVATAR } from "../lib/coverView.ts";
 import { DOT } from "../lib/dot.ts";
 import { ReadDropped, viewerRead } from "../lib/preview.ts";
-import { changedWords, markOf, newOfTypeWords, PAGE_WORDS, pageCountWords, pageReadWords, pageRefusal, statusWords } from "../lib/pageWords.ts";
+import { changedWords, emptyListWords, markOf, newOfTypeWords, PAGE_WORDS, pageCountWords, pageReadWords, pageRefusal, statusWords } from "../lib/pageWords.ts";
 import { screenSession } from "../lib/pageSession.ts";
 import { statusSeen } from "../lib/pageStatus.ts";
 import { newPagePath, pagePath } from "../lib/router.ts";
@@ -38,8 +39,8 @@ type Listed = { status: "loading" } | { status: "failed"; error: unknown } | { s
  * its pages 100 at a time, by name or by last change, each with its Status
  * mark, its first Other name and when it last changed, and **New person**,
  * the type's own word, as the area's primary action for a writer. Empty,
- * it says what goes there to a writer and "Nothing in this section
- * is shared yet." to a Viewer. `retry` asks for the campaign again, for a refusal that means
+ * it says what goes there to a DM and "Nothing in this section is shared
+ * with you yet." to anyone else (`emptyListWords()`). `retry` asks for the campaign again, for a refusal that means
  * this account no longer reads it. The shell keys the list by the
  * account's role and the campaign's archive, so a change to either drops
  * the rows at once and reads them again, and the list is read again when
@@ -168,7 +169,7 @@ export function PageList({ campaign, role, dmCount, section, type, count, narrow
   // The rows that **Show more** brings come up where it was pressed, so their number counts, and not only their order.
   const guard = usePressGuard(listed.status === "ready" ? [String(listed.rows.length), ...listed.rows.map((row) => row.id)] : []);
   // A preview reads as the Player or the party, and changes nothing (docs/design/m4-audiences.md, section 5.4).
-  const writer = role !== "viewer" && !preview;
+  const adds = !preview && makesPages(role, campaign.archived);
   if (listed.status === "stopped") {
     return (
       <PageColumn narrow={narrow}>
@@ -189,8 +190,7 @@ export function PageList({ campaign, role, dmCount, section, type, count, narrow
         narrow={narrow}
         line={pageCountWords(count)}
         action={
-          writer &&
-          !campaign.archived && (
+          adds && (
             <ButtonLink href={newPagePath(campaign.id, type)} kind="main">
               {newOfTypeWords(type)}
             </ButtonLink>
@@ -226,7 +226,7 @@ export function PageList({ campaign, role, dmCount, section, type, count, narrow
           <TryAgain error={listed.error} again={(byItself) => (byItself ? void refresh() : load())} />
         </>
       ) : listed.rows.length === 0 ? (
-        <p style={muted}>{writer ? section.empty : PAGE_WORDS.nothingShared}</p>
+        <p style={muted}>{emptyListWords(section.empty, role, adds)}</p>
       ) : (
         <>
           <ul {...guard} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within }}>

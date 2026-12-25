@@ -18,13 +18,14 @@ import { TryAgain } from "./TryAgain.tsx";
  * Appendix F): the campaign's name, what their role reads and where, until
  * milestone 6 builds the homes. `pages` is how many pages they can read,
  * their own included, so only none at all says that nothing is shared.
+ * `adds` says whether they can add pages here, as nobody can in a preview.
  */
-export function MemberHome({ campaign, role, pages, narrow }: { campaign: Pick<Campaign, "name" | "archived">; role: Exclude<Role, "dm">; pages: number; narrow: boolean }) {
+export function MemberHome({ campaign, role, adds, dmCount, pages, narrow }: { campaign: Pick<Campaign, "name" | "archived">; role: Exclude<Role, "dm">; adds: boolean; dmCount: number; pages: number; narrow: boolean }) {
   return (
     <PageColumn narrow={narrow}>
       <PageTitle>{campaign.name}</PageTitle>
-      <p style={{ ...muted, color: color.text }}>{memberHomeWords(role, { narrow, archived: campaign.archived })}</p>
-      {pages === 0 && <p style={muted}>{CAMPAIGN_WORDS.nothingShared}</p>}
+      <p style={{ ...muted, color: color.text }}>{memberHomeWords(role, { narrow, adds, dmCount })}</p>
+      {pages === 0 && <p style={muted}>{campaign.archived ? CAMPAIGN_WORDS.nothingSharedArchived : CAMPAIGN_WORDS.nothingShared}</p>}
     </PageColumn>
   );
 }

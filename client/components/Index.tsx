@@ -19,10 +19,9 @@ export type IndexCampaign = { id: string; name: string; memberCount: number };
  * where each row is a full 44 px target. Its first row, the campaign with
  * its member count, opens **Your campaigns** (docs/design/m2-campaigns.md,
  * section 8). `current` is null while the shell knows no section to mark.
- * `adds` says whether the reader can add pages here, which the last line is
- * for.
+ * `fills` is the last line, for a reader who can add pages here.
  */
-export function Index({ campaign, current, rowHeight, counts, trash = false, whoKnows = false, adds = false, own = true }: { campaign: IndexCampaign; current: Section | null; rowHeight: number | string; counts: PageCounts | null; trash?: boolean; whoKnows?: boolean; adds?: boolean; own?: boolean }) {
+export function Index({ campaign, current, rowHeight, counts, trash = false, whoKnows = false, fills = null, own = true }: { campaign: IndexCampaign; current: Section | null; rowHeight: number | string; counts: PageCounts | null; trash?: boolean; whoKnows?: boolean; fills?: string | null; own?: boolean }) {
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 2 }}>
       <Link
@@ -51,9 +50,9 @@ export function Index({ campaign, current, rowHeight, counts, trash = false, who
           </li>
         ))}
       </ul>}
-      {adds && (
+      {fills !== null && (
         <p style={{ margin: "auto 0 0", padding: `${space(3)}px ${space(2.5)}px 0`, fontSize: 12, color: color.textMuted, lineHeight: 1.5 }}>
-          Empty sections fill in as you add pages. Nothing to set up first.
+          {fills}
         </p>
       )}
     </div>

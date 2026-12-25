@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ApiError } from "./api.ts";
-import { bytesWords, changedWords, changeTypeWords, onlyWords, dayOneHint, fieldGoneWords, markedNameWords, markOf, newOfTypeWords, newPageAudienceWords, pageCountWords, pageReadWords, pageRefusal, statusWords, titleProblemWords } from "./pageWords.ts";
+import { bytesWords, changedWords, changeTypeWords, onlyWords, dayOneHint, emptyListWords, fieldGoneWords, markedNameWords, markOf, newOfTypeWords, newPageAudienceWords, pageCountWords, pageReadWords, pageRefusal, statusWords, titleProblemWords } from "./pageWords.ts";
 
 /** The page screens' words (docs/design/m3-pages.md, Appendix G). */
 
@@ -9,7 +9,8 @@ test("a new page's audience: Only you for a DM page, or Only the DMs when there 
   assert.deepEqual([onlyWords("dms", 1), onlyWords("dms", 2), onlyWords("author", 2)], ["Only you", "Only the DMs", "Only me"]);
   assert.equal(newPageAudienceWords("dm", 1), "Only you see a new page.");
   assert.equal(newPageAudienceWords("dm", 2), "Only you and the other DMs see a new page.");
-  assert.equal(newPageAudienceWords("player", 2), "Only you see a new page. Not even the DM sees it.");
+  assert.equal(newPageAudienceWords("player", 1), "Only you see a new page. Not even the DM sees it.");
+  assert.equal(newPageAudienceWords("player", 2), "Only you see a new page. Not even the DMs see it.");
   assert.equal(dayOneHint(1), "Only you see a new page. Share it from the box under its title when the party should read it.");
   assert.equal(dayOneHint(2), "Only you and the other DMs see a new page. Share it from the box under its title when the party should read it.");
 });
@@ -70,4 +71,13 @@ test("the server's refusals carry its numbers into Appendix G's words", () => {
   assert.equal(pageReadWords(refusal(409, "session_changed", {})), taken);
   assert.equal(pageReadWords(new ApiError(0, "network", null)), "Can't reach the server. Check your connection and try again.");
   assert.deepEqual([bytesWords(268_435_456), bytesWords(2_097_152), bytesWords(1_572_864), bytesWords(68_719_476_736), bytesWords(1_610_612_736)], ["256 MiB", "2 MiB", "1.5 MiB", "64 GiB", "1.5 GiB"]);
+});
+
+test("an empty list tells nobody to add a page who can't, and a Player that nothing is shared with them rather than what a DM puts there (WORDS-FABLE-1, WORDS-OPUS-7)", () => {
+  const goesHere = "No people yet. Add who the party meets.";
+  assert.equal(emptyListWords(goesHere, "dm", true), goesHere);
+  assert.equal(emptyListWords(goesHere, "dm", false), "This section has no pages.", "an archived campaign's");
+  assert.equal(emptyListWords(goesHere, "player", true), "Nothing in this section is shared with you yet. A page you add here is yours alone.");
+  assert.equal(emptyListWords(goesHere, "player", false), "Nothing in this section is shared with you yet.", "an archived campaign's or a preview's");
+  assert.equal(emptyListWords(goesHere, "viewer", false), "Nothing in this section is shared with you yet.");
 });

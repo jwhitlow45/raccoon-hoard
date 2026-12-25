@@ -178,13 +178,13 @@ describe("membership as the page sees it", () => {
       await page.getByText(/^You're a Player\. What your DM shares with you is in the sections /).waitFor();
       const index = page.getByRole("navigation", { name: "Campaign" });
       await index.getByText("3 members").waitFor();
-      await index.getByText(/^Empty sections fill in as you add pages\./).waitFor();
+      await index.getByText("Empty sections fill in as your DM shares pages or you add your own.", { exact: true }).waitFor();
       assert.equal(await page.getByRole("button", { name: "Make invite link" }).count(), 0, "no Day one for a Player");
       await index.getByRole("link", { name: /^People/ }).click();
       await page.getByRole("heading", { level: 1, name: "People" }).waitFor();
       assert.match((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "", /^The Long Road\s\/\sPeople$/);
       // The list's own read is done, so only the next move can find the removal.
-      await page.getByText("No people yet.", { exact: false }).waitFor();
+      await page.getByText("Nothing in this section is shared with you yet. A page you add here is yours alone.", { exact: true }).waitFor();
 
       await db.query("delete from campaign_members where campaign_id = $1 and account_id = (select id from users where email = $2)", [campaign.id, player.email]);
       await index.getByRole("link", { name: /^Places/ }).click();

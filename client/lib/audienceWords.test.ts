@@ -63,7 +63,8 @@ test("each audience's look: amber with a lock for only you and only me, plain fo
 test("who sees this: a DM's line names the other DMs and the chosen Players, and a Player's own page says the DM doesn't see it", () => {
   assert.equal(whoSeesWords({ kind: "dms", readers: [] }, 1), "Only you see this page.");
   assert.equal(whoSeesWords({ kind: "dms", readers: [] }, 2), "Only you and the other DMs see this page.");
-  assert.equal(whoSeesWords({ kind: "author" }, 3), "Only you see this page. Not even the DM sees it.");
+  assert.equal(whoSeesWords({ kind: "author" }, 1), "Only you see this page. Not even the DM sees it.");
+  assert.equal(whoSeesWords({ kind: "author" }, 3), "Only you see this page. Not even the DMs see it.");
   assert.equal(whoSeesWords({ kind: "party", readers: [] }, 1), "Everyone in the campaign sees this page.");
   assert.equal(whoSeesWords({ kind: "chosen", readers: [bree, corin] }, 2), "Bree, Corin and the DMs see this page.");
   assert.equal(whoSeesWords({ kind: "chosen", readers: [ash, bree, corin] }, 2), "Ash, Bree, Corin and the DMs see this page.");
