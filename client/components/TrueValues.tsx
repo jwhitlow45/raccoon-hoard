@@ -451,6 +451,22 @@ export function OnlyYouValue({
     setRemoving(null);
     values?.problem(id, null);
   }, [held]);
+  // Backing out keeps the value, and the field shows it again, emptied as it may have been.
+  const keep = () => {
+    setRemoving(null);
+    draft.kept();
+    draft.stored(asText(stored));
+    setShown(draft.text);
+  };
+  // The question was about the value that stood here, so once another DM wrote another it goes, and the field shows that
+  // one, emptied as it may be. As it renders, or a press between would take away a value nobody here had read. The DM's
+  // own write that lands as they empty the field is what they emptied.
+  const valueAt = part?.valueAt;
+  const [askedOf, setAskedOf] = useState(valueAt);
+  if (askedOf !== valueAt) {
+    setAskedOf(valueAt);
+    if (removing !== null && valueAt !== undefined && values?.wrote(field.key, valueAt) !== true) keep();
+  }
   // Each write settles the draft with its outcome, so an older write's read never replaces newer text and a refused
   // text stays to fix (M4C3-ASTRA-10).
   const write = (value: string | number | null) => {
@@ -459,13 +475,6 @@ export function OnlyYouValue({
     void values?.setValue(field.key, value).then(settle);
   };
   const asks = part !== undefined && everShared(part, history);
-  // Backing out keeps the value, and the field shows it again, emptied as it may have been.
-  const keep = () => {
-    setRemoving(null);
-    draft.kept();
-    draft.stored(asText(stored));
-    setShown(draft.text);
-  };
   const send = (raw: string, how: "asked" | "left" = "left") => {
     // The type may have changed under the text, and it goes only where the page still has the field.
     const read = parseDraft(values?.page()?.type ?? page.type, field.key, raw);

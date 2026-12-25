@@ -88,6 +88,9 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
     };
   }, [campaign.id]);
 
+  // Its page is deleted, or restored on another screen: nothing left to ask, now or if it comes back to the trash.
+  if (step !== null && listed.status === "ready" && !busy.has(step) && !listed.rows.some((row) => row.id === step)) setStep(null);
+
   // A step that opens or closes, a row that goes and the line over the rows each put another row's **Restore** or
   // **Delete for good** where the finger aimed.
   const guard = usePressGuard([step ?? "", message?.text ?? "", ...(listed.status === "ready" ? listed.rows.map((row) => row.id) : [])]);

@@ -31,6 +31,8 @@ function harness(opts: { change?: (body: AudienceInput) => Promise<PageAudience>
   // Which value each real name or field has on the screen, by its item, and those written on it.
   const values = new Map<string, string>();
   const wrote = new Set<string>();
+  // The items the page holds no more.
+  const gone = new Set<string>();
   const deps: RevealsDeps = {
     transport: {
       change: (body) => {
@@ -40,7 +42,7 @@ function harness(opts: { change?: (body: AudienceInput) => Promise<PageAudience>
       history: () => Promise.resolve({ changes: [...(opts.history ?? [])], trimmed: opts.trimmed ?? false }),
       members: () => Promise.resolve([member("b", "Bree"), member("c", "Corin")]),
     },
-    audience: (item) => shown.get(itemKey(item)) ?? { kind: "dms", readers: [] },
+    audience: (item) => (gone.has(itemKey(item)) ? null : (shown.get(itemKey(item)) ?? { kind: "dms", readers: [] })),
     valueAt: (item) => values.get(itemKey(item)) ?? null,
     own: { wrote: (part, valueAt) => wrote.has(`${part === "title" ? part : `field/${part}`} ${valueAt}`), unaliased: () => false, gave: () => false },
     changed: (item, audience) => {
@@ -55,7 +57,7 @@ function harness(opts: { change?: (body: AudienceInput) => Promise<PageAudience>
     stale: () => "stale",
     ...(opts.settle === undefined ? {} : { settle: { stored: opts.settle, words: "unsaved" } }),
   };
-  return { reveals: new ItemReveals(deps), sent, reads: () => reads, shown, values, wrote };
+  return { reveals: new ItemReveals(deps), sent, reads: () => reads, shown, values, wrote, gone };
 }
 
 const secret: RevealItem = { kind: "secret", id: "s1" };
@@ -81,6 +83,18 @@ test("a reveal names its item and the audience its screen showed, reads the page
   shown.set(itemKey(secret), { kind: "dms", readers: [] });
   assert.equal(await sharing.undo(), true);
   assert.deepEqual(sent[1], { audience: "dms", item: secret, from: { kind: "chosen", readers: ["b"] } });
+});
+
+test("the picker of an item the page holds no more closes for good, though the item comes back", () => {
+  const { reveals, gone } = harness();
+  reveals.open(secret);
+  reveals.shows();
+  assert.equal(reveals.snapshot()?.picking, true);
+  gone.add(itemKey(secret));
+  reveals.shows();
+  gone.clear();
+  reveals.shows();
+  assert.equal(reveals.snapshot()?.picking, false);
 });
 
 /** An item only the DMs see, holding a value, on a server that keeps the route's rules, and a screen that shows it as read. */

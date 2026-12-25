@@ -141,9 +141,16 @@ export class ItemReveals {
     return sharing;
   }
 
-  /** The screen shows the page anew, which can take **Undo** of the item last opened away (`Sharing.shows()`). */
+  /**
+   * The screen shows the page anew, which can take **Undo** of the item last
+   * opened away (`Sharing.shows()`). The picker of an item the page holds no
+   * more closes for good, or it would open by itself once that item is back,
+   * as after a secret's **Undo**.
+   */
   shows(): void {
-    this.#current?.sharing.shows();
+    if (this.#current === null) return;
+    if (this.#current.picking && this.#deps.audience(this.#current.item) === null) this.close();
+    this.#current.sharing.shows();
   }
 
   /** The screen closed, or its reader is no DM who writes the page: nothing more shows. */

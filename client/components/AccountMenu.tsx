@@ -14,7 +14,7 @@ import { FIRST_TO_SHRINK } from "./Header.tsx";
 import { MENU_WORDS_EDGE, menuBox, MenuLine, MenuLink, MenuWords, UNDER_BUTTON, useClosesOutside } from "./Menu.tsx";
 import { OpenButton } from "./OpenButton.tsx";
 import { useMenuGuard } from "./rowsInPlace.ts";
-import { SignOutStep } from "./SignOutStep.tsx";
+import { SignOutStep, useAsks } from "./SignOutStep.tsx";
 
 /**
  * The header's menu for the signed-in account: who is signed in, **Your
@@ -43,7 +43,7 @@ export function AccountMenu({ account }: { account: Account }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const copies = useCopies(account.id);
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useAsks(copies.length, busy);
   const narrowest = useNarrowest();
   const button = useRef<HTMLButtonElement>(null);
   const signOut = useRef<HTMLButtonElement>(null);

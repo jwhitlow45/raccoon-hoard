@@ -9,7 +9,7 @@ import { DOING } from "../lib/working.ts";
 import { Button } from "./Button.tsx";
 import { breaksAnywhere, card, linkTarget, muted, pageHeading, StatusLine } from "./Form.tsx";
 import { Link } from "./Link.tsx";
-import { SignOutStep } from "./SignOutStep.tsx";
+import { SignOutStep, useAsks } from "./SignOutStep.tsx";
 
 /**
  * A page that only says something, such as a link that no longer works,
@@ -52,7 +52,7 @@ export function SignedInAlready({ title, account, text, afterSignOut }: { title:
   const [failed, setFailed] = useState<string | null>(null);
   // Signing out deletes the copies of unsaved edits this device keeps, so Sign out asks first, as the account menu's does.
   const copies = useCopies(account.id);
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useAsks(copies.length, busy);
   const signOut = useRef<HTMLButtonElement>(null);
 
   async function signOutNow(anyway: boolean) {

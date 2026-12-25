@@ -11,7 +11,7 @@ import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
 import { breaksAnywhere, StatusLine } from "./Form.tsx";
 import { Banner } from "./PageColumn.tsx";
-import { SignOutStep } from "./SignOutStep.tsx";
+import { SignOutStep, useAsks } from "./SignOutStep.tsx";
 
 /**
  * What a signed-in page shows above itself when a sign-out failed while
@@ -33,7 +33,7 @@ export function SignOutFailed({ account, words, place }: { account: Account; wor
   useOutcomeFocus(textRef);
 
   const copies = useCopies(account.id);
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useAsks(copies.length, busy);
   const signOut = useRef<HTMLButtonElement>(null);
 
   async function again(anyway: boolean) {

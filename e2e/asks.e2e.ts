@@ -10,7 +10,7 @@ import { asShown } from "../server/fixtures/asShown.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, aliasOf, askedOf, detailsOf, newCampaign, newInvite, pickInRow, REVOKE, roleButton } from "./campaigns.ts";
-import { DATABASE_URL, E2E_PORT, hurried, launchChrome, openLine, ROOT, startServer, waitFor, type Server } from "./harness.ts";
+import { DATABASE_URL, draws, E2E_PORT, holdClock, hurried, launchChrome, openLine, pastDoubleTap, ROOT, startServer, waitFor, type Server } from "./harness.ts";
 
 /**
  * A double tap on whatever leads to a red button does nothing
@@ -570,6 +570,195 @@ describe("a question that another device takes away", () => {
       await ask();
       await onAnotherDevice(page, w, { location: null });
       await gone(/^Add Location only you see$/);
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+describe("a question that another DM's change leaves nothing to ask", () => {
+  /** The tab reads again, as when its person comes back to it. */
+  const comesBack = (page: Page) => page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
+  const focusOn = (page: Page, button: Locator) => waitFor("the focus on what asked", async () => (await button.evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement)) || null);
+  /** The campaign with a second DM, who does what the first one's screen has not heard of. */
+  const twoDms = async () => {
+    const w = await world();
+    const ash = await signedUpAccount(server, { email: newAddress("ash"), displayName: "Ash" });
+    await addMember(w.id, ash.email, "dm");
+    return { ...w, ash };
+  };
+
+  test("closes for good in Trash once its page is restored, though it comes back there", async () => {
+    const w = await twoDms();
+    const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/trash`);
+    try {
+      const row = page.getByRole("listitem").filter({ hasText: "The drowned bells" });
+      const step = page.getByRole("main").getByRole("group");
+      await row.getByRole("button", { name: "Delete now", exact: true }).click();
+      await step.waitFor();
+      const id = (await db.query<{ id: string }>("select id from pages where campaign_id = $1 and title = 'The drowned bells'", [w.id])).rows[0]!.id;
+      await api(w.ash, "POST", `${w.id}/pages/${id}/restore`);
+      await comesBack(page);
+      await row.waitFor({ state: "detached" });
+      await api(w.ash, "DELETE", `${w.id}/pages/${id}`);
+      await comesBack(page);
+      await row.waitFor();
+      await draws(page);
+      assert.equal(await step.count(), 0, "it asks nothing by itself");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("closes on a member who has the role already, and asks anew, with no press for a moment, about one whose role is another now", async () => {
+    const w = await twoDms();
+    const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/members`);
+    try {
+      const list = page.getByRole("region", { name: "Members", exact: true });
+      const row = (name: string) => list.getByRole("listitem").filter({ hasText: name });
+      const [bree, corin] = [await accountId(w.bree), await accountId(w.corin)];
+      const role = (id: string, to: string) => api(w.ash, "POST", `${w.id}/members/${id}/role`, { role: to });
+      // The list is read again as the campaign's count of its members changes.
+      const joins = async (name: string) => {
+        await addMember(w.id, (await signedUpAccount(server, { email: newAddress(name.toLowerCase()), displayName: name })).email, "player");
+        await comesBack(page);
+        await roleButton(list, name).waitFor();
+      };
+      await roleButton(list, "Corin").waitFor();
+      await pickInRow(list, "Corin", "DM");
+      await row("Corin").getByRole("group").waitFor();
+      await role(corin, "dm");
+      await joins("Dana");
+      await row("Corin").getByRole("group").waitFor({ state: "detached" });
+      await focusOn(page, roleButton(list, "Corin"));
+
+      await pickInRow(list, "Bree", "Viewer");
+      await row("Bree").getByText(/^Make Bree a Viewer\?/).waitFor();
+      const change = row("Bree").getByRole("group").getByRole("button", { name: "Change role", exact: true });
+      await holdClock(page);
+      await pastDoubleTap(page);
+      await role(bree, "dm");
+      await joins("Eli");
+      await row("Bree").getByText(/^Bree stops being a DM at once/).waitFor();
+      const sent: string[] = [];
+      page.on("request", (request) => void (request.method() === "POST" && sent.push(request.url())));
+      await change.click();
+      await draws(page);
+      assert.deepEqual(sent, [], "the finger was on its way to another question");
+      await pastDoubleTap(page);
+      await change.click();
+      await waitFor("the role sent", () => sent.length === 1 || null);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("closes over a value that another DM wrote anew, which the field then shows", async () => {
+    const w = await twoDms();
+    const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/pages/${w.person}`);
+    try {
+      await editorReady(page);
+      const panel = await detailsOf(page);
+      const field = panel.getByLabel(/^Status, shared with/);
+      const step = panel.getByRole("group", { name: valueWords.removeValueStep });
+      await field.selectOption("");
+      await step.waitFor();
+      await api(w.ash, "POST", `${w.id}/pages/${w.person}/properties`, { trueValues: { status: "missing" } });
+      await comesBack(page);
+      await step.waitFor({ state: "detached" });
+      assert.equal(await field.inputValue(), "missing");
+      assert.deepEqual((await db.query("select value from page_true_values where page_id = $1 and part = 'status'", [w.person])).rows, [{ value: "missing" }]);
+      // What this DM writes and then empties is what they were asked about, also where the write lands under the question.
+      const hero = await made(w.ash, w.id, "character", "Lio");
+      await api(w.ash, "POST", `${w.id}/pages/${hero}/properties`, { trueValues: { class: "Duelist" } });
+      await shareItem(w.ash, `${w.id}/pages/${hero}`, await accountId(w.bree), { kind: "field", key: "class" });
+      await page.goto(new URL(`/c/${w.id}/pages/${hero}`, page.url()).href);
+      await editorReady(page);
+      const typed = (await detailsOf(page)).getByLabel(/^Class and level, shared with/);
+      await typed.waitFor();
+      const write = await holds(page, "POST", /\/properties$/);
+      await typed.fill("Smuggler");
+      await typed.press("Enter");
+      await waitFor("the write out", () => write.held.length === 1 || null);
+      await typed.fill("");
+      await typed.press("Enter");
+      await step.waitFor();
+      const stored = page.waitForResponse(/\/properties$/);
+      await write.letGo();
+      await stored;
+      await draws(page);
+      assert.equal(await step.count(), 1);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("closes on Sign out once no page is unsaved, and takes no press for a moment after it names others", async () => {
+    const w = await world();
+    const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}`);
+    try {
+      await page.waitForFunction(() => (globalThis as unknown as { localStorage: Storage }).localStorage.getItem("hoard.epoch") !== null);
+      const lands = async (pageId: string) => {
+        const key = `hoard.draft.${await accountId(w.dm)}.${pageId}`;
+        await page.evaluate((key) => {
+          const w = globalThis as unknown as { localStorage: Storage; dispatchEvent(event: unknown): boolean; StorageEvent: new (type: string, init: { key: string; newValue: null }) => unknown };
+          w.localStorage.removeItem(key);
+          w.dispatchEvent(new w.StorageEvent("storage", { key, newValue: null }));
+        }, key);
+      };
+      await seedCopy(page, w.dm, w.id, w.notes);
+      await page.getByRole("button", { name: "Account: Wren" }).click();
+      const signOut = page.getByRole("button", { name: "Sign out", exact: true });
+      await waitFor("Sign out to ask", async () => (await signOut.getAttribute("aria-expanded")) !== null || null);
+      await signOut.click();
+      const anyway = page.getByRole("button", { name: "Sign out anyway", exact: true });
+      await anyway.waitFor();
+      // Its one page is saved by the tab that has it, and nothing is left to lose.
+      await lands(w.notes);
+      await anyway.waitFor({ state: "detached" });
+      await focusOn(page, signOut);
+      await seedCopy(page, w.dm, w.id, w.notes);
+      await waitFor("Sign out to ask again", async () => (await signOut.getAttribute("aria-expanded")) !== null || null);
+      assert.equal(await anyway.count(), 0, "it asks nothing by itself");
+      await signOut.click();
+      await anyway.waitFor();
+      await holdClock(page);
+      await pastDoubleTap(page);
+      await seedCopy(page, w.dm, w.id, w.plain);
+      await page.getByText(/^Changes to 2 pages aren't saved yet\./).waitFor();
+      await anyway.click();
+      await draws(page);
+      assert.equal(await anyway.count(), 1, "the finger was on its way to the one page named before");
+      await pastDoubleTap(page);
+      await anyway.click();
+      await page.waitForURL(/\/signin/);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("takes no press on Change type for a moment after another DM fills a field that goes with it", async () => {
+    const w = await twoDms();
+    const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/pages/${w.plain}`);
+    try {
+      await editorReady(page);
+      await page.getByRole("button", { name: "Page actions", exact: true }).click();
+      const list = page.getByLabel("Change type", { exact: true });
+      await list.selectOption("lore");
+      const change = page.getByRole("button", { name: "Change type", exact: true });
+      await change.waitFor();
+      await holdClock(page);
+      await pastDoubleTap(page);
+      const typeNow = async () => (await db.query<{ type: string }>("select type from pages where id = $1", [w.plain])).rows[0]!.type;
+      await api(w.ash, "POST", `${w.id}/pages/${w.plain}/properties`, { trueValues: { location: [{ pageId: await made(w.ash, w.id, "place", "The mill") }] } });
+      await comesBack(page);
+      await page.getByText(/^Make Odo .*Location/).filter({ visible: true }).waitFor();
+      await change.click();
+      await draws(page);
+      assert.equal(await typeNow(), "person");
+      await pastDoubleTap(page);
+      await change.click();
+      await waitFor("the new type", async () => (await typeNow()) === "lore" || null);
     } finally {
       await context.close();
     }

@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { outcomeAwaited } from "../lib/outcomeFocus.ts";
 import { inLayout, layoutBox, onScreen, type LayoutBox } from "../lib/scale.ts";
 import { stepScroll } from "../lib/stepScroll.ts";
 import { color, gap, leading, radius } from "../lib/theme.ts";
@@ -16,7 +17,8 @@ import { pressedPlace } from "./rowsInPlace.ts";
  * It says what it asks in words, always. The question takes the focus and
  * not the button that acts, so Enter held down does nothing more and a
  * screen reader hears it. Whoever backs out gets the focus back on the
- * `opener`.
+ * `opener`, and so does whoever has it in a step that goes by itself, as
+ * once another tab or another DM took away what it asks about.
  *
  * `act` is the button that does it, `children` what else to choose or type
  * first, and `leave` the way out where **Cancel** isn't the word. `inside`
@@ -54,6 +56,17 @@ export function AskStep({
   useEffect(() => {
     if (takesFocus) words.current?.focus({ preventScroll: true });
     if (step.current !== null && opener.current !== null) return keepShown(step.current, opener.current);
+  }, []);
+  useLayoutEffect(() => {
+    const asked = step.current;
+    return () => {
+      if (asked === null || !asked.contains(document.activeElement)) return;
+      // Once all of this drawing is done, which may put the focus somewhere itself.
+      queueMicrotask(() => {
+        const active = document.activeElement;
+        if (!asked.isConnected && (active === null || active === document.body) && !outcomeAwaited()) opener.current?.focus({ preventScroll: true });
+      });
+    };
   }, []);
   return (
     <div ref={step} role="group" aria-labelledby={id} style={inside ? line : box}>

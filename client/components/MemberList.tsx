@@ -102,15 +102,19 @@ export function MemberList({ campaign, dm, invites, reloadInvites, session, retr
 
   const members = state.status === "ready" ? state.members : [];
   const heldSeats = dm && state.status === "ready" ? state.heldSeats : [];
+  const asked = step === null ? undefined : members.find((m) => m.accountId === step.accountId && !m.removed);
+  const lastDm = step?.kind === "role" && asked?.role === "dm" && step.to !== "dm" && !members.some((m) => m.accountId !== asked.accountId && m.role === "dm" && !m.removed);
   // A step that opens closes the one above it, and a row that goes or the line over the rows moves them, which each put a
-  // step's own **Free seat** or another member's button where the finger aimed.
-  const guard = usePressGuard([step !== null ? `${step.accountId} ${step.kind}` : (freeing ?? ""), message?.text ?? "", ...members.map((m) => m.accountId), ...heldSeats.map((seat) => seat.id)]);
+  // step's own **Free seat** or another member's button where the finger aimed. So does a role another DM changed, which
+  // turns the open step's question into another in place.
+  const guard = usePressGuard([step !== null ? `${step.accountId} ${step.kind} ${step.kind === "role" ? `${step.to} ${asked?.role} ${lastDm}` : ""}` : (freeing ?? ""), message?.text ?? "", ...members.map((m) => m.accountId), ...heldSeats.map((seat) => seat.id)]);
 
-  // A DM who is no longer one sees the list alone.
-  if (!dm && (step !== null || freeing !== null)) {
-    setStep(null);
-    setFreeing(null);
-  }
+  // A DM who is no longer one sees the list alone. A step has nothing to ask once another DM gave its member that role or
+  // took them out, or its seat is free, and would else come up by itself if they come back.
+  const settled = step !== null && !busy.has(step.accountId) && (asked === undefined || (step.kind === "role" && asked.role === step.to));
+  const freed = freeing !== null && !busy.has(freeing) && !heldSeats.some((seat) => seat.id === freeing);
+  if (step !== null && (!dm || (state.status === "ready" && settled))) setStep(null);
+  if (freeing !== null && (!dm || (state.status === "ready" && freed))) setFreeing(null);
 
   function open(next: Step, from: HTMLElement) {
     opener.current = from;
@@ -236,8 +240,6 @@ export function MemberList({ campaign, dm, invites, reloadInvites, session, retr
     }
   }
 
-  const otherDm = (m: CampaignMember) => members.some((o) => o.accountId !== m.accountId && o.role === "dm" && !o.removed);
-
   return (
     <section aria-label={INVITE_WORDS.membersTitle} {...guard} style={card()}>
       <StatusLine message={message?.text ?? null} drawn={message !== null} tone={message?.tone ?? "info"} statusRef={statusRef} />
@@ -296,7 +298,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, session, retr
                     key={mine.kind}
                     member={m}
                     step={mine}
-                    lastDm={mine.kind === "role" && m.role === "dm" && mine.to !== "dm" && !otherDm(m)}
+                    lastDm={lastDm}
                     invites={invites}
                     busy={busy.has(m.accountId)}
                     opener={opener}

@@ -20,6 +20,11 @@ export function outcomeReplacesControl(): void {
   replaced = true;
 }
 
+/** Whether an outcome said to replace a control has not shown yet, so the focus is its own to take. */
+export function outcomeAwaited(): boolean {
+  return replaced;
+}
+
 /**
  * Notes where the focus is as a tap goes out. What comes back says whether
  * the words that answer may take it: it is still there, or fell to the page
