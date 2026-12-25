@@ -524,7 +524,7 @@ create table if not exists restore_pending (
 -- with its campaign, so none can point into another campaign, and a row that names a secret or a true value names it
 -- by its page, so none can point into another page.
 
-alter table pages add column if not exists body_ydoc bytea;  -- the body's Yjs state, built at each save of a page with secrets
+alter table pages add column if not exists body_ydoc bytea;  -- the body's Yjs state, dropped by any write that changes its JSON
 
 -- A block of a DM's page with its own audience and body (section 5.9).
 create table if not exists page_secrets (
@@ -534,7 +534,7 @@ create table if not exists page_secrets (
   audience text not null check (audience in ('dms', 'party', 'chosen')),
   readers uuid[] not null default '{}',    -- the chosen Players of 'chosen', as a page's
   body jsonb not null,                     -- its own checked ProseMirror document, at most 64 KiB
-  anchor bytea not null,                   -- a Yjs relative position into body_ydoc: after the top-level block before it
+  anchor bytea not null,                   -- a Yjs relative position after the top-level block before it, into body_ydoc or a build of the body
   at int not null check (at >= 0),         -- the top-level index the anchor resolves to in the stored body
   place int not null check (place >= 0),   -- its order among the secrets at the same index
   created_at timestamptz not null default now(),

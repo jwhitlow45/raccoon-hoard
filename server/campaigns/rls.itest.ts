@@ -284,8 +284,8 @@ describe("no scope reads nothing", () => {
       const grants = await grantsOf(table);
       assert.deepEqual([grants.select, grants.insert, grants.delete], [true, "campaign_id", true], `${table} is read, put in whole and deleted under its policies`);
     }
-    // A link row moves between its page's body, secrets and true values, with the server's label and marks, and a page's
-    // Yjs state is written by a save, so milestone 4c's columns join the writes milestone 3 granted (Appendix B). A store
+    // A link row moves between its page's body, secrets and true values, with the server's label and marks, and a save
+    // drops a page's Yjs state with its old JSON, so milestone 4c's columns join the writes milestone 3 granted (Appendix B). A store
     // writes each document's history, struct counts and the secret action's revision (docs/design/m5-coediting.md,
     // section 1).
     const writable = await owner.query<{ table: string; privilege: string; columns: string[] }>(

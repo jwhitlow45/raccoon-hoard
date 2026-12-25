@@ -1538,8 +1538,10 @@ itself, these must not leak:
   of where a secret sits. A marker would tell every reader's device that a
   secret exists there, and how many there are. So each secret keeps its
   place as a Yjs relative position on its own row
-  ([Security decisions](#security-decisions), item 1). The server builds
-  the page's Yjs state from the public body alone at each save, and a
+  ([Security decisions](#security-decisions), item 1). The page's Yjs
+  state is built from the public body alone: a save builds it only to
+  place the anchors, and keeps the stored one only while the public body
+  stays the same, and a
   reader's answer carries only the secrets they read, each with the number
   of public blocks before it, so neither says where another sits
   ([secrets.ts](../server/pages/secrets.ts),
@@ -2242,7 +2244,8 @@ network that the two stacks share.
   page also counts each secret's body, each true name and DM-only field
   value, its body's Yjs state, 64 bytes for each change in the order of two
   secrets, and each link row's label and sentence marks, a detached row's
-  included, all against the DMs' budget, which every DM reads whole
+  included, and since milestone 5a each secret's Yjs state and 64 bytes
+  for each deleted secret's ID, all against the DMs' budget, which every DM reads whole
   ([schema tests](../server/pages/secretSchema.itest.ts)). Each write stores the page's counted bytes, and
   one that grows its writers' bytes past their budget rolls back, while one that
   shrinks a page always passes ([pages.ts](../server/pages/pages.ts),
@@ -2816,8 +2819,9 @@ J asked for security best practice and left these to the recommendation on
    the secret receive. The co-edited body carries no trace of it, so a
    reader cannot tell that a secret exists, where it sits or how many there
    are. A DM's cursor inside a secret is shared only with that secret's
-   readers. The server builds that position and the body's Yjs state at
-   each save ([secrets.ts](../server/pages/secrets.ts)).
+   readers. The server builds that position at each save, in the body's
+   stored Yjs state where the save keeps it and in a build of the public
+   body otherwise ([secrets.ts](../server/pages/secrets.ts)).
 2. **Passwords are at least 15 characters**, as NIST SP 800-63B revision 4
    asks when a password is the only factor, up to 128, with no rules about
    character classes. The form suggests a generated passphrase, as

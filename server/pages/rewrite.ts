@@ -16,9 +16,10 @@ import { bodySentences, fieldSentences, type Mark, type Sentence } from "./sente
  * source's body, secrets and fields, in the same transaction, raising no
  * revision and no time. So a stored label is always a page-wide name of
  * its target, whoever reads it and whatever is hidden later. A source whose
- * public body changes loses its Yjs state, which its next save builds
- * again with its secrets' anchors, so no stored state holds the old name
- * and the rewrite builds none (B3-FABLE-3). Every attached row of each
+ * public body changes loses its Yjs state, which a room's next load builds
+ * again from the JSON, each secret's anchor from its `at`, so no stored
+ * state holds the old name and the rewrite builds none (B3-FABLE-3,
+ * docs/design/m5-coediting.md, Appendix J). Every attached row of each
  * source gets its sentence and marks, since a sentence carries its
  * neighbors' labels, so a row stored before milestone 4c gets its marks
  * then (M4-SEC-10). Each row's sentence comes from the part its row names
