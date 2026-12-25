@@ -7,10 +7,11 @@ import pg from "pg";
 import WebSocket from "ws";
 import { CLOSE } from "#shared/live/limits.ts";
 import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
-import { buildApp } from "../app.ts";
+import { buildApp, imageCleanupOf } from "../app.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { insertSession, liveConfig, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
 import { accountWithPassword, freshIp, insertPage, ownerPool, prepareTestDatabase, scratchDatabase, TestHasher, testPool } from "../itesting.ts";
+import { ROUTE_HOLDS } from "../http/holds.ts";
 import { LogCapture } from "../testing.ts";
 import { SYSTEM } from "./executor.ts";
 import { liveOf } from "./socket.ts";
@@ -263,6 +264,83 @@ describe("a held route", () => {
     await endedNow(a);
     await endedNow(b);
     await stillOpen(staying);
+  });
+});
+
+describe("every hold the catalog declares is taken", () => {
+  type Table = Awaited<ReturnType<typeof table>>;
+  /** A request each declared route makes with a body that needs its hold, and the status it answers once it runs. */
+  type Case = { prepare: (t: Table) => Promise<() => Promise<Answer>>; status: number };
+  const pageOf = (t: Table, opts: { trashed?: boolean } = {}) => insertPage(owner, { campaign: t.campaign, audience: "party", ...(opts.trashed ? { trashedAt: new Date() } : {}) });
+  const onPage = (method: "POST" | "DELETE", path: (t: Table, page: string) => string, opts: { trashed?: boolean; body?: unknown } = {}): Case["prepare"] => async (t) => {
+    const page = await pageOf(t, opts);
+    return () => call(method, path(t, page), t.dm, opts.body === undefined ? {} : { body: opts.body });
+  };
+  const cases: Record<string, Case> = {
+    "DELETE /api/account": {
+      prepare: async (t) => {
+        const leaving = await insertSession(owner, await accountWithPassword(owner, hasher, { email: `every-${randomUUID().slice(0, 8)}@example.com`, password: PASSWORD }));
+        await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [t.campaign, leaving.account]);
+        return () => call("DELETE", "/api/account", leaving, { body: { password: PASSWORD } });
+      },
+      status: 204,
+    },
+    "POST /api/campaigns/:id/archive": { prepare: async (t) => () => call("POST", `/api/campaigns/${t.campaign}/archive`, t.dm), status: 200 },
+    "POST /api/campaigns/:id/reopen": {
+      prepare: async (t) => {
+        await owner.query("update campaigns set archived_at = now() where id = $1", [t.campaign]);
+        return () => call("POST", `/api/campaigns/${t.campaign}/reopen`, t.dm);
+      },
+      status: 200,
+    },
+    "DELETE /api/campaigns/:id": {
+      prepare: async (t) => {
+        const name = (await owner.query<{ name: string }>("select name from campaigns where id = $1", [t.campaign])).rows[0]!.name;
+        return () => call("DELETE", `/api/campaigns/${t.campaign}`, t.dm, { body: { name } });
+      },
+      status: 204,
+    },
+    "POST /api/campaigns/:id/members/:accountId/role": { prepare: async (t) => () => call("POST", `/api/campaigns/${t.campaign}/members/${t.player.account}/role`, t.dm, { body: { role: "viewer" } }), status: 200 },
+    "DELETE /api/campaigns/:id/members/:accountId": { prepare: async (t) => () => call("DELETE", `/api/campaigns/${t.campaign}/members/${t.player.account}`, t.dm, { body: { endSharedInvites: false } }), status: 204 },
+    "POST /api/campaigns/:id/leave": { prepare: async (t) => () => call("POST", `/api/campaigns/${t.campaign}/leave`, t.player, { body: {} }), status: 204 },
+    // Only a write that hides a name holds the campaign, and an alias hides the page's name.
+    "POST /api/campaigns/:id/pages/:pageId/properties": { prepare: onPage("POST", (t, page) => `/api/campaigns/${t.campaign}/pages/${page}/properties`, { body: { alias: "The stranger at the docks" } }), status: 200 },
+    "DELETE /api/campaigns/:id/pages/:pageId": { prepare: onPage("DELETE", (t, page) => `/api/campaigns/${t.campaign}/pages/${page}`), status: 204 },
+    "POST /api/campaigns/:id/pages/:pageId/restore": { prepare: onPage("POST", (t, page) => `/api/campaigns/${t.campaign}/pages/${page}/restore`, { trashed: true }), status: 200 },
+    "DELETE /api/campaigns/:id/trash/:pageId": { prepare: onPage("DELETE", (t, page) => `/api/campaigns/${t.campaign}/trash/${page}`, { trashed: true }), status: 204 },
+    "POST /api/campaigns/:id/pages/:pageId/audience": { prepare: onPage("POST", (t, page) => `/api/campaigns/${t.campaign}/pages/${page}/audience`, { body: { audience: "dms" } }), status: 200 },
+  };
+
+  test("each held route has a case here, and nothing else does", () => {
+    const held = [...ROUTE_HOLDS].filter(([, decl]) => decl.hold !== "none").map(([key]) => key);
+    assert.deepEqual(Object.keys(cases).sort(), held.sort());
+  });
+
+  for (const [key, c] of Object.entries(cases)) {
+    test(`${key} waits behind its campaign's executor with its room taken, and answers once the executor is free`, async () => {
+      const t = await table();
+      const send = await c.prepare(t);
+      const release = await stall(t.campaign);
+      const answer = send();
+      assert.ok(await pending(answer), "the request waits for the executor");
+      const used = (["common", "others", "own"] as const).reduce((n, part) => n + liveOf(app).holds.capacity.used(part).count, 0);
+      assert.equal(used, 1, "its hold's room is taken while it waits");
+      release();
+      assert.equal((await within(answer, key)).status, c.status);
+    });
+  }
+
+  test("the hourly cleanup's purge waits behind the campaign's executor too", async () => {
+    const t = await table();
+    const page = await pageOf(t, { trashed: true });
+    await owner.query("update pages set trashed_at = now() - interval '31 days' where id = $1", [page]);
+    const release = await stall(t.campaign);
+    const hourly = imageCleanupOf(app).hourly();
+    assert.ok(await pending(hourly), "the purge waits for the executor");
+    assert.equal((await owner.query("select 1 from pages where id = $1", [page])).rowCount, 1);
+    release();
+    await within(hourly, "the hourly cleanup");
+    assert.equal((await owner.query("select 1 from pages where id = $1", [page])).rowCount, 0);
   });
 });
 
