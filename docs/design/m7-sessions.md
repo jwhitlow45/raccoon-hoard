@@ -163,7 +163,7 @@ The pages policies do not change, and each new table reads through its page's R 
 | `page_secrets` (4c's) | unchanged: its page's R and its own audience, so the plan only to a DM | unchanged, and the check holds a plan to `dms` | unchanged, and a plan's `tab` and audience never change | unchanged |
 | `session_log` | its page's R and its own audience, read as a secret's: a DM, the party for `party`, a chosen Player for `chosen` | its page's W, for a DM | its page's W, for a DM: `body`, `bytes`, `at`, `rev`, `content_rev`, `content_by`, `kind`, `filed_to`, `recap_mark`, and through `server/audiences/` alone `audience` and `readers` | its page's W, for a DM |
 | `session_log_deleted` | its page's W | its page's W, for a DM | none | none: it goes with its page |
-| `session_clues` | `hoard_viewer_role() = 'dm'`, and for a link the DM reads its target's page, so no preview reads one and an item on a page its owner made Only me leaves the list | a DM who writes, the target a page the DM writes with no owner or an owned page where the DM has milestone 6's S | a DM who writes: `done_at`, `done_in`, `done_change`, `done_entry`, `position` | a DM who writes |
+| `session_clues` | `hoard_viewer_role() = 'dm'`, and for a link the DM reads its target's page, so no preview reads one and an item on a page its owner made Only me leaves the list | a DM who writes, the target a page the DM writes with no owner, or a secret or a field's DM-only value of an owned page where the DM has milestone 6's S, never the owned page itself and never a plan | a DM who writes: `done_at`, `done_in`, `done_change`, `done_entry`, `position` | a DM who writes |
 | `spare_names` | `hoard_viewer_role() = 'dm'` | a DM who writes | a DM who writes: `used_at`, `used_page`, `position` | a DM who writes |
 | `page_links` (milestone 3's) | gains `source_entry is null or` the entry's own read policy, as `source_secret` has | `source_entry` joins its column list, and an entry's row is written by a DM who writes its session page, who on a page with no owner holds milestone 6's W, B and S alike | unchanged, with no grant on `source_entry` | unchanged |
 | `reveals` (milestone 4's) | unchanged: DMs | unchanged, with `session_id` and `entry_id` | none | none |
@@ -968,11 +968,19 @@ create policy clues_make on session_clues for insert with check (
   and (select hoard_role(hoard_campaign_id())) = 'dm'
   and (target_page_id is null or exists (select 1 from pages t where t.campaign_id = session_clues.campaign_id
                                           and t.id = session_clues.target_page_id
-                                          -- milestone 6's S: a DM page, or an owned page the DMs read outside the trash
-                                          and (t.owner_id is null or (t.audience <> 'author' and t.trashed_at is null))))
+                                          -- a DM page, or a DMs' part of an owned page the DMs read outside the trash,
+                                          -- a secret or a field's DM-only value, as milestone 6's reveals_make lets a
+                                          -- DM reveal, never the owned page as a whole
+                                          and (t.owner_id is null
+                                               or (session_clues.target_item in ('secret', 'field')
+                                                   and t.audience <> 'author' and t.trashed_at is null))))
+  -- never a plan, which is a secret with a tab
+  and (target_secret_id is null or exists (select 1 from page_secrets x where x.page_id = session_clues.target_page_id
+                                            and x.id = session_clues.target_secret_id and x.tab is null))
   and (session_id is null or exists (select 1 from pages s where s.campaign_id = session_clues.campaign_id
                                       and s.id = session_clues.session_id and s.owner_id is null and s.type = 'session')));
--- clues_change and clues_delete: clues_make's first two lines, a DM who writes. spare_names: the same four, with no target.
+-- clues_change and clues_delete: clues_make's first two lines, a DM who writes. No update grant names a target column, so
+-- an item never takes a new target and the change needs no target clause. spare_names: the same four, with no target.
 drop policy if exists clues_change on session_clues;
 create policy clues_change on session_clues for update using (
   (select hoard_no_preview()) and campaign_id = (select hoard_campaign_id()) and (select hoard_can_write())
