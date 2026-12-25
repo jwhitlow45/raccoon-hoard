@@ -33,6 +33,7 @@ import { color, font, gap, leading, touch, weight } from "../lib/theme.ts";
 import { shortDayWords } from "../lib/trashWords.ts";
 import { AskStep } from "./AskStep.tsx";
 import { Button } from "./Button.tsx";
+import { drawnWidth } from "./drawnWidth.ts";
 import { breaksAnywhere, card, cardRow, Checkbox, muted, StatusLine } from "./Form.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { Menu, MenuChoice, MenuDivider, MenuLine } from "./Menu.tsx";
@@ -266,7 +267,7 @@ export function MemberList({ campaign, dm, invites, reloadInvites, session, retr
             return (
               <li key={m.accountId} style={{ display: "flex", flexDirection: "column", gap: gap.within, ...cardRow(i, members.length) }}>
                 <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, minHeight: dm ? touch : undefined }}>
-                  <Words style={{ flex: "1 1 96px", fontWeight: weight.strong, ...breaksAnywhere }}>
+                  <Words style={{ flex: `1 1 ${nameAsks(m.displayName)}px`, fontWeight: weight.strong, ...breaksAnywhere }}>
                     {m.displayName}
                     {m.you && <span style={{ color: color.textMuted, fontWeight: weight.regular }}> (you)</span>}
                   </Words>
@@ -344,6 +345,14 @@ export function MemberList({ campaign, dm, invites, reloadInvites, session, retr
     </section>
   );
 }
+
+/**
+ * How wide a member's name must be to stay beside the role, in px. A long
+ * one gives the role the next line, and keeps as much of its own to break
+ * in. A short one asks for no more than it takes, or a narrow phone would
+ * put the role under it with the line half empty.
+ */
+const nameAsks = (name: string): number => Math.min(96, Math.floor(drawnWidth(name, { size: font.body14, heavy: weight.strong })));
 
 /**
  * A member's role, a word that opens the list of roles, each with what it

@@ -6,6 +6,7 @@ import { clearLoopbackLimits, newAddress, signedUpAccount, useSession, type Test
 import { addMember, longCampaignName, newCampaign, newInvite, pickInRow, roleButton } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, homeStep, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
+import { lookFromAnotherTab } from "./lookScreens.ts";
 
 /**
  * Role changes, removal and leaving in the browser
@@ -527,6 +528,29 @@ describe("Leave campaign, end to end", () => {
 });
 
 describe("narrow screens", () => {
+  test("a short name has its role beside it, and a long one gives it the next line, on a 320 px phone at 130% (MEMBERS-FIRST-FABLE-4)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Ash" });
+    const campaign = await newCampaign(server, dm, longCampaignName());
+    for (const displayName of ["Juniper", LONG_NAME]) await addMember(campaign.id, (await signedUpAccount(server, { displayName })).email, "player");
+    const { context, page } = await open(WIDTHS[0], `/c/${campaign.id}/members`, dm);
+    try {
+      await lookFromAnotherTab(page, { scale: 130, easyFont: false });
+      const rows = page.getByRole("region", { name: "Members" }).getByRole("listitem");
+      /** How far a member's role stands under the middle of the name's first line, in the row's own px. */
+      const under = async (name: string) => {
+        const row = rows.filter({ hasText: name });
+        const [words, role] = await Promise.all([row.getByText(name, { exact: true }).boundingBox(), row.getByRole("button", { name: /: (Player|DM)$/ }).boundingBox()]);
+        return (role!.y + role!.height / 2 - words!.y) / 1.3;
+      };
+      await rows.filter({ hasText: "Juniper" }).waitFor();
+      assert.ok(Math.abs((await under("Juniper")) - 10) <= 2, `Juniper's role stands ${await under("Juniper")} px under her name's top`);
+      assert.ok((await under(LONG_NAME)) > 40, "a long name has the whole line");
+      await layoutOk(page, WIDTHS[0], "members-130");
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const size of WIDTHS) {
     test(`Members' roles, their confirm steps and Remove, and Settings' Leave campaign at ${size.width} px, with long names`, async () => {
       const name = longCampaignName();
