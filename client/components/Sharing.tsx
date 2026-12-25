@@ -8,10 +8,12 @@ import { fenceNow, stands } from "../lib/fence.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { layoutBox, layoutView, safeArea, screenHeight, screenWidth, steadyHeight } from "../lib/scale.ts";
+import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signedOut } from "../lib/session.ts";
 import { notYetRoom, notYetWords } from "../lib/revealWords.ts";
 import { choiceOn, historyOf, idsOf, namesFrom, pickerPlace, readsHistory, Sharing, sharesPage, type PickerPlace, type SharingState } from "../lib/sharing.ts";
 import { color, font, gap, leading, lineHeight, radius, space, touch, weight } from "../lib/theme.ts";
+import { watchSize } from "../lib/watchSize.ts";
 import { AudienceBox, AudienceWord } from "./Audience.tsx";
 import { Button } from "./Button.tsx";
 import { Checkbox } from "./Form.tsx";
@@ -129,8 +131,13 @@ export function useDms(state: SharingState | null, dmCount: number): number {
  * tap that comes before it opens the picker then. Whoever reads the page
  * without the box reads the audience in words, never naming the other
  * readers (D-261206-14).
+ *
+ * `beside` is the alias's box, or null. **Undo** comes and goes at the end
+ * of the line, so it moves neither. Where the two and **Undo** don't fit
+ * whole on one line, as on a phone or beside the panel of a small window,
+ * the alias's box has a line of its own, and **Undo** stands beside this one.
  */
-export function AudienceControl({ page, sharing, state, dmCount, wide }: { page: Page; sharing: Sharing | null; state: SharingState | null; dmCount: number; wide: boolean }) {
+export function AudienceControl({ page, sharing, state, dmCount, wide, beside }: { page: Page; sharing: Sharing | null; state: SharingState | null; dmCount: number; wide: boolean; beside: ReactNode }) {
   const [open, setOpen] = useState(false);
   const dms = useDms(state, dmCount);
   const button = useRef<HTMLButtonElement>(null);
@@ -147,8 +154,14 @@ export function AudienceControl({ page, sharing, state, dmCount, wide }: { page:
     // The page may have been read again since its history was, with another DM's change.
     void sharing.readHistory();
   }, [open, sharing]);
+  // The alias's box goes with the focus in it, once its name is removed.
+  useOutcomeFocus(button, true, beside === null);
+  const row = useRef<HTMLDivElement>(null);
+  const alias = useRef<HTMLDivElement>(null);
+  const stacked = useStacked(row, button, alias, !wide);
+  const undo = <ChangeUndo sharing={sharing} state={state} from={button} />;
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: gap.within, minWidth: 0, maxWidth: "100%" }}>
+    <div ref={row} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, minWidth: 0, maxWidth: "100%" }}>
       <AudienceBox
         ref={button}
         kind={audienceLook(page.audience.kind)}
@@ -158,12 +171,45 @@ export function AudienceControl({ page, sharing, state, dmCount, wide }: { page:
       >
         {audienceInWords(page.audience)}
       </AudienceBox>
-      <ChangeUndo sharing={sharing} state={state} from={button} />
+      {stacked && undo}
+      {beside !== null && (
+        <div ref={alias} style={stacked ? { flex: "1 0 100%", minWidth: 0 } : { flex: "0 1 auto", minWidth: 0 }}>
+          {beside}
+        </div>
+      )}
+      {!stacked && undo}
       {open && sharing !== null && state !== null && (
         <AudiencePicker shown={page.audience} named={page.title} subject={page.title} page={null} trashed={page.trashed} sharing={sharing} state={state} dmCount={dms} wide={wide} anchor={button.current} onClose={() => setOpen(false)} />
       )}
     </div>
   );
+}
+
+/** The room that **Undo** takes at the end of the line, kept before there is one, so the alias's box never changes its line as it comes. */
+const UNDO_ROOM = 84;
+
+/**
+ * Whether the alias's box stands under the page's: its words whole, beside
+ * the other box and **Undo**, are wider than the line. Measured as it is
+ * drawn and as the line changes its width, since both boxes are as long as
+ * the names in them. `first` holds until there is a line to measure.
+ */
+function useStacked(row: RefObject<HTMLElement | null>, box: RefObject<HTMLElement | null>, alias: RefObject<HTMLElement | null>, first: boolean): boolean {
+  const [stacked, setStacked] = useState(first);
+  const measure = () => {
+    const [line, page, beside] = [row.current, box.current, alias.current?.querySelector("button")];
+    if (!line || !page || !beside) return;
+    const words = beside.querySelector("[data-words]");
+    // What its words lose to a cut counts too.
+    const whole = beside.offsetWidth + (words === null ? 0 : words.scrollWidth - words.clientWidth);
+    setStacked(page.offsetWidth + whole + UNDO_ROOM + 2 * gap.within > line.clientWidth);
+  };
+  // Each drawing may bring other names.
+  useLayoutEffect(measure);
+  useEffect(() => {
+    if (row.current !== null) return watchSize(row.current, () => flushSync(measure));
+  }, []);
+  return stacked;
 }
 
 /**
@@ -622,14 +668,11 @@ function Choice({ name, kind, checked, disabled = false, onPick, line, children 
 const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHeight: leading.body };
 const DMS_ALONE: PageAudience = { kind: "dms", readers: [] };
 
-/** Who sees this, in the properties panel: the audience, its line, and for a DM the page's history. */
+/** Who sees this, in the properties panel: what the short words under the title leave out, and for a DM the page's history. */
 export function WhoSeesThis({ page, dmCount, state }: { page: Page; dmCount: number; state: SharingState | null }): ReactNode {
   const dms = useDms(state, dmCount);
   return (
     <>
-      <AudienceWord kind={audienceLook(page.audience.kind)} body>
-        {audienceInWords(page.audience)}
-      </AudienceWord>
       <p style={{ ...muted, overflowWrap: "anywhere" }}>{whoSeesWords(page.audience, dms, page.trashed)}</p>
       {state !== null && <HistoryList state={state} audience={page.audience.kind} />}
     </>

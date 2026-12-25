@@ -4,7 +4,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, newCampaign } from "./campaigns.ts";
+import { addMember, detailsOf, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, tapTwice, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
@@ -179,6 +179,8 @@ async function typeAtEnd(page: Page, text: string): Promise<void> {
 }
 
 const menu = (page: Page) => page.getByRole("listbox", { name: "Pages" });
+/** The pages that link here: in the panel on a wide window, and after the text on a narrower one. */
+const linkedFrom = (page: Page, size: Size) => page.getByRole("complementary", { name: size.width < 1024 ? "Linked from" : "Properties" });
 
 const focusedName = (page: Page): Promise<string | null | undefined> => page.evaluate(() => (globalThis as unknown as { document: { activeElement: { getAttribute(n: string): string | null } | null } }).document.activeElement?.getAttribute("aria-label"));
 
@@ -297,11 +299,12 @@ describe("links, mentions and stubs", () => {
       const { context, page } = await open(size, `/c/${campaign.id}/pages/${mira.id}`, dm);
       try {
         await editorReady(page);
-        const panel = page.getByRole("complementary", { name: "Properties" });
-        await panel.getByText("Linked from 1 page").waitFor();
-        await panel.getByRole("link", { name: "Session notes" }).waitFor();
-        assert.equal(await panel.locator("strong", { hasText: "Mira Vell" }).count(), 1, "the link's words in bold");
-        await panel.getByText(/We met/).waitFor();
+        const linked = linkedFrom(page, size);
+        await linked.getByText("Linked from 1 page").waitFor();
+        await linked.getByRole("link", { name: "Session notes" }).waitFor();
+        assert.equal(await linked.locator("strong", { hasText: "Mira Vell" }).count(), 1, "the link's words in bold");
+        await linked.getByText(/We met/).waitFor();
+        const panel = await detailsOf(page);
         // Location takes a Place, so the menu lists Saltmere and not Saltmere Sam.
         await panel.getByRole("button", { name: "Add Location", exact: true }).click();
         await page.keyboard.type("Salt");
@@ -325,7 +328,7 @@ describe("links, mentions and stubs", () => {
     const { context, page } = await open(PHONE, `/c/${campaign.id}/pages/${salt.id}`, dm);
     try {
       await editorReady(page);
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = linkedFrom(page, PHONE);
       await panel.getByRole("link", { name: "Mira Vell" }).waitFor();
       await panel.getByText("Location: Saltmere").waitFor();
       await layoutOk(page, PHONE, "linked-from");
@@ -512,7 +515,7 @@ describe("links, mentions and stubs", () => {
     const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${mira.id}`, dm);
     try {
       await editorReady(page);
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       // The page in the trash shows by its stored title, with nothing to open, and can still be removed.
       await panel.getByText("Tide Wardens", { exact: true }).waitFor();
       assert.equal(await panel.getByRole("link", { name: "Tide Wardens" }).count(), 0);
@@ -556,7 +559,7 @@ describe("links, mentions and stubs", () => {
       };
       try {
         await editorReady(page);
-        const panel = page.getByRole("complementary", { name: "Properties" });
+        const panel = await detailsOf(page);
         const link = panel.getByRole("link", { name: "Saltmere", exact: true });
         const change = panel.getByRole("button", { name: "Change Location", exact: true });
         const label = panel.getByText("Location", { exact: true });
@@ -603,6 +606,7 @@ describe("links, mentions and stubs", () => {
         // Opened again, an empty field is one line: its own Add, named, and the one only a DM sees beside or under it.
         await page.reload();
         await editorReady(page);
+        await detailsOf(page);
         assert.equal((await add.textContent())?.trim(), "Location");
         const own = panel.getByRole("button", { name: "Add Location only you see", exact: true });
         assert.equal((await own.textContent())?.trim(), "Only you see");
@@ -746,7 +750,7 @@ describe("links, mentions and stubs", () => {
     );
     try {
       await editorReady(page);
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       // Escape on a field that names a page, while Enter waits for its answer.
       await panel.getByRole("button", { name: "Change Location", exact: true }).click();
       hold();
@@ -824,7 +828,7 @@ describe("links, mentions and stubs", () => {
     );
     try {
       await editorReady(page);
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       // A page made from the create row while the field closes and opens again: it is made, and the field keeps Saltmere.
       await panel.getByRole("button", { name: "Change Location", exact: true }).click();
       await page.keyboard.type("Driftwood");
@@ -893,7 +897,7 @@ describe("links, mentions and stubs", () => {
     const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${mira.id}`, dm);
     try {
       await editorReady(page);
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       // An answer slower than the copy's 300 ms: the copy holds the change meanwhile, and the editor goes on.
       let slow = true;
       await page.route(
@@ -930,7 +934,7 @@ describe("links, mentions and stubs", () => {
       await again.goto(`${server.origin}/c/${campaign.id}/pages/${corin.id}`);
       await editorReady(again);
       await context.setOffline(true);
-      await tapTwice(again.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Remove Reed Runners from Factions", exact: true }));
+      await tapTwice((await detailsOf(again)).getByRole("button", { name: "Remove Reed Runners from Factions", exact: true }));
       await waitFor("the copy holds the change", async () => (await copied(again, corin.id)) === 1 || null);
       await again.close();
       await context.setOffline(false);
@@ -966,7 +970,7 @@ describe("links, mentions and stubs", () => {
     await page.route(writes, (route) => route.abort("failed"));
     try {
       await editorReady(page);
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       await panel.getByRole("button", { name: "Add Factions", exact: true }).click();
       await page.keyboard.type("Drowned");
       await panel.getByRole("option", { name: /Drowned Bells/ }).waitFor();

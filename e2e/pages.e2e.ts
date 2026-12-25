@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
-import type { Browser, BrowserContext, Page } from "playwright-core";
+import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, newAddress, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
+import { addMember, detailsOf, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, homeStep, launchChrome, SHOT_DIR, Shots, startServer, stopClock, tapTwice, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
@@ -252,12 +252,14 @@ describe("a DM's pages, end to end", () => {
       await page.getByRole("textbox", { name: "Title" }).waitFor();
       assert.equal(await page.getByRole("textbox", { name: "Title" }).inputValue(), "Maren Vosk");
       assert.match((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "", /^People\s\/\sMaren Vosk$/, "a phone's trail starts at the page's section, which leaves room for its name");
-      await page.getByText("Only you see this page.", { exact: true }).waitFor();
-      // The panel follows the body on a phone.
+      await page.getByRole("button", { name: "Who sees this page: Only you", exact: true }).waitFor();
+      // On a phone the details stand before the body, in one line until that is opened, and the pages that link here after it.
       await editorShown(page);
-      const body = await page.getByRole("region", { name: "Page text" }).boundingBox();
-      const panel = await page.getByRole("complementary", { name: "Properties" }).boundingBox();
-      assert.ok(body && panel && panel.y > body.y, "the panel is after the body");
+      const topOf = async (part: Locator) => (await part.boundingBox())!.y;
+      const body = page.getByRole("region", { name: "Page text" });
+      assert.equal(await page.getByRole("complementary", { name: "Properties" }).count(), 0, "the details are shut");
+      assert.ok((await topOf(await detailsOf(page))) < (await topOf(body)), "the details are before the body");
+      assert.ok((await topOf(page.getByRole("complementary", { name: "Linked from" }))) > (await topOf(body)), "the pages that link here are after it");
       await layoutOk(page, PHONE, "page");
 
       // The title saves on Enter, and the breadcrumb follows.
@@ -266,7 +268,7 @@ describe("a DM's pages, end to end", () => {
       await title.press("Enter");
       await page.getByRole("navigation", { name: "Breadcrumb" }).getByText("Maren Vosk the Elder").waitFor();
       // A Status, then an Other name.
-      await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Status", exact: true }).tap();
+      await (await detailsOf(page)).getByRole("button", { name: "Add Status", exact: true }).tap();
       await page.getByLabel("Status", { exact: true }).selectOption("dead");
       // The Status shows beside the type as its word and its icon, neither struck nor read twice (D-261202-31).
       const header = page.locator("article [data-words]").filter({ hasText: /^Dead$/ });
@@ -401,7 +403,7 @@ describe("audiences", () => {
     const dming = await open(LAPTOP, `/c/${campaign.id}/pages/${mine.id}`, dm);
     const viewing = await open(PHONE, `/c/${campaign.id}/people`, viewer);
     try {
-      await playing.page.getByText("Only you see this page. Not even the DM sees it.").waitFor();
+      await (await detailsOf(playing.page)).getByText("Only you see this page. Not even the DM sees it.").waitFor();
       await playing.page.getByText("Only me", { exact: true }).first().waitFor();
       await layoutOk(playing.page, PHONE, "only-me-page");
       await dming.page.getByText("This page isn't available. It may have been deleted.").waitFor();
@@ -534,7 +536,7 @@ describe("the panel's saves", () => {
     try {
       const title = page.getByRole("textbox", { name: "Title" });
       await title.waitFor();
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       const addTo = (label: string) => panel.getByRole("button", { name: `Add ${label}`, exact: true });
 
       // Typing on while a save is out, then a second submission before the first answer (M3B-ASTRA-01).
@@ -650,7 +652,7 @@ describe("the panel's saves", () => {
       const title = page.getByRole("textbox", { name: "Title" });
       await title.waitFor();
       const held = await hold(page, properties, "POST", "first");
-      await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Class and level", exact: true }).tap();
+      await (await detailsOf(page)).getByRole("button", { name: "Add Class and level", exact: true }).tap();
       await page.getByLabel("Class and level", { exact: true }).fill("Fighter 2");
       await page.getByLabel("Class and level", { exact: true }).press("Enter");
       await held.sent;
@@ -681,7 +683,7 @@ describe("the panel's saves", () => {
     const properties = `${server.origin}/api/campaigns/${campaign.id}/pages/${corin.id}/properties`;
     try {
       await page.getByRole("textbox", { name: "Title" }).waitFor();
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       const held = await hold(page, properties, "POST", "first");
       await panel.getByRole("button", { name: "Add Class and level", exact: true }).tap();
       await page.getByLabel("Class and level", { exact: true }).fill("Fighter 2");
@@ -718,7 +720,7 @@ describe("the panel's saves", () => {
     });
     try {
       await page.getByRole("textbox", { name: "Title" }).waitFor();
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       // Held before it reaches the server, so the archive below refuses it.
       const held = await hold(page, properties, "POST", "unsent");
       await panel.getByRole("button", { name: "Add Class and level", exact: true }).tap();
@@ -760,7 +762,7 @@ describe("the panel's saves", () => {
       const title = page.getByRole("textbox", { name: "Title" });
       await title.waitFor();
       const held = await hold(page, properties, "POST", "first");
-      await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Class and level", exact: true }).tap();
+      await (await detailsOf(page)).getByRole("button", { name: "Add Class and level", exact: true }).tap();
       await page.getByLabel("Class and level", { exact: true }).fill("Fighter 2");
       await page.getByLabel("Class and level", { exact: true }).press("Enter");
       await held.sent;
@@ -796,7 +798,7 @@ describe("the panel's saves", () => {
       const title = page.getByRole("textbox", { name: "Title" });
       await title.waitFor();
       const held = await hold(page, properties, "POST", "first");
-      await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Class and level", exact: true }).tap();
+      await (await detailsOf(page)).getByRole("button", { name: "Add Class and level", exact: true }).tap();
       await page.getByLabel("Class and level", { exact: true }).fill("Fighter 2");
       await page.getByLabel("Class and level", { exact: true }).press("Enter");
       await held.sent;
@@ -831,7 +833,7 @@ describe("the panel's saves", () => {
         const title = page.getByRole("textbox", { name: "Title" });
         await title.waitFor();
         const first = await hold(page, properties, "POST", "first");
-        await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Class and level", exact: true }).tap();
+        await (await detailsOf(page)).getByRole("button", { name: "Add Class and level", exact: true }).tap();
         await page.getByLabel("Class and level", { exact: true }).fill("Fighter 2");
         await page.getByLabel("Class and level", { exact: true }).press("Enter");
         await first.sent;
@@ -1108,7 +1110,7 @@ describe("the panel's saves", () => {
     const corin = await newPage(dm, campaign.id, "character", "Corin Ash");
     const { context, page } = await open(PHONE, `/c/${campaign.id}/pages/${corin.id}`, dm);
     try {
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       await panel.getByText("Class and level", { exact: true }).waitFor();
       const moved = await call(dm, `/api/campaigns/${campaign.id}/pages/${corin.id}/type`, { type: "lore" });
       assert.equal(moved.status, 200);
@@ -1160,7 +1162,7 @@ describe("the panel's saves", () => {
       await waitForStored(mine.id, (p) => p?.title === "Corin's journal");
 
       // Back to Player, which still writes its own page, while a field holds unsaved text.
-      await page.getByRole("complementary", { name: "Properties" }).getByRole("button", { name: "Add Class and level", exact: true }).tap();
+      await (await detailsOf(page)).getByRole("button", { name: "Add Class and level", exact: true }).tap();
       await page.getByLabel("Class and level", { exact: true }).fill("Rogue 1");
       await setRole("player");
       await learned();
@@ -1182,7 +1184,7 @@ describe("the bin beside another name", () => {
       assert.equal((await call(dm, `/api/campaigns/${campaign.id}/pages/${corin.id}/properties`, { otherNames: names, otherNamesBase: [] })).status, 200);
       const { context, page } = await open(size, `/c/${campaign.id}/pages/${corin.id}`, dm);
       try {
-        const panel = page.getByRole("complementary", { name: "Properties" });
+        const panel = await detailsOf(page);
         const bin = panel.getByRole("button", { name: "Remove Ash from Other names" });
         const asked = bin.filter({ hasText: "Remove?" });
         const row = panel.getByRole("listitem").filter({ hasText: "Ash" });
@@ -1246,7 +1248,7 @@ describe("Other names across writers", () => {
     };
     const { context, page } = await open(PHONE, `/c/${campaign.id}/pages/${corin.id}`, dm);
     try {
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       await page.getByRole("textbox", { name: "Title" }).waitFor();
       const add = async (name: string) => {
         await panel.getByRole("button", { name: "Add a name" }).tap();
@@ -1310,7 +1312,7 @@ describe("narrow screens", () => {
         if (size === LAPTOP) {
           await editorShown(page);
           const body = await page.getByRole("region", { name: "Page text" }).boundingBox();
-          const panel = await page.getByRole("complementary", { name: "Properties" }).boundingBox();
+          const panel = await (await detailsOf(page)).boundingBox();
           assert.ok(body && panel && panel.x > body.x + body.width - 1, "the panel stands at the right");
         }
         await press(size, page.getByRole("button", { name: "Page actions" }));

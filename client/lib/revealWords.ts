@@ -128,9 +128,12 @@ const lookOf = (audience: SharedAudience): Look => (audience === "dms" ? "only" 
  * The words under a DM's title that count a page's items by audience
  * (section 5.12, Appendix C): "1 secret only you see", "2 secrets only you
  * see", "1 secret shared with Bree", "1 secret shared with the party",
- * "Real name only you see", "1 value only you see". "Shared" names an
+ * "Real name shared with Bree", "1 value only you see". "Shared" names an
  * item's own setting, which its page may still keep from its readers. The
- * order is only you, chosen Players, the party. Empty for a reader, whose
+ * order is only you, chosen Players, the party. A real name that chosen
+ * Players read counts, while the alias's own words beside these say the
+ * rest: "For players: The Harbormaster" leaves it to the DMs, and "For
+ * players: the real name" gives it to the party. Empty for a reader, whose
  * answer names no audience of an item, and for a page with none.
  */
 export function itemCounts(page: Pick<Page, "secrets" | "values">): ItemCount[] {
@@ -156,7 +159,7 @@ export function itemCounts(page: Pick<Page, "secrets" | "values">): ItemCount[] 
     const look = lookOf(g.audience);
     const whom = g.audience === "dms" ? "only you see" : `shared with ${g.audience === "party" ? "the party" : playersWords(g.names)}`;
     if (g.secrets > 0) counts.push({ look, key: `${g.key} secrets`, words: `${count(g.secrets)} ${g.secrets === 1 ? "secret" : "secrets"} ${whom}` });
-    if (g.title) counts.push({ look, key: `${g.key} title`, words: `Real name ${whom}` });
+    if (g.title && g.audience === "chosen") counts.push({ look, key: `${g.key} title`, words: `Real name ${whom}` });
     if (g.values > 0) counts.push({ look, key: `${g.key} values`, words: `${count(g.values)} ${g.values === 1 ? "value" : "values"} ${whom}` });
   }
   return counts;

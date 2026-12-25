@@ -10,15 +10,13 @@ const HOLDS: Readonly<Record<string, string>> = { held_by: "Holder", from: "Send
 
 export const valueWords = {
   useAnAlias: "Use an alias",
-  useAlias: "Use alias",
-  aliasLabel: "Title players see",
+  /** What a screen reader hears of the card with the alias's field. */
+  alias: "Alias",
+  aliasLabel: "The name players see",
   aliasPlaceholder: "The Harbormaster",
-  /** Why **Use alias** is off while nothing is typed. */
+  /** Why an emptied field isn't saved. Its bin is what removes the alias. */
   aliasMissing: "Type the name players see.",
   removeAlias: "Remove alias",
-  changeAlias: "Change alias",
-  /** The words **Change alias** wears beside the alias, which say the rest. */
-  change: "Change",
   cancel: "Cancel",
   /** What a screen reader hears of the Add of a value only the DMs see, after "Add": what the field holds, as "Location only you see". */
   addValue: (field: { key: string; label: string }) => `${HOLDS[field.key] ?? field.label} only you see`,
@@ -41,14 +39,14 @@ export const valueWords = {
    * (WAITING-OPUS-3).
    */
   hideBusy: "This can't be saved right now. Try again in a moment.",
-  /** The step before an alias is set: who reads which name from now on, and who may remember the real one. */
-  aliasStep: (title: string, alias: string) => `Players who read ${title} see ${alias} from now on. Anyone who already read that name may remember it.`,
-  /** The step's second line, when other DM pages link to the page: their count, which the server reads (B3-FABLE-7). */
-  linksStep: (title: string, alias: string, pages: number) => `Links to ${title} on ${pages.toLocaleString("en-US")} ${pages === 1 ? "page" : "pages"} will show ${alias} too.`,
+  /** Under the field of a first alias, which saves by itself: where players see the name, with the count of other DM pages that link to this one (B3-FABLE-7), and who may remember the real one. */
+  aliasLine: (title: string, pages: number) =>
+    `Players see this name in place of ${title}${pages === 0 ? "" : `, on this page and on the ${pages === 1 ? "one that links" : `${pages.toLocaleString("en-US")} that link`} to it`}. Anyone who already read ${title} may remember it.`,
   /** The step before an alias is removed. */
   removeStep: (title: string) => `Remove this alias? Players who read this page see ${title} from now on.`,
-  /** The words under a DM's title while an alias stands. They say what is set, as the counts beside them do, since no player may read the page yet. */
+  /** The words under a DM's title while an alias stands, and once the party reads the real name as well. They say what is set, as the counts beside them do, since no player may read the page yet. */
   forPlayers: (alias: string) => `For players: ${alias}`,
+  forPlayersReal: "For players: the real name",
   /** A field's two values for a DM: "Status: Alive · Only you: Dead". */
   bothValues: (label: string, pageWide: string | null, only: string) => (pageWide === null ? `${label}: Only you: ${only}` : `${label}: ${pageWide} · Only you: ${only}`),
 } as const;

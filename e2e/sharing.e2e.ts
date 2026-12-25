@@ -5,7 +5,7 @@ import sharp from "sharp";
 import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
+import { addMember, detailsOf, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkOverlaps, checkSideways, checkTargets } from "./layout.ts";
 
@@ -318,17 +318,20 @@ describe("sharing a page, end to end", () => {
         await boxButton(page, "Shared with 5 players").waitFor();
         assert.deepEqual(await stored(made.id), { audience: "chosen", readers: 5 });
 
-        // The history in the panel, newest first.
-        const history = page.getByRole("complementary", { name: "Properties" }).getByRole("list", { name: "History" });
-        await history.getByRole("listitem").first().filter({ hasText: /^Shared with Bree · / }).waitFor();
+        // The history in the picker, newest first, under the change that led to who sees the page now.
+        const again = await openPicker(page, size, "Shared with 5 players", title);
+        await again.getByText(/^Now: .* · by Ash$/).waitFor();
+        await press(size, again.getByRole("button", { name: "Earlier changes", exact: true }));
+        const history = again.getByRole("list", { name: "History" });
+        await history.getByRole("listitem").first().filter({ hasText: /^Hidden from Bree · / }).waitFor();
         const lines = await history.getByRole("listitem").allTextContents();
-        assert.equal(lines.length, 4);
-        assert.match(lines[0]!, /^Shared with Bree · [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [ap]m · by Ash$/);
-        assert.match(lines[1]!, /^Hidden from Bree · .* · by Ash · Bree may remember$/);
-        assert.match(lines[2]!, /^Hidden from everyone but 5 players · .* · by Ash · everyone but 5 players may remember$/);
-        assert.match(lines[3]!, /^Shared with the party · .* · by Ash$/);
-        await history.scrollIntoViewIfNeeded();
-        await layoutOk(page, size, "history");
+        assert.equal(lines.length, 3);
+        assert.match(lines[0]!, /^Hidden from Bree · [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [ap]m · by Ash · Bree may remember$/);
+        assert.match(lines[1]!, /^Hidden from everyone but 5 players · .* · by Ash · everyone but 5 players may remember$/);
+        assert.match(lines[2]!, /^Shared with the party · .* · by Ash$/);
+        await layoutOk(page, size, "history", { dialog: true });
+        // The box says who sees the page, and the panel says it no second time.
+        assert.equal(await page.getByRole("heading", { name: "Who sees this", exact: true }).count(), 0);
       } finally {
         await done(context);
       }
@@ -355,7 +358,7 @@ describe("sharing a page, end to end", () => {
       assert.equal((await api(w.dm, "POST", `${at(mira.id)}/body`, { baseRev: mira.bodyRev, saveId: crypto.randomUUID(), doc: text, newLinks: {} })).status, 200);
       const { context, page } = await open(size, `/c/${w.id}/pages/${mira.id}`, w.players[0]!);
       try {
-        const panel = page.getByRole("complementary", { name: "Properties" });
+        const panel = page.getByRole("complementary", { name: beside ? "Properties" : "Linked from" });
         await panel.getByText(/No page links here yet/).waitFor();
         const facts = page.getByRole("region", { name: "Details" });
         if (beside) {
@@ -415,7 +418,7 @@ describe("sharing a page, end to end", () => {
         assert.equal(await page.getByRole("toolbar", { name: "Formatting" }).count(), 0);
         assert.equal(await page.getByRole("button", { name: /^Who sees this page/ }).count(), 0);
         // A Viewer writes no page, so an empty Linked from says nothing of typing @ (OPUS-4).
-        await page.getByRole("complementary", { name: "Properties" }).getByText("No page links here yet.", { exact: true }).waitFor();
+        await page.getByRole("complementary").getByText("No page links here yet.", { exact: true }).waitFor();
         assert.equal(await page.getByText(/Type @ on another page/).count(), 0);
         await layoutOk(page, size, "viewer");
       } finally {
@@ -641,7 +644,7 @@ describe("what comes in while the audience picker is open", () => {
     await waitFor("a tap that counts", async () => (await names(picker, ":checked")).includes(now) !== before.includes(now) || null);
   }
 
-  test("with another DM, the box keeps its short label, and its spoken name, the picker, the panel and a list's Status name that DM too (D-261224-3)", async () => {
+  test("with another DM, the box keeps its short label, and its spoken name, the picker, the Status under the title and a list's Status name that DM too (D-261224-3)", async () => {
     const w = await smallTable();
     const other = await signedUpAccount(server, { displayName: "Wren" });
     await addMember(w.id, other.email, "dm");
@@ -654,7 +657,7 @@ describe("what comes in while the audience picker is open", () => {
       await picker.getByText("Now: only you and the other DMs. Not shared yet.", { exact: true }).waitFor();
       await picker.getByText("Only you and the other DMs see it.", { exact: true }).waitFor();
       await press(LAPTOP, picker.getByRole("button", { name: "Cancel", exact: true }));
-      await page.getByRole("complementary", { name: "Properties" }).getByText("Only you and the other DMs see this page.", { exact: true }).waitFor();
+      await page.getByRole("main").getByText(", only you and the other DMs see it").waitFor();
       await page.goto(`${server.origin}/c/${w.id}/people`);
       await page.getByRole("link", { name: /Mira Vell/ }).getByText(", only you and the other DMs see it").waitFor();
     } finally {
@@ -722,14 +725,13 @@ describe("what comes in while the audience picker is open", () => {
     }
   });
 
-  test("in the trash the picker and the panel say that only the DMs read the page now, and who sees it once it is restored", async () => {
+  test("in the trash the picker says that only the DMs read the page now, and who sees it once it is restored", async () => {
     const w = await smallTable();
     const at = `/api/campaigns/${w.id}/pages/${w.made.id}`;
     assert.equal((await api(w.dm, "POST", `${at}/audience`, { audience: "chosen", readers: [w.players.Bree] })).status, 200);
     assert.equal((await api(w.dm, "DELETE", at)).status, 204);
     const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.made.id}`, w.dm);
     try {
-      await page.getByRole("complementary", { name: "Properties" }).getByText("Only you see this page. Bree sees it once you restore it.", { exact: true }).waitFor();
       const picker = await openPicker(page, LAPTOP, "Shared with Bree", "Ledger");
       await picker.getByText("Now: only you. Bree sees it once you restore it.", { exact: true }).waitFor();
       await press(LAPTOP, picker.getByRole("radio", { name: /^The party/ }));
@@ -886,7 +888,7 @@ describe("sharing's review fixes", () => {
     try {
       await page.getByRole("heading", { level: 1, name: "Ledger" }).waitFor();
       // History reads for any DM, and the picker only for one who writes the page (M4C-SOL-02, OPUS-1).
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       const history = panel.getByRole("list", { name: "History" });
       await history.getByRole("listitem").first().waitFor();
       assert.deepEqual((await history.getByRole("listitem").allTextContents()).map((line) => line.replace(/ · .* · /, " · ")), ["Shared with the party · by Ash"]);

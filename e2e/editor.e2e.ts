@@ -2538,12 +2538,14 @@ describe("the bar's rows", () => {
 });
 
 describe("the bar at the text's end", () => {
-  test("on a phone a tap on what stands under the text reaches it while the text has the cursor, at the page's end too, and nothing moves as the text loses it, with a table's rows in the bar or without", async () => {
+  test("on a phone a tap on what stands above or under the text reaches it while the text has the cursor, at the page's end too, and nothing moves as the text loses it, with a table's rows in the bar or without", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const phones = WIDTHS.filter((w) => w.phone);
     for (const { size, table } of [...phones.map((size) => ({ size, table: false })), ...phones.map((size) => ({ size, table: true }))]) {
       const made = await newPage(dm, campaign.id, "person", "Mira Vell");
+      const lantern = await newPage(dm, campaign.id, "item", "The Drowned Lantern");
+      await pageRoute(dm, `/api/campaigns/${campaign.id}/pages/${lantern.id}/properties`, { fields: { held_by: [{ pageId: made.id }] } });
       const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
       try {
         const text = editorOf(page);
@@ -2556,26 +2558,30 @@ describe("the bar at the text's end", () => {
           await page.getByRole("button", { name: "Table", exact: true }).tap();
           await page.getByRole("group", { name: "Table" }).waitFor();
         }
-        // Scrolls by itself until the button stands clear of the bar, then taps where it is, as a finger does.
-        const under = async (name: string, still: Locator, opens: Locator) => {
-          const button = page.getByRole("button", { name, exact: true });
+        // Scrolls by itself until the control stands clear of the bar, then taps where it is, as a finger does.
+        const reaches = async (name: string, control: Locator, still: Locator | null, opens: Locator) => {
           const at = await waitFor(`${name} clear of the bar at ${size.width} px`, async () => {
-            const [box, over] = [await button.boundingBox(), (await bar.boundingBox())!.y];
+            const [box, over] = [await control.boundingBox(), (await bar.boundingBox())!.y];
             if (box !== null && box.y > 0 && box.y + box.height < over) return box;
             await page.evaluate((dy) => (globalThis as unknown as Scroller).scrollBy(0, dy), (box?.y ?? 0) + (box?.height ?? 0) - over + 8);
             return null;
           }, 5_000);
-          const before = (await still.boundingBox())!.y;
+          const before = still === null ? 0 : (await still.boundingBox())!.y;
           await page.touchscreen.tap(at.x + at.width / 2, at.y + at.height / 2);
           await opens.waitFor({ timeout: 5_000 });
           await bar.waitFor({ state: "detached" });
-          const after = (await still.boundingBox())!.y;
+          const after = still === null ? 0 : (await still.boundingBox())!.y;
           assert.ok(Math.abs(after - before) <= 1, `nothing moved under the tap on ${name} at ${size.width} px (${before} then ${after})`);
         };
-        await under("Add Status", page.getByRole("button", { name: "Add text", exact: true }), page.getByLabel("Status", { exact: true }));
+        const linked = page.getByRole("link", { name: "The Drowned Lantern" });
+        await linked.waitFor();
+        const details = page.getByRole("button", { name: /^Details/ });
+        await reaches("Details", details, details, page.getByRole("button", { name: "Add Status", exact: true }));
+        await details.tap();
         await text.locator("p").last().tap();
         await bar.waitFor();
-        await under("Use an alias", page.getByRole("heading", { name: "Other names" }), page.locator("#alias-title"));
+        // The last thing on the page, whose own page then takes this one's place.
+        await reaches("the page that links here", linked, null, page.locator("article").getByText("Item", { exact: true }).first());
         await clean(page);
       } finally {
         await done(context);

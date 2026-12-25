@@ -6,7 +6,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
+import { addMember, detailsOf, longCampaignName, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
@@ -14,12 +14,13 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
  * Aliases, values only the DMs see and names in text in the browser
  * (docs/design/m4-audiences.md, sections 5.10, 5.11 and 8, Appendix C, and
  * section 12's Flows end to end and Narrow screens rows for milestone 4c's
- * commit 3). A DM gives a person an alias with **Use an alias** after its
- * step, and a Status and a Location only they see with each field's **Only
+ * commit 3). A DM gives a person an alias with **Use an alias**, whose
+ * field saves by itself, and a Status and a Location only they see with each field's **Only
  * you see**, while keeping the real name and its Status in their own view.
  * A Player reads the alias in the page and in a mention of it, and the party's
- * Status, and never the real name. **Remove alias** after its step gives
- * every reader the real name back. An alias with no room to change the
+ * Status, and never the real name. The box under the title opens the name's
+ * field again, and **Remove alias** there, after its step, gives every
+ * reader the real name back. An alias with no room to change the
  * links to the page is refused in words naming that page, and a mention
  * whose page isn't available holds the save until the DM removes it. Each
  * state passes the layout checks at 320, 360, 390, 768 and 1,280 px, with
@@ -142,8 +143,11 @@ async function newPage(account: TestAccount, campaignId: string, type: string, t
   return ((await res.json()) as { page: PageAnswer }).page;
 }
 
-const panelOf = (page: Page) => page.getByRole("complementary", { name: "Properties" });
-const addOnlyYou = (panel: ReturnType<typeof panelOf>, field: string) => panel.getByRole("button", { name: `Add ${field} only you see`, exact: true });
+const addOnlyYou = (panel: Locator, field: string) => panel.getByRole("button", { name: `Add ${field} only you see`, exact: true });
+/** The box under the title that says which name players see. */
+const aliasBox = (page: Page, alias: string) => page.getByRole("button", { name: valueWords.forPlayers(alias), exact: true });
+/** The name of what has the focus, as its label gives it. */
+const focusedName = (page: Page) => page.evaluate(() => (globalThis as unknown as { document: { activeElement: { getAttribute(n: string): string | null } | null } }).document.activeElement?.getAttribute("aria-label") ?? null);
 const editorOf = (page: Page) => page.getByRole("textbox", { name: "Page text" });
 
 async function editorReady(page: Page): Promise<void> {
@@ -183,21 +187,25 @@ describe("an alias and a value only you see", () => {
       const real = w.mira.title;
       const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
       try {
-        const panel = panelOf(dm.page);
+        const panel = await detailsOf(dm.page);
         await press(size, panel.getByRole("button", { name: valueWords.useAnAlias, exact: true }));
-        const form = panel.getByRole("group", { name: valueWords.useAnAlias });
-        // With no name typed yet Use alias is off, and the words above it say what is missing.
-        const use = form.getByRole("button", { name: valueWords.useAlias, exact: true });
-        assert.equal(await use.getAttribute("aria-disabled"), "true");
-        assert.equal(await form.locator(`#${await use.getAttribute("aria-describedby")}`).textContent(), valueWords.aliasMissing);
-        await form.getByLabel(valueWords.aliasLabel).fill(ALIAS);
-        await form.getByText(valueWords.aliasStep(real, ALIAS), { exact: true }).waitFor();
-        assert.equal(await use.getAttribute("aria-disabled"), null);
-        // The Docks links to her, so the step says its links change too, with the count the server read (B3-FABLE-7).
-        await form.getByText(valueWords.linksStep(real, ALIAS, 1), { exact: true }).waitFor();
-        await layoutOk(dm.page, size, "alias-step");
-        await press(size, form.getByRole("button", { name: valueWords.useAlias, exact: true }));
-        await dm.page.getByText(valueWords.forPlayers(ALIAS), { exact: true }).first().waitFor();
+        const field = panel.getByLabel(valueWords.aliasLabel);
+        // What a name here does stands under the field before one is typed. The Docks links to her, so it says that page changes too, with the count the server read (B3-FABLE-7).
+        await panel.getByText(valueWords.aliasLine(real, 1), { exact: true }).waitFor();
+        // A field left empty sets nothing and stays.
+        await field.press("Enter");
+        assert.equal(await field.getAttribute("aria-invalid"), null);
+        // A name that can't be used says why and stays to fix.
+        await field.fill("x".repeat(81));
+        await field.press("Enter");
+        await panel.getByText("Use at most 80 characters.", { exact: true }).waitFor();
+        assert.equal(await field.getAttribute("aria-invalid"), "true");
+        assert.deepEqual(await storedParts(w.mira.id), []);
+        await field.fill(ALIAS);
+        await layoutOk(dm.page, size, "alias-add");
+        await field.press("Enter");
+        await aliasBox(dm.page, ALIAS).waitFor();
+        assert.equal(await field.inputValue(), ALIAS, "the field stays until the page is opened again");
         assert.equal(await dm.page.getByRole("textbox", { name: "Title" }).inputValue(), real, "the DM edits the real name");
         assert.deepEqual(await storedParts(w.mira.id), ["title"]);
         await layoutOk(dm.page, size, "alias-set");
@@ -246,15 +254,33 @@ describe("an alias and a value only you see", () => {
       // Remove alias, after its step: every reader reads the real name again.
       const again = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
       try {
-        const panel = panelOf(again.page);
-        await press(size, panel.getByRole("button", { name: valueWords.removeAlias, exact: true }));
-        const step = panel.getByRole("group", { name: valueWords.removeStep(real) });
+        // The box under the title opens the name's field, and what is typed there saves as the field is left.
+        await press(size, aliasBox(again.page, ALIAS));
+        const card = again.page.getByRole("group", { name: valueWords.alias, exact: true });
+        const field = card.getByLabel(valueWords.aliasLabel);
+        assert.equal(await field.inputValue(), ALIAS);
+        await field.fill("");
+        await field.blur();
+        await card.getByText(valueWords.aliasMissing, { exact: true }).waitFor();
+        await field.fill("The Keeper");
+        // Shut with the field still in use, the card saves it first.
+        await press(size, aliasBox(again.page, ALIAS));
+        await aliasBox(again.page, "The Keeper").waitFor();
+        assert.equal(await card.count(), 0);
+        await press(size, aliasBox(again.page, "The Keeper"));
+        await card.getByText(real, { exact: true }).waitFor();
+        await card.getByRole("button", { name: "Who sees the real name: Only you", exact: true }).waitFor();
+        await layoutOk(again.page, size, "alias-card");
+        await press(size, card.getByRole("button", { name: valueWords.removeAlias, exact: true }));
+        const step = card.getByRole("group", { name: valueWords.removeStep(real) });
         await step.getByText(valueWords.removeStep(real), { exact: true }).waitFor();
         await layoutOk(again.page, size, "remove-alias-step");
         await press(size, step.getByRole("button", { name: valueWords.removeAlias, exact: true }));
-        await panel.getByRole("button", { name: valueWords.useAnAlias, exact: true }).waitFor();
+        await aliasBox(again.page, "The Keeper").waitFor({ state: "detached" });
+        assert.equal(await card.count(), 0);
+        assert.equal(await focusedName(again.page), "Who sees this page: The party sees this page");
         assert.deepEqual(await storedParts(w.mira.id), ["status"]);
-        assert.equal(await again.page.getByText(valueWords.forPlayers(ALIAS), { exact: true }).count(), 0);
+        await (await detailsOf(again.page)).getByRole("button", { name: valueWords.useAnAlias, exact: true }).waitFor();
       } finally {
         await done(again.context);
       }
@@ -274,7 +300,7 @@ describe("an alias and a value only you see", () => {
       await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${salt.id}/audience`, { audience: "party" }));
       const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
       try {
-        const panel = panelOf(dm.page);
+        const panel = await detailsOf(dm.page);
         await press(size, addOnlyYou(panel, "Location"));
         await dm.page.keyboard.type("Saltmere");
         const menu = panel.getByRole("listbox", { name: "Location, only you" });
@@ -297,7 +323,7 @@ describe("an alias and a value only you see", () => {
       }
       const again = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
       try {
-        const panel = panelOf(again.page);
+        const panel = await detailsOf(again.page);
         await press(size, panel.getByRole("button", { name: "Change Location, only you", exact: true }));
         await press(size, panel.getByRole("button", { name: "None, which empties Location, only you", exact: true }));
         await addOnlyYou(panel, "Location").waitFor();
@@ -317,14 +343,22 @@ describe("an alias and a value only you see", () => {
       await db.query("update page_bytes set bytes = 68719476736 where campaign_id = $1 and owner_id is null", [w.id]);
       const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
       try {
-        const panel = panelOf(dm.page);
+        const panel = await detailsOf(dm.page);
         await press(size, panel.getByRole("button", { name: valueWords.useAnAlias, exact: true }));
-        const form = panel.getByRole("group", { name: valueWords.useAnAlias });
-        await form.getByLabel(valueWords.aliasLabel).fill(ALIAS);
-        await press(size, form.getByRole("button", { name: valueWords.useAlias, exact: true }));
-        await form.getByRole("status").filter({ hasText: valueWords.noRoomForLinks(w.mira.title) }).waitFor();
+        await panel.getByLabel(valueWords.aliasLabel).fill(ALIAS);
+        await panel.getByLabel(valueWords.aliasLabel).press("Enter");
+        await panel.getByRole("status").filter({ hasText: valueWords.noRoomForLinks(w.mira.title) }).waitFor();
+        assert.equal(await panel.getByLabel(valueWords.aliasLabel).inputValue(), ALIAS, "the name stays to send again");
         assert.deepEqual(await storedParts(w.mira.id), []);
+        assert.equal(await dm.page.getByRole("button", { name: valueWords.forPlayers(ALIAS), exact: true }).count(), 0);
         await layoutOk(dm.page, size, "alias-no-room");
+        if (size.width < 1024) {
+          // The line that keeps the fields out of sight says why one was not saved, which is still there once it opens again.
+          const line = dm.page.getByRole("region", { name: "Details", exact: true }).getByRole("button", { name: /^Details/ });
+          await press(size, line);
+          await line.getByText(valueWords.noRoomForLinks(w.mira.title), { exact: true }).waitFor();
+          assert.equal(await (await detailsOf(dm.page)).getByLabel(valueWords.aliasLabel).inputValue(), ALIAS);
+        }
       } finally {
         await done(dm.context);
       }
@@ -448,16 +482,15 @@ describe("where the alias and value controls show", () => {
     await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/properties`, { alias: ALIAS }));
     await ok(await api(w.dm, "DELETE", `/api/campaigns/${w.id}/pages/${w.mira.id}`));
     const none = async (page: Page) => {
-      const panel = panelOf(page);
+      const panel = await detailsOf(page);
       // The controls come once the page's store is made, so give them a moment to show before finding none.
       await sleep(500);
-      for (const name of [valueWords.useAnAlias, valueWords.changeAlias, valueWords.removeAlias, /only you see$/]) {
-        assert.equal(await panel.getByRole("button", { name, exact: true }).count(), 0, String(name));
-      }
+      for (const name of [valueWords.useAnAlias, /only you see$/]) assert.equal(await panel.getByRole("button", { name, exact: true }).count(), 0, String(name));
+      assert.equal(await page.getByRole("button", { name: /^For players: / }).count(), 0);
     };
     const dm = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
     try {
-      await panelOf(dm.page).getByText(valueWords.forPlayers(ALIAS), { exact: true }).waitFor();
+      await dm.page.getByRole("main").getByText(valueWords.forPlayers(ALIAS), { exact: true }).waitFor();
       await none(dm.page);
       await layoutOk(dm.page, LAPTOP, "trashed-alias");
     } finally {
@@ -467,11 +500,50 @@ describe("where the alias and value controls show", () => {
     await db.query("update campaign_members m set role = 'dm' from users u where u.id = m.account_id and m.campaign_id = $1 and u.email = $2", [w.id, w.bree.email]);
     const bree = await open(LAPTOP, `/c/${w.id}/pages/${own.id}`, w.bree);
     try {
-      await panelOf(bree.page).getByText("Who sees this").waitFor();
+      await bree.page.getByRole("main").getByText("Only me", { exact: true }).waitFor();
       await none(bree.page);
     } finally {
       await done(bree.context);
     }
+  });
+
+  test("the alias's box stands beside the page's where both and Undo fit whole, else under it, and keeps its place as Undo comes", async () => {
+    const w = await world(LAPTOP);
+    const at = `/api/campaigns/${w.id}/pages/${w.mira.id}`;
+    const seen: string[] = [];
+    for (const [alias, width] of [["Bo", 1280], ["The Harbormaster of the Three Lantern Quays", 1280], ["The Harbormaster", 1024], ["The Harbormaster", 390]] as const) {
+      await ok(await api(w.dm, "POST", `${at}/properties`, { alias }));
+      const size = { width, height: 800, phone: width < 640 };
+      const { context, page } = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
+      try {
+        const box = page.getByRole("button", { name: valueWords.forPlayers(alias), exact: true });
+        const own = page.getByRole("button", { name: /^Who sees this page: / });
+        await box.waitFor();
+        const place = async () => {
+          const [a, b] = [(await box.boundingBox())!, (await own.boundingBox())!];
+          const cut = await box.evaluate((el) => {
+            const words = (el as unknown as { querySelector(s: string): { scrollWidth: number; clientWidth: number } }).querySelector("[data-words]");
+            return words.scrollWidth > words.clientWidth;
+          });
+          return `${Math.abs(a.y - b.y) < 2 ? "beside" : a.y > b.y ? "under" : "over"}${cut ? ", cut" : ""} at ${Math.round(a.x)}, ${Math.round(a.y)}`;
+        };
+        const before = await place();
+        await press(size, own);
+        const picker = page.getByRole("dialog", { name: "Who sees this page", exact: true });
+        // The audience it doesn't have, so each round changes it.
+        await press(size, picker.getByRole("radio", { name: seen.length % 2 === 0 ? /^Only you/ : /^The party/ }));
+        await press(size, picker.getByRole("button", { name: seen.length % 2 === 0 ? /^Hide/ : /^Share/ }));
+        await page.getByRole("button", { name: /^Undo: / }).waitFor();
+        // The page's own box is wider or narrower for its new words, so only the line of the alias's is held to.
+        const after = await place();
+        assert.equal(after.split(" at ")[0], before.split(" at ")[0], `${alias} at ${width} px`);
+        seen.push(before.split(" at ")[0]!);
+        await layoutOk(page, size, `alias-place-${seen.length}`);
+      } finally {
+        await done(context);
+      }
+    }
+    assert.deepEqual(seen, ["beside", "under", "under", "under"]);
   });
 });
 
@@ -884,7 +956,7 @@ describe("a copy or a drag of a name drawn live", () => {
     await hidden(w);
     const dm = await open(size, `/c/${w.id}/pages/${quest.id}`, w.dm);
     try {
-      const panel = panelOf(dm.page);
+      const panel = await detailsOf(dm.page);
       const entry = panel.getByRole("link", { name: new RegExp(real(w).slice(0, 20)) });
       await entry.waitFor();
       for (const how of ["copy", "drag"] as const) {
@@ -908,7 +980,7 @@ describe("a copy or a drag of a name drawn live", () => {
     const dm = await open(size, `/c/${w.id}/pages/${quest.id}`, w.dm);
     try {
       await editorReady(dm.page);
-      const panel = panelOf(dm.page);
+      const panel = await detailsOf(dm.page);
       const giver = panel.locator(`[data-type="pageMention"][data-hoard-page="${w.mira.id}"]`);
       const only = panel.locator(`[data-type="pageMention"][data-hoard-page="${salt.id}"]`);
       await giver.waitFor();

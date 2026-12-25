@@ -4,7 +4,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Page, Request } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, newAddress, pageHeaders, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, newCampaign, newInvite } from "./campaigns.ts";
+import { addMember, detailsOf, newCampaign, newInvite } from "./campaigns.ts";
 import { DATABASE_URL, E2E_PORT, launchBrowser, startServer, tapTwice, waitFor, type Server } from "./harness.ts";
 
 /**
@@ -158,7 +158,7 @@ describe("a request that waited while another account signed in in a second tab 
     await act(`/${marrow.id}/properties`, { trueValues: { status: "dead" } });
     const tab = await deafTab(wren, `/c/${id}/pages/${marrow.id}`);
     try {
-      const panel = tab.page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(tab.page);
       const hidden = panel.getByLabel("Status, only you", { exact: true });
       await hidden.waitFor();
       const out = await holdFirstAnswer(tab.page, (request) => request.method() === "POST" && request.url().endsWith("/properties"));

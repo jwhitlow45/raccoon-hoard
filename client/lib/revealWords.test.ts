@@ -24,7 +24,6 @@ test("the counts name each kind by audience, only you first, as Appendix C write
     itemCounts(page([secret("a", "dms"), secret("b", "dms"), secret("c", "chosen", [bree]), secret("d", "party")], [part("title", "dms"), part("status", "dms")])).map((c) => [c.look, c.words]),
     [
       ["only", "2 secrets only you see"],
-      ["only", "Real name only you see"],
       ["only", "1 value only you see"],
       ["chosen", "1 secret shared with Bree"],
       ["party", "1 secret shared with the party"],
@@ -34,6 +33,8 @@ test("the counts name each kind by audience, only you first, as Appendix C write
     itemCounts(page([secret("a", "chosen", [bree, corin]), secret("b", "chosen", [corin, bree])], [part("title", "chosen", [bree]), part("status", "party"), part("location", "party")])).map((c) => c.words),
     ["Real name shared with Bree", "2 secrets shared with Bree and Corin", "2 values shared with the party"],
   );
+  // The alias's own words say who sees the real name when that is the DMs or the party.
+  for (const audience of ["dms", "party"] as const) assert.deepEqual(itemCounts(page([], [part("title", audience)])), []);
   // A reader's answer names no item's audience, so a reader's page counts none.
   assert.deepEqual(itemCounts(page([secret("a", undefined)], null)), []);
 });

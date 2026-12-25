@@ -7,6 +7,7 @@ import { Button } from "../components/Button.tsx";
 import { CampaignLoadingColumn, TakenOver } from "../components/CampaignHome.tsx";
 import { linkAlone } from "../components/Form.tsx";
 import { HeldRoom } from "../components/HeldRoom.tsx";
+import { visuallyHidden } from "../components/Index.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { IconButton } from "../components/IconButton.tsx";
 import { Link } from "../components/Link.tsx";
@@ -17,18 +18,17 @@ import { PageBody } from "../components/PageBody.tsx";
 import { PageColumn, useTitleStyle } from "../components/PageColumn.tsx";
 import { CoverActions, CoverLine, HeaderCover, useCoverWide, useCovers } from "../components/PageCover.tsx";
 import { PreviewAsMenu } from "../components/Preview.tsx";
-import { PageFacts } from "../components/PageFacts.tsx";
+import { DetailsFold, PageFacts } from "../components/PageFacts.tsx";
 import { PropertiesPanel } from "../components/PropertiesPanel.tsx";
 import { AudienceControl, ChangeHeard, ChangeRefused, useSharing } from "../components/Sharing.tsx";
 import { ItemCounts, ItemHeard, RevealingContext, RevealPicker, useItemReveals, usePicking, type Revealing } from "../components/Reveals.tsx";
 import { guardPage } from "../components/rowsInPlace.ts";
-import { useTrueValues } from "../components/TrueValues.tsx";
+import { AliasBox, AliasCard, aliasWords, useTrueValues, writesValues } from "../components/TrueValues.tsx";
 import { SAVES_ITSELF, useUnsaved } from "../live/reload.ts";
 import { AudienceWord } from "../components/Audience.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { Words } from "../components/Words.tsx";
 import { useLook } from "../lib/look.ts";
-import { valueWords } from "../lib/valueWords.ts";
 import type { StatusLine } from "../editor/PageEditor.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { audienceInWords, audienceLook } from "../lib/audienceWords.ts";
@@ -48,15 +48,17 @@ import { closeNow, usePageStore, type PageStore } from "../lib/pageStore.ts";
 import { settleWrites } from "../lib/reveals.ts";
 import { everShared, itemCounts } from "../lib/revealWords.ts";
 import { removalHistory, sharesPage } from "../lib/sharing.ts";
+import { TITLE_PART, type TrueValuesState } from "../lib/trueValues.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
-import { changeTypeWords, markOf, PAGE_WORDS, pageRefusal, statusWords } from "../lib/pageWords.ts";
+import { changeTypeWords, PAGE_WORDS, pageRefusal } from "../lib/pageWords.ts";
+import { pageStatus } from "../lib/pageStatus.ts";
 import { duplicate, useAdded, useCopying } from "../lib/duplicating.ts";
 import { deletePage } from "../lib/trashing.ts";
 import { TRASH_WORDS, trashedPageWords } from "../lib/trashWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { sectionOfType, sectionPath } from "../lib/sections.ts";
-import { color, font, gap, leading, radius, space, touch } from "../lib/theme.ts";
+import { audience, color, font, gap, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 import { useWide } from "../lib/useWide.ts";
 import { watchSize } from "../lib/watchSize.ts";
@@ -208,6 +210,16 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           settle: () => Promise.all([store.settle(), values?.settle()]),
         },
   );
+  const [aliasOpen, setAliasOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const aliasCard = useRef<HTMLDivElement>(null);
+  const openAlias = (open: boolean) => {
+    // The name saves as the focus leaves its field, which a tap in Safari doesn't take away.
+    const typing = document.activeElement;
+    if (!open && typing instanceof HTMLElement && aliasCard.current?.contains(typing)) typing.blur();
+    values?.dismiss();
+    setAliasOpen(open);
+  };
   const online = useOnline();
   const [coverMenu, setCoverMenu] = useState(false);
   const [sheet, setSheet] = useState<SheetStep | null>(null);
@@ -352,13 +364,15 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
       retry();
     }
   };
-  const mark = markOf(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
-  const status = statusWords(page.type, typeof page.fields.status === "string" ? page.fields.status : null);
-  const panel = <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} below={!wide} sharing={shared} values={archived || preview ? null : values} valuesState={valuesState} />;
+  const status = pageStatus(page, dmCount);
+  const namesValues = archived || preview ? null : values;
+  const panel = (part: "all" | "fields" | "links") => <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} part={part} sharing={shared} values={namesValues} valuesState={valuesState} />;
   // Whether its DM may change who sees it here, known before the controller that does it is made.
   const shares = sharesPage(page) && !archived;
-  // While the party reads the real name too, the alias is no one's name, so nothing says that players see it.
-  const alias = page.values?.alias != null && page.values.parts.find((p) => p.part === "title")?.audience !== "party" ? page.values.alias : null;
+  const aliased = page.values?.alias != null;
+  // The box that changes the alias, for a DM who writes it here. It stands from the first frame, as the page's own does.
+  const names = aliased && writesValues(page) && !archived && !preview;
+  if (aliasOpen && !names) setAliasOpen(false);
   // A DM's menu holds **Preview as** whatever else it holds, a page they read but cannot change now included. A preview has no menu.
   const dmMenu = role === "dm" && !preview;
   const previewAs = dmMenu ? <PreviewAsMenu campaignId={campaignId} chosen={() => setMenuOpen(false)} disabled={copying} /> : null;
@@ -398,7 +412,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const budget = page.audience.kind === "author" ? (accountId() ?? "") : "dms";
   return (
     <RevealingContext value={revealing}>
-      <PageColumn narrow={narrow} width="text" as="article" aside={wide ? panel : undefined}>
+      <PageColumn narrow={narrow} width="text" as="article" aside={wide ? panel("all") : undefined}>
         {page.cover !== null && (coverFrame === "across" || (coverFrame === "side" && !coverWide)) && headerCover}
         <div style={{ display: "flex", alignItems: "flex-start", gap: space(coverFrame === "side" && coverWide && page.cover !== null ? 4 : 2) }}>
           {page.cover !== null && coverFrame === "side" && coverWide && headerCover}
@@ -448,8 +462,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           )}
         </div>
         {page.cover !== null && coverFrame === "whole" && headerCover}
-        {/* What the page is and how it stands, in words alone. The box that changes who sees it has the next line, and what
-            it can't say, who sees the name and the parts of the page, stands beside it, or under it where that is too narrow. */}
+        {/* What the page is and how it stands, in words alone. The boxes that change who sees it and its name have the next
+            line, and what they can't say, who sees the parts of the page, has the one after. */}
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.line}px ${gap.between}px`, marginTop: gap.within - gap.between, color: color.textMuted, fontSize: font.small }}>
           {/* A word, since the path above already goes to the type's list. */}
           <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5) }}>
@@ -458,9 +472,14 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
           </span>
           {status !== null && (
             // The Status word says it here, so it is neither struck nor read twice (D-261202-31). The struck name marks the page in lists, links and search.
-            <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5) }}>
-              <Words>{status}</Words>
-              {mark !== null && <Icon name={MARK_ICONS[mark]} size={14} />}
+            <span style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: `0 ${gap.within}px`, minWidth: 0 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5), color: status.look === null ? undefined : audience[status.look].text, fontWeight: status.look === null ? undefined : weight.strong }}>
+                {status.look !== null && <Icon name={audience[status.look].icon} size={12} />}
+                <Words>{status.words}</Words>
+                {status.mark !== null && <Icon name={MARK_ICONS[status.mark]} size={14} />}
+                {status.heard !== "" && <span style={visuallyHidden}>{status.heard}</span>}
+              </span>
+              {status.others !== null && <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{status.others}</span>}
             </span>
           )}
           {!shares && (
@@ -476,20 +495,31 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             {saveStatus?.detail && <span>{saveStatus.detail}</span>}
           </span>
         </div>
-        {(shares || alias !== null || itemCounts(page).length > 0) && (
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.within}px ${gap.between}px`, marginTop: gap.within - gap.between }}>
-            {shares && <AudienceControl page={page} sharing={sharing} state={shared} dmCount={dmCount} wide={wide} />}
-            {(alias !== null || itemCounts(page).length > 0) && (
-              // Beside the box where they all fit in its row, else the whole row under it.
-              <div style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.line}px ${gap.between}px` }}>
-                {alias !== null && (
-                  <AudienceWord kind="party" quiet>
-                    {valueWords.forPlayers(alias)}
-                  </AudienceWord>
-                )}
-                <ItemCounts page={page} />
-              </div>
+        {(shares || names) && (
+          <div style={{ marginTop: gap.within - gap.between, minWidth: 0 }}>
+            <AudienceControl
+              page={page}
+              sharing={sharing}
+              state={shared}
+              dmCount={dmCount}
+              wide={wide}
+              beside={names ? <AliasBox page={page} open={aliasOpen} onClick={() => openAlias(!aliasOpen)} /> : null}
+            />
+          </div>
+        )}
+        {names && aliasOpen && namesValues !== null && valuesState !== null && (
+          <div ref={aliasCard} style={{ marginTop: gap.within - gap.between, minWidth: 0 }}>
+            <AliasCard page={page} values={namesValues} state={valuesState} />
+          </div>
+        )}
+        {((aliased && !names) || itemCounts(page).length > 0) && (
+          <div style={{ marginTop: gap.within - gap.between, minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.line}px ${gap.between}px` }}>
+            {aliased && !names && (
+              <AudienceWord kind="party" quiet>
+                {aliasWords(page)}
+              </AudienceWord>
             )}
+            <ItemCounts page={page} />
           </div>
         )}
         {/* An archived campaign's DM still reads the history, but hears of no change there, as a share answered after the archive would tell. */}
@@ -517,7 +547,14 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             {restoreError}
           </p>
         )}
-        {!wide && readsAlone(state) && <PageFacts page={page} calls={calls} />}
+        {!wide &&
+          (readsAlone(state) ? (
+            <PageFacts page={page} calls={calls} />
+          ) : (
+            <DetailsFold page={page} calls={calls} refused={refusedIn(state, valuesState, aliasOpen)} open={detailsOpen} setOpen={setDetailsOpen}>
+              {panel("fields")}
+            </DetailsFold>
+          ))}
         <EditorBoundary key={page.id} body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId}>
           <Suspense fallback={<PageBody body={page.body} links={page.links} images={page.images} secrets={page.secrets} labels={page.labels} campaignId={campaignId} reads={!canEdit} />}>
             <PageEditor
@@ -552,7 +589,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
             />
           </Suspense>
         </EditorBoundary>
-        {!wide && <div style={{ marginTop: gap.section - gap.between }}>{panel}</div>}
+        {!wide && <div style={{ marginTop: gap.section - gap.between }}>{panel("links")}</div>}
       </PageColumn>
     </RevealingContext>
   );
@@ -622,6 +659,13 @@ function TitleField({ store, state }: { store: PageStore; state: PageState }) {
       )}
     </>
   );
+}
+
+/** Why something in the page's fields was not saved or read, for the line that keeps them out of sight. The title and the alias's card say their own. */
+function refusedIn(state: PageState, values: TrueValuesState | null, aliasOpen: boolean): string | null {
+  const field = Object.entries(state.drafts).find(([key, draft]) => key !== TITLE && draft.error !== null)?.[1].error;
+  const value = values?.error != null && !(aliasOpen && values.error.part === TITLE_PART) ? values.error.words : null;
+  return state.notice ?? state.readError ?? field ?? state.namesError ?? value;
 }
 
 /**

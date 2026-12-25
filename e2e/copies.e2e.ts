@@ -4,7 +4,7 @@ import pg from "pg";
 import type { Browser, BrowserContext, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, newCampaign } from "./campaigns.ts";
+import { addMember, detailsOf, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, openLine, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
@@ -178,7 +178,7 @@ async function goWithin(page: Page, to: string): Promise<void> {
 
 /** A field's control in the properties panel, opened with its Add button while it has no value. */
 async function addField(page: Page, label: string): Promise<void> {
-  const panel = page.getByRole("complementary", { name: "Properties" });
+  const panel = await detailsOf(page);
   await panel.getByRole("button", { name: `Add ${label}`, exact: true }).click();
 }
 
@@ -996,7 +996,7 @@ describe("unsaved edits kept on the device", () => {
       const page = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
       await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
       await context.setOffline(true);
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       await panel.getByRole("button", { name: "Add Status", exact: true }).tap();
       await page.getByLabel("Status", { exact: true }).selectOption("dead");
       await waitFor("the copy", () => copyHolds(page, '"status":"dead"'));
@@ -1872,7 +1872,7 @@ describe("unsaved edits kept on the device", () => {
       });
       await out;
       await goWithin(page, `/c/${campaign.id}/pages/${made.id}`);
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       await panel.getByText("This device has earlier changes to these names waiting to save. You can change them once they're saved.").waitFor();
       await panel.getByText("Old", { exact: true }).waitFor();
       assert.equal(await panel.getByRole("button", { name: "Add a name" }).count(), 0, "no name can be added meanwhile");
@@ -1911,7 +1911,7 @@ describe("unsaved edits kept on the device", () => {
       page.on("request", (r) => {
         if (r.method() === "POST" && r.url() === properties && (r.postData() ?? "").includes("otherNames")) mine.push(r.postData() ?? "");
       });
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       await panel.getByRole("button", { name: "Add a name" }).click();
       await panel.getByRole("textbox", { name: "Other name" }).fill("Ash");
       // The other tab adds Old, whose save waits, and its copy holds its list meanwhile: this tab's names lock.
@@ -1921,7 +1921,7 @@ describe("unsaved edits kept on the device", () => {
         await held;
         await route.continue();
       });
-      const theirs = other.getByRole("complementary", { name: "Properties" });
+      const theirs = await detailsOf(other);
       await theirs.getByRole("button", { name: "Add a name" }).click();
       await theirs.getByRole("textbox", { name: "Other name" }).fill("Old");
       await theirs.getByRole("textbox", { name: "Other name" }).press("Enter");
@@ -1972,7 +1972,7 @@ describe("unsaved edits kept on the device", () => {
       page.on("request", (r) => {
         if (r.method() === "POST" && r.url() === properties && (r.postData() ?? "").includes("otherNames")) mine.push(r.postData() ?? "");
       });
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       await panel.getByRole("button", { name: "Add a name" }).click();
       await panel.getByRole("textbox", { name: "Other name" }).fill("Ash");
       // The other tab adds Old, whose save waits, and its copy holds its list meanwhile: this tab's names lock over Ash.
@@ -1982,7 +1982,7 @@ describe("unsaved edits kept on the device", () => {
         await held;
         await route.continue();
       });
-      const theirs = other.getByRole("complementary", { name: "Properties" });
+      const theirs = await detailsOf(other);
       await theirs.getByRole("button", { name: "Add a name" }).click();
       await theirs.getByRole("textbox", { name: "Other name" }).fill("Old");
       await theirs.getByRole("textbox", { name: "Other name" }).press("Enter");

@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, newCampaign } from "./campaigns.ts";
+import { addMember, detailsOf, newCampaign } from "./campaigns.ts";
 import { startEgressStub, type EgressStub } from "../server/fixtures/egressStub.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
@@ -410,6 +410,7 @@ describe("screens", () => {
 
         // A pages field's chip: the Place's cover before its name, the line kept.
         await page.goto(`${server.origin}/c/${campaign.id}/pages/${mira.id}`);
+        await detailsOf(page);
         const chip = page.locator("a:has(img.hoard-mention-cover)").filter({ hasText: "Seraphine" });
         await chip.waitFor();
         await coversLoaded(page, "a img.hoard-mention-cover");

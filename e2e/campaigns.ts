@@ -118,6 +118,32 @@ export async function invitePanel(page: Page, press: (button: Locator) => Promis
   return panel;
 }
 
+/**
+ * A page's details, for somebody who writes it: beside its text on a wide
+ * window, and on a narrower one under the line above the text, which this
+ * opens where it is still shut.
+ */
+export async function detailsOf(page: Page, press: (line: Locator) => Promise<void> = (line) => line.click()): Promise<Locator> {
+  const line = page.getByRole("region", { name: "Details", exact: true }).getByRole("button", { name: /^Details/ });
+  const panel = page.getByRole("complementary", { name: "Properties" });
+  if ((page.viewportSize()?.width ?? 1280) < 1024) {
+    await line.waitFor();
+    if ((await line.getAttribute("aria-expanded")) === "false") await press(line);
+  }
+  await panel.waitFor();
+  return panel;
+}
+
+/** The card under the title that holds a page's alias and who sees its real name, opened by the box that says which name players see. */
+export async function aliasOf(page: Page, press: (box: Locator) => Promise<void> = (box) => box.click()): Promise<Locator> {
+  const box = page.getByRole("button", { name: /^For players: / });
+  await box.waitFor();
+  if ((await box.getAttribute("aria-expanded")) === "false") await press(box);
+  const card = page.getByRole("group", { name: "Alias", exact: true });
+  await card.waitFor();
+  return card;
+}
+
 /** An invite's bin, whose name says which invite, whether it stands as a bin or asks. */
 export const REVOKE = /^Revoke .+ invite, works until /;
 

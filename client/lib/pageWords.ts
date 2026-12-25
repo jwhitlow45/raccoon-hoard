@@ -25,6 +25,7 @@ export const PAGE_WORDS = {
   loadingForm: "Loading…",
   noFields: "No details yet.",
   /** Under the first facts of a page somebody reads on a phone. */
+  details: "Details",
   allDetails: "Show all details",
   // D-261202-32.
   listChanged: "This list changed, so it starts again.",

@@ -219,13 +219,13 @@ test("an answer that comes once the screen closed, or under another sign-in, cha
 });
 
 test("the words never call a real name a true title, nor a value only you see a true value or a DM-only field, and hold no em dash", () => {
-  const all = [...Object.values(valueWords as Record<string, unknown>).filter((w): w is string => typeof w === "string"), valueWords.noRoomForLinks("X"), valueWords.aliasStep("X", "Y"), valueWords.removeStep("X"), valueWords.forPlayers("Y"), valueWords.bothValues("Status", "Alive", "Dead")];
+  const all = [...Object.values(valueWords as Record<string, unknown>).filter((w): w is string => typeof w === "string"), valueWords.noRoomForLinks("X"), valueWords.aliasLine("X", 2), valueWords.removeStep("X"), valueWords.forPlayers("Y"), valueWords.bothValues("Status", "Alive", "Dead")];
   for (const words of all) {
     assert.ok(!/true (title|value)|dm-only/i.test(words), words);
     assert.ok(!words.includes("\u2014"), words);
   }
   assert.equal(valueWords.bothValues("Status", "Alive", "Dead"), "Status: Alive · Only you: Dead");
-  assert.equal(valueWords.aliasStep("Mira Vell", "The Harbormaster"), "Players who read Mira Vell see The Harbormaster from now on. Anyone who already read that name may remember it.");
+  assert.equal(valueWords.aliasLine("Mira Vell", 0), "Players see this name in place of Mira Vell. Anyone who already read Mira Vell may remember it.");
 });
 
 test("a newer text submitted while an older write is out stays through that write's read, and refused stays for the DM to fix, until they type or send again (M4C3-ASTRA-10)", async () => {

@@ -5,10 +5,10 @@ import { OTHER_NAMES, PAGE_TYPES, type Field as TypeField } from "#shared/pageTy
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { linkedFromHeading } from "../lib/linkWords.ts";
 import { makesPages } from "../lib/newPage.ts";
-import { editable, heldNameOf, namesLocked, namesOf, readsAlone, textOf, type PageState } from "../lib/pageState.ts";
+import { editable, heldNameOf, namesLocked, namesOf, textOf, type PageState } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { audienceLook } from "../lib/audienceWords.ts";
-import { removalHistory, type SharingState } from "../lib/sharing.ts";
+import { readsHistory, removalHistory, sharesPage, type SharingState } from "../lib/sharing.ts";
 import type { TrueValues, TrueValuesState } from "../lib/trueValues.ts";
 import { heldNameWords, PAGE_WORDS, shownValue } from "../lib/pageWords.ts";
 import { itemName, partLead, partWords } from "../lib/revealWords.ts";
@@ -25,13 +25,12 @@ import { PagesField } from "./PagesField.tsx";
 import { WhoSeesThis } from "./Sharing.tsx";
 import { ItemAudience, ItemRefused } from "./Reveals.tsx";
 import { usePressGuard } from "./rowsInPlace.ts";
-import { AliasControl, OnlyYouPages, OnlyYouValue, takesOnlyYou } from "./TrueValues.tsx";
+import { AliasAdd, OnlyYouPages, OnlyYouValue, takesOnlyYou } from "./TrueValues.tsx";
 import { SAVES_ITSELF } from "../live/reload.ts";
 
 /**
  * The properties panel (docs/design/m3-pages.md, sections 5.3 and 8,
- * Appendix G): **Details**, the type's fields, **Other names** and **Who
- * sees this**. Every value it shows and every change it makes go through
+ * Appendix G): **Details**, the type's fields, and **Other names**. Every value it shows and every change it makes go through
  * the page's store (client/lib/pageStore.ts), which keeps the drafts and
  * sends the writes one at a time, the title's included. An empty field
  * shows only to a writer, as an Add with its name, and one emptied while
@@ -41,13 +40,12 @@ import { SAVES_ITSELF } from "../live/reload.ts";
  * that link here (LinkedFrom.tsx). The store's
  * `notice` is a refusal that outlives the field it was about, such as one
  * the type no longer has, and `readError` says the read that would tell
- * failed. **Who sees this** shows the page's audience, and a DM its
- * history (docs/design/m4-audiences.md, section 5.5), and since milestone
- * 4c a DM who writes the page its alias, and each field the value only
- * the DMs see (section 5.10, client/components/TrueValues.tsx). A reader
- * has no **Who sees this**, which the words under the title say already.
- * Where the panel stands below the text (`below`), a reader's facts stand
- * above it (PageFacts.tsx), so the panel leaves them out.
+ * failed. A DM who writes the page adds its alias among the other names,
+ * and to each field the value only the DMs see (docs/design/m4-audiences.md,
+ * section 5.10, client/components/TrueValues.tsx). **Who sees this** shows
+ * the page's audience and its history (section 5.5) to a DM who can't
+ * change them, and the box under the title does to everyone who can. It
+ * tells a Player that not even the DM sees a page of their own.
  */
 export function PropertiesPanel({
   store,
@@ -55,7 +53,7 @@ export function PropertiesPanel({
   dmCount,
   calls,
   role,
-  below,
+  part = "all",
   sharing,
   values = null,
   valuesState = null,
@@ -65,7 +63,8 @@ export function PropertiesPanel({
   dmCount: number;
   calls: LinkCalls;
   role: Role;
-  below: boolean;
+  /** Beside the text it is all one. With less room the fields stand above the text and **Linked from** below it. */
+  part?: "all" | "fields" | "links";
   sharing: SharingState | null;
   values?: TrueValues | null;
   valuesState?: TrueValuesState | null;
@@ -74,7 +73,6 @@ export function PropertiesPanel({
   const page = state.server;
   if (page === null) return null;
   const canEdit = editable(state);
-  const reader = readsAlone(state);
   const links = { calls, canCreate: canEdit, audience: role === "dm" ? ("dms" as const) : ("author" as const) };
   const details = PAGE_TYPES[page.type].fields.filter((f) => f.kind !== "names");
   const shown = details.filter((f) => canEdit || page.fields[f.key] !== undefined);
@@ -83,6 +81,15 @@ export function PropertiesPanel({
   const truePart = page.values?.parts.find((p) => p.part === OTHER_NAMES) ?? null;
   const listed = page.fields[OTHER_NAMES];
   const trueNames = truePart !== null && Array.isArray(listed) ? listed.filter((n): n is string => typeof n === "string") : [];
+  // A DM who may change who sees the page reads its history in the picker, under the title. One who can't, as in an archived
+  // campaign, reads it here. So does somebody whose page is theirs alone, which has no picker: that not even the DM sees it.
+  const tells = page.audience.kind === "author" || (readsHistory(page) && !(sharesPage(page) && !state.membership.archived));
+  const linked = (
+    <Group title={linkedTitle}>
+      <LinkedFrom pageId={page.id} calls={calls} heading={setLinkedTitle} writesPages={makesPages(state.membership.role, state.membership.archived)} />
+    </Group>
+  );
+  if (part === "links") return <aside aria-label="Linked from">{linked}</aside>;
   return (
     <aside aria-label="Properties" style={{ display: "flex", flexDirection: "column", gap: gap.section, minWidth: 0 }}>
       {[state.notice, state.readError].map(
@@ -93,8 +100,9 @@ export function PropertiesPanel({
             </p>
           ),
       )}
-      {details.length > 0 && !(reader && below) && (
-        <Group title="Details">
+      {details.length > 0 && (
+        // The line that opens the fields above the text has the heading's word already.
+        <Group title={part === "all" ? PAGE_WORDS.details : null}>
           {shown.length === 0 ? (
             <p style={muted}>{PAGE_WORDS.noFields}</p>
           ) : (
@@ -118,11 +126,12 @@ export function PropertiesPanel({
           )}
         </Group>
       )}
-      {(canEdit || (names.length > 0 && !(reader && below)) || truePart !== null) && (
+      {(canEdit || names.length > 0 || truePart !== null) && (
         <Group title="Other names">
           {/* Read only while they wait for this device's earlier changes to them (D-261202-42). */}
           <OtherNames names={names} store={store} state={state} canEdit={canEdit && !namesLocked(state)} />
           {canEdit && namesLocked(state) && <NamesWaiting store={store} state={state} />}
+          {canEdit && values !== null && valuesState !== null && <AliasAdd page={page} values={values} state={valuesState} />}
           {truePart !== null && (
             // The list only some read, under who does, as any value is (section 5.12).
             <div style={{ width: "100%", marginTop: gap.between - gap.within, minWidth: 0 }}>
@@ -139,28 +148,20 @@ export function PropertiesPanel({
           )}
         </Group>
       )}
-      {!reader && (
+      {tells && (
         <Group title="Who sees this">
           <WhoSeesThis page={page} dmCount={dmCount} state={sharing} />
-          {canEdit && values !== null && valuesState !== null && (
-            <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, width: "100%", marginTop: gap.between - gap.within, minWidth: 0 }}>
-              <AliasControl page={page} values={values} state={valuesState} />
-            </div>
-          )}
-          {!(canEdit && values !== null) && page.values?.alias != null && <p style={muted}>{valueWords.forPlayers(page.values.alias)}</p>}
         </Group>
       )}
-      <Group title={linkedTitle}>
-        <LinkedFrom pageId={page.id} calls={calls} heading={setLinkedTitle} writesPages={makesPages(state.membership.role, state.membership.archived)} />
-      </Group>
+      {part === "all" && linked}
     </aside>
   );
 }
 
-function Group({ title, children }: { title: string; children: ReactNode }) {
+function Group({ title, children }: { title: string | null; children: ReactNode }) {
   return (
     <section style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, minWidth: 0 }}>
-      <h2 style={{ margin: 0, fontSize: font.small, fontWeight: weight.bold, color: color.textMuted, textTransform: "uppercase", letterSpacing: "0.06em" }}>{title}</h2>
+      {title !== null && <h2 style={{ margin: 0, fontSize: font.small, fontWeight: weight.bold, color: color.textMuted, textTransform: "uppercase", letterSpacing: "0.06em" }}>{title}</h2>}
       {children}
     </section>
   );

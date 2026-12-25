@@ -8,7 +8,7 @@ import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-c
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, askedOf, newCampaign, newInvite, pickInRow, REVOKE, roleButton } from "./campaigns.ts";
+import { addMember, aliasOf, askedOf, detailsOf, newCampaign, newInvite, pickInRow, REVOKE, roleButton } from "./campaigns.ts";
 import { DATABASE_URL, E2E_PORT, hurried, launchChrome, openLine, ROOT, startServer, waitFor, type Server } from "./harness.ts";
 
 /**
@@ -320,6 +320,8 @@ describe("a double tap on what asks", () => {
       try {
         await editorReady(page);
         await page.getByRole("button", { name: "Delete secret", exact: true }).waitFor();
+        await aliasOf(page);
+        await detailsOf(page);
         await nothingDone(page, size, "a page", ["Remove alias", /^Remove The Tide from/, /^Remove Old Marrow/, "Delete secret"]);
       } finally {
         await context.close();
@@ -484,7 +486,7 @@ describe("a question about one thing", () => {
     const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/pages/${w.person}`);
     try {
       await editorReady(page);
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       const step = panel.getByRole("group", { name: valueWords.removeValueStep });
       const change = panel.getByRole("button", { name: /^Change Location, shared with/ });
       await change.click();
@@ -521,7 +523,7 @@ describe("a question that another device takes away", () => {
     const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/pages/${w.person}`);
     try {
       await editorReady(page);
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       const step = panel.getByRole("group", { name: valueWords.removeValueStep });
       const gone = async (left: RegExp) => {
         await step.waitFor({ state: "detached" });
@@ -577,7 +579,7 @@ describe("a question that opens under a field", () => {
     const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/pages/${hero}`);
     try {
       await editorReady(page);
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       const field = panel.getByRole("textbox", { name: /^Class and level, shared with/ });
       const step = panel.getByRole("group", { name: valueWords.removeValueStep });
       const question = step.getByText(valueWords.removeValueStep, { exact: true });
@@ -734,7 +736,7 @@ describe("an answer given while another is on its way", () => {
     const { context, page } = await open(LAPTOP, w.dm, `/c/${w.id}/pages/${w.plain}`);
     try {
       await editorReady(page);
-      const panel = page.getByRole("complementary", { name: "Properties" });
+      const panel = await detailsOf(page);
       const hidden = panel.getByLabel("Status, only you", { exact: true });
       await hidden.waitFor();
       const writes = await holds(page, "POST", /\/properties$/);

@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
-import { pageTitleProblem, type Audience, type FieldValue, type HistoryChange, type Page, type PagesFieldEntry } from "#shared/pages.ts";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { pageTitleProblem, type PageTitleProblem, type Audience, type FieldValue, type HistoryChange, type Page, type PagesFieldEntry } from "#shared/pages.ts";
 import type { Field as TypeField } from "#shared/pageTypes.ts";
 import { fenceNow, stands } from "../lib/fence.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { signedOut } from "../lib/session.ts";
-import { color, font, gap, leading } from "../lib/theme.ts";
+import { color, font, gap, layout, leading, radius } from "../lib/theme.ts";
 import { FieldDraft, storeWrites, TITLE_PART, TrueValues, type TrueValuesState } from "../lib/trueValues.ts";
 import { audienceLook } from "../lib/audienceWords.ts";
 import { everShared, partLead, partWords } from "../lib/revealWords.ts";
@@ -16,20 +16,20 @@ import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts"
 import { Add, AddLine } from "./Add.tsx";
 import { AskStep } from "./AskStep.tsx";
 import { Button } from "./Button.tsx";
-import { Foot } from "./Foot.tsx";
 import { fieldStyle, selectStyle } from "./Field.tsx";
+import { IconButton } from "./IconButton.tsx";
 import { OpenButton } from "./OpenButton.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { ItemAudience, ItemRefused } from "./Reveals.tsx";
 import { SAVES_ITSELF } from "../live/reload.ts";
-import { usePressGuard } from "./rowsInPlace.ts";
+import { guardPage, usePressGuard } from "./rowsInPlace.ts";
 
 /*
  * A DM's alias and values only the DMs see (docs/design/m4-audiences.md,
- * sections 5.10 and 8, Appendix C): **Use an alias** and **Remove alias**
- * in **Who sees this**, each after its step, and under each field the
- * value only the DMs read, with who sees it as its label, or the Add that
- * opens it, "Location only you see". client/lib/trueValues.ts holds what they do and
+ * sections 5.10 and 8, Appendix C): the box under the title that says which
+ * name players see, with the card it opens, **Use an alias** among the
+ * other names, and under each field the value only the DMs read, with who
+ * sees it as its label, or the Add that opens it, "Location only you see". client/lib/trueValues.ts holds what they do and
  * client/lib/valueWords.ts what they say.
  */
 
@@ -40,7 +40,7 @@ import { usePressGuard } from "./rowsInPlace.ts";
  * (B3-FABLE-2, M4C3-ASTRA-06).
  */
 export function useTrueValues({ campaignId, page, store, session, moved }: { campaignId: string; page: Page | null; store: PageStore | null; session: ScreenSession | null; moved: () => void }): { values: TrueValues | null; state: TrueValuesState | null } {
-  const writes = page !== null && page.values !== undefined && page.canEdit && !page.trashed;
+  const writes = page !== null && writesValues(page);
   const latest = useRef({ page, moved });
   latest.current = { page, moved };
   const [values, setValues] = useState<TrueValues | null>(null);
@@ -72,144 +72,162 @@ export function useTrueValues({ campaignId, page, store, session, moved }: { cam
 const noSubscribe = () => () => undefined;
 const noState = (): TrueValuesState | null => null;
 
+/** Whether a DM writes the page's alias and values here, known before `useTrueValues()` made what does it. */
+export function writesValues(page: Page): boolean {
+  return page.values !== undefined && page.canEdit && !page.trashed;
+}
+
 /**
- * **Use an alias** and **Remove alias** (section 5.10), in **Who sees
- * this**: the form for the title players see with the step that says who
- * reads which name from now on, or the alias that stands with the real name
- * and who sees that, and its removal with its step.
+ * The name players see in place of the title (section 5.10), which saves on
+ * Enter and as the field is left. The title saves at a pause too, but
+ * players would read half a name here, and each change is one of the few an
+ * hour takes. A name that can't be used stays to fix, while the page keeps
+ * the one it has. `end` stands on the field's line.
  */
-export function AliasControl({ page, values, state }: { page: Page; values: TrueValues; state: TrueValuesState }) {
-  const alias = page.values?.alias ?? null;
-  const [open, setOpen] = useState<"set" | "remove" | null>(null);
-  const error = state.error?.part === TITLE_PART ? state.error.words : null;
-  // Remove's step puts its own **Remove alias**, which shows players the real name, under the one that opened it.
-  const guard = usePressGuard([open ?? "", error ?? ""]);
-  const [typed, setTyped] = useState("");
-  const problem = pageTitleProblem(typed.trim());
-  const valid = problem === null;
-  // What opened the form goes while it shows, so the focus goes back to what stands there after it.
-  const opener = useRef<HTMLButtonElement>(null);
-  useOutcomeFocus(opener, open === null);
-  const remover = useRef<HTMLButtonElement>(null);
-  const close = () => {
-    outcomeReplacesControl();
-    setOpen(null);
-    setTyped("");
+function AliasField({ page, values, state, id, autoFocus = false, quiet = false, end }: { page: Page; values: TrueValues; state: TrueValuesState; id: string; autoFocus?: boolean; /** Something else says why the last write was refused. */ quiet?: boolean; end?: ReactNode }) {
+  const alias = page.values?.alias ?? "";
+  const [draft] = useState(() => new FieldDraft(alias));
+  const [text, setText] = useState(draft.text);
+  const [problem, setProblem] = useState<PageTitleProblem | null>(null);
+  useEffect(() => {
+    draft.stored(alias);
+    setText(draft.text);
+  }, [alias]);
+  // A widening waits until the field shows what is stored (B4-FABLE-2).
+  useEffect(() => values.track(draft), [values, draft]);
+  const save = () => {
+    const name = text.trim();
+    // The name as stored goes too while an older write waits, since that write may store another first.
+    if (name === alias && !draft.waiting()) {
+      draft.kept();
+      setProblem(null);
+      setText(alias);
+      return;
+    }
+    const why = pageTitleProblem(name);
+    setProblem(why);
+    if (why !== null) return;
+    values.dismiss();
+    const settle = draft.sent();
+    void values.setAlias(name).then(settle);
   };
+  const refused = quiet || state.error?.part !== TITLE_PART ? null : state.error.words;
+  const words = problem === null ? refused : problem === "empty" ? valueWords.aliasMissing : titleProblemWords(problem);
+  return (
+    <div style={{ ...column, gap: gap.line, width: "100%" }}>
+      <label htmlFor={id} style={{ fontSize: font.small, color: color.textMuted }}>
+        {valueWords.aliasLabel}
+      </label>
+      <div style={{ display: "flex", alignItems: "center", gap: gap.within, width: "100%" }}>
+        <input
+          id={id}
+          {...SAVES_ITSELF}
+          type="text"
+          autoComplete="off"
+          autoFocus={autoFocus}
+          value={text}
+          placeholder={valueWords.aliasPlaceholder}
+          aria-invalid={words !== null || undefined}
+          aria-describedby={words === null ? undefined : `${id}-why`}
+          onChange={(e) => {
+            draft.typed(e.target.value);
+            setText(e.target.value);
+            setProblem(null);
+          }}
+          onBlur={save}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            save();
+          }}
+          style={{ ...fieldStyle, flex: 1, minWidth: 0, borderColor: words === null ? color.controlBorder : color.dangerText }}
+        />
+        {end}
+      </div>
+      {words !== null && (
+        <p id={`${id}-why`} role="status" style={{ ...line, color: color.dangerText }}>
+          {words}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The box under the title that says which name players see (section 5.10).
+ * It opens the alias's card right under itself.
+ */
+export function AliasBox({ page, open, onClick }: { page: Page; open: boolean; onClick: () => void }) {
+  return (
+    <OpenButton open={open} controls={ALIAS_CARD} sign="venetian-mask" onClick={onClick} style={{ maxWidth: "100%", minWidth: 0 }}>
+      {aliasWords(page)}
+    </OpenButton>
+  );
+}
+
+const ALIAS_CARD = "page-alias";
+
+/** Which name players see on a page with an alias: the real one once the whole party reads it, though the alias stands until it is removed (D-261206-40). */
+export function aliasWords(page: Page): string {
+  return page.values?.parts.find((p) => p.part === TITLE_PART)?.audience === "party" ? valueWords.forPlayersReal : valueWords.forPlayers(page.values?.alias ?? "");
+}
+
+/** The card the alias's box opens: the name players see, with the bin that takes it away after its step, and under it the real name with who sees that. */
+export function AliasCard({ page, values, state }: { page: Page; values: TrueValues; state: TrueValuesState }) {
+  const [asking, setAsking] = useState(false);
   // Its own write is out, or waits in the page's store for the write before it.
   const [going, setGoing] = useState(false);
-  const send = (out: Promise<boolean>) => {
+  const bin = useRef<HTMLButtonElement>(null);
+  const error = state.error?.part === TITLE_PART ? state.error.words : null;
+  // The step puts its own **Remove alias**, which shows players the real name, near what stood there before.
+  const guard = usePressGuard([asking ? "asking" : "", error ?? ""]);
+  const remove = () => {
     setGoing(true);
-    void out.then((done) => {
+    void values.removeAlias().then((done) => {
       setGoing(false);
-      if (done) close();
+      // The box and its card go, and the page comes up.
+      if (done) guardPage();
     });
   };
-  if (open === "set") {
-    return (
-      <div role="group" aria-label={valueWords.useAnAlias} style={column}>
-        <label htmlFor="alias-title" style={{ marginBottom: gap.line - gap.within, fontSize: font.small, color: color.textMuted }}>
-          {valueWords.aliasLabel}
-        </label>
-        <input id="alias-title" type="text" autoComplete="off" autoFocus value={typed} placeholder={valueWords.aliasPlaceholder} onChange={(e) => setTyped(e.target.value)} style={fieldStyle} />
-        {problem !== null && (
-          <p id="alias-missing" style={line}>
-            {problem === "empty" ? valueWords.aliasMissing : titleProblemWords(problem)}
-          </p>
-        )}
-        {valid && <p style={line}>{valueWords.aliasStep(page.title, typed.trim())}</p>}
-        {valid && (page.values?.linkedFrom ?? 0) > 0 && <p style={line}>{valueWords.linksStep(page.title, typed.trim(), page.values?.linkedFrom ?? 0)}</p>}
-        {error !== null && (
-          <p role="status" style={{ ...line, color: color.dangerText }}>
-            {error}
-          </p>
-        )}
-        <Foot
-          leave={
-            <Button kind="leave" onClick={close}>
-              {valueWords.cancel}
-            </Button>
-          }
-        >
-          <Button
-            kind="main"
-            disabled={!valid}
-            aria-describedby={valid ? undefined : "alias-missing"}
-            aria-busy={going || undefined}
-            onClick={() => send(values.setAlias(typed.trim()))}
-          >
-            {valueWords.useAlias}
-          </Button>
-        </Foot>
-      </div>
-    );
-  }
-  if (alias === null) {
-    return (
-      <AddLine under="words">
-        <Add
-          ref={opener}
-          onClick={() => {
-            values.dismiss();
-            setOpen("set");
-          }}
-        >
-          {valueWords.useAnAlias}
-        </Add>
-      </AddLine>
-    );
-  }
-  const removes = (
-    <Button
-      ref={remover}
-      kind="remove"
-      sign="trash-2"
-      aria-label={valueWords.removeAlias}
-      aria-expanded={open === "remove"}
-      onClick={() => {
-        values.dismiss();
-        setOpen(open === "remove" ? null : "remove");
-        setTyped("");
-      }}
-    >
-      {valueWords.remove}
-    </Button>
+  // The page can come without its alias before the write that removed it answers here, and another DM's comes with no
+  // write at all. Either way what had the focus goes with the card.
+  useLayoutEffect(
+    () => () => {
+      if (document.getElementById(ALIAS_CARD)?.contains(document.activeElement)) outcomeReplacesControl();
+    },
+    [],
   );
   return (
-    <div {...guard} style={{ ...column, width: "100%" }}>
-      <div style={{ ...row, flexWrap: "nowrap" }}>
-        <p style={{ ...line, flex: 1, minWidth: 0 }}>{valueWords.forPlayers(alias)}</p>
-        <OpenButton
-          ref={opener}
-          open={false}
-          aria-label={valueWords.changeAlias}
-          onClick={() => {
-            values.dismiss();
-            setTyped(alias);
-            setOpen("set");
-          }}
-        >
-          {valueWords.change}
-        </OpenButton>
-      </div>
-      <div style={{ ...row, flexWrap: "nowrap" }}>
-        <RealName page={page} />
-        {removes}
-      </div>
-      {open === "remove" && (
+    <div id={ALIAS_CARD} role="group" aria-label={valueWords.alias} {...guard} style={card}>
+      <AliasField
+        page={page}
+        values={values}
+        state={state}
+        id="alias-name"
+        quiet={asking}
+        end={
+          <IconButton
+            ref={bin}
+            icon="trash-2"
+            kind="remove"
+            label={valueWords.removeAlias}
+            aria-expanded={asking}
+            onClick={() => {
+              values.dismiss();
+              setAsking(!asking);
+            }}
+          />
+        }
+      />
+      {asking && (
         <AskStep
           question={valueWords.removeStep(page.title)}
-          opener={remover}
+          opener={bin}
           leave={valueWords.cancel}
-          onLeave={() => setOpen(null)}
+          inside
+          onLeave={() => setAsking(false)}
           act={
-            <Button
-              kind="remove"
-              armed
-              sign="trash-2"
-              aria-busy={going || undefined}
-              onClick={() => send(values.removeAlias())}
-            >
+            <Button kind="remove" armed sign="trash-2" aria-busy={going || undefined} onClick={remove}>
               {valueWords.removeAlias}
             </Button>
           }
@@ -221,14 +239,60 @@ export function AliasControl({ page, values, state }: { page: Page; values: True
           )}
         </AskStep>
       )}
+      <RealName page={page} />
     </div>
   );
 }
 
+/**
+ * **Use an alias**, for a page without one, among its other names. Its
+ * field saves by itself, so what a name here does stands under it from the
+ * start (D-261206-23). It stays once the name is stored, until the page is
+ * opened again, so nothing under it moves. From then on the box under the
+ * title changes it.
+ */
+export function AliasAdd({ page, values, state }: { page: Page; values: TrueValues; state: TrueValuesState }) {
+  const alias = page.values?.alias ?? null;
+  const [adding, setAdding] = useState(false);
+  const add = useRef<HTMLButtonElement>(null);
+  useOutcomeFocus(add, alias === null && !adding);
+  // An alias removed again leaves its Add.
+  const had = useRef(alias !== null);
+  useEffect(() => {
+    if (had.current && alias === null) setAdding(false);
+    had.current = alias !== null;
+  }, [alias]);
+  if (adding) {
+    return (
+      <div style={{ ...column, width: "100%", marginTop: afterAdd }}>
+        <AliasField page={page} values={values} state={state} id="alias-new" autoFocus />
+        <p style={{ ...line, color: color.textMuted }}>{valueWords.aliasLine(page.title, page.values?.linkedFrom ?? 0)}</p>
+      </div>
+    );
+  }
+  if (alias !== null) return null;
+  return (
+    <AddLine under="control" style={{ marginTop: afterAdd }}>
+      <Add
+        ref={add}
+        onClick={() => {
+          values.dismiss();
+          setAdding(true);
+        }}
+      >
+        {valueWords.useAnAlias}
+      </Add>
+    </AddLine>
+  );
+}
+
+/** What stands under **Add a name**, in a group whose parts are 8 px apart, keeps clear of its target as under any other line. */
+const afterAdd = gap.between - gap.within;
+
 /** The real name an alias stands in for, and who sees it. */
 export function RealName({ page }: { page: Page }) {
   return (
-    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: gap.between, flex: 1, minWidth: 0 }}>
+    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: gap.between, width: "100%", minWidth: 0 }}>
       <span style={{ minWidth: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>{page.title}</span>
       <ItemAudience item={{ kind: "title" }} />
     </div>
@@ -516,5 +580,6 @@ export function shown(field: TypeField, value: FieldValue): string {
 }
 
 const column: CSSProperties = { display: "flex", flexDirection: "column", alignItems: "flex-start", gap: gap.within, minWidth: 0 };
-const row: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: gap.within, width: "100%" };
+/** Under the boxes, no wider than any other form. */
+const card: CSSProperties = { ...column, boxSizing: "border-box", width: "100%", maxWidth: layout.formWidth, padding: `${gap.between}px ${gap.between}px ${gap.line}px`, border: `1px solid ${color.border}`, borderRadius: radius.lg, background: color.surface };
 const line: CSSProperties = { margin: 0, lineHeight: leading.body, overflowWrap: "anywhere" };

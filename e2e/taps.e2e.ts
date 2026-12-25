@@ -6,7 +6,7 @@ import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-c
 import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
-import { addMember, askedOf, invitePanel, newCampaign, newInvite, REVOKE, roleButton } from "./campaigns.ts";
+import { addMember, askedOf, detailsOf, invitePanel, newCampaign, newInvite, REVOKE, roleButton } from "./campaigns.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, homeStep, launchChrome, openLine, pastDoubleTap, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { lookFromAnotherTab } from "./lookScreens.ts";
@@ -667,7 +667,7 @@ describe("a page", () => {
       // Tall enough that nothing scrolls, since a page that gets shorter while at its foot comes down under the finger.
       const { context, page, asked } = await open({ ...size, height: 1400 }, `/c/${w.id}/pages/${made.id}`, w.dm);
       try {
-        const panel = page.getByRole("complementary", { name: "Properties" });
+        const panel = await detailsOf(page);
         const removes = panel.getByRole("button", { name: /^Remove / });
         // Each asks on its own spot, and the tap that answers is the one a second tap follows.
         const question = panel.getByText("Remove?", { exact: true }).filter({ visible: true });
@@ -711,7 +711,7 @@ describe("a page", () => {
       await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/properties`, { fields: { location: [{ pageId: docks.id }] } });
       const { context, page } = await open({ ...size, height: 1400 }, `/c/${w.id}/pages/${made.id}`, w.dm);
       try {
-        const panel = page.getByRole("complementary", { name: "Properties" });
+        const panel = await detailsOf(page);
         await press(size, panel.getByRole("button", { name: "Change Location", exact: true }));
         const list = panel.getByRole("listbox", { name: "Location" });
         const spot = await spotOf(list.getByRole("option", { name: /Saltmere/ }));
@@ -740,7 +740,7 @@ describe("a page", () => {
       await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/properties`, { fields: { location: [{ pageId: docks.id }] } });
       const { context, page } = await open({ ...size, height: 1400 }, `/c/${w.id}/pages/${made.id}`, w.dm);
       try {
-        const panel = page.getByRole("complementary", { name: "Properties" });
+        const panel = await detailsOf(page);
         const change = panel.getByRole("button", { name: "Change Location", exact: true });
         const { y } = await spotOf(change);
         const box = (await change.boundingBox())!;
@@ -772,7 +772,7 @@ describe("a page", () => {
       await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/properties`, { fields: { location: [{ pageId: docks.id }] } });
       const { context, page, asked } = await open({ ...size, height: 1400 }, `/c/${w.id}/pages/${made.id}`, w.dm);
       try {
-        const panel = page.getByRole("complementary", { name: "Properties" });
+        const panel = await detailsOf(page);
         await press(size, panel.getByRole("button", { name: "Change Location", exact: true }));
         const options = panel.getByRole("listbox", { name: "Location" }).getByRole("option");
         await options.nth(3).waitFor();
@@ -875,7 +875,7 @@ describe("a line whose button goes as it is answered", () => {
         await changes(w, { audience: "party", item: { kind: "field", key: "status" } });
       },
       opens: async (page: Page) => {
-        await press(phone, page.getByRole("button", { name: /^Who sees Status/ }));
+        await press(phone, (await detailsOf(page, (line) => press(phone, line))).getByRole("button", { name: /^Who sees Status/ }));
         const picker = page.getByRole("dialog");
         await press(phone, picker.getByText("Only you", { exact: true }));
         await press(phone, picker.getByRole("button", { name: "Hide from the party", exact: true }));

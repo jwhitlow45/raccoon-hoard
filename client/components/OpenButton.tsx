@@ -20,19 +20,22 @@ export function OpenArrow({ open = false, size = 16, own = false }: { open?: boo
  * yellow, since open is not "on". `controls` is the id of what it opens.
  * `words` leaves the box away, for a line of its own such as **Show more**,
  * whose letters then stand on the column's edge. `sign` is what the thing it
- * opens is about, before its words.
+ * opens is about, before its words, and a second line of them starts under
+ * the first. `end` sets the arrow at the end of a box
+ * wider than its words.
  */
 export function OpenButton({
   open,
   controls,
   sign,
   words = false,
+  end = false,
   disabled = false,
   onClick,
   style,
   children,
   ...rest
-}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "aria-expanded" | "aria-controls"> & { open: boolean; controls?: string; sign?: IconName; words?: boolean; ref?: Ref<HTMLButtonElement> }) {
+}: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "aria-expanded" | "aria-controls"> & { open: boolean; controls?: string; sign?: IconName; words?: boolean; end?: boolean; ref?: Ref<HTMLButtonElement> }) {
   const state = stateOf({ off: disabled, busy: rest["aria-busy"] === true, chosen: open && !words });
   const place: CSSProperties = words ? { marginLeft: -HANG, ...style } : { ...style };
   return (
@@ -49,7 +52,7 @@ export function OpenButton({
       {...drawn(words ? kinds.leave : kinds.open, state, place)}
     >
       {sign !== undefined && <Icon name={sign} size={16} />}
-      <Words style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{children}</Words>
+      <Words style={{ overflow: "hidden", textOverflow: "ellipsis", ...(end ? { flex: 1 } : {}), ...(end || sign !== undefined ? { textAlign: "start" } : {}) }}>{children}</Words>
       <OpenArrow open={open} />
     </button>
   );
