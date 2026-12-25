@@ -341,6 +341,11 @@ export async function finishRestore(opts: FinishRestoreOptions): Promise<Finishe
     // Step 3. Each account's cascade takes its own pages and images, whose triggers queue the files.
     await tx.query("delete from public.email_tokens t using public.users u, public.deleted_accounts d where u.id = d.id and t.email = u.email");
     const accounts = (await longQuery<{ id: string }>(tx, "delete from public.users u using public.deleted_accounts d where u.id = d.id returning u.id")).rows.map((r) => r.id).sort();
+    // Every document's history goes, with the build count it began with, so a tab or a device copy from before the
+    // restore never pushes back what the restore rolled back. States and their counts stay, and a writer's first load
+    // takes each under a new history (docs/design/m5-coediting.md, section 1 and Appendix J, D-261222-151).
+    await longQuery(tx, "update public.pages set ydoc_id = null, ydoc_build_structs = null where ydoc_id is not null or ydoc_build_structs is not null");
+    await longQuery(tx, "update public.page_secrets set ydoc_id = null, ydoc_build_structs = null where ydoc_id is not null or ydoc_build_structs is not null");
     // Step 4.
     await tx.query("delete from public.restore_pending");
     return { sessions, links, campaignInvites, signupInvites, accounts, deleted, handed, signupMode: await storedSignupMode(tx), torn: fromFile.torn, missingImages: null };

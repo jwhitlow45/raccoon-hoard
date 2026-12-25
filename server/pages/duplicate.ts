@@ -13,6 +13,7 @@ import { documentSentences, LinksMoved } from "./links.ts";
 import { checkCap, DAY, insertNewPage, lockCap, newPagesKey, storeBytes, type PageDeps } from "./pages.ts";
 import { copySource, linkKey, WRITES_BY_ROLE, type PageCopySource } from "./project.ts";
 import { buildAnchors, checkState, documentSources, holdSecretsCap, insertSecrets } from "./secrets.ts";
+import { structCount } from "./structs.ts";
 import { fieldSentences, type Mark, type Sentence } from "./sentences.ts";
 import { lockWriter, refusedWrite, writerRole } from "./writer.ts";
 
@@ -268,9 +269,15 @@ export async function duplicatePage(tx: Queryable, deps: PageDeps, actor: Actor,
     if (put.rowCount !== 1) throw new Error("a copied field was not stored");
   }
   if (copy.secrets.length > 0) {
-    // As a save of the copy would build them, so its first save and milestone 5 read the same state (D-261206-19).
+    // The copy's body state, built from its JSON with each secret's anchor (D-261206-19), with its struct count and no
+    // history, so a writer's first load takes it and begins one (docs/design/m5-coediting.md, Appendix J).
     const anchors = buildAnchors(copy.body as BodyJson, copy.secrets);
-    const kept = await tx.query("update pages set body_ydoc = $3 where campaign_id = $1 and id = $2", [actor.campaign, copyId, Buffer.from(anchors.state)]);
+    const kept = await tx.query("update pages set body_ydoc = $3, ydoc_structs = $4 where campaign_id = $1 and id = $2", [
+      actor.campaign,
+      copyId,
+      Buffer.from(anchors.state),
+      structCount(anchors.state),
+    ]);
     if (kept.rowCount !== 1) throw new Error("a copy's Yjs state was not stored");
     await insertSecrets(tx, actor.campaign, copyId, copy.secrets, anchors.anchors);
     await holdSecretsCap(tx, copy.secrets.length, 0);

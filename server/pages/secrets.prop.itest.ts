@@ -3,11 +3,8 @@ import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import fc from "fast-check";
 import pg from "pg";
-import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
-import * as Y from "yjs";
 import { runSettings } from "#core/testing/property.ts";
 import { checkDocument, type BodyJson } from "#shared/editor/check.ts";
-import { editorSchema } from "#shared/editor/schema.ts";
 import { spliceDocument, splitDocument } from "#shared/editor/secrets.ts";
 import { HttpError } from "../auth/http.ts";
 import type { SlowLimits } from "../auth/ratelimit.ts";
@@ -17,7 +14,7 @@ import { insertAccount, insertImage, insertPage, ownerPool, prepareTestDatabase,
 import { saveBody } from "./body.ts";
 import type { PageDeps } from "./pages.ts";
 import { projectPage } from "./project.ts";
-import { anchorIndex, BODY_FRAGMENT } from "./secrets.ts";
+import { anchorIndex, buildAnchors } from "./secrets.ts";
 
 /**
  * Saves with secrets over random sequences (docs/design/m4-audiences.md,
@@ -241,12 +238,11 @@ async function invariants(campaign: string, page: string, model: ReadonlySet<str
   const places = new Set(secrets.map((s) => `${s.at} ${s.place}`));
   assert.equal(places.size, secrets.length, "one secret at each place");
   for (const s of secrets) assert.ok(s.at <= blocks, "at most the body's length");
+  // A save stores no state (D-261225-6), and each anchor resolves in the state a build of the stored body makes.
+  assert.equal(p.body_ydoc, null, "a save stores no Yjs state");
   if (secrets.length > 0) {
-    assert.ok(p.body_ydoc, "a page with secrets has its Yjs state");
-    const ydoc = new Y.Doc();
-    Y.applyUpdate(ydoc, p.body_ydoc);
-    assert.deepEqual(yXmlFragmentToProseMirrorRootNode(ydoc.getXmlFragment(BODY_FRAGMENT), editorSchema).toJSON(), editorSchema.nodeFromJSON(p.body).toJSON(), "the Yjs state is the stored body");
-    for (const s of secrets) assert.equal(anchorIndex(p.body_ydoc, s.anchor), s.at, "each anchor resolves to its at");
+    const state = buildAnchors(p.body, []).state;
+    for (const s of secrets) assert.equal(anchorIndex(state, s.anchor), s.at, "each anchor resolves to its at");
   }
   // The state as a DM reads it splits back to what is stored, every secret at its place.
   const whole = spliceDocument(p.body, secrets);

@@ -4,11 +4,8 @@ import { after, before, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import pg from "pg";
-import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
-import * as Y from "yjs";
-import { BODY_MAX_BYTES, byteLength, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES } from "#shared/editor/check.ts";
+import { BODY_MAX_BYTES, byteLength, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, type BodyJson } from "#shared/editor/check.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
-import { editorSchema } from "#shared/editor/schema.ts";
 import { PREVIEW_HEADER, PREVIEW_PARTY } from "#shared/preview.ts";
 import { NAMES_HIDE_PER_HOUR, nameKeys, PAGE_SESSION_HEADER, type LinkedFromAnswer, type MatchAnswer, type Page, type PageListRow, type PagePreview, type PageProperties } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
@@ -18,7 +15,8 @@ import { loadConfig } from "../config.ts";
 import { freshIp, insertAccount, insertImage, ownerPool, prepareTestDatabase, scratchDatabase, TEST_APP_ROLE, testPool } from "../itesting.ts";
 import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
 import { projectLabels } from "../pages/project.ts";
-import { anchorIndex, BODY_FRAGMENT } from "../pages/secrets.ts";
+import { anchorIndex, buildAnchors } from "../pages/secrets.ts";
+import { structCount } from "../pages/structs.ts";
 import { LogCapture } from "../testing.ts";
 
 /**
@@ -236,17 +234,44 @@ function names(node: unknown): Array<[string, string]> {
   return out;
 }
 
-/** That the page's Yjs state decodes to its stored public body and each secret's anchor resolves to its `at` (M4-SEC-11). */
+/** That each secret's anchor resolves to its `at` (M4-SEC-11) in the state a build of the stored public body makes, as a save stores none (D-261225-6). */
 async function anchorsHold(page: string): Promise<void> {
   const p = await stored(page);
-  assert.ok(p.body_ydoc);
-  const ydoc = new Y.Doc();
-  Y.applyUpdate(ydoc, p.body_ydoc);
-  const decoded = yXmlFragmentToProseMirrorRootNode(ydoc.getXmlFragment(BODY_FRAGMENT), editorSchema).toJSON();
-  ydoc.destroy();
-  assert.deepEqual(decoded, editorSchema.nodeFromJSON(p.body).toJSON(), "the Yjs state holds the stored public body");
-  for (const s of await storedSecrets(page)) assert.equal(anchorIndex(p.body_ydoc, s.anchor), s.at, `secret ${s.id}'s anchor resolves to its at`);
+  const state = buildAnchors(p.body as BodyJson, []).state;
+  for (const s of await storedSecrets(page)) assert.equal(anchorIndex(state, s.anchor), s.at, `secret ${s.id}'s anchor resolves to its at`);
 }
+
+/**
+ * Gives a page's body and each of its secrets a state, a history and struct
+ * counts, as a room stores them (docs/design/m5-coediting.md, section 1),
+ * so a test can see a write drop them. Seeded as the owner.
+ */
+async function roomStored(page: string): Promise<void> {
+  const facts = (body: unknown) => {
+    const state = Buffer.from(buildAnchors(body as BodyJson, []).state);
+    return [state, randomUUID(), structCount(state)];
+  };
+  await owner.query("update pages set body_ydoc = $2, ydoc_id = $3, ydoc_structs = $4, ydoc_build_structs = $4 where id = $1", [page, ...facts((await stored(page)).body)]);
+  for (const s of await storedSecrets(page)) {
+    await owner.query("update page_secrets set ydoc = $3, ydoc_id = $4, ydoc_structs = $5, ydoc_build_structs = $5 where page_id = $1 and id = $2", [page, s.id, ...facts(s.body)]);
+  }
+  await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
+}
+
+/** A page's body's and secrets' states, histories and struct counts, by secret ID, the bytes in hex. */
+async function documents(page: string) {
+  const body = await owner.query<{ ydoc: string | null; ydoc_id: string | null; ydoc_structs: number | null; ydoc_build_structs: number | null }>(
+    "select encode(body_ydoc, 'hex') as ydoc, ydoc_id, ydoc_structs, ydoc_build_structs from pages where id = $1",
+    [page],
+  );
+  const secrets = await owner.query<{ id: string; ydoc: string | null; ydoc_id: string | null; ydoc_structs: number | null; ydoc_build_structs: number | null }>(
+    "select id, encode(ydoc, 'hex') as ydoc, ydoc_id, ydoc_structs, ydoc_build_structs from page_secrets where page_id = $1 order by id",
+    [page],
+  );
+  return { body: body.rows[0], secrets: Object.fromEntries(secrets.rows.map(({ id, ...facts }) => [id, facts])) };
+}
+
+const GONE = { ydoc: null, ydoc_id: null, ydoc_structs: null, ydoc_build_structs: null };
 
 /**
  * A pool whose connections hold the first statement `match` finds until
@@ -309,6 +334,7 @@ async function aliased() {
   const [a, b, s] = [randomUUID(), randomUUID(), randomUUID()];
   const body = doc(paragraph(text("Ask "), mention(a, real), text(" at dawn.")), secret(s, paragraph(text("Only "), mention(b, real), text(" knows."))));
   await saved(t.dm, t.campaign, docks.id, newSave(0, body, { [a]: mira.id, [b]: mira.id }));
+  await roomStored(docks.id);
   await share(t.dm, t.campaign, mira.id);
   await share(t.dm, t.campaign, docks.id);
   return { ...t, real, mira, docks, a, b, s, body };
@@ -391,7 +417,7 @@ describe("an alias", () => {
     assert.deepEqual(all.filter((r) => r.id !== typed).map((r) => r.label), [ALIAS, ALIAS, ALIAS, ALIAS], "every generated label is the alias");
     assert.equal(all.find((r) => r.id === typed)?.label, null, "a page link's stays null");
     assert.ok(all.every((r) => !r.sentence.includes(t.real) || r.id === typed || r.id === h), "no stored sentence holds the real name but the typed link's own words");
-    assert.equal((await stored(t.docks.id)).body_ydoc, null, "the state goes with the old text, and the page's next save builds it again");
+    assert.deepEqual(await documents(t.docks.id), { body: GONE, secrets: { [t.s]: GONE } }, "each rewritten document's state goes with its old text, history and counts, and a room's next load builds it again from the JSON");
     for (const reader of [t.bree, t.corin, t.vale]) assert.ok(!JSON.stringify(await read(reader, t.campaign, t.docks.id)).includes(t.real));
     await bytesHold(t.campaign);
   });
@@ -527,7 +553,7 @@ describe("an alias", () => {
     await bytesHold(t.campaign);
   });
 
-  test("a source whose public text the alias changes loses its Yjs state, counted, and its next save builds it again with each secret in place, and one whose public text stays keeps its state and anchors (B3-FABLE-3, B3-FABLE-14)", async () => {
+  test("a source whose public text the alias changes loses its Yjs state, history and counts, counted, and its next save stores none with each secret in place, and one whose public text stays keeps its state and anchors (B3-FABLE-3, B3-FABLE-14, D-261225-6)", async () => {
     const t = await aliased();
     const quiet = await made(t.dm, t.campaign, "Quiet notes", "lore");
     const [k, s] = [randomUUID(), randomUUID()];
@@ -542,18 +568,23 @@ describe("an alias", () => {
         secret(sy, paragraph(text("And "), mention(y, label), text(" keeps it."))),
       );
     await saved(t.dm, t.campaign, harbor.id, newSave(0, harborBody(t.real, "dawn"), { [h]: t.mira.id, [x]: t.mira.id, [y]: t.mira.id }));
-    const state = async (id: string) => ({ ydoc: (await stored(id)).body_ydoc?.toString("hex") ?? null, anchors: (await storedSecrets(id)).map((r) => [r.id, r.at, r.anchor.toString("hex")]) });
-    const [quietBefore, harborBefore] = [await state(quiet.id), await state(harbor.id)];
-    assert.ok(quietBefore.ydoc !== null && harborBefore.ydoc !== null);
+    await roomStored(quiet.id);
+    await roomStored(harbor.id);
+    const anchors = async (id: string) => (await storedSecrets(id)).map((r) => [r.id, r.at, r.anchor.toString("hex")]);
+    const [quietBefore, harborBefore] = [await documents(quiet.id), await documents(harbor.id)];
+    const [quietAnchors, harborAnchors] = [await anchors(quiet.id), await anchors(harbor.id)];
     await written(t.dm, t.campaign, t.mira.id, { alias: ALIAS });
-    assert.deepEqual(await state(quiet.id), quietBefore, "the secret's mention changed, the public text did not");
+    assert.deepEqual(await documents(quiet.id), { body: quietBefore.body, secrets: { [s]: GONE } }, "the secret's mention changed, so its state goes, and the public text did not, so the body's stays");
+    assert.deepEqual(await anchors(quiet.id), quietAnchors);
     assert.deepEqual(names((await storedSecrets(quiet.id))[0]!.body), [["mention", ALIAS]]);
-    assert.deepEqual(await state(harbor.id), { ...harborBefore, ydoc: null }, "the public text changed, so the state goes and each secret keeps its place and anchor");
+    assert.deepEqual(await documents(harbor.id), { body: GONE, secrets: { [sx]: GONE, [sy]: GONE } }, "the public text changed, so the body's state goes, and each rewritten secret's");
+    assert.deepEqual(await anchors(harbor.id), harborAnchors, "each secret keeps its place and anchor");
+    assert.notDeepEqual(harborBefore.body, GONE);
     assert.equal((await stored(t.docks.id)).body_ydoc, null);
     await bytesHold(t.campaign);
-    // The next save builds the state again, from the body as stored, with each secret where it was.
+    // The next save stores no state, and builds each anchor from the body as stored, with each secret where it was.
     await saved(t.dm, t.campaign, harbor.id, newSave(1, harborBody(ALIAS, "noon")));
-    assert.ok((await stored(harbor.id)).body_ydoc !== null);
+    assert.deepEqual(await documents(harbor.id), { body: GONE, secrets: { [sx]: GONE, [sy]: GONE } });
     assert.deepEqual((await storedSecrets(harbor.id)).map((r) => [r.id, r.at]), [[sx, 1], [sy, 2]]);
     await anchorsHold(harbor.id);
     await bytesHold(t.campaign);

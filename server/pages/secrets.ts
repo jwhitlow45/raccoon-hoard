@@ -37,6 +37,12 @@ export const ORDER_CHANGE_BYTES = 64;
 export const STAMP_BYTES = 64;
 
 /**
+ * Each deleted secret's ID a page keeps counts this many bytes of its text, as `hoard_page_bytes()` counts it
+ * (docs/design/m5-coediting.md, section 1).
+ */
+export const DELETED_SECRET_BYTES = 64;
+
+/**
  * A stored secret as the save decides on it: its ID and place, the bytes
  * its stored body counts, and its body only when the save keeps it
  * unchanged.
@@ -234,7 +240,10 @@ export type Anchors = { state: Uint8Array; anchors: Map<string, Uint8Array> };
  * Builds the public body's Yjs document with `y-prosemirror` and each
  * secret's anchor, a relative position after the top-level block before
  * it, `assoc` −1, or at the start (D-261206-19, section 5.9), encoded, so
- * the JSON, `body_ydoc` and the anchors hold the same text (M4-SEC-11).
+ * the JSON, the anchors and a state stored from the build hold the same
+ * text (M4-SEC-11). Since milestone 5a a save stores no state, and a
+ * room's first load builds the body again, each anchor from its `at`
+ * (docs/design/m5-coediting.md, section 1 and Appendix J).
  * Milestone 5 resolves the anchors itself, so a block deleted around one
  * leaves it at the nearest position left (Appendix A). Built as one fixed
  * client (`BUILD_CLIENT`), the same body gives the same bytes.
@@ -291,10 +300,14 @@ export async function writeSecrets(tx: Queryable, campaignId: string, pageId: st
   if (stays.length > 0) {
     // A kept secret's body is null here and stays as stored, but for one whose shared handles the save renewed, whose
     // time stays since its text did not change. The comparison reads the row as it was before this statement, as an
-    // update's expressions do.
+    // update's expressions do. A secret whose body is written loses its state, history and counts in the same
+    // statement, so no load takes a state older than its JSON (docs/design/m5-coediting.md, section 1).
     const { rowCount } = await tx.query(
       `update page_secrets s
           set body = coalesce(v.b::jsonb, s.body), anchor = decode(v.a, 'hex'), at = v.at, place = v.place,
+              ydoc = case when v.b is null then s.ydoc end, ydoc_id = case when v.b is null then s.ydoc_id end,
+              ydoc_structs = case when v.b is null then s.ydoc_structs end,
+              ydoc_build_structs = case when v.b is null then s.ydoc_build_structs end,
               updated_at = case when (v.sent and s.body is distinct from v.b::jsonb) or s.at <> v.at then $9::timestamptz else s.updated_at end
          from unnest($3::uuid[], $4::text[], $5::text[], $6::int[], $7::int[], $8::boolean[]) as v (id, b, a, at, place, sent)
         where s.campaign_id = $1 and s.page_id = $2 and s.id = v.id`,

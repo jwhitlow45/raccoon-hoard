@@ -18,7 +18,7 @@ import { prepareDatabase, runSchemaOn, STARTUP_LOCK_HELD, STARTUP_LOCK_KEY, STAR
 import { PIPELINE } from "./images/budget.ts";
 import { deletedAccountsFile, restorePendingFile, storedImagePaths, trashedCampaignFolder } from "./images/paths.ts";
 import { trashDay } from "./images/trash.ts";
-import { accountWithPassword, freshIp, insertAccount, insertImage, ownerPool, pageSession, prepareTestDatabase, refusalOf, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool, testSettings } from "./itesting.ts";
+import { accountWithPassword, freshIp, insertAccount, insertImage, insertPage, insertSecret, ownerPool, pageSession, prepareTestDatabase, refusalOf, scratchDatabase, TEST_APP_ROLE, TestHasher, testPool, testSettings } from "./itesting.ts";
 import {
   ChoiceRefused,
   ChoicesNeeded,
@@ -491,6 +491,23 @@ describe("finish-restore (Appendix J)", () => {
       assert.equal(out.stdout.split("\n").includes(said), settings === provider);
       assert.equal(out.stdout.includes("linked"), settings === provider);
     }
+  });
+
+  test("sets every document's history and build count to null, the body's and each secret's, and keeps each state and its struct count, so a writer's first load begins a new history (docs/design/m5-coediting.md, Appendix J)", async () => {
+    await clearRecords();
+    const dm = await signedIn();
+    const campaign = await seedCampaign(owner, [[dm.id, "dm"]]);
+    const page = await insertPage(owner, { campaign, createdBy: dm.id });
+    const secret = await insertSecret(owner, { campaign, page });
+    const state = Buffer.from([0, 0]);
+    await owner.query("update pages set body_ydoc = $2, ydoc_id = $3, ydoc_structs = 7, ydoc_build_structs = 5 where id = $1", [page, state, randomUUID()]);
+    await owner.query("update page_secrets set ydoc = $3, ydoc_id = $4, ydoc_structs = 4, ydoc_build_structs = 3 where page_id = $1 and id = $2", [page, secret, state, randomUUID()]);
+    await markPending();
+    assert.ok(await finishing());
+    const body = await owner.query("select body_ydoc, ydoc_id, ydoc_structs, ydoc_build_structs from pages where id = $1", [page]);
+    assert.deepEqual(body.rows[0], { body_ydoc: state, ydoc_id: null, ydoc_structs: 7, ydoc_build_structs: null });
+    const kept = await owner.query("select ydoc, ydoc_id, ydoc_structs, ydoc_build_structs from page_secrets where page_id = $1 and id = $2", [page, secret]);
+    assert.deepEqual(kept.rows[0], { ydoc: state, ydoc_id: null, ydoc_structs: 4, ydoc_build_structs: null });
   });
 
   test("deletes its accounts and campaigns with the schema run's limit, not the pool's limit a query, since one account's delete rewrites every campaign it was in (LEAVE-AT-CAPS)", async () => {

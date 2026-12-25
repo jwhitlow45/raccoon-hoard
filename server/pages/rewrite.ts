@@ -276,15 +276,16 @@ function sourceSentences(
 
 /**
  * Writes a batch's rewritten bodies, secrets, fields and sentences in one
- * statement, touching no time and no revision, sets the Yjs state of each
- * body it writes to null, and moves each page's counted bytes by what it
- * changed, by `hoard_page_bytes()`'s own rule, so the page and the DMs'
- * total agree with it after. A state follows the public body, and building
- * it again for every source was most of Appendix A's worst case under the
- * deploy's limits. Nothing in milestone 4c reads a state but to know one
- * is there and to count it, and the page's next save builds it again with
- * its secrets' anchors, whose `at` the rewrite leaves right, since a label
- * changes text inside a mention and moves no block (B3-FABLE-3). Counting
+ * statement, touching no time and no revision, sets the Yjs state, history
+ * and struct counts of each body and secret it writes to null, and moves
+ * each page's counted bytes by what it changed, by `hoard_page_bytes()`'s
+ * own rule, so the page and the DMs' total agree with it after. A state
+ * follows its document's JSON, and building it again for every source was
+ * most of Appendix A's worst case under the deploy's limits. A room's
+ * first load builds it again from the JSON, the body's with its secrets'
+ * anchors from their `at`, which the rewrite leaves right, since a label
+ * changes text inside a mention and moves no block (B3-FABLE-3,
+ * docs/design/m5-coediting.md, Appendix J). Counting
  * each change as it is written reads each value once, where counting the
  * page again would read every part of it through the policies a second
  * time, which Appendix A's worst case cannot afford. Every part of the
@@ -302,13 +303,14 @@ async function writeBatch(tx: Queryable, campaignId: string, ids: readonly strin
   // out of one on the server.
   const { rows } = await tx.query<{ id: string; d: string }>(
     `with s as (
-       update page_secrets s set body = v.j
-         from (select u.page_id, u.id, e.j, u.g, case when u.g is null then octet_length(o.body::text) end as was
+       update page_secrets s set body = v.j, ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null
+         from (select u.page_id, u.id, e.j, u.g, case when u.g is null then octet_length(o.body::text) end as was,
+                      coalesce(octet_length(o.ydoc), 0) as state
                  from unnest($6::uuid[], $7::uuid[], $9::bigint[]) with ordinality as u (page_id, id, g, n)
                  join jsonb_array_elements($8::jsonb) with ordinality as e (j, n) on e.n = u.n
                  join page_secrets o on o.campaign_id = $1 and o.page_id = u.page_id and o.id = u.id) v
         where s.campaign_id = $1 and s.page_id = v.page_id and s.id = v.id
-        returning s.page_id as id, coalesce(v.g, octet_length(s.body::text) - v.was) as d),
+        returning s.page_id as id, coalesce(v.g, octet_length(s.body::text) - v.was) - v.state as d),
      f as (
        update page_fields f set value = v.value::jsonb
          from (select u.page_id, u.key, u.value, octet_length(o.value::text) as was
@@ -341,7 +343,9 @@ async function writeBatch(tx: Queryable, campaignId: string, ids: readonly strin
                 + case when u.j is null then 0 when u.g is not null then u.g else octet_length(u.j::text) - octet_length(o.body::text) end
                 - case when u.j is null then 0 else coalesce(octet_length(o.body_ydoc), 0) end as delta
          from u join pages o on o.campaign_id = $1 and o.id = u.id left join moved on moved.id = u.id)
-     update pages p set body = coalesce(v.j, p.body), body_ydoc = case when v.j is null then p.body_ydoc else null end, text_bytes = p.text_bytes + v.delta
+     update pages p set body = coalesce(v.j, p.body), body_ydoc = case when v.j is null then p.body_ydoc end,
+                        ydoc_id = case when v.j is null then p.ydoc_id end, ydoc_structs = case when v.j is null then p.ydoc_structs end,
+                        ydoc_build_structs = case when v.j is null then p.ydoc_build_structs end, text_bytes = p.text_bytes + v.delta
        from v
       where p.campaign_id = $1 and p.id = v.id and (v.j is not null or v.delta <> 0)
       returning p.id, v.delta::text as d`,
