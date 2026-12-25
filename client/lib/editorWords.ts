@@ -187,6 +187,11 @@ export function keptFieldWords(label: string, type: PageType, why?: string, clea
   return `${fieldGoneWords(label, type)} It's kept on this device.`;
 }
 
+/** The same of a text that this tab alone holds, as in one that keeps no copy of the page. */
+export function strayWords(label: string, type: PageType): string {
+  return `${fieldGoneWords(label, type)} It's still in this tab.`;
+}
+
 /** The link popover's words for an address it refuses (Appendix G). */
 export function linkProblemWords(problem: LinkProblem): string {
   switch (problem) {

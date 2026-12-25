@@ -212,7 +212,7 @@ test("the question says whose value changed, to what, and who sees it as well, o
   assert.equal(says("title", null, "Mira Vell", true), 'The real name is now "Mira Vell". Your change isn\'t saved yet.');
   assert.equal(says("status", { kind: "party" }, "missing", true), 'Status is now "Missing", and the party sees it. Your change isn\'t saved yet.');
   assert.equal(says("status", chosen("Bree", "Corin"), "missing", true, dms), 'Status is now "Missing", and Bree and Corin see it once they see the page. Your change isn\'t saved yet.');
-  assert.equal(says("status", null, "", true), "Status has no value now. Your change isn't saved yet.");
+  assert.equal(says("status", null, "", true), "This value of Status was removed. Your change isn't saved yet.");
   // All of a long value, since two may differ in their last words alone.
   const long = (stored: string) => asksWords({ kind: "field", key: "class" }, { more: null, stored, other: true }, { type: "character", audience: party });
   const words = "word ".repeat(40);

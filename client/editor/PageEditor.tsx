@@ -22,7 +22,7 @@ import { SECRET_WORDS } from "../lib/secretWords.ts";
 import type { Edits, KeptField, KnownRecord } from "../lib/deviceStore.ts";
 import { dmAnswer, fencedAsk, fenceNow, stands, type Fence } from "../lib/fence.ts";
 import { Hold } from "../lib/hold.ts";
-import { EDITOR_WORDS, haltWords, keptFieldWords, keptTitleWords, statusWords, waitingWords, type StatusLine } from "../lib/editorWords.ts";
+import { EDITOR_WORDS, haltWords, keptFieldWords, keptTitleWords, statusWords, strayWords, waitingWords, type StatusLine } from "../lib/editorWords.ts";
 import { deletesInCopy, dropKept, onKept, peekKept, tabDeletes, type Kept } from "../lib/keptText.ts";
 import type { SecretDeletes } from "../lib/secretDeletes.ts";
 import { holdsDeletionsAlone, keptLabel, PageCopy, takenAt, type Carried, type PageRead } from "../lib/pageCopy.ts";
@@ -38,7 +38,6 @@ import { navigate } from "../lib/navigation.ts";
 import { pagePath } from "../lib/router.ts";
 import { TRASH_WORDS, trashedMeanwhileWords } from "../lib/trashWords.ts";
 import { sizeNote } from "../lib/pageSize.ts";
-import { fieldGoneWords } from "../lib/pageWords.ts";
 import { strays, TITLE, unsentDrafts, unsentProperties } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { inLayout } from "../lib/scale.ts";
@@ -1720,7 +1719,7 @@ function KeptLine({ field, type, onDevice = true, drop }: { field: KeptField; ty
       ? keptTitleWords(field.value, field.why)
       : onDevice
         ? keptFieldWords(field.label, type, field.why, cleared, field.removed, added, field.respelled)
-        : fieldGoneWords(field.label, type);
+        : strayWords(field.label, type);
   const copy = !cleared && <Button onClick={() => void copyPlain(keptText(field)).then(setCopied)}>{EDITOR_WORDS.copyMyText}</Button>;
   return (
     <Line actions={copy} removes={drop === null ? null : { word: EDITOR_WORDS.discard, question: EDITOR_WORDS.discardKeptStep(field.label), act: EDITOR_WORDS.discard, onAct: () => drop(field.key) }}>

@@ -18,14 +18,14 @@ export function asksWords(item: Extract<RevealItem, { kind: "title" | "field" }>
   const who = names.length === 0 ? "the party" : playersWords(names);
   const sees = names.length > 1 ? "see" : "sees";
   const when = more !== null && readsNow(more, page.audience).kind === "dms" ? " once they see the page" : null;
-  const first = other ? `${itemSubject(item, page)} ${valueNow(item, stored, page.type)}${more === null ? "" : `, and ${who} ${sees} it${when ?? ""}`}` : `${who.charAt(0).toUpperCase()}${who.slice(1)} ${sees} ${itemName(item, page)}${when ?? " now"}`;
-  return `${first}. Your change isn't saved yet.`;
-}
-
-function valueNow(item: Extract<RevealItem, { kind: "title" | "field" }>, stored: string, type: Page["type"]): string {
-  if (stored === "") return "has no value now";
-  const field = item.kind === "field" ? fieldOf(type, item.key) : undefined;
-  return `is now "${field === undefined ? stored : shownValue(field, stored)}"`;
+  const what = () => {
+    if (!other) return `${who.charAt(0).toUpperCase()}${who.slice(1)} ${sees} ${itemName(item, page)}${when ?? " now"}`;
+    // The page-wide value can stand right above. One that is gone is nobody's, so nobody more reads it.
+    if (stored === "") return `This value of ${itemName(item, page)} was removed`;
+    const field = item.kind === "field" ? fieldOf(page.type, item.key) : undefined;
+    return `${itemSubject(item, page)} is now "${field === undefined ? stored : shownValue(field, stored)}"${more === null ? "" : `, and ${who} ${sees} it${when ?? ""}`}`;
+  };
+  return `${what()}. Your change isn't saved yet.`;
 }
 
 /** What a yes to the question is given to, the value stored and whom it is set for by their IDs, which its words alone can leave out: two players may have one name. */

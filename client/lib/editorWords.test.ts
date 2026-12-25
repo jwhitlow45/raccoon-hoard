@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { EDITOR_WORDS, haltWords, pageStatusLine, type StatusLine } from "./editorWords.ts";
+import { EDITOR_WORDS, haltWords, keptFieldWords, pageStatusLine, strayWords, type StatusLine } from "./editorWords.ts";
 
 test("a refusal an edit can fix says to undo the last change, and any other says to copy the text and reload (M3C-OPUS-5)", () => {
   for (const code of ["invalid_body", "bad_request"]) assert.equal(haltWords({ kind: "refused", code, detail: {} }), EDITOR_WORDS.invalid, code);
@@ -23,4 +23,9 @@ test("the page's status says Saved only once none of its writes is on its way an
   assert.deepEqual([says(null, false, false), says(null, true, false), says(null, false, true)], [null, "Saving…", "Not saved yet"], "before the editor has loaded");
   for (const words of [EDITOR_WORDS.saving, EDITOR_WORDS.offline, EDITOR_WORDS.notSaved]) assert.equal(says(line(words), true, true), words);
   assert.equal(pageStatusLine(saved, { writes: false, waits: true })?.tone, "warning");
+});
+
+test("a text whose field is gone says where it is, on this device or in this tab alone (SAY-FABLE-18)", () => {
+  assert.equal(keptFieldWords("Status", "place"), "Status isn't part of a Place any more, so your change to it wasn't saved. It's kept on this device.");
+  assert.equal(strayWords("Status", "place"), "Status isn't part of a Place any more, so your change to it wasn't saved. It's still in this tab.");
 });
