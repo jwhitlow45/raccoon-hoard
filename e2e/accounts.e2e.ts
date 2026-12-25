@@ -282,6 +282,35 @@ describe("the owner's invite to a signed-in account", () => {
       await context.close();
     }
   });
+
+  test("an invite whose check failed puts the focus in the form's first field once it is read again, at a press on Try again and by itself while that has the focus, and else leaves it alone", async () => {
+    const path = (await makeInvite(server)).slice(server.origin.length);
+    const check = "**/api/sign-up-invites/check";
+    const context = await browser.newContext({ viewport: { width: PHONE.width, height: PHONE.height } });
+    try {
+      for (const { pressed, onIt } of [
+        { pressed: true, onIt: true },
+        { pressed: false, onIt: true },
+        { pressed: false, onIt: false },
+      ]) {
+        const page = await context.newPage();
+        await page.route(check, (route) => route.abort());
+        await page.goto(server.origin + path);
+        const again = page.getByRole("button", { name: "Try again", exact: true });
+        await again.waitFor();
+        if (onIt) await again.focus();
+        await page.unroute(check);
+        if (pressed) await again.press("Enter");
+        else await page.evaluate(() => (globalThis as unknown as { dispatchEvent(e: Event): void }).dispatchEvent(new Event("online")));
+        await page.getByLabel("Email", { exact: true }).waitFor();
+        await again.waitFor({ state: "detached" });
+        assert.equal(await focusedId(page), onIt ? "email" : "", `pressed: ${pressed}, on it: ${onIt}`);
+        await page.close();
+      }
+    } finally {
+      await context.close();
+    }
+  });
 });
 
 for (const size of WIDTHS) {

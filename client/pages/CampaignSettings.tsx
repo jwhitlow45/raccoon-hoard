@@ -17,7 +17,7 @@ import { CAMPAIGN_WORDS, deleteCampaignQuestion, deleteWarning, nameProblemWords
 import { campaignEnded, fenceNow } from "../lib/fence.ts";
 import { forgetCampaign } from "../lib/lastCampaign.ts";
 import { leavePagesWords, leaveWords, MEMBER_WORDS } from "../lib/memberWords.ts";
-import { outcomeReplacesControl } from "../lib/outcomeFocus.ts";
+import { hasFocus, outcomeReplacesControl } from "../lib/outcomeFocus.ts";
 import { screenSession, type ScreenSession } from "../lib/pageSession.ts";
 import { parseRoute } from "../lib/router.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
@@ -252,6 +252,7 @@ function LeaveCard({ campaign, session, dm, onlyMePages, retry }: { campaign: Ca
   const questionRef = useRef<HTMLParagraphElement>(null);
   const aloneRef = useRef<HTMLParagraphElement>(null);
   const retried = useRef(false);
+  const tryAgain = useRef<HTMLButtonElement>(null);
   useFocusOnError(error, { leaveHeir: heirRef }, statusRef);
 
   // The newest read's answer alone counts, so one that hangs until its time is up says nothing over a newer one's.
@@ -264,6 +265,7 @@ function LeaveCard({ campaign, session, dm, onlyMePages, retry }: { campaign: Ca
     listMembers(campaign.id).then(
       (list) => {
         if (n !== asked.current || since !== sessionGeneration()) return;
+        if (hasFocus(tryAgain)) retried.current = true;
         setMembers(list);
         setReadAt(count);
         setReadFailed(null);
@@ -295,7 +297,7 @@ function LeaveCard({ campaign, session, dm, onlyMePages, retry }: { campaign: Ca
   useEffect(() => {
     if (confirming && lastDm) questionRef.current?.focus();
   }, [lastDm]);
-  // Try again goes once a read answers, and the focus with it. A read that began by itself takes nobody's.
+  // Try again goes once a read answers, and the focus with it. A read that began by itself takes nobody else's.
   useEffect(() => {
     if (readFailed !== null || !retried.current) return;
     retried.current = false;
@@ -444,6 +446,7 @@ function LeaveCard({ campaign, session, dm, onlyMePages, retry }: { campaign: Ca
                       {commonWords(readFailed.error)}
                     </p>
                     <TryAgain
+                      ref={tryAgain}
                       error={readFailed.error}
                       again={(byItself) => {
                         retried.current = !byItself;

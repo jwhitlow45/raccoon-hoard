@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type Ref } from "react";
 import { onConnection } from "../lib/connection.ts";
 import { passes, waitBefore } from "../lib/readsAgain.ts";
 import { Button } from "./Button.tsx";
@@ -11,13 +11,15 @@ import { guardDoubleTap } from "./doubleTap.ts";
  * minute, and once the browser is back online or the tab is shown again
  * (WORDS-OPUS-4). `again` hears whether it was by itself. The screen then
  * keeps its words until the answer, so nothing flickers and the button
- * keeps the focus.
+ * keeps the focus. A screen that puts the focus somewhere after a press
+ * takes the button's `ref`, to put it there too when an answer that came by
+ * itself takes the button away from under it (`hasFocus()`).
  *
  * What a press brings takes the button's place, so for a moment after it a
  * second one there does nothing: a list's row may stand there, or a page's
  * title.
  */
-export function TryAgain({ error = null, again, kind }: { error?: unknown; again: (byItself: boolean) => void; kind?: "main" }) {
+export function TryAgain({ error = null, again, kind, ref }: { error?: unknown; again: (byItself: boolean) => void; kind?: "main"; ref?: Ref<HTMLButtonElement> }) {
   const latest = useRef(again);
   useEffect(() => {
     latest.current = again;
@@ -46,6 +48,7 @@ export function TryAgain({ error = null, again, kind }: { error?: unknown; again
   }, [error]);
   return (
     <Button
+      ref={ref}
       {...(kind === undefined ? { style: { alignSelf: "flex-start" } } : { kind })}
       onClick={() => {
         guardDoubleTap();

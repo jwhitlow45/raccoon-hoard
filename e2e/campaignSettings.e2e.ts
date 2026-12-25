@@ -379,7 +379,7 @@ describe("a DM's Settings, end to end", () => {
     }
   });
 
-  test("the members that Leave campaign waits for are read again by themselves once the connection is back, which takes nobody's focus, and Try again hands its own to the question", async () => {
+  test("the members that Leave campaign waits for are read again by themselves once the connection is back, which takes nobody's focus but Try again's, and Try again hands its own to the question", async () => {
     const [dm, other] = [await signedUpAccount(server, { displayName: "Bree" }), await signedUpAccount(server, { displayName: "Corin" })];
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     await addMember(campaign.id, other.email, "dm");
@@ -389,19 +389,22 @@ describe("a DM's Settings, end to end", () => {
       const card = page.getByRole("region", { name: "Leave campaign" });
       const again = card.getByRole("button", { name: "Try again", exact: true });
       const members = `**/api/campaigns/${campaign.id}/members`;
-      const focused = (words: string) => page.evaluate((w) => (globalThis as unknown as { document: { activeElement: { textContent: string; id: string } } }).document.activeElement.textContent.includes(w), words);
       await name.waitFor();
       await page.route(members, (route) => route.abort());
-      for (const pressed of [true, false]) {
+      for (const { pressed, onIt } of [
+        { pressed: true, onIt: true },
+        { pressed: false, onIt: true },
+        { pressed: false, onIt: false },
+      ]) {
         await page.reload();
         await card.getByRole("button", { name: "Leave campaign" }).click();
         await again.waitFor();
-        if (!pressed) await name.focus();
+        await (onIt ? again : name).focus();
         await page.unroute(members);
         if (pressed) await again.click();
         else await page.evaluate(() => (globalThis as unknown as { dispatchEvent(e: Event): void }).dispatchEvent(new Event("online")));
         await again.waitFor({ state: "detached" });
-        if (pressed) await waitFor("the question's focus", async () => (await focused("Leave Lanterns of Vel?")) || null);
+        if (onIt) await waitFor("the question's focus", async () => (await focusedText(page))?.startsWith("Leave Lanterns of Vel?") || null);
         else assert.equal(await name.evaluate((el) => (el as unknown as { ownerDocument: { activeElement: unknown } }).ownerDocument.activeElement === el), true, "somebody who went on to the name keeps it");
         await page.route(members, (route) => route.abort());
       }

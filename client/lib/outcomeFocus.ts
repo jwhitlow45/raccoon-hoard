@@ -25,6 +25,11 @@ export function outcomeAwaited(): boolean {
   return replaced;
 }
 
+/** Whether the focus is on `control`, asked as an answer that nobody pressed for is about to take it away. */
+export function hasFocus(control: RefObject<HTMLElement | null>): boolean {
+  return control.current !== null && document.activeElement === control.current;
+}
+
 /**
  * Notes where the focus is as a tap goes out. What comes back says whether
  * the words that answer may take it: it is still there, or fell to the page

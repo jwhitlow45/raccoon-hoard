@@ -17,7 +17,7 @@ import { dropHeldInvite, heldInvite, inviteFields, stillHeld, type HeldInvite } 
 import { INVITE_WORDS, joinSlowedWords } from "../lib/inviteWords.ts";
 import { forgetLinkSecret, linkSecret, linkStillOpen, useLinkOutcome, useLinkSecret, type LinkSecret } from "../lib/linkFragment.ts";
 import { navigate } from "../lib/navigation.ts";
-import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
+import { hasFocus, outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signInPath } from "../lib/router.ts";
 import { signedIn, signInTicket } from "../lib/session.ts";
 import { color, leading, space } from "../lib/theme.ts";
@@ -57,6 +57,7 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
   const [attempt, setAttempt] = useState(0);
   // Whether the next check is one that nobody pressed for.
   const byItself = useRef(false);
+  const tryAgain = useRef<HTMLButtonElement>(null);
   // Kept here, since sending drops the invite, which would show the page without one.
   const [sentTo, setSentTo] = useLinkOutcome<string>();
   // A campaign invite the server says no longer works, kept here for the same reason, since the page then drops it.
@@ -81,6 +82,7 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
     inviteWorks(invite).then(
       (ok) => {
         if (!current) return;
+        if (hasFocus(tryAgain)) outcomeReplacesControl();
         setWorks(ok);
         setCheckFailed(null);
       },
@@ -105,6 +107,7 @@ export function SignUp({ config, account }: { config: ServerConfig; account: Acc
     return (
       <Notice title="Sign up" text={commonWords(checkFailed.error)}>
         <TryAgain
+          ref={tryAgain}
           error={checkFailed.error}
           again={(nobodyPressed) => {
             byItself.current = nobodyPressed;
