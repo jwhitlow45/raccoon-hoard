@@ -520,8 +520,13 @@ export function pageWideFields(page: Pick<Page, "fields" | "values">): Record<st
  */
 export type PageSecret = { id: string; at: number; body: unknown; updatedAt: string; audience?: SharedAudience; readers?: AudienceReader[]; you?: true };
 
-/** A page's properties, without its body, as the properties and type routes answer them. */
-export type PageProperties = Pick<Page, "id" | "type" | "title" | "fields" | "updatedAt" | "values">;
+/**
+ * A page's properties, without its body, as the properties and type routes
+ * answer them. A DM's of a page with an alias hold the real name's cover
+ * too, which goes to the name's readers with it and moves its `valueAt`,
+ * so no screen says that it showed a face it never got.
+ */
+export type PageProperties = Pick<Page, "id" | "type" | "title" | "fields" | "updatedAt" | "values"> & Partial<Pick<Page, "cover">>;
 
 /**
  * A row of a type's list (section 5.9). `status` is the Status choice's key,

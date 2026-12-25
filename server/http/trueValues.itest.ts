@@ -666,6 +666,12 @@ describe("an alias", () => {
     assert.equal((await written(t.dm, t.campaign, t.mira.id, { title: "Mira the Elder", sawAlias: true })).title, "Mira the Elder");
     assert.equal((await cover(true)).statusCode, 200);
     assert.deepEqual((await owner.query<{ part: string }>("select part from asset_uses where page_id = $1", [t.mira.id])).rows.map((r) => r.part), ["true_cover"]);
+    // It moved the real name's time, so an answer that says that time says whose face it is, whatever the write was of
+    // (MEMBERS-FIRST-OPUS-12).
+    const edited = await written(t.dm, t.campaign, t.mira.id, { fields: { status: "alive" } });
+    const now = await read(t.dm, t.campaign, t.mira.id);
+    assert.deepEqual([edited.cover, edited.values?.parts], [now.cover, now.values?.parts]);
+    assert.equal(edited.cover?.id, face);
     // The other way: a screen that saw the alias after another DM removed it.
     await written(t.codm, t.campaign, t.mira.id, { alias: null });
     const late = await properties(t.dm, t.campaign, t.mira.id, { title: "The Old Name", sawAlias: true });

@@ -608,3 +608,30 @@ test("the store counts for Reload's question while a title is typed, out, refuse
   await tick();
   assert.equal(closedUnsaved(), false);
 });
+
+test("a real name typed here is the screen's own only with the cover it showed: one that comes with another DM's cover shows it, and is nobody's surprise once shared (MEMBERS-FIRST-OPUS-12)", async () => {
+  const face = { id: "9f8a3c1e-2b4d-4e6f-9a0b-1c2d3e4f5a6c", width: 640, height: 480, phone: false, x: 0.5, y: 0.5, description: "A face" };
+  const values = (valueAt: string) => ({ alias: "The Harbormaster", fields: {}, parts: [{ part: "title", audience: "dms" as const, readers: [], valueAt }], linkedFrom: 0 });
+  let answer = { valueAt: "2.000000", cover: null as Page["cover"] };
+  const { store: s } = store({
+    read: () => Promise.resolve({ ...page("Mira Vell"), values: values("1.000000") }),
+    write: (body) => Promise.resolve({ properties: { ...properties(body).properties, values: values(answer.valueAt), cover: answer.cover }, links: {} }),
+  });
+  await tick();
+  const rename = async (title: string) => {
+    s.dispatch({ type: "type", key: TITLE, value: title });
+    s.dispatch({ type: "submit", key: TITLE });
+    await tick();
+  };
+  await rename("Mira Vane");
+  assert.equal(s.wrote(TITLE, "2.000000"), true);
+  // Another DM gave the name a face just before the next one.
+  answer = { valueAt: "4.000000", cover: face };
+  await rename("Mira Vayne");
+  assert.deepEqual(s.snapshot().server?.cover, face, "the screen shows it at once, with the time that is the name's now");
+  assert.equal(s.snapshot().server?.values?.parts[0]?.valueAt, "4.000000");
+  assert.equal(s.wrote(TITLE, "4.000000"), false);
+  answer = { valueAt: "5.000000", cover: face };
+  await rename("Mira Vale");
+  assert.equal(s.wrote(TITLE, "5.000000"), true, "the face it shows is no surprise");
+});

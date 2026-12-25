@@ -648,7 +648,9 @@ export class PageStore {
   /**
    * Whether a part's true value was written on this screen, by which value
    * it is (`TrueValuePart.valueAt`): the DM typed it here, so it is no
-   * surprise to a reveal that waited for it (`SharingDeps.wrote`).
+   * surprise to a reveal that waited for it (`SharingDeps.wrote`). A real
+   * name typed here beside a cover that another DM gave it since is none,
+   * as nobody here had seen that cover.
    */
   wrote(part: string, valueAt: string): boolean {
     return this.#wrote.has(partValue(part, valueAt));
@@ -971,7 +973,9 @@ export class PageStore {
     const heldBefore = this.#state.held.length;
     if ("page" in outcome && this.#behindFrom !== null && op.id > this.#behindFrom) this.#behindFrom = null;
     if ("properties" in outcome) {
-      const written = partsOf(op);
+      const { cover } = outcome.properties;
+      const sawCover = cover === undefined || JSON.stringify(cover) === JSON.stringify(this.#state.server?.cover);
+      const written = partsOf(op).filter((part) => part !== TITLE || sawCover);
       for (const { part, valueAt } of outcome.properties.values?.parts ?? []) if (written.includes(part)) this.#wrote.add(partValue(part, valueAt));
     }
     this.#step({ type: "answer", id: op.id, outcome });

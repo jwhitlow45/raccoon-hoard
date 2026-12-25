@@ -580,7 +580,7 @@ export async function projectImage(q: Queryable, campaignId: string, imageId: st
   return row ? readableImage({ campaignId: row.campaign_id, id: row.id, pipeline: row.pipeline, phone: row.phone }) : null;
 }
 
-/** A page's properties and link map without its body, as a write of them answers, with a writer's labels, or null when the scope reads no such page. */
+/** A page's properties and link map without its body, as a write of them answers, with a writer's labels and a real name's cover, or null when the scope reads no such page. */
 export async function projectProperties(q: Queryable, campaignId: string, pageId: string): Promise<{ properties: PageProperties; links: LinkMap; labels?: Record<string, string> } | null> {
   const { rows } = await q.query<Pick<PageRow, "id" | "type" | "title" | "updated_at" | "can_edit">>(
     `select p.id, p.type, ${VIEWER_TITLE("p")} as title, ${VIEWER_UPDATED_AT("p")} as updated_at, ${CAN_EDIT} as can_edit from pages p where p.campaign_id = $1 and p.id = $2`,
@@ -590,7 +590,17 @@ export async function projectProperties(q: Queryable, campaignId: string, pageId
   if (!row) return null;
   const values = await projectValues(q, campaignId, pageId);
   return {
-    properties: { id: row.id, type: row.type, title: row.title, fields: await projectFields(q, campaignId, pageId), updatedAt: row.updated_at.toISOString(), ...(values === undefined ? {} : { values }) },
+    properties: {
+      id: row.id,
+      type: row.type,
+      title: row.title,
+      fields: await projectFields(q, campaignId, pageId),
+      updatedAt: row.updated_at.toISOString(),
+      ...(values === undefined ? {} : { values }),
+      // After the values, so a cover changed between the two reads comes with a time that is no longer the name's, which
+      // refuses a share, and never the other way round.
+      ...(values?.alias == null ? {} : { cover: await projectCover(q, campaignId, pageId) }),
+    },
     links: await projectLinks(q, campaignId, pageId),
     // With the link map, as a read carries them, so the editor never takes a map whose live targets left it without the
     // labels its mentions then turn into (docs/design/m4-audiences.md, section 5.11, M4C3-OPUS-13).
