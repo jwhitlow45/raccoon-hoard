@@ -676,7 +676,7 @@ describe("Add a cover, Move, Description and Undo", () => {
 
         // The cover's menu, Description alone, then Remove cover with Undo.
         const menu = await coverMenu(page, size);
-        for (const name of ["Change cover", "Move", "Description", "Remove cover"]) await menu.getByRole("button", { name, exact: true }).waitFor();
+        for (const name of ["Change cover…", "Move…", "Description", "Remove cover"]) await menu.getByRole("button", { name, exact: true }).waitFor();
         await layoutOk(page, size, "cover-menu");
         await press(size, menu.getByRole("button", { name: "Description", exact: true }));
         const describe = sheet(page, "Description");
@@ -752,8 +752,8 @@ describe("offline, a paste, a refusal and a preview", () => {
       // Offline, the cover's menu says why too.
       await context.setOffline(true);
       const menu = await coverMenu(page, LAPTOP);
-      for (const name of ["Change cover", "Move", "Description", "Remove cover"]) assert.equal(await menu.getByRole("button", { name, exact: true }).getAttribute("aria-disabled"), "true", name);
-      await menu.getByRole("button", { name: "Move", exact: true }).click({ force: true });
+      for (const name of ["Change cover…", "Move…", "Description", "Remove cover"]) assert.equal(await menu.getByRole("button", { name, exact: true }).getAttribute("aria-disabled"), "true", name);
+      await menu.getByRole("button", { name: "Move…", exact: true }).click({ force: true });
       await menu.getByText("You can change the cover once you're back online.").waitFor();
       assert.equal(await sheet(page, "Move").count(), 0, "offline nothing opens");
       await shots.take(page, "covers-offline-menu-1280", { fullPage: false });
@@ -1079,7 +1079,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
       for (const opened of ["menu", "Move"] as const) {
         const menu = await coverMenu(page, LAPTOP);
         if (opened === "Move") {
-          await menu.getByRole("button", { name: "Move", exact: true }).click();
+          await menu.getByRole("button", { name: "Move…", exact: true }).click();
           await sheet(page, "Move").waitFor();
         }
         await setCover(dm, campaignId, pageId, null);
@@ -1138,7 +1138,7 @@ describe("round 1's fixes: the sheet, the header and the preview card", () => {
 
       // A picture on its way: the step's heading takes the focus, and Escape gives it back to the cover.
       await page.keyboard.press("Enter");
-      await tabTo("BUTTON Change cover");
+      await tabTo("BUTTON Change cover…");
       await page.keyboard.press("Enter");
       const change = sheet(page, "Change cover");
       await focusOn(page, "BUTTON Choose a picture");

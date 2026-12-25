@@ -16,6 +16,9 @@ export const COVER_WORDS = {
   addLine: "Add a cover…",
   change: "Change cover",
   move: "Move",
+  /** In the cover's menu, where the dots say that each asks for something before it changes anything. */
+  changeLine: "Change cover…",
+  moveLine: "Move…",
   description: "Description",
   remove: "Remove cover",
   offline: "You can change the cover once you're back online.",

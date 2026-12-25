@@ -366,7 +366,7 @@ export const LOOK_LAYERS: readonly LookLayer[] = [
     screen: "page",
     async open(page) {
       await press(page, "Cover");
-      await press(page, "Move");
+      await press(page, "Move…");
       await page.locator("[data-cover-move]").waitFor();
     },
   },
