@@ -656,7 +656,7 @@ The sources fix the map's size, pins and their rule, **Place on a map**, own pin
 
 ## Appendix A. Routes and messages
 
-Under `/api/campaigns/:id/`. IDs are lowercase version 4 UUIDs, coordinates whole millionths from 0 to 1,000,000, strings `storable()`, and every body a strict zod object in `shared/maps.ts`. Every write declares its hold in the route catalog, the map page for each route here, and meets `x-hoard-preview` with `400 previewing`.
+Under `/api/campaigns/:id/`. IDs are lowercase version 4 UUIDs, coordinates whole millionths from 0 to 1,000,000, strings `storable()`, and every body a strict zod object in `shared/maps.ts`. Every write declares its hold in the route catalog, the map page for each route here, as narrowing where its write can take a mark or the map from anyone, a pin's or path's deletion, its take-down, **Delete these pins** and the map's removal, as milestone 5's catalog has it (m5-coediting.md, As built), and meets `x-hoard-preview` with `400 previewing`.
 
 | Route | Who | Body, then answer | Slow limits |
 | --- | --- | --- | --- |

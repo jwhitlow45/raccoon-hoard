@@ -171,7 +171,7 @@ None. The bounds are constants in `shared/sessions/limits.ts` (section 7), as mi
 
 ## 4. Routes and messages
 
-Under `/api/campaigns/:id/`, with milestone 3's headers, limits and session check, `page:writes` on every write, and each write declared in the route catalog with its hold ([m5-coediting.md section 5.9](m5-coediting.md#59-access-changes)). [Appendix A](#appendix-a-routes-and-messages) gives each body and answer, and [Appendix B](#appendix-b-error-codes) the new error codes.
+Under `/api/campaigns/:id/`, with milestone 3's headers, limits and session check, `page:writes` on every write, and each write declared in the route catalog with its hold ([m5-coediting.md section 5.9](m5-coediting.md#59-access-changes)). A hold in the table narrows only where it says so: the catalog (`ROUTE_HOLDS`, m5-coediting.md As built) declares such a route as narrowing, and the route takes it so only for a request that can take access. A write the table gives no hold declares none, with its reason. [Appendix A](#appendix-a-routes-and-messages) gives each body and answer, and [Appendix B](#appendix-b-error-codes) the new error codes.
 
 | Route | Who | What | Hold |
 | --- | --- | --- | --- |
@@ -181,7 +181,7 @@ Under `/api/campaigns/:id/`, with milestone 3's headers, limits and session chec
 | `GET .../sessions/:pageId/log` | reader, previewable | entries the viewer reads, 200 at a time | |
 | `POST .../sessions/:pageId/log` | DM writer | adds an entry, or answers the stored one for an ID the page holds | the page, and a narrowing when the request carries `withdraw: true`, declared before it is admitted |
 | `POST .../sessions/:pageId/log/:entryId` | DM writer | edits an entry's text, time, kind and audience in one transaction, the audience through `server/audiences/` | the page, and a narrowing when the request carries `audience: "dms"`, declared before the read |
-| `POST .../sessions/:pageId/log/:entryId/file` | DM writer | **Make a page** or **Add to page**: reads the entry and writes it into the target's body | one hold over both pages |
+| `POST .../sessions/:pageId/log/:entryId/file` | DM writer | **Make a page** or **Add to page**: reads the entry and writes it into the target's body | the campaign's, since the catalog holds one page or the whole campaign, narrowing nothing |
 | `POST .../sessions/:pageId/log/:entryId/delete` | DM writer | deletes an entry | the page, narrowing |
 | `GET .../sessions/:pageId/clues` | DM | the session's checklist | |
 | `POST .../sessions/clues`, `.../clues/:clueId`, `.../clues/:clueId/delete` | DM writer | saves an item, ticks or unticks one, removes one | |
@@ -193,7 +193,7 @@ Under `/api/campaigns/:id/`, with milestone 3's headers, limits and session chec
 | `POST .../spare-names/:nameId/use` | DM writer | makes the stub Person and crosses the name off | |
 | `POST .../pages/:pageId/audience` (milestone 4's) | DM writer | gains the checklist's ticks, the change's session and the recap's check | as milestone 5's |
 | `GET .../pages/:pageId/history`, `GET .../who-knows-what` (milestone 4's) | DM | each change gains its session, and Who knows what the entries a note's reveal shared | |
-| `POST .../pages`, `.../pages/:pageId/type` (milestone 3's) | writer | a Session page gains its state and plan, and a Player's Session meets milestone 6's check | the page, for a type to or from Session |
+| `POST .../pages`, `.../pages/:pageId/type` (milestone 3's) | writer | a Session page gains its state and plan, and a Player's Session meets milestone 6's check | the page, for a type to or from Session, narrowing when it leaves Session, since that deletes the plan's document |
 
 The log route and the lane read page content, so `x-hoard-preview` joins their list and the twins and the route catalog cover them. The rest answer the header `400 previewing`.
 
