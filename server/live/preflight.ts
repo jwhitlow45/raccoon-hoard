@@ -1,0 +1,335 @@
+/*
+ * The preflight of an incoming Yjs update (docs/design/m5-coediting.md,
+ * Appendix L step 2, and section 7's Workspaces row). The workspace a
+ * scratch apply takes follows the update's structs and its delete set's
+ * ranges, so the server needs both before it asks for a place. This
+ * counts them straight from the v1 bytes, reading each struct as
+ * `Y.decodeUpdate` does, but keeps the counts alone, so its memory is a
+ * few KiB however large the update. It stops once the count passes the
+ * caller's limit, and counts a copy's `base` and `own` ranges the same way.
+ *
+ * Its reader accepts only the struct kinds the structure walk allows: GC,
+ * and items holding deleted content, strings, formats, XML elements, XML
+ * texts or plain values. Any other kind, a Skip among them, and any byte
+ * that does not parse answer `invalid`, as do bytes left at the end. A
+ * varuint past 53 bits and a length past the bytes left answer `invalid`
+ * too, and no loop turns more often than the bytes it reads allow, so
+ * hostile bytes can neither hang the reader nor make it allocate.
+ */
+
+/** What a preflight found: the counts, or why it stopped. */
+export type Counted = { ok: true; structs: number; ranges: number } | { ok: false; why: "invalid" | "past" };
+
+// Thrown by the reader and caught at the top, so each read below follows
+// yjs's own order with no check after it.
+const INVALID: Counted = Object.freeze({ ok: false, why: "invalid" });
+const PAST: Counted = Object.freeze({ ok: false, why: "past" });
+
+// Content refs (the low 5 bits of a struct's info byte) and type refs, as
+// yjs 13.6's structs/Item.js and structs/ContentType.js number them.
+const GC_REF = 0;
+const DELETED_REF = 1;
+const STRING_REF = 4;
+const FORMAT_REF = 6;
+const TYPE_REF = 7;
+const ANY_REF = 8;
+const XML_ELEMENT_TYPE = 3;
+const XML_TEXT_TYPE = 6;
+
+// lib0's readAny tags.
+const UNDEFINED_TAG = 127;
+const NULL_TAG = 126;
+const INT_TAG = 125;
+const FLOAT32_TAG = 124;
+const FLOAT64_TAG = 123;
+const BIGINT_TAG = 122;
+const FALSE_TAG = 121;
+const TRUE_TAG = 120;
+const STRING_TAG = 119;
+const OBJECT_TAG = 118;
+const ARRAY_TAG = 117;
+const BYTES_TAG = 116;
+
+/**
+ * The most levels a plain value's arrays and objects may nest. The
+ * editor's attribute values nest one level at most (a column's widths),
+ * and a fixed bound keeps the stack of open containers small however
+ * hostile the bytes. lib0 recurses, so its own bound is wherever the call
+ * stack ends.
+ */
+const ANY_DEPTH = 64;
+
+/** Counts an update's structs and its delete set's ranges, "past" once structs + ranges passes `limit`. */
+export function countUpdate(update: Uint8Array, limit: number): Counted {
+  return count(update, limit, (r, tally) => {
+    readStructs(r, tally);
+    readDeleteSet(r, tally);
+  });
+}
+
+/** Counts the ranges of an encoded Yjs snapshot (Y.encodeSnapshot: delete set, then state vector), as a copy's `base` and `own` are sent. Structs is 0. */
+export function countSnapshot(snapshot: Uint8Array, limit: number): Counted {
+  return count(snapshot, limit, (r, tally) => {
+    readDeleteSet(r, tally);
+    readStateVector(r);
+  });
+}
+
+/**
+ * The delete set of an update that passed `countUpdate()`, as the bytes of
+ * an encoded snapshot whose state vector names no client, which
+ * `Y.decodeSnapshot()` reads: a live edit's own deletions, which the
+ * secret-action test reads, with no struct of the update decoded.
+ */
+export function deleteSetOf(update: Uint8Array): Uint8Array {
+  const r = new Reader(update);
+  try {
+    readStructs(r, new Tally(Number.POSITIVE_INFINITY));
+  } catch (e) {
+    throw e === INVALID ? new Error("an update the preflight never passed") : e;
+  }
+  const snapshot = new Uint8Array(r.left + 1);
+  snapshot.set(update.subarray(update.length - r.left));
+  return snapshot;
+}
+
+function count(bytes: Uint8Array, limit: number, read: (r: Reader, tally: Tally) => void): Counted {
+  const r = new Reader(bytes);
+  const tally = new Tally(limit);
+  try {
+    read(r, tally);
+  } catch (e) {
+    if (e === INVALID || e === PAST) return e as Counted;
+    throw e;
+  }
+  return r.left === 0 ? { ok: true, structs: tally.structs, ranges: tally.ranges } : INVALID;
+}
+
+class Tally {
+  structs = 0;
+  ranges = 0;
+  readonly #limit: number;
+
+  constructor(limit: number) {
+    this.#limit = limit;
+  }
+
+  struct(): void {
+    this.structs++;
+    this.#check();
+  }
+
+  range(): void {
+    this.ranges++;
+    this.#check();
+  }
+
+  #check(): void {
+    if (this.structs + this.ranges > this.#limit) throw PAST;
+  }
+}
+
+class Reader {
+  readonly #bytes: Uint8Array;
+  #pos = 0;
+
+  constructor(bytes: Uint8Array) {
+    this.#bytes = bytes;
+  }
+
+  get left(): number {
+    return this.#bytes.length - this.#pos;
+  }
+
+  byte(): number {
+    if (this.#pos >= this.#bytes.length) throw INVALID;
+    return this.#bytes[this.#pos++]!;
+  }
+
+  /**
+   * A varuint as lib0 writes it: 7 bits a byte, low bits first. lib0's
+   * reader takes any number of bytes and leaves the last byte's bits
+   * unchecked, but no encoder writes more than 8 bytes or 53 bits.
+   */
+  uint(): number {
+    let value = 0;
+    let scale = 1;
+    for (let i = 0; i < 8; i++) {
+      const b = this.byte();
+      value += (b & 0x7f) * scale;
+      if (b < 0x80) {
+        if (value > Number.MAX_SAFE_INTEGER) throw INVALID;
+        return value;
+      }
+      scale *= 0x80;
+    }
+    throw INVALID;
+  }
+
+  /** lib0's signed varint, a sign and 6 bits in its first byte and then 7 a byte, held to 8 bytes and 53 bits as `uint` is. */
+  skipInt(): void {
+    let b = this.byte();
+    let value = b & 0x3f;
+    let scale = 0x40;
+    for (let i = 1; b >= 0x80; i++) {
+      if (i === 8) throw INVALID;
+      b = this.byte();
+      value += (b & 0x7f) * scale;
+      scale *= 0x80;
+    }
+    if (value > Number.MAX_SAFE_INTEGER) throw INVALID;
+  }
+
+  skip(length: number): void {
+    if (length > this.left) throw INVALID;
+    this.#pos += length;
+  }
+
+  /** A string or a byte array, its varuint length and then its bytes, passed over and never decoded. */
+  skipBytes(): void {
+    this.skip(this.uint());
+  }
+}
+
+/** For each client: its struct count, the client, its first clock, then each struct (lazyStructReaderGenerator in yjs's utils/updates.js). */
+function readStructs(r: Reader, tally: Tally): void {
+  const clients = r.uint();
+  for (let c = 0; c < clients; c++) {
+    const structs = r.uint();
+    r.uint();
+    r.uint();
+    for (let s = 0; s < structs; s++) {
+      tally.struct();
+      readStruct(r);
+    }
+  }
+}
+
+/** One struct, read as yjs's readClientsStructRefs and readItemContent read it with UpdateDecoderV1. */
+function readStruct(r: Reader): void {
+  const info = r.byte();
+  const ref = info & 0x1f;
+  if (ref === GC_REF) {
+    r.uint();
+    return;
+  }
+  if (ref !== DELETED_REF && ref !== STRING_REF && ref !== FORMAT_REF && ref !== TYPE_REF && ref !== ANY_REF) throw INVALID;
+  // The origin's ID, then the right origin's, each a client and a clock.
+  if ((info & 0x80) !== 0) skipId(r);
+  if ((info & 0x40) !== 0) skipId(r);
+  if ((info & 0xc0) === 0) {
+    // With neither origin the item names its parent. yjs reads 1 as a root's key and any other value as an item's ID.
+    if (r.uint() === 1) r.skipBytes();
+    else skipId(r);
+    if ((info & 0x20) !== 0) r.skipBytes();
+  }
+  switch (ref) {
+    case DELETED_REF:
+      r.uint();
+      break;
+    case STRING_REF:
+      r.skipBytes();
+      break;
+    case FORMAT_REF:
+      // A key, then a value yjs parses as JSON. Bytes that are not JSON pass here and fail at the apply.
+      r.skipBytes();
+      r.skipBytes();
+      break;
+    case TYPE_REF: {
+      const type = r.uint();
+      if (type === XML_ELEMENT_TYPE) r.skipBytes();
+      else if (type !== XML_TEXT_TYPE) throw INVALID;
+      break;
+    }
+    case ANY_REF:
+      skipAnys(r, r.uint());
+      break;
+  }
+}
+
+function skipId(r: Reader): void {
+  r.uint();
+  r.uint();
+}
+
+/**
+ * Passes over `count` plain values in lib0's readAny format without
+ * building them. lib0 recurses into arrays and objects. Here a stack of
+ * open containers, each with the values left to read in it, does the
+ * same in a loop. An object's entries count twice, a key and then a
+ * value, so an even count left in an object means its next key.
+ */
+function skipAnys(r: Reader, count: number): void {
+  // Every value takes a byte at least, so a count past the bytes left cannot be met.
+  if (count > r.left) throw INVALID;
+  const left = [count];
+  const keyed = [false];
+  while (left.length > 0) {
+    const top = left.length - 1;
+    const remaining = left[top]!;
+    if (remaining === 0) {
+      left.pop();
+      keyed.pop();
+      continue;
+    }
+    left[top] = remaining - 1;
+    if (keyed[top] === true && remaining % 2 === 0) {
+      r.skipBytes();
+      continue;
+    }
+    const tag = r.byte();
+    switch (tag) {
+      case UNDEFINED_TAG:
+      case NULL_TAG:
+      case FALSE_TAG:
+      case TRUE_TAG:
+        break;
+      case INT_TAG:
+        r.skipInt();
+        break;
+      case FLOAT32_TAG:
+        r.skip(4);
+        break;
+      case FLOAT64_TAG:
+      case BIGINT_TAG:
+        r.skip(8);
+        break;
+      case STRING_TAG:
+      case BYTES_TAG:
+        r.skipBytes();
+        break;
+      case ARRAY_TAG:
+      case OBJECT_TAG: {
+        const n = r.uint();
+        if (n > r.left) throw INVALID;
+        if (n === 0) break;
+        if (left.length > ANY_DEPTH) throw INVALID;
+        left.push(tag === OBJECT_TAG ? 2 * n : n);
+        keyed.push(tag === OBJECT_TAG);
+        break;
+      }
+      default:
+        throw INVALID;
+    }
+  }
+}
+
+/** A delete set: its client count, then for each client the client, its range count and each range's clock and length (readDeleteSet in yjs's utils/DeleteSet.js). */
+function readDeleteSet(r: Reader, tally: Tally): void {
+  const clients = r.uint();
+  for (let c = 0; c < clients; c++) {
+    r.uint();
+    const ranges = r.uint();
+    for (let i = 0; i < ranges; i++) {
+      tally.range();
+      r.uint();
+      r.uint();
+    }
+  }
+}
+
+/** A state vector: its client count, then each client and its clock (readStateVector in yjs's utils/encoding.js). It counts nothing. */
+function readStateVector(r: Reader): void {
+  const clients = r.uint();
+  for (let c = 0; c < clients; c++) skipId(r);
+}

@@ -1,0 +1,365 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { prosemirrorJSONToYDoc } from "y-prosemirror";
+import * as Y from "yjs";
+import { editorSchema } from "#shared/editor/schema.ts";
+import { RICH_BODY as BODY } from "../fixtures/richBody.ts";
+import { countSnapshot, countUpdate, type Counted, deleteSetOf } from "./preflight.ts";
+
+/*
+ * The preflight's counts and refusals (docs/design/m5-coediting.md,
+ * Appendix L step 2): counts equal to Y.decodeUpdate's for documents
+ * y-prosemirror built and then changed, "past" at the limit, each struct
+ * kind the structure walk refuses, made by real Yjs types, and bytes cut
+ * short, left over, too long or too deep.
+ */
+
+const INVALID: Counted = { ok: false, why: "invalid" };
+const PAST: Counted = { ok: false, why: "past" };
+
+/** The counts Y.decodeUpdate gives: its structs, and the ranges of its delete set. */
+function decoded(update: Uint8Array): Counted {
+  const { structs, ds } = Y.decodeUpdate(update);
+  let ranges = 0;
+  for (const items of ds.clients.values()) ranges += items.length;
+  return { ok: true, structs: structs.length, ranges };
+}
+
+/** What a struct is, by its class and its content's, so a test can show its update holds the kind it means to. */
+function kindsOf(update: Uint8Array): Set<string> {
+  const kinds = new Set<string>();
+  for (const s of Y.decodeUpdate(update).structs) {
+    if (s instanceof Y.GC) kinds.add("GC");
+    else if (s instanceof Y.Skip) kinds.add("Skip");
+    else if (s instanceof Y.Item) {
+      const c = s.content;
+      if (c instanceof Y.ContentType) kinds.add(`type:${c.type.constructor.name}`);
+      else kinds.add(c.constructor.name);
+    }
+  }
+  return kinds;
+}
+
+/** lib0's varuint, for hand-made bytes. */
+function varuint(n: number): number[] {
+  const out: number[] = [];
+  while (n > 0x7f) {
+    out.push(0x80 | n % 0x80);
+    n = Math.floor(n / 0x80);
+  }
+  out.push(n);
+  return out;
+}
+
+const ascii = (s: string) => [...Buffer.from(s, "utf8")];
+
+/** An update of one struct by client 1 at clock 0, its parent the root `a`: `info`, the parent's key, then `content` and an empty delete set. */
+function oneItem(info: number, content: number[], tail: number[] = [0]): Uint8Array {
+  return Uint8Array.from([1, 1, 1, 0, info, 1, 1, ...ascii("a"), ...content, ...tail]);
+}
+
+/** Every text in a fragment, depth first. */
+function texts(parent: Y.XmlFragment | Y.XmlElement): Y.XmlText[] {
+  const out: Y.XmlText[] = [];
+  for (const child of parent.toArray()) {
+    if (child instanceof Y.XmlText) out.push(child);
+    else if (child instanceof Y.XmlElement) out.push(...texts(child));
+  }
+  return out;
+}
+
+/** The body built, then typed in, formatted, cut and changed in separate transactions, with each transaction's update. */
+function changedBody(gc: boolean): { built: Uint8Array; doc: Y.Doc; updates: Uint8Array[]; before: Uint8Array } {
+  const doc = prosemirrorJSONToYDoc(editorSchema, BODY);
+  doc.gc = gc;
+  const built = Y.encodeStateAsUpdate(doc);
+  const before = Y.encodeStateVector(doc);
+  const updates: Uint8Array[] = [];
+  doc.on("update", (u: Uint8Array) => updates.push(u));
+  const fragment = doc.getXmlFragment("prosemirror");
+  const [heading, tide] = texts(fragment);
+  assert.ok(heading !== undefined && tide !== undefined);
+  doc.transact(() => heading.insert(4, "old "));
+  doc.transact(() => heading.delete(0, 4));
+  doc.transact(() => tide.format(0, 3, { italic: {} }));
+  doc.transact(() => tide.insert(tide.length, "!", { bold: {} }));
+  doc.transact(() => (fragment.get(0) as Y.XmlElement).setAttribute("level", "3"));
+  // Cutting whole blocks deletes their texts with them, so the collector leaves GC structs in their place.
+  doc.transact(() => fragment.delete(2, 2));
+  doc.transact(() => fragment.insert(fragment.length, [new Y.XmlElement("paragraph")]));
+  doc.transact(() => (fragment.get(fragment.length - 1) as Y.XmlElement).insert(0, [new Y.XmlText("new")]));
+  return { built, doc, updates, before };
+}
+
+describe("the counts", () => {
+  test("equal Y.decodeUpdate's for a body y-prosemirror built, then typed in, formatted and cut, whole, as a difference and a transaction at a time", () => {
+    for (const gc of [true, false]) {
+      const { built, doc, updates, before } = changedBody(gc);
+      const whole = Y.encodeStateAsUpdate(doc);
+      const all = [built, whole, Y.encodeStateAsUpdate(doc, before), ...updates];
+      for (const u of all) assert.deepEqual(countUpdate(u, Infinity), decoded(u));
+      const kinds = new Set(all.flatMap((u) => [...kindsOf(u)]));
+      for (const kind of ["ContentString", "ContentFormat", "ContentAny", "type:YXmlElement", "type:YXmlText"]) assert.ok(kinds.has(kind), `${kind} is among the structs (gc ${gc})`);
+      // Only the collector turns deleted content into ContentDeleted and a deleted block's texts into GC structs.
+      if (gc) assert.ok(kindsOf(whole).has("ContentDeleted") && kindsOf(whole).has("GC"));
+      const counted = countUpdate(whole, Infinity);
+      assert.ok(counted.ok && counted.ranges > 0 && counted.structs > 0);
+      doc.destroy();
+    }
+  });
+
+  test("merge two clients' typing, as a reconnecting copy's update does", () => {
+    const a = prosemirrorJSONToYDoc(editorSchema, BODY);
+    const b = new Y.Doc();
+    b.clientID = 8;
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+    texts(a.getXmlFragment("prosemirror"))[0]!.insert(0, "a ");
+    const theirs = texts(b.getXmlFragment("prosemirror"))[1]!;
+    theirs.insert(2, "b");
+    theirs.delete(5, 3);
+    Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
+    const merged = Y.encodeStateAsUpdate(a);
+    assert.ok(Y.decodeUpdate(merged).ds.clients.size >= 1);
+    assert.deepEqual(countUpdate(merged, Infinity), decoded(merged));
+    const both = Y.mergeUpdates([Y.encodeStateAsUpdate(b), Y.encodeStateAsUpdate(a)]);
+    assert.deepEqual(countUpdate(both, Infinity), decoded(both));
+  });
+
+  test("of an empty document are none", () => {
+    assert.deepEqual(countUpdate(Y.encodeStateAsUpdate(new Y.Doc()), 0), { ok: true, structs: 0, ranges: 0 });
+  });
+
+  test("answer past once structs and ranges together pass the limit, and the counts at the limit itself", () => {
+    const { doc } = changedBody(true);
+    const u = Y.encodeStateAsUpdate(doc);
+    const want = decoded(u);
+    assert.ok(want.ok);
+    const total = want.structs + want.ranges;
+    assert.deepEqual(countUpdate(u, total), want);
+    assert.deepEqual(countUpdate(u, total - 1), PAST, "the last range passes it");
+    assert.deepEqual(countUpdate(u, want.structs - 1), PAST, "the last struct passes it");
+    assert.deepEqual(countUpdate(u, 0), PAST);
+    doc.destroy();
+  });
+
+  test("stop at the limit however many structs or ranges a header claims, and answer invalid where its bytes end", () => {
+    // Six GC structs of length 1 under a header claiming 2^53 - 1 of them.
+    const structs = Uint8Array.from([1, ...varuint(Number.MAX_SAFE_INTEGER), 1, 0, ...Array.from({ length: 6 }, () => [0, 1]).flat()]);
+    assert.deepEqual(countUpdate(structs, 5), PAST);
+    assert.deepEqual(countUpdate(structs, Infinity), INVALID);
+    const ranges = Uint8Array.from([0, 1, 1, ...varuint(Number.MAX_SAFE_INTEGER), ...Array.from({ length: 6 }, (_, i) => [2 * i, 1]).flat()]);
+    assert.deepEqual(countUpdate(ranges, 5), PAST);
+    assert.deepEqual(countUpdate(ranges, Infinity), INVALID);
+  });
+});
+
+describe("an update's delete set", () => {
+  test("reads as a snapshot holding the update's delete set and no state vector, with no struct decoded", () => {
+    for (const gc of [true, false]) {
+      const { doc, updates, before } = changedBody(gc);
+      for (const u of [Y.encodeStateAsUpdate(doc), Y.encodeStateAsUpdate(doc, before), ...updates]) {
+        const snapshot = Y.decodeSnapshot(deleteSetOf(u));
+        assert.ok(Y.equalDeleteSets(snapshot.ds, Y.decodeUpdate(u).ds));
+        assert.equal(snapshot.sv.size, 0);
+      }
+      doc.destroy();
+    }
+  });
+});
+
+describe("a snapshot", () => {
+  test("counts its delete set's ranges and no structs, as Y.decodeSnapshot reads them", () => {
+    const { doc } = changedBody(false);
+    const bytes = Y.encodeSnapshot(Y.snapshot(doc));
+    let ranges = 0;
+    for (const items of Y.decodeSnapshot(bytes).ds.clients.values()) ranges += items.length;
+    assert.ok(ranges > 0);
+    assert.deepEqual(countSnapshot(bytes, Infinity), { ok: true, structs: 0, ranges });
+    assert.deepEqual(countSnapshot(bytes, ranges), { ok: true, structs: 0, ranges });
+    assert.deepEqual(countSnapshot(bytes, ranges - 1), PAST);
+    assert.deepEqual(countSnapshot(Y.encodeSnapshot(Y.emptySnapshot), 0), { ok: true, structs: 0, ranges: 0 });
+    doc.destroy();
+  });
+
+  test("cut short, or with a byte left over, is invalid", () => {
+    const { doc } = changedBody(false);
+    const bytes = Y.encodeSnapshot(Y.snapshot(doc));
+    for (let n = 0; n < bytes.length; n++) assert.deepEqual(countSnapshot(bytes.subarray(0, n), Infinity), INVALID, `cut to ${n} of ${bytes.length}`);
+    assert.deepEqual(countSnapshot(Uint8Array.from([...bytes, 0]), Infinity), INVALID);
+    doc.destroy();
+  });
+});
+
+describe("the refused kinds", () => {
+  type Attrs = Record<string, NonNullable<unknown> | null>;
+
+  /** A body of one paragraph whose attribute `x` is `value`: every struct but the attribute's is one the walk allows. */
+  function attribute(value: NonNullable<unknown> | null): Uint8Array {
+    const doc = new Y.Doc();
+    const fragment = doc.getXmlFragment("prosemirror");
+    fragment.insert(0, [new Y.XmlElement("paragraph")]);
+    (fragment.get(0) as unknown as Y.XmlElement<Attrs>).setAttribute("x", value);
+    return Y.encodeStateAsUpdate(doc);
+  }
+
+  /** A body of one paragraph and its text, with `change` made to the text. */
+  function inText(change: (text: Y.XmlText, doc: Y.Doc) => void): Uint8Array {
+    const doc = new Y.Doc();
+    const text = new Y.XmlText("ab");
+    const element = new Y.XmlElement("paragraph");
+    element.insert(0, [text]);
+    doc.getXmlFragment("prosemirror").insert(0, [element]);
+    change(text, doc);
+    return Y.encodeStateAsUpdate(doc);
+  }
+
+  const cases: Array<[string, () => Uint8Array, string]> = [
+    ["a Y.Array as a value (type ref 0)", () => attribute(new Y.Array()), "type:YArray"],
+    ["a Y.Map as a value (type ref 1)", () => attribute(new Y.Map()), "type:YMap"],
+    ["a Y.Text as a value (type ref 2)", () => attribute(new Y.Text()), "type:YText"],
+    ["a Y.XmlFragment as a value (type ref 4)", () => attribute(new Y.XmlFragment()), "type:YXmlFragment"],
+    [
+      "a Y.XmlHook as a child (type ref 5)",
+      () => {
+        const doc = new Y.Doc();
+        doc.getXmlFragment("prosemirror").insert(0, [new Y.XmlHook("hook") as unknown as Y.XmlElement]);
+        return Y.encodeStateAsUpdate(doc);
+      },
+      "type:YXmlHook",
+    ],
+    ["binary content (ref 3): a Uint8Array set as an attribute itself", () => attribute(new Uint8Array([1, 2, 3])), "ContentBinary"],
+    ["an embed (ref 5)", () => inText((text) => text.insertEmbed(1, { image: "x" })), "ContentEmbed"],
+    ["a subdocument (ref 9)", () => attribute(new Y.Doc()), "ContentDoc"],
+    // No Yjs type writes JSON content now, so its bytes are made by hand, and Y.decodeUpdate shows they are JSON content.
+    ["JSON content (ref 2)", () => oneItem(2, [1, 1, ...ascii("1")]), "ContentJSON"],
+    [
+      "a Skip, where merged updates leave a gap",
+      () => {
+        const parts: Uint8Array[] = [];
+        inText((text, doc) => {
+          doc.on("update", (u: Uint8Array) => parts.push(u));
+          text.insert(0, "x");
+          text.insert(0, "y");
+          text.insert(0, "z");
+        });
+        assert.equal(parts.length, 3);
+        return Y.mergeUpdates([parts[0]!, parts[2]!]);
+      },
+      "Skip",
+    ],
+  ];
+
+  for (const [name, make, kind] of cases) {
+    test(`${name} is invalid, though Y.decodeUpdate reads it`, () => {
+      const u = make();
+      assert.ok(kindsOf(u).has(kind), `the update holds ${kind}: ${[...kindsOf(u)].join(", ")}`);
+      assert.deepEqual(countUpdate(u, Infinity), INVALID);
+    });
+  }
+
+  test("a content or type ref past the ones Yjs defines is invalid", () => {
+    for (const info of [10 | 0x20, 11, 31]) assert.deepEqual(countUpdate(oneItem(info, [0]), Infinity), INVALID, `info ${info}`);
+    for (const type of [7, 127]) assert.deepEqual(countUpdate(oneItem(7, [type]), Infinity), INVALID, `type ref ${type}`);
+  });
+
+  test("the allowed kinds alone pass, each made by hand as yjs writes it", () => {
+    assert.deepEqual(countUpdate(oneItem(1, [3]), Infinity), { ok: true, structs: 1, ranges: 0 }, "deleted content");
+    assert.deepEqual(countUpdate(oneItem(4, [1, ...ascii("b")]), Infinity), { ok: true, structs: 1, ranges: 0 }, "a string");
+    assert.deepEqual(countUpdate(oneItem(6, [4, ...ascii("bold"), 2, ...ascii("{}")]), Infinity), { ok: true, structs: 1, ranges: 0 }, "a format");
+    assert.deepEqual(countUpdate(oneItem(7, [3, 1, ...ascii("p")]), Infinity), { ok: true, structs: 1, ranges: 0 }, "an XML element");
+    assert.deepEqual(countUpdate(oneItem(7, [6]), Infinity), { ok: true, structs: 1, ranges: 0 }, "an XML text");
+    assert.deepEqual(countUpdate(oneItem(8, [1, 126]), Infinity), { ok: true, structs: 1, ranges: 0 }, "a plain value");
+    assert.deepEqual(countUpdate(Uint8Array.from([1, 1, 1, 0, 0, 5, 0]), Infinity), { ok: true, structs: 1, ranges: 0 }, "a GC struct");
+    for (const u of [oneItem(1, [3]), oneItem(4, [1, ...ascii("b")]), oneItem(7, [6])]) assert.deepEqual(countUpdate(u, Infinity), decoded(u));
+  });
+});
+
+describe("bytes that do not parse", () => {
+  test("cut short anywhere are invalid", () => {
+    const { doc } = changedBody(true);
+    const u = Y.encodeStateAsUpdate(doc);
+    for (let n = 0; n < u.length; n++) assert.deepEqual(countUpdate(u.subarray(0, n), Infinity), INVALID, `cut to ${n} of ${u.length}`);
+    doc.destroy();
+  });
+
+  test("with a byte left over are invalid, though Yjs ignores it", () => {
+    const { doc } = changedBody(true);
+    const u = Y.encodeStateAsUpdate(doc);
+    const longer = Uint8Array.from([...u, 0]);
+    assert.deepEqual(decoded(longer), decoded(u));
+    assert.deepEqual(countUpdate(longer, Infinity), INVALID);
+    doc.destroy();
+  });
+
+  test("a varuint of 10 bytes is invalid, though lib0 reads it as 0", () => {
+    const padded = Uint8Array.from([...Array<number>(9).fill(0x80), 0, 0]);
+    assert.deepEqual(decoded(padded), { ok: true, structs: 0, ranges: 0 });
+    assert.deepEqual(countUpdate(padded, Infinity), INVALID);
+    // 53 bits pass and 54 do not, here as a deleting client's ID.
+    assert.deepEqual(countUpdate(Uint8Array.from([0, 1, ...varuint(Number.MAX_SAFE_INTEGER), 0]), Infinity), { ok: true, structs: 0, ranges: 0 });
+    assert.deepEqual(countUpdate(Uint8Array.from([0, 1, ...varuint(2 ** 53), 0]), Infinity), INVALID);
+  });
+
+  test("a length past the bytes left is invalid, small or huge, and a count of values past them too", () => {
+    assert.deepEqual(countUpdate(oneItem(4, [1, ...ascii("b")]), Infinity), { ok: true, structs: 1, ranges: 0 }, "the same item, its length right");
+    assert.deepEqual(countUpdate(oneItem(4, [5, ...ascii("b")]), Infinity), INVALID);
+    assert.deepEqual(countUpdate(oneItem(4, [...varuint(2 ** 40), ...ascii("b")]), Infinity), INVALID);
+    assert.deepEqual(countUpdate(oneItem(8, [...varuint(Number.MAX_SAFE_INTEGER), 126]), Infinity), INVALID);
+    assert.deepEqual(countUpdate(oneItem(8, [1, 117, ...varuint(2 ** 40), 126]), Infinity), INVALID);
+    assert.deepEqual(countUpdate(oneItem(8, [1, 123, 0, 0, 0]), Infinity), INVALID, "a float64 of 3 bytes");
+  });
+});
+
+describe("plain values", () => {
+  test("of every lib0 tag pass, counted as Y.decodeUpdate counts them", () => {
+    const doc = new Y.Doc();
+    const fragment = doc.getXmlFragment("prosemirror");
+    fragment.insert(0, [new Y.XmlElement("paragraph")]);
+    const element = fragment.get(0) as unknown as Y.XmlElement<Record<string, NonNullable<unknown> | null>>;
+    // Each value's comment names the tag lib0's writeAny gives it.
+    const values: Array<NonNullable<unknown> | null> = [
+      null, // 126
+      true, // 120
+      false, // 121
+      7, // 125, one byte
+      -300_000, // 125, its sign and three bytes
+      1.5, // 124
+      0.1, // 123
+      2n, // 122
+      "東 \u{1F600}", // 119
+      { a: 1, b: [2, "c"], d: {} }, // 118, an object holding an array and an empty object
+      [undefined, null, [new Uint8Array([1, 2, 3])], []], // 117, holding 127 and, nested, 116
+    ];
+    values.forEach((value, i) => element.setAttribute(`k${i}`, value));
+    const u = Y.encodeStateAsUpdate(doc);
+    const read = Y.decodeUpdate(u).structs.flatMap((s) => (s instanceof Y.Item && s.content instanceof Y.ContentAny ? s.content.arr : []));
+    assert.deepEqual(read, values, "yjs wrote each value as a plain value");
+    assert.deepEqual(countUpdate(u, Infinity), decoded(u));
+    doc.destroy();
+  });
+
+  test("nest 64 levels deep and no further", () => {
+    const nested = (depth: number) => {
+      let v: unknown = 1;
+      for (let i = 0; i < depth; i++) v = i % 2 === 0 ? [v] : { k: v };
+      return v as NonNullable<unknown>;
+    };
+    const at = (depth: number) => {
+      const doc = new Y.Doc();
+      const fragment = doc.getXmlFragment("prosemirror");
+      fragment.insert(0, [new Y.XmlElement("paragraph")]);
+      (fragment.get(0) as unknown as Y.XmlElement<Record<string, NonNullable<unknown>>>).setAttribute("x", nested(depth));
+      return Y.encodeStateAsUpdate(doc);
+    };
+    assert.deepEqual(countUpdate(at(64), Infinity), decoded(at(64)));
+    assert.ok(decoded(at(65)).ok, "Y.decodeUpdate reads 65 levels");
+    assert.deepEqual(countUpdate(at(65), Infinity), INVALID);
+    // Bytes nested far past any call stack answer invalid without throwing.
+    const deep = oneItem(8, [1, ...Array.from({ length: 200_000 }, () => [117, 1]).flat(), 126]);
+    assert.deepEqual(countUpdate(deep, Infinity), INVALID);
+  });
+
+  test("an unknown tag is invalid", () => {
+    for (const tag of [0, 115, 128, 255]) assert.deepEqual(countUpdate(oneItem(8, [1, tag]), Infinity), INVALID, `tag ${tag}`);
+  });
+});
