@@ -46,6 +46,8 @@ create table if not exists page_notes (
   check (not party_edits or (audience = 'party' and trashed_at is null))
 );
 create index if not exists page_notes_readers on page_notes (campaign_id) where cardinality(readers) > 0;  -- the reader cleanup, as main's
+create index if not exists page_notes_author on page_notes (author_id) where author_id is not null;  -- an account's cascade, my-notes, the note cap, the pass
+create index if not exists page_notes_trashed_by on page_notes (trashed_by) where trashed_by is not null;  -- an account's cascade
 create table if not exists note_links (    -- a link or mention inside a note, keyed by the note, gone with it
   campaign_id uuid not null, note_id uuid not null references page_notes on delete cascade, id uuid not null,
   target_page_id uuid, label text, sentence text not null, sentence_at int not null, sentence_len int not null,
@@ -70,6 +72,7 @@ create table if not exists item_shares (   -- when an owned page or a note first
   constraint item_shares_check check (num_nonnulls(page_id, note_id) = 1 and (recipient = 'reader') = (reader_id is not null)),
   foreign key (campaign_id, page_id) references pages (campaign_id, id) on delete cascade);
 create index if not exists item_shares_reader on item_shares (campaign_id, reader_id) where reader_id is not null;  -- the reader cleanup and New for you
+create index if not exists item_shares_note on item_shares (note_id) where note_id is not null;  -- a note's deletion and its campaign's
 
 create table if not exists page_pins (     -- a DM page on the homes of its readers, in the DMs' order
   campaign_id uuid not null, page_id uuid not null primary key, place integer not null check (place between 0 and 19),
@@ -88,9 +91,7 @@ create table if not exists note_choices (    -- the picker's memory of a member'
   primary key (campaign_id, account_id),
   foreign key (campaign_id, account_id) references campaign_members (campaign_id, account_id) on delete cascade);
 
--- Milestone 6b's commit 9:
-alter table users add column if not exists ui_scale smallint not null default 100 check (ui_scale in (85, 100, 115, 130));
-alter table users add column if not exists easy_font boolean not null default false;
+-- Milestone 6b's commit 9 added users.ui_scale and users.easy_font, which main holds.
 ```
 
 - **Owned pages.** `owner_id` says who writes a page and `audience` who else reads it, as milestone 4 set out, and an owned page may now be `dms` (**Me and the DM**), `party` or `chosen` as well as `author` (D-261222-207). Its owner alone changes its audience, through the audience module, as a DM changes a DM page's. A DM who was a Player keeps the pages they own, and these rules apply to them as to any owner.
