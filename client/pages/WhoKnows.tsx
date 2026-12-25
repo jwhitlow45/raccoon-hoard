@@ -354,6 +354,7 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
                     value={list.status === "ready" ? countWords(who, list.counts) : list.status === "failed" ? KNOWS_WORDS.notRead : undefined}
                     holds={countWords(who, { reads: 2, hidden: 1 })}
                     keeps
+                    whole={narrow}
                     open={open.has(key)}
                     toggle={() => toggle(who)}
                   >

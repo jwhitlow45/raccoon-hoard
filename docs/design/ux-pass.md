@@ -340,9 +340,10 @@ arrow at the end. One line in it sets apart what takes something away.
 one somebody came for.
 
 - A line is 56 px tall and all of it is the button. While it is shut it says
-  what is in it: a value, a count, or **Done** and what came of it. On Account
-  the title keeps one line, and a value that doesn't fit beside it goes under
-  it. An account without a password reads "Not set".
+  what is in it, smaller than its title: a value, a count, or **Done** and what
+  came of it. On Account, and on a phone's Who knows what, the title keeps one
+  line, and a value that doesn't fit beside it goes under it. An account
+  without a password reads "Not set".
 - A tap opens the part right under its line, and more than one may stand
   open. What was typed in a part is still there after its line was shut.
 - Nothing in the card opens or folds by itself while somebody looks at it. A
