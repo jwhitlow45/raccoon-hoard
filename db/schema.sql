@@ -556,7 +556,8 @@ create index if not exists page_secrets_unshared on page_secrets (campaign_id) w
 -- and Appendix E). Each document's state sits beside its history, a new ID each time the server builds the state from
 -- JSON, so nothing made against another history merges into it, and beside its struct counts, read from the state's
 -- bytes, so a room's heap is known before it loads. A history needs its state: no load takes a history whose state
--- is gone. Any write of a document's JSON outside a store sets its state, history and counts to null together.
+-- is gone. Any write that changes a document's stored JSON outside a store sets its state, history and counts to null
+-- together, and a write that leaves it equal keeps them.
 alter table pages add column if not exists ydoc_id uuid;                      -- the body's history
 alter table pages add column if not exists secret_rev integer not null default 0;  -- the body_rev of the store whose secret action last took blocks from the body
 alter table pages add column if not exists ydoc_structs integer;              -- the struct count of body_ydoc
