@@ -6,9 +6,9 @@ import type { Queryable } from "../auth/tx.ts";
 import { applyImages, IMAGE_USE_BYTES, planImages, STORED_COVER_BYTES, type ImagePlan } from "./images.ts";
 import { relabelDoc } from "./labels.ts";
 import { applyLinks, linkRowsOf, linksRefused, planLabels, planLinks, refusedTargets, renameHandles, sharedWithKept, type LinkPlan, type LinkRow, type LinkSource } from "./links.ts";
-import { bodyRowTargets, projectConflict, WRITES_BY_ROLE } from "./project.ts";
+import { bodyRowTargets, projectConflict, projectKeptBodyState, WRITES_BY_ROLE } from "./project.ts";
 import { storeBytes, type PageDeps } from "./pages.ts";
-import { buildAnchors, checkState, DELETED_SECRET_BYTES, deleteSecrets, documentSources, holdSecretsCap, ORDER_CHANGE_BYTES, planSecrets, STAMP_BYTES, storedSecrets, writeOrderChanges, writeSecrets, type SecretPlan } from "./secrets.ts";
+import { anchorsInState, buildAnchors, checkState, DELETED_SECRET_BYTES, deleteSecrets, documentSources, holdSecretsCap, ORDER_CHANGE_BYTES, planSecrets, STAMP_BYTES, storedSecrets, writeOrderChanges, writeSecrets, type SecretPlan } from "./secrets.ts";
 import { contentTime } from "./time.ts";
 import { lockWriterRole, writerRole } from "./writer.ts";
 
@@ -169,18 +169,20 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   if (refused.length > 0) throw linksRefused(refused);
   const sources: LinkSource[] = documentSources(secrets.body, secrets.secrets.filter((s) => s.sent));
   const images = await planImages(tx, actor.campaign, pageId, page.ownerId, sources, held);
-  // Each secret's anchor is built for a page that holds or held a secret (D-261206-19), from the state checked above.
-  // The state it is built in is not stored: the save writes the body's JSON outside a store, so the body's state and
-  // history go, and a room's first load builds them again from the JSON, each anchor from its `at` (M5D-FABLE-27).
-  const anchors = secrets.secrets.length > 0 || secrets.removed.length > 0 ? buildAnchors(secrets.body, secrets.secrets) : null;
   const doc = JSON.stringify(secrets.body);
+  // Each secret's anchor is built for a page that holds or held a secret (D-261206-19), from the state checked above.
+  const anchors = secrets.secrets.length > 0 || secrets.removed.length > 0 ? await saveAnchors(tx, actor.campaign, pageId, doc, secrets) : null;
   if (!(await deps.disk.free()) && (await grows(tx, actor.campaign, pageId, doc, secrets, plan, images))) throw new HttpError(507, "storage_full");
   // `updated_at` moves only when the public body changed, since a reader who reads none of the secrets reads nothing
-  // else of the save (section 5.9). The comparison reads the row as it was. The body's state, history and counts go
-  // in the statement that writes its JSON, so no load takes a state older than its JSON (section 1).
+  // else of the save (section 5.9). The comparisons read the row as it was. A body the save changes loses its state,
+  // history and counts in the statement that writes its JSON, so no load takes a state older than its JSON, and one it
+  // leaves equal keeps them, so no reader of the body hears of a save that changed a secret alone (docs/design/m5-coediting.md,
+  // section 1, D-261225-6).
   const saved = await tx.query<{ body_rev: number; text_bytes: number }>(
     `update pages set body = $3::jsonb, body_rev = body_rev + 1, body_save = $4,
-                      body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null,
+                      body_ydoc = case when body = $3::jsonb then body_ydoc end, ydoc_id = case when body = $3::jsonb then ydoc_id end,
+                      ydoc_structs = case when body = $3::jsonb then ydoc_structs end,
+                      ydoc_build_structs = case when body = $3::jsonb then ydoc_build_structs end,
                       updated_at = case when body = $3::jsonb then updated_at else $6::timestamptz end
       where campaign_id = $1 and id = $2 and body_rev = $5 and trashed_at is null
       returning body_rev, text_bytes`,
@@ -188,7 +190,7 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   );
   const row = saved.rows[0];
   if (saved.rowCount !== 1 || !row) return whyNotSaved(tx, actor.campaign, pageId, save);
-  if (anchors !== null) await writeSecrets(tx, actor.campaign, pageId, secrets, anchors.anchors, at);
+  if (anchors !== null) await writeSecrets(tx, actor.campaign, pageId, secrets, anchors, at);
   await applyLinks(tx, actor.campaign, pageId, plan);
   await applyImages(tx, actor.campaign, pageId, images, () => deleteSecrets(tx, actor.campaign, pageId, secrets.removed));
   // The campaign's count once the save's deletions are done, so a swap at the cap passes (D-261223-43).
@@ -286,12 +288,32 @@ function setLabels(plan: SecretPlan, labels: ReadonlyMap<string, string>): void 
 }
 
 /**
+ * Each secret's anchor: in the body's stored state when the save leaves the
+ * body's JSON as it is and so keeps that state, else in a build of the body,
+ * which is not stored, since the body's state goes with its old JSON and a
+ * room's first load builds it again, each anchor from its `at`
+ * (docs/design/m5-coediting.md, section 1, M5D-FABLE-27, D-261225-6).
+ */
+async function saveAnchors(tx: Queryable, campaignId: string, pageId: string, doc: string, secrets: SecretPlan): Promise<Map<string, Uint8Array>> {
+  const kept = await projectKeptBodyState(tx, campaignId, pageId, doc);
+  if (kept !== null) {
+    try {
+      return anchorsInState(kept, secrets.secrets);
+    } catch {
+      // Bytes that counted and do not apply: a room builds that body again from its JSON at its load, anchors and all.
+    }
+  }
+  return buildAnchors(secrets.body, secrets.secrets).anchors;
+}
+
+/**
  * Whether storing the save's state with its planned link rows and uses
  * would make the page count more bytes, by `hoard_page_bytes()`'s rule, in
- * one read (section 7, M3-ASTRA-13): the new body's text, with no Yjs
- * state, since the save leaves none, the fields' values as they are, each
- * secret's body, sent or kept, the Yjs state of each kept secret whose body
- * the save does not write, 64 bytes for each deleted secret's ID the page
+ * one read (section 7, M3-ASTRA-13): the new body's text, with its stored
+ * Yjs state when the save leaves the body's JSON equal and none otherwise,
+ * the fields' values as they are, each secret's body, sent or kept, the
+ * Yjs state of each stored secret whose body the save leaves equal, written
+ * or not, 64 bytes for each deleted secret's ID the page
  * keeps (docs/design/m5-coediting.md, section 1), the true values as they
  * are, the link rows as the plan
  * leaves them, 128 bytes for each use the body and the secrets hold, so a
@@ -308,15 +330,18 @@ function setLabels(plan: SecretPlan, labels: ReadonlyMap<string, string>): void 
  */
 async function grows(tx: Queryable, campaignId: string, pageId: string, doc: string, secrets: SecretPlan, plan: LinkPlan, images: ImagePlan): Promise<boolean> {
   const sent = secrets.secrets.filter((s) => s.sent);
-  // A sent or renewed secret's body is written, so its state goes with it, and every other kept one keeps its state.
-  const unwritten = secrets.secrets.filter((s) => !s.sent && s.renewed !== true).map((s) => s.id);
+  // Each stored secret the save keeps with its new body, null for one whose body it does not write: a written one keeps
+  // its state only where its body stays equal, as the secrets' write leaves it.
+  const stays = secrets.secrets.filter((s) => !secrets.added.includes(s.id));
   const { rowCount } = await tx.query(
     `select 1 from pages p where p.campaign_id = $1 and p.id = $2
         and octet_length($3::jsonb::text)
+            + case when p.body = $3::jsonb then coalesce(octet_length(p.body_ydoc), 0) else 0 end
             + coalesce((select sum(octet_length(f.value::text)) from page_fields f where f.campaign_id = $1 and f.page_id = $2), 0)
             + coalesce((select sum(octet_length(b::jsonb::text)) from unnest($5::text[]) as b), 0)
             + $6::bigint
-            + coalesce((select sum(octet_length(s.ydoc)) from page_secrets s where s.campaign_id = $1 and s.page_id = $2 and s.id = any($7::uuid[])), 0)
+            + coalesce((select sum(octet_length(s.ydoc)) from page_secrets s join unnest($7::uuid[], $12::text[]) as v (id, b) on s.id = v.id
+                         where s.campaign_id = $1 and s.page_id = $2 and (v.b is null or s.body = v.b::jsonb)), 0)
             + ${DELETED_SECRET_BYTES} * (select count(*) from page_deleted_secrets d where d.campaign_id = $1 and d.page_id = $2)
             + coalesce((select sum(octet_length(v.value::text)) from page_true_values v where v.campaign_id = $1 and v.page_id = $2), 0)
             + ${ORDER_CHANGE_BYTES} * (select count(*) from (
@@ -334,11 +359,12 @@ async function grows(tx: Queryable, campaignId: string, pageId: string, doc: str
       plan.bytes + images.count * IMAGE_USE_BYTES,
       sent.map((s) => JSON.stringify(s.body)),
       secrets.keptBytes,
-      unwritten,
+      stays.map((s) => s.id),
       secrets.sharing.map((p) => p[0]),
       secrets.sharing.map((p) => p[1]),
       secrets.swapped.map((p) => p[0]),
       secrets.swapped.map((p) => p[1]),
+      stays.map((s) => (s.sent || s.renewed ? JSON.stringify(s.body) : null)),
     ],
   );
   return rowCount === 1;

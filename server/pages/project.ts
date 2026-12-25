@@ -43,6 +43,7 @@ import { KNOWS_PAGE_SIZE, type KnowsEntriesAnswer, type KnowsEntry, type KnowsMe
 import type { Queryable } from "../auth/tx.ts";
 import { readableImage, type ReadableImage } from "../images/paths.ts";
 import { marksOf, viewerDoc, viewerSentence, type LabelTarget } from "./labels.ts";
+import { UNREADABLE_STRUCTS } from "./structs.ts";
 
 /*
  * The projection's first part (docs/design/m3-pages.md, section 2): every
@@ -258,6 +259,22 @@ export async function projectConflict(q: Queryable, campaignId: string, pageId: 
 export async function projectKept(q: Queryable, campaignId: string, pageId: string, sent: readonly string[]): Promise<string[]> {
   const { rows } = await q.query<{ id: string }>("select s.id from page_secrets s where s.campaign_id = $1 and s.page_id = $2 and not (s.id = any($3::uuid[])) order by s.at, s.place, s.id", [campaignId, pageId, sent]);
   return rows.map((r) => r.id);
+}
+
+/**
+ * A page's stored body state when its stored JSON equals `body`, which the
+ * body save keeps, so the anchors it builds for the secrets are built in
+ * that state (docs/design/m5-coediting.md, section 1, D-261225-6). Null
+ * otherwise, and for a state the counting step found does not decode,
+ * which a room builds again from the JSON, anchors and all. Only the body
+ * save asks, under the page's lock, before its update.
+ */
+export async function projectKeptBodyState(q: Queryable, campaignId: string, pageId: string, body: string): Promise<Buffer | null> {
+  const { rows } = await q.query<{ state: Buffer | null }>(
+    `select p.body_ydoc as state from pages p where p.campaign_id = $1 and p.id = $2 and p.body = $3::jsonb and p.ydoc_structs is distinct from ${UNREADABLE_STRUCTS}`,
+    [campaignId, pageId, body],
+  );
+  return rows[0]?.state ?? null;
 }
 
 /** A page's audience alone, as the audience route answers it, or null when the scope reads no such page. */

@@ -251,13 +251,35 @@ export type Anchors = { state: Uint8Array; anchors: Map<string, Uint8Array> };
 export function buildAnchors(body: BodyJson, secrets: ReadonlyArray<{ id: string; at: number }>): Anchors {
   const ydoc = new Y.Doc();
   ydoc.clientID = BUILD_CLIENT;
-  const fragment = ydoc.getXmlFragment(BODY_FRAGMENT);
-  prosemirrorJSONToYXmlFragment(editorSchema, body, fragment);
-  const anchors = new Map<string, Uint8Array>();
-  for (const s of secrets) anchors.set(s.id, Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(fragment, s.at, -1)));
+  prosemirrorJSONToYXmlFragment(editorSchema, body, ydoc.getXmlFragment(BODY_FRAGMENT));
+  const anchors = anchorsIn(ydoc, secrets);
   const state = Y.encodeStateAsUpdate(ydoc);
   ydoc.destroy();
   return { state, anchors };
+}
+
+/**
+ * Each secret's anchor into a body's stored state, by ID, which a save
+ * that leaves the body's JSON as it is keeps, with its history, so every
+ * anchor resolves in the state a room then loads (docs/design/m5-coediting.md,
+ * section 1, D-261225-6). Throws for bytes that do not apply.
+ */
+export function anchorsInState(state: Uint8Array, secrets: ReadonlyArray<{ id: string; at: number }>): Map<string, Uint8Array> {
+  const ydoc = new Y.Doc();
+  try {
+    Y.applyUpdate(ydoc, state);
+    return anchorsIn(ydoc, secrets);
+  } finally {
+    ydoc.destroy();
+  }
+}
+
+/** Each secret's anchor into a body's document, by ID, encoded: a relative position after the top-level block before it, `assoc` −1. */
+export function anchorsIn(body: Y.Doc, secrets: ReadonlyArray<{ id: string; at: number }>): Map<string, Uint8Array> {
+  const fragment = body.getXmlFragment(BODY_FRAGMENT);
+  const anchors = new Map<string, Uint8Array>();
+  for (const s of secrets) anchors.set(s.id, Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(fragment, s.at, -1)));
+  return anchors;
 }
 
 /** The top-level index an anchor resolves to in a body's Yjs state, or null when it resolves nowhere: what milestone 5 reads, and the tests. */
@@ -300,14 +322,16 @@ export async function writeSecrets(tx: Queryable, campaignId: string, pageId: st
   if (stays.length > 0) {
     // A kept secret's body is null here and stays as stored, but for one whose shared handles the save renewed, whose
     // time stays since its text did not change. The comparison reads the row as it was before this statement, as an
-    // update's expressions do. A secret whose body is written loses its state, history and counts in the same
-    // statement, so no load takes a state older than its JSON (docs/design/m5-coediting.md, section 1).
+    // update's expressions do. A secret whose stored body the save changes loses its state, history and counts in the
+    // same statement, so no load takes a state older than its JSON, and one whose body stays equal keeps them, so no
+    // reader of it hears of a save that changed another document (docs/design/m5-coediting.md, section 1, D-261225-6).
     const { rowCount } = await tx.query(
       `update page_secrets s
           set body = coalesce(v.b::jsonb, s.body), anchor = decode(v.a, 'hex'), at = v.at, place = v.place,
-              ydoc = case when v.b is null then s.ydoc end, ydoc_id = case when v.b is null then s.ydoc_id end,
-              ydoc_structs = case when v.b is null then s.ydoc_structs end,
-              ydoc_build_structs = case when v.b is null then s.ydoc_build_structs end,
+              ydoc = case when v.b is null or s.body = v.b::jsonb then s.ydoc end,
+              ydoc_id = case when v.b is null or s.body = v.b::jsonb then s.ydoc_id end,
+              ydoc_structs = case when v.b is null or s.body = v.b::jsonb then s.ydoc_structs end,
+              ydoc_build_structs = case when v.b is null or s.body = v.b::jsonb then s.ydoc_build_structs end,
               updated_at = case when (v.sent and s.body is distinct from v.b::jsonb) or s.at <> v.at then $9::timestamptz else s.updated_at end
          from unnest($3::uuid[], $4::text[], $5::text[], $6::int[], $7::int[], $8::boolean[]) as v (id, b, a, at, place, sent)
         where s.campaign_id = $1 and s.page_id = $2 and s.id = v.id`,
