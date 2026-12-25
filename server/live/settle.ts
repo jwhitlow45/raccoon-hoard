@@ -141,6 +141,9 @@ export class Settler {
         if (!asked && this.#now() - started >= this.#limits.endAfterMs) {
           await this.#end(client, record);
           asked = true;
+          // An ended backend is gone in moments, so the next read comes at the first pause, not after one grown through
+          // an outage, during which its page would still answer `busy` (LIVE-ANSWERS-OPUS-18).
+          pause = this.#limits.lateFirstMs;
         }
       } catch (err) {
         this.#drop();

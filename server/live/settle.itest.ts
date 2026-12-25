@@ -13,8 +13,9 @@ import { Settler, type SettleOptions } from "./settle.ts";
  * on the settle's own connection, a transaction still running ended at
  * its deadline, that connection shared by two settles at once, and that
  * connection lost, or held by a database that never answers, which still
- * answers within the settle's bound, and a follow that ends a backend the
- * settle never reached.
+ * answers within the settle's bound, a follow that ends a backend the
+ * settle never reached and reads again at the first pause after it, and
+ * the guard that never signals a backend running another transaction.
  */
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
@@ -260,6 +261,23 @@ describe("settling a COMMIT whose answer was lost", () => {
     }
   });
 
+  test("a follow that ends a backend reads again at the first pause, not the one grown before it (LIVE-ANSWERS-OPUS-18)", async () => {
+    // Reads at 50, 150, 350 and 750 ms find the write running, and the last, past the 600 ms deadline, ends its
+    // backend. The next read comes 50 ms later, where the grown pause would wait 800.
+    const s = settler({}, { endAfterMs: 600, lateFirstMs: 50, lateMaxMs: 5_000 });
+    const { client, record } = await runningWrite();
+    client.on("error", () => undefined);
+    try {
+      const began = performance.now();
+      assert.equal(await s.follow(record, { asked: false, tookMs: 0 }), "aborted");
+      const took = performance.now() - began;
+      assert.ok(took < 1_300, `the follow answered ${Math.round(took)} ms after it began`);
+    } finally {
+      client.release(true);
+      await s.close();
+    }
+  });
+
   test("a follow after a settle that never reached the database ends the backend still in its transaction, and reads it aborted (LIVE-ANSWERS-OPUS-14)", async () => {
     const r = await relay(true);
     const s = settler({ host: "127.0.0.1", port: r.port }, { endAfterMs: 200, unknownAfterMs: 800, queryMs: 150, lateFirstMs: 20, lateMaxMs: 80 });
@@ -281,17 +299,21 @@ describe("settling a COMMIT whose answer was lost", () => {
     }
   });
 
-  test("answers unknown within its bound when the transaction is still running and cannot be ended", async () => {
-    // A process ID that no longer runs the transaction is never signalled, as for one the system gave another backend.
+  test("answers unknown within its bound when the transaction is still running and cannot be ended, and never signals a backend running another transaction (LIVE-ANSWERS-OPUS-17)", async () => {
+    // The record names one write's transaction and a live backend running another, as for a process ID the system
+    // gave another backend since: the guard's transaction half alone keeps that backend from the signal.
     const s = settler({}, { endAfterMs: 100, unknownAfterMs: 500 });
-    const { client, record } = await runningWrite();
+    const mine = await runningWrite();
+    const other = await runningWrite();
     try {
-      const settled = await s.settle({ ...record, pid: record.pid + 1_000_000 });
-      assert.equal(settled.outcome, "unknown");
-      assert.equal(settled.terminated, false);
+      const settled = await s.settle({ ...mine.record, pid: other.record.pid });
+      assert.deepEqual([settled.outcome, settled.asked, settled.terminated], ["unknown", true, false]);
+      assert.equal((await other.client.query<{ n: number }>("select 1 as n")).rows[0]?.n, 1, "the other backend still runs its transaction");
     } finally {
-      await client.query("rollback");
-      client.release();
+      for (const w of [mine, other]) {
+        await w.client.query("rollback");
+        w.client.release();
+      }
       await s.close();
     }
   });

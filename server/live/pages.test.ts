@@ -176,11 +176,15 @@ describe("a page hold whose outcome stays unknown", () => {
 });
 
 describe("an open of a page a write still follows", () => {
-  /** An access table whose read finds the pages in `readable`, and whose follow covers the pages in `followed`. */
-  function following(readable: readonly string[], followed: readonly string[]) {
+  /**
+   * An access table whose read finds the pages in `readable`, and whose follow covers the pages in `followed`. With
+   * `endsDuringRead`, each read ends every follow before it answers, as a write whose outcome reads final meanwhile.
+   */
+  function following(readable: readonly string[], followed: string[], endsDuringRead = false) {
     const access: LiveAccess = { edit: false, why: "role", rev: null, secrets: [] };
     const pages = new LivePages({
       read: async (_campaign, _viewer, ids, factsFor) => {
+        if (endsDuringRead) followed.length = 0;
         const found = new Map(ids.filter((id) => readable.includes(id)).map((id) => [id, access] as const));
         return { access: found, facts: new Map(factsFor(found).map((id) => [id, { links: {}, images: [] }] as const)) };
       },
@@ -215,6 +219,15 @@ describe("an open of a page a write still follows", () => {
       { t: "closed", page: "hidden", o: 1, why: "gone" },
       { t: "closed", page: "missing", o: 2, why: "gone" },
     ]);
+  });
+
+  test("asks whether a write is followed before its read, so a follow that ends during the read leaves busy, never a join on what the read saw (LIVE-ANSWERS-OPUS-16)", async () => {
+    const pages = following(["p1"], ["p1"], true);
+    const s = socket();
+    pages.open(s, "p1", null, 1, 10);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(s.ws.sent, [{ t: "closed", page: "p1", o: 1, why: "busy", retry: BUSY_RETRY_S }]);
+    assert.equal(s.pages.has("p1"), false);
   });
 
   test("opens a page no followed write covers", async () => {
