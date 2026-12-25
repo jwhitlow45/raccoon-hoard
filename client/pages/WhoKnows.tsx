@@ -332,16 +332,21 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
     }
   }, [shown, sharings]);
 
+  const [whole, setWhole] = useState(false);
+  const newestOf = (who: KnowsWho) => (who.kind === "party" && !whole ? NEWEST : null);
+  /** The rows of the lists that stand open, as they are drawn. */
+  const rows = whos.flatMap((who) => {
+    const list = shown.get(keyOf(who));
+    if (!open.has(keyOf(who)) || list?.status !== "ready") return [];
+    const { now, before } = drawnOf(list, newestOf(who));
+    return [...now, ...before].map((entry) => ({ who, entry }));
+  });
+  // The words of every row start on one edge, so one cover keeps the room of a cover in all the lists.
+  const covers = rows.some(({ entry }) => entry.cover !== null);
   const party = shown.get(PARTY);
   const coming = members.status === "loading" || party === undefined || party.status === "loading";
   // What an open line shows moves every line under it, and so does a list read again.
-  const guard = usePressGuard(
-    whos.flatMap((who) => {
-      const list = shown.get(keyOf(who));
-      return [keyOf(who), ...(open.has(keyOf(who)) && list?.status === "ready" ? list.entries.map((e) => rowOf(who, e)) : [])];
-    }),
-  );
-  const [whole, setWhole] = useState(false);
+  const guard = usePressGuard([covers ? "covers" : "", ...whos.flatMap((who) => [keyOf(who), ...rows.filter((r) => r.who === who).map((r) => rowOf(who, r.entry))])]);
 
   if (stopped) {
     return (
@@ -388,12 +393,13 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
                         <EntryLists
                           who={who}
                           list={ready}
+                          covers={covers}
                           campaignId={campaign.id}
                           archived={campaign.archived}
                           sharings={sharings}
                           opened={picking === null ? null : rowOf(picking.who, picking.entry)}
                           share={(entry, place) => shareAgain(who, entry, place)}
-                          newest={who.kind === "party" && !whole ? NEWEST : null}
+                          newest={newestOf(who)}
                           showAll={() => setWhole(true)}
                           more={() => void lists.more(key)}
                         />
@@ -463,23 +469,24 @@ function ListPart({ list, again, children }: { list: KnowsList; again: () => voi
   return children(list);
 }
 
+/** The rows a list draws: what its member reads now and what was hidden again, or only its `newest`, with how many more there are. One more alone is shown rather than counted. */
+function drawnOf(list: Ready, newest: number | null): { now: readonly KnowsEntry[]; before: readonly KnowsEntry[]; left: { now: number; before: number } | null } {
+  const now = list.entries.filter((e) => e.reads);
+  const before = list.entries.filter((e) => !e.reads);
+  return newest !== null && now.length > newest + 1 ? { now: now.slice(0, newest), before: [], left: { now: now.length - newest, before: before.length } } : { now, before, left: null };
+}
+
 /**
  * What a member reads now, then under **Hidden again** what they no longer
  * do. `newest` cuts it to its newest entries, with what opens the rest under
  * them. `opened` is the row whose picker is open.
  */
-function EntryLists({ who, list, campaignId, archived, sharings, opened, share, newest, showAll, more }: { who: KnowsWho; list: Ready; campaignId: string; archived: boolean; sharings: ReadonlyMap<string, Sharing>; opened: string | null; share: (entry: KnowsEntry, place: HTMLElement | null) => void; newest: number | null; showAll: () => void; more: () => void }) {
-  const now = list.entries.filter((e) => e.reads);
-  const before = list.entries.filter((e) => !e.reads);
-  const covers = list.entries.some((e) => e.cover !== null);
-  // One more alone is shown rather than counted.
-  const cut = newest !== null && now.length > newest + 1;
-  const drawnNow = cut ? now.slice(0, newest) : now;
-  const drawnBefore = cut ? [] : before;
+function EntryLists({ who, list, covers, campaignId, archived, sharings, opened, share, newest, showAll, more }: { who: KnowsWho; list: Ready; covers: boolean; campaignId: string; archived: boolean; sharings: ReadonlyMap<string, Sharing>; opened: string | null; share: (entry: KnowsEntry, place: HTMLElement | null) => void; newest: number | null; showAll: () => void; more: () => void }) {
+  const { now, before, left } = drawnOf(list, newest);
   const part = useRef<HTMLDivElement>(null);
   // The first row that **Show more** brings takes the focus where the button goes with it.
   const from = useRef<number | null>(null);
-  const rows = drawnNow.length + drawnBefore.length;
+  const rows = now.length + before.length;
   useLayoutEffect(() => {
     if (from.current === null || rows <= from.current) return;
     if (document.activeElement === null || document.activeElement === document.body) part.current?.querySelectorAll<HTMLElement>("li a")[from.current]?.focus({ preventScroll: true });
@@ -498,17 +505,17 @@ function EntryLists({ who, list, campaignId, archived, sharings, opened, share, 
   );
   return (
     <div ref={part} style={{ display: "flex", flexDirection: "column", gap: gap.between }}>
-      {now.length === 0 ? <p style={muted}>{emptyWords(who, before.length > 0)}</p> : rowsOf(drawnNow, KNOWS_WORDS.readsNow)}
-      {drawnBefore.length > 0 && (
+      {now.length === 0 ? <p style={muted}>{emptyWords(who, before.length > 0)}</p> : rowsOf(now, KNOWS_WORDS.readsNow)}
+      {before.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: gap.within }}>
           <h3 style={sub}>{KNOWS_WORDS.hiddenAgain}</h3>
-          {rowsOf(drawnBefore, KNOWS_WORDS.hiddenAgain)}
+          {rowsOf(before, KNOWS_WORDS.hiddenAgain)}
         </div>
       )}
-      {cut ? (
+      {left !== null ? (
         <ShowMore edge={wordsStart(covers)} onClick={shows(showAll)}>
           {/* The list may go on past what is read of it, so then no number is promised. */}
-          {list.after === null ? showRestWords(now.length - newest, before.length) : KNOWS_WORDS.showMore}
+          {list.after === null ? showRestWords(left.now, left.before) : KNOWS_WORDS.showMore}
         </ShowMore>
       ) : (
         list.after !== null && (
@@ -588,7 +595,7 @@ function noState(): null {
 
 /** The room over and under an entry, beside its link's own. */
 const ROW = space(1.5);
-/** How far in the entries' words start, past their covers or, in a list without one, their types' marks. */
+/** How far in the entries' words start, past their covers or, while no row has one, their types' marks. */
 const wordsStart = (covers: boolean) => (covers ? AVATAR.whoKnows : MARK) + space(3);
 
 const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHeight: leading.body };

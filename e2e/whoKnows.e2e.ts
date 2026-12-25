@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
+import sharp from "sharp";
 import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
@@ -399,6 +400,32 @@ describe("Who knows what, end to end", () => {
         await undo.waitFor({ state });
       }
       assert.equal((await lines())[1], "Bree | nothing of their own, 1 hidden again");
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("the rows of every open list start on one edge, as one of them has a cover and as none has (MEMBERS-FIRST-FABLE-9)", async () => {
+    const w = await campaignWithCast();
+    const p = await seedPages(w, 1280);
+    const picture = await sharp({ create: { width: 60, height: 60, channels: 3, background: "#806040" } }).png().toBuffer();
+    const sent = await fetch(`${server.origin}/api/campaigns/${w.id}/pages/${p.mira.id}/images`, { method: "POST", headers: { "content-type": "image/png", origin: server.origin, cookie: `hoard=${w.dm.cookie}`, [PAGE_SESSION_HEADER]: await sessionOf(w.dm) }, body: new Uint8Array(picture) });
+    assert.equal(sent.status, 200, await sent.clone().text());
+    const { image } = (await sent.json()) as { image: { id: string } };
+    const set = await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${p.mira.id}/cover`, { cover: { image: image.id, x: 0.5, y: 0.5, description: "" } });
+    assert.equal(set.status, 200, await set.clone().text());
+    const { context, page } = await open(PHONE, `/c/${w.id}/who-knows-what`, w.dm);
+    /** Where the names and the buttons of the rows start, each once. */
+    const edges = () => page.locator("main").locator("li a > span:nth-child(2), li [data-kind]:not(a)").evaluateAll((all) => [...new Set((all as unknown as Array<{ getBoundingClientRect(): { x: number } }>).map((el) => Math.round(el.getBoundingClientRect().x)))]);
+    try {
+      await lineOf(page, "The party").getByRole("link", { name: /^The Docks/ }).waitFor();
+      const without = await edges();
+      assert.equal(without.length, 1, `without a cover in view: ${without.join()}`);
+      await openLine(lineOf(page, "Bree"));
+      await lineOf(page, "Bree").locator("img[data-cover]").first().waitFor();
+      const withOne = await edges();
+      assert.equal(withOne.length, 1, `with Mira's: ${withOne.join()}`);
+      assert.ok(withOne[0]! > without[0]!, "with room for a cover");
     } finally {
       await done(context);
     }
