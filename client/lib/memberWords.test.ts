@@ -31,7 +31,7 @@ test("Remove's box counts the shared invites, one alone and a count not known ye
 /** Departures and held seats (docs/design/m3-pages.md, section 5.11, Appendix G). */
 
 test("Remove says what becomes of a member's only-me pages and seat, without saying whether there are any", () => {
-  assert.equal(removePagesWords("Corin"), "Any pages only Corin can read here are deleted 30 days after the removal, unless Corin rejoins. Until then Corin still counts as a member, unless you delete them from Members.");
+  assert.equal(removePagesWords("Corin"), "Any pages only Corin can read here are deleted 30 days after the removal, unless Corin rejoins. Until then Corin counts toward the member limit.");
 });
 
 test("Leave counts the leaver's only-me pages, one alone included, and offers the box", () => {
@@ -42,10 +42,10 @@ test("Leave counts the leaver's only-me pages, one alone included, and offers th
 });
 
 test("Members' held seats, their step and its outcome", () => {
-  assert.equal(heldSeatsWords(3), "These people left or were removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then each still counts as a member.");
-  assert.equal(heldSeatsWords(1), "This person left or was removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then they still count as a member.");
+  assert.equal(heldSeatsWords(3), "These people left or were removed in the last 30 days and can't open the campaign any more. Anything they kept private is deleted on the day shown. Until then they count toward the member limit.");
+  assert.equal(heldSeatsWords(1), "This person left or was removed in the last 30 days and can't open the campaign any more. Anything they kept private is deleted on the day shown. Until then they count toward the member limit.");
   assert.equal(heldSeatWords("Corin", "Jan 1"), "Corin ·\u00a0until Jan 1");
-  assert.equal(freeSeatWords("Corin"), "Delete anything Corin kept private here? This can't be undone. Corin no longer counts as a member then.");
+  assert.equal(freeSeatWords("Corin"), "Delete anything Corin kept private here? This can't be undone. Corin then no longer counts toward the member limit.");
   assert.equal(seatFreedWords("Corin"), "Anything Corin kept private here is deleted.");
   assert.equal(MEMBER_WORDS.deleteNow, "Delete now");
   assert.equal(MEMBER_WORDS.deleteForGood, "Delete for good");

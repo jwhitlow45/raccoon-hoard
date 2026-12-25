@@ -164,7 +164,7 @@ describe("departures, end to end", () => {
       assert.deepEqual(await departure(campaign.id, dana.email), { freed: false });
       await dm.page.goto(`${server.origin}/c/${campaign.id}/members`);
       const list = dm.page.getByRole("region", { name: "Members" });
-      await list.getByText("This person left or was removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then they still count as a member.").waitFor();
+      await list.getByText("This person left or was removed in the last 30 days and can't open the campaign any more. Anything they kept private is deleted on the day shown. Until then they count toward the member limit.").waitFor();
       assert.match(((await list.getByText(/·\suntil/).textContent()) ?? "").trim(), HELD("Dana"));
       assert.equal(await list.getByText(/^Corin ·\suntil/).count(), 0, "a freed seat holds nothing");
     } finally {
@@ -187,15 +187,15 @@ describe("departures, end to end", () => {
       await roleButton(list, "Corin").waitFor();
       const corinRow = list.getByRole("listitem").filter({ hasText: "Corin" });
       await pickInRow(list, "Corin", "Remove from campaign");
-      await list.getByText("Any pages only Corin can read here are deleted 30 days after the removal, unless Corin rejoins. Until then Corin still counts as a member, unless you delete them from Members.").waitFor();
+      await list.getByText("Any pages only Corin can read here are deleted 30 days after the removal, unless Corin rejoins. Until then Corin counts toward the member limit.").waitFor();
       await corinRow.getByRole("button", { name: "Remove", exact: true }).tap();
       await corinRow.getByText("Removed", { exact: true }).waitFor();
-      await list.getByText("This person left or was removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then they still count as a member.").waitFor();
+      await list.getByText("This person left or was removed in the last 30 days and can't open the campaign any more. Anything they kept private is deleted on the day shown. Until then they count toward the member limit.").waitFor();
       assert.match(((await list.getByText(/·\suntil/).textContent()) ?? "").trim(), HELD("Corin"));
 
       // Delete now, after its question, with Cancel first.
       await list.getByRole("button", { name: "Delete now" }).tap();
-      const warning = "Delete anything Corin kept private here? This can't be undone. Corin no longer counts as a member then.";
+      const warning = "Delete anything Corin kept private here? This can't be undone. Corin then no longer counts toward the member limit.";
       await list.getByText(warning).waitFor();
       assert.equal(await focusedText(page), warning);
       // One step shows at a time: a member's Remove closes the seat's step, and the seat's closes Remove's again.
@@ -228,7 +228,7 @@ describe("departures, end to end", () => {
       const archived = await fetch(`${server.origin}/api/campaigns/${campaign.id}/archive`, { method: "POST", headers: await pageHeaders(server, bree), body: "{}" });
       assert.equal(archived.status, 200);
       await page.reload();
-      await list.getByText("This person left or was removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then they still count as a member.").waitFor();
+      await list.getByText("This person left or was removed in the last 30 days and can't open the campaign any more. Anything they kept private is deleted on the day shown. Until then they count toward the member limit.").waitFor();
       await list.getByRole("button", { name: "Delete now" }).tap();
       await list.getByRole("button", { name: "Delete for good" }).tap();
       await list.getByText("Anything Dana kept private here is deleted.").waitFor();
@@ -257,7 +257,7 @@ describe("narrow screens", () => {
       const asEli = await open(size, `/c/${campaign.id}/settings`, eli);
       try {
         const list = page.getByRole("region", { name: "Members" });
-        await list.getByText("This person left or was removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then they still count as a member.").waitFor();
+        await list.getByText("This person left or was removed in the last 30 days and can't open the campaign any more. Anything they kept private is deleted on the day shown. Until then they count toward the member limit.").waitFor();
         await layoutOk(page, size, "members-held-seat");
 
         const corinRow = list.getByRole("listitem").filter({ hasText: LONG_NAME });
@@ -265,7 +265,7 @@ describe("narrow screens", () => {
         await list.getByText(`Any pages only ${LONG_NAME} can read here are deleted 30 days after the removal`, { exact: false }).waitFor();
         await layoutOk(page, size, "members-remove-pages");
         await press(size, corinRow.getByRole("button", { name: "Remove", exact: true }));
-        await list.getByText("These people left or were removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then each still counts as a member.").waitFor();
+        await list.getByText("These people left or were removed in the last 30 days and can't open the campaign any more. Anything they kept private is deleted on the day shown. Until then they count toward the member limit.").waitFor();
         await layoutOk(page, size, "members-held-seats");
 
         await press(size, list.getByRole("button", { name: "Delete now" }).first());

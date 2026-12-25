@@ -87,11 +87,11 @@ export function removeWords(name: string): string {
  * What Remove's step adds about a removed member's only-me pages
  * (docs/design/m3-pages.md, section 5.11, Appendix G), never saying
  * whether they own any: "Any pages only Corin can read here are deleted 30
- * days after the removal, unless Corin rejoins. Until then Corin still
- * counts as a member, unless you delete them from Members."
+ * days after the removal, unless Corin rejoins. Until then Corin counts
+ * toward the member limit."
  */
 export function removePagesWords(name: string): string {
-  return `Any pages only ${name} can read here are deleted 30 days after the removal, unless ${name} rejoins. Until then ${name} still counts as a member, unless you delete them from Members.`;
+  return `Any pages only ${name} can read here are deleted 30 days after the removal, unless ${name} rejoins. Until then ${name} counts toward the member limit.`;
 }
 
 /**
@@ -109,13 +109,14 @@ export function leavePagesWords(count: number): string {
  * leaves or is removed holds one, whether or not they kept a page private,
  * and a DM is never told who did (D-261202-30), so these words and the
  * step's say "anything". They name neither a seat nor a page, since what
- * a DM decides on is what the person kept and whether they still count as
- * a member (D-261225-22). One person, which Appendix G leaves out, reads
- * in the singular.
+ * a DM decides on is what the person kept and the room under the member
+ * limit (D-261225-22), and they say that nobody listed can open the
+ * campaign, which "counts" alone leaves open (WORDS-FABLE-13). One person,
+ * which Appendix G leaves out, reads in the singular.
  */
 export function heldSeatsWords(count: number): string {
-  if (count === 1) return "This person left or was removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then they still count as a member.";
-  return "These people left or were removed in the last 30 days. Anything they kept private is deleted on the day shown. Until then each still counts as a member.";
+  if (count === 1) return "This person left or was removed in the last 30 days and can't open the campaign any more. Anything they kept private is deleted on the day shown. Until then they count toward the member limit.";
+  return "These people left or were removed in the last 30 days and can't open the campaign any more. Anything they kept private is deleted on the day shown. Until then they count toward the member limit.";
 }
 
 /** A held seat's row: "Corin · until Jan 1". */
@@ -123,9 +124,9 @@ export function heldSeatWords(name: string, until: string): string {
   return `${name}${DOT}until ${until}`;
 }
 
-/** **Delete now**'s step (D-261202-30): "Delete anything Corin kept private here? This can't be undone. Corin no longer counts as a member then." */
+/** **Delete now**'s step (D-261202-30): "Delete anything Corin kept private here? This can't be undone. Corin then no longer counts toward the member limit." */
 export function freeSeatWords(name: string): string {
-  return `Delete anything ${name} kept private here? This can't be undone. ${name} no longer counts as a member then.`;
+  return `Delete anything ${name} kept private here? This can't be undone. ${name} then no longer counts toward the member limit.`;
 }
 
 /** "Anything Corin kept private here is deleted." */
