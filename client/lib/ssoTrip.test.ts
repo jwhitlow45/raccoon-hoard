@@ -315,6 +315,30 @@ test("a press after its load was stopped begins a new trip, once the old load is
   assert.deepEqual([page.searchParams.get("state") === row!.state, row!.state === first, trips.leftForProvider()], [true, false, true]);
 });
 
+test("a departure taken back goes nowhere, whether the server has yet to answer or the browser is on its way, and never takes a newer one along", async () => {
+  signedInHere = true;
+  const trips = await load("/account");
+  const late = trips.linkAtProvider(screenSession(), "password");
+  const first = trips.departuresEnded();
+  trips.takeBackDeparture(first);
+  await late;
+  assert.deepEqual([page.href, store.size, trips.leftForProvider(), trips.departuresEnded()], [`${ORIGIN}/account`, 0, false, first + 1]);
+
+  // Another line's start ends the one still out, since the server keeps the newest alone.
+  const older = trips.confirmAtProvider(screenSession(), "email");
+  const olderSince = trips.departuresEnded();
+  const newer = trips.confirmAtProvider(screenSession(), "password");
+  const newerSince = trips.departuresEnded();
+  assert.equal(newerSince, olderSince + 1);
+  trips.takeBackDeparture(olderSince);
+  await Promise.all([older, newer]);
+  assert.deepEqual([page.searchParams.get("state"), trips.leftForProvider(), trips.departuresEnded()], [row!.state, true, newerSince]);
+
+  stopped = 0;
+  trips.takeBackDeparture(newerSince);
+  assert.deepEqual([stopped, store.size, trips.leftForProvider()], [1, 0, false], "the load is stopped, and nothing of its trip stays");
+});
+
 test("once Use another account has begun its trip the question is over, and Try again begins one more for the same person and way", async () => {
   await (await joining("link")).signInAtProvider("/signup", "/join");
   let trips = await back(row!.state);

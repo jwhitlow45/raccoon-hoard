@@ -9,7 +9,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { startOidcProvider, type OidcProvider, type Person } from "../server/fixtures/oidcProvider.ts";
 import { admin, clearLoopbackLimits, emailedAccount, makeInvite, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, openLine, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, openLine, SHOT_DIR, Shots, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -941,6 +941,69 @@ served("with passwords on", {}, () => {
       await openLine(email);
       await email.getByLabel("Current password").waitFor();
       assert.equal(await button(email, "Confirm with Example ID").count(), 0, "its password proves it from now on");
+    });
+  });
+
+  test("a line shut before the server answers takes back its way to the provider, for Link and for Confirm with, and leaves another line's", async () => {
+    const starts = async (page: Page) => {
+      const held: Array<() => void> = [];
+      await page.route("**/api/sso/start", async (route) => {
+        await new Promise<void>((resolve) => held.push(resolve));
+        await route.continue();
+      });
+      return { out: (n: number) => waitFor(`${n} starts out`, async () => held.length === n || null), answer: (n: number) => held[n]!() };
+    };
+    /** The answer comes, and the page and the name typed in another line are still there a moment later. */
+    const stays = async (page: Page, answer: () => void) => {
+      const answered = page.waitForResponse("**/api/sso/start");
+      answer();
+      await answered;
+      await page.waitForTimeout(500);
+      assert.equal(page.url(), `${server.origin}/account`);
+      assert.equal(await card(page, "Display name").getByRole("textbox").inputValue(), "Bree of the Lamps");
+    };
+
+    const account = await signedUpAccount(server);
+    const who = person();
+    await on(PHONE, "/account", account, async (page) => {
+      const sso = await opened(page, "Single sign-on");
+      await (await opened(page, "Display name")).getByRole("textbox").fill("Bree of the Lamps");
+      const { out, answer } = await starts(page);
+      await sso.getByLabel("Current password").fill(account.password);
+      await button(sso, "Link Example ID").tap();
+      await out(1);
+      await button(sso, "Cancel").tap();
+      await stays(page, () => answer(0));
+      // The line opens with its button free, and its next press goes.
+      await openLine(sso);
+      await sso.getByLabel("Current password").fill(account.password);
+      await button(sso, "Link Example ID").tap();
+      await out(2);
+      answer(1);
+      await atProvider(page);
+      await said(page, `Link ${who.label} to this account?`);
+    });
+
+    await on(PHONE, "/account", await withoutPassword(person()), async (page) => {
+      const email = await opened(page, "Email");
+      await (await opened(page, "Display name")).getByRole("textbox").fill("Bree of the Lamps");
+      const { out, answer } = await starts(page);
+      await button(email, "Confirm with Example ID").tap();
+      await out(1);
+      await email.getByRole("heading").getByRole("button").tap();
+      await stays(page, () => answer(0));
+      await openLine(email);
+      await button(email, "Confirm with Example ID").tap();
+      await out(2);
+      // Another line's press is the newest, so the first line shuts without it.
+      const password = await opened(page, "Password");
+      await button(password, "Confirm with Example ID").tap();
+      await out(3);
+      await button(email, "Cancel").tap();
+      answer(1);
+      answer(2);
+      await atProvider(page);
+      await said(password, "Confirmed. Make this change within 5 minutes.");
     });
   });
 

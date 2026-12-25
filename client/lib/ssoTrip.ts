@@ -234,6 +234,9 @@ export function leftForProvider(): boolean {
   return left;
 }
 
+/** Whether a start is out that the server has not answered. */
+let starting = false;
+
 /** Counts what ends a departure under way, so a start that answers after it does not take the browser to the provider, and its button is free again. */
 let stays = 0;
 function stay(): void {
@@ -241,6 +244,7 @@ function stay(): void {
   // The browser may wait for the provider's page already.
   if (left) window.stop();
   left = false;
+  starting = false;
   for (const listener of listeners) listener();
 }
 export function departuresEnded(): number {
@@ -250,16 +254,29 @@ export function useDeparturesEnded(): number {
   return useSyncExternalStore(subscribe, departuresEnded);
 }
 
+/** Takes back the departure that began with `since` from `departuresEnded()`, as what its button stood on shuts, unless it ended already. */
+export function takeBackDeparture(since: number): void {
+  if (since !== stays) return;
+  const went = left;
+  stay();
+  // Until it goes, the tab keeps an earlier trip, which may still return.
+  if (went) forget();
+}
+
 /**
  * Goes to the provider, whose address `start` asks for. Throws the server's
- * refusal, with the page as it was. A browser that still waits for an
- * earlier trip's page, or whose person stopped that load, gives it up
- * first, since the server has only the newest.
+ * refusal, with the page as it was. An earlier departure is given up
+ * first, whether the server has yet to answer it, the browser waits for its
+ * page or its person stopped that load, since the server has only the
+ * newest trip.
  */
 async function leave(trip: Pick<Trip, "what" | "next" | "from" | "invite" | "not">, start: () => Promise<string>): Promise<void> {
-  if (left) stay();
+  if (left || starting) stay();
   const since = stays;
-  const url = await start();
+  starting = true;
+  const url = await start().finally(() => {
+    if (since === stays) starting = false;
+  });
   if (since !== stays) return;
   keep({ ...trip, state: new URL(url).searchParams.get("state"), at: Date.now(), ended: device().store.endedRaw(), question: null });
   // Back can show this page as it was, from the browser's cache, with the invite in its memory.

@@ -1,8 +1,8 @@
-import { useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import type { ServerConfig } from "#shared/accounts.ts";
 import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { useMaybeAtProvider } from "../lib/signOut.ts";
-import { departuresEnded, leftForProvider, signInAtProvider, useDeparturesEnded, type TripFor } from "../lib/ssoTrip.ts";
+import { departuresEnded, leftForProvider, signInAtProvider, takeBackDeparture, useDeparturesEnded, type TripFor } from "../lib/ssoTrip.ts";
 import { hasPasswordInstead, signInWith, SSO_WORDS, stillAtProvider, tripError, type Ways } from "../lib/ssoWords.ts";
 import { color, font, gap, space } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
@@ -37,12 +37,19 @@ export function OrLine({ children }: { children: ReactNode }) {
  * still waits for the server, so another changes nothing. Once the browser
  * has left, another begins anew: nothing tells the page that its person
  * stopped the load, and this may be the only button on it. `waiting` is what
- * says so to that button.
+ * says so to that button. `open` is whether the part it stands in is open,
+ * for one that can shut: that takes the press back, and so does leaving the
+ * page, so an answer that comes late takes nobody to the provider.
  */
-export function useTrip(what: TripFor, name: string, ways: Ways): { waiting: Pick<ComponentProps<typeof Button>, "aria-busy" | "mayStop">; starting: () => boolean; go: (leave: () => Promise<void>, own?: (err: unknown) => boolean) => void; status: ReactNode; statusRef: RefObject<HTMLParagraphElement | null> } {
+export function useTrip(what: TripFor, name: string, ways: Ways, open?: boolean): { waiting: Pick<ComponentProps<typeof Button>, "aria-busy" | "mayStop">; starting: () => boolean; go: (leave: () => Promise<void>, own?: (err: unknown) => boolean) => void; status: ReactNode; statusRef: RefObject<HTMLParagraphElement | null> } {
   // How many departures had ended when the press began its own, so it is over with the next that ends, whatever ended it.
   const [pressed, setPressed] = useState<number | null>(null);
   const busy = pressed === useDeparturesEnded();
+  const last = useRef(pressed);
+  last.current = pressed;
+  useEffect(() => {
+    if (open === true) return () => void (last.current !== null && takeBackDeparture(last.current));
+  }, [open]);
   const [error, setError] = useState<FormError | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   useFocusOnError(error, {}, statusRef);

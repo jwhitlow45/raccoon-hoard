@@ -205,15 +205,16 @@ function focusInCard(words: HTMLElement | null): void {
  * alone does not settle who is here: **Confirm with {name}**, what it led
  * to, or that this account has no way yet. `lapsed` says the server no
  * longer took the fresh sign-in the form was shown for, and `leave` is the
- * way out where that sign-in is all there is to do yet. The words are one
- * element whatever they say, so the focus stays on them when the server's
- * answer changes them.
+ * way out where that sign-in is all there is to do yet. `open` is false
+ * while the form is kept in a line that is shut. The words are one element
+ * whatever they say, so the focus stays on them when the server's answer
+ * changes them.
  */
-function ProveHere({ proving, lapsed, leave }: { proving: Proving; lapsed: boolean; leave?: ReactNode }) {
+function ProveHere({ proving, open, lapsed, leave }: { proving: Proving; open: boolean; lapsed: boolean; leave?: ReactNode }) {
   const { session, change, proof, unread, account, config, notice } = proving;
   const name = config.sso?.name ?? "";
   const ways = { password: account.hasPassword, forgot: canForgot(config) };
-  const trip = useTrip({ kind: "confirm", change }, name, ways);
+  const trip = useTrip({ kind: "confirm", change }, name, ways, open);
   const said = lapsed ? SSO_WORDS.confirmAgain : notice !== null && typeof notice.outcome === "object" ? tripError(notice.outcome.error, { kind: "confirm", change }, name, ways) : null;
   const saidRef = useRef<HTMLParagraphElement>(null);
   const words = useRef<HTMLParagraphElement>(null);
@@ -407,7 +408,7 @@ function EmailLine({ line, account, email, proving, onChanged, passwordChanges }
       <div style={linePart}>
         <p style={muted}>{WORDS.emailPrivate}</p>
         {pending && <p style={{ ...muted, ...breaksAnywhere }}>{changeWaiting(pending)}</p>}
-        <ProveHere proving={proving} lapsed={lapsed} leave={<LineCancel line={line} drop={drop} />} />
+        <ProveHere proving={proving} open={line.open} lapsed={lapsed} leave={<LineCancel line={line} drop={drop} />} />
         {formShows(proof) ? (
           <form noValidate onSubmit={submit} style={formFields}>
             <TextField id="newEmail" label="New email" autoComplete="email" {...emailInput} value={next} onChange={(e) => setNext(e.target.value)} error={error} inputRef={nextRef} />
@@ -599,7 +600,7 @@ function PasswordLine({ line, proving, link, onChanged }: { line: Line; proving:
           <StatusLine message={changed} drawn tone="info" statusRef={statusRef} />
         ) : (
           <>
-            <ProveHere proving={proving} lapsed={lapsed} leave={<LineCancel line={line} drop={drop} />} />
+            <ProveHere proving={proving} open={line.open} lapsed={lapsed} leave={<LineCancel line={line} drop={drop} />} />
             {formShows(proof) && (
               <form noValidate onSubmit={submit} style={formFields}>
                 {proof !== "confirmed" && <TextField id="currentPassword" label="Current password" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} error={error} inputRef={currentRef} />}
@@ -633,7 +634,7 @@ function SsoLine({ line, session, account, config, name, link, notice, onUnlinke
   const [done, setDone] = useState<"linked" | "unlinked" | null>(notice?.outcome === "linked" ? "linked" : null);
   const ways = { password: account.hasPassword && config.passwordLogin, forgot: canForgot(config) };
   const [came, setCame] = useState(notice !== null && typeof notice.outcome === "object" ? tripError(notice.outcome.error, { kind: "link" }, name, ways) : null);
-  const trip = useTrip({ kind: "link" }, name, ways);
+  const trip = useTrip({ kind: "link" }, name, ways, line.open);
   const passwordRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const lineRef = useRef<HTMLButtonElement>(null);
@@ -978,7 +979,7 @@ function DeleteCard({ proving }: { proving: Proving }) {
               )
             }
           >
-            <ProveHere proving={proving} lapsed={lapsed} />
+            <ProveHere proving={proving} open lapsed={lapsed} />
             {formShows(proof) && proof !== "confirmed" && (
               <TextField id="deletePassword" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} error={error} inputRef={passwordRef} />
             )}
