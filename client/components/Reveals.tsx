@@ -8,9 +8,10 @@ import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { ItemReveals, itemKey, storeReveals, type OpenItem } from "../lib/reveals.ts";
 import { itemAudience, itemCounts, itemName, itemSubject, REVEAL_WORDS } from "../lib/revealWords.ts";
+import { pastPageWords } from "../lib/secretWords.ts";
 import { signedOut } from "../lib/session.ts";
 import { sharesPage, type SharingState } from "../lib/sharing.ts";
-import { type Audience, gap, space, touch } from "../lib/theme.ts";
+import { type Audience, color, font, gap, leading, space, touch } from "../lib/theme.ts";
 import { AudienceOpen, AudienceWord } from "./Audience.tsx";
 import { AudiencePicker, ChangeHeard, ChangeRefused, ChangeUndo, useDms } from "./Sharing.tsx";
 
@@ -210,9 +211,16 @@ export function useItemRefused(item: Part): string | null {
   return mine === null || mine.picking ? null : mine.state.error;
 }
 
-export function ItemRefused({ item }: { item: Part }) {
-  const words = useItemRefused(item);
-  return words === null ? null : <ChangeRefused>{words}</ChangeRefused>;
+/** Under the real name or a value: who sees it only once they can read the page, as a secret says it, and why a change was refused. */
+export function ItemLines({ item, page }: { item: Extract<RevealItem, { kind: "title" | "field" }>; page: Page }) {
+  const refused = useItemRefused(item);
+  const past = pastPageWords(page.audience, page.values?.parts.find((p) => p.part === (item.kind === "title" ? "title" : item.key)));
+  return (
+    <>
+      {past !== null && <p style={{ margin: 0, color: color.textMuted, fontSize: font.small, lineHeight: leading.body, overflowWrap: "anywhere" }}>{past}</p>}
+      {refused !== null && <ChangeRefused>{refused}</ChangeRefused>}
+    </>
+  );
 }
 
 const ONLY_YOU = { look: "only", words: AUDIENCE_WORDS.onlyYou } as const;

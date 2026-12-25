@@ -20,7 +20,7 @@ import { fieldStyle, selectStyle } from "./Field.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { OpenButton } from "./OpenButton.tsx";
 import { PagesField } from "./PagesField.tsx";
-import { ItemAudience, ItemRefused } from "./Reveals.tsx";
+import { ItemAudience, ItemLines } from "./Reveals.tsx";
 import { SAVES_ITSELF } from "../live/reload.ts";
 import { guardPage, usePressGuard } from "./rowsInPlace.ts";
 
@@ -292,9 +292,12 @@ const afterAdd = gap.between - gap.within;
 /** The real name an alias stands in for, and who sees it. */
 export function RealName({ page }: { page: Page }) {
   return (
-    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: gap.between, width: "100%", minWidth: 0 }}>
-      <span style={{ minWidth: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>{page.title}</span>
-      <ItemAudience item={{ kind: "title" }} />
+    <div style={{ width: "100%", minWidth: 0 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: gap.between, minWidth: 0 }}>
+        <span style={{ minWidth: 0, lineHeight: leading.body, overflowWrap: "anywhere" }}>{page.title}</span>
+        <ItemAudience item={{ kind: "title" }} />
+      </div>
+      <ItemLines item={{ kind: "title" }} page={page} />
     </div>
   );
 }
@@ -371,7 +374,7 @@ export function OnlyYouPages({
             {error}
           </p>
         )}
-        <ItemRefused item={{ kind: "field", key: field.key }} />
+        <ItemLines item={{ kind: "field", key: field.key }} page={page} />
       </div>
     </div>
   );
@@ -428,7 +431,13 @@ export function OnlyYouValue({
   // A widening waits until the field shows what is stored (B4-FABLE-2).
   useEffect(() => values?.track(draft), [values, draft]);
   if (values === null || state === null) {
-    return held && stored !== undefined ? <p style={line}>{`${partLead(part)}: ${shown(field, stored)}`}</p> : null;
+    if (!held || stored === undefined) return null;
+    return (
+      <div style={{ ...column, gap: gap.line }}>
+        <p style={line}>{`${partLead(part)}: ${shown(field, stored)}`}</p>
+        <ItemLines item={{ kind: "field", key: field.key }} page={page} />
+      </div>
+    );
   }
   const error = state.error?.part === field.key ? state.error.words : null;
   if (!held && !adding) return null;
@@ -555,7 +564,7 @@ export function OnlyYouValue({
             {error}
           </p>
         )}
-        <ItemRefused item={{ kind: "field", key: field.key }} />
+        <ItemLines item={{ kind: "field", key: field.key }} page={page} />
       </div>
     </div>
   );

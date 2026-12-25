@@ -65,19 +65,20 @@ export function secretLabel(secret: PageSecret | undefined): SecretLabel | null 
 }
 
 /**
- * Who a secret reaches past its page, for a DM: the readers of its own
- * audience who cannot read the page yet (Appendix C). "Bree sees this once
+ * Who a secret, or a value only some read, reaches past its page, for a
+ * DM: the readers of its own audience who cannot read the page yet
+ * (Appendix C). "Bree sees this once
  * Bree can read the page." for chosen Players, one or more, and for the
  * party past a page only some of it reads, "The party sees this once the
- * party can read the page." Null when every reader of the secret reads the
+ * party can read the page." Null when every reader of it reads the
  * page, and for a reader, whose answer names no audience.
  */
-export function pastPageWords(page: PageAudience, secret: PageSecret | undefined): string | null {
-  if (secret?.audience === undefined || secret.audience === "dms") return null;
-  if (secret.audience === "party") return page.kind === "party" ? null : "The party sees this once the party can read the page.";
+export function pastPageWords(page: PageAudience, item: Pick<PageSecret, "audience" | "readers"> | undefined): string | null {
+  if (item?.audience === undefined || item.audience === "dms") return null;
+  if (item.audience === "party") return page.kind === "party" ? null : "The party sees this once the party can read the page.";
   if (page.kind === "party") return null;
   const reads = new Set(page.kind === "chosen" ? (page.readers ?? []).map((r) => r.id) : []);
-  const past = (secret.readers ?? []).filter((r) => !reads.has(r.id)).map((r) => r.displayName);
+  const past = (item.readers ?? []).filter((r) => !reads.has(r.id)).map((r) => r.displayName);
   if (past.length === 0) return null;
   const names = playersWords(past);
   return past.length === 1 ? `${names} sees this once ${names} can read the page.` : `${names} see this once they can read the page.`;

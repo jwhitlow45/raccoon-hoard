@@ -23,7 +23,7 @@ import { fieldStyle, selectStyle } from "./Field.tsx";
 import { LinkedFrom } from "./LinkedFrom.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { WhoSeesThis } from "./Sharing.tsx";
-import { ItemAudience, ItemRefused } from "./Reveals.tsx";
+import { ItemAudience, ItemLines } from "./Reveals.tsx";
 import { usePressGuard } from "./rowsInPlace.ts";
 import { AliasAdd, OnlyYouPages, OnlyYouValue, takesOnlyYou } from "./TrueValues.tsx";
 import { SAVES_ITSELF } from "../live/reload.ts";
@@ -143,7 +143,7 @@ export function PropertiesPanel({
                   </li>
                 ))}
               </ul>
-              <ItemRefused item={{ kind: "field", key: OTHER_NAMES }} />
+              <ItemLines item={{ kind: "field", key: OTHER_NAMES }} page={page} />
             </div>
           )}
         </Group>

@@ -372,6 +372,22 @@ describe("revealing and hiding again", () => {
           await press(size, picker.getByRole("button", { name: "Cancel", exact: true }));
           await picker.waitFor({ state: "hidden" });
         }
+
+        // A value and the real name say it as the secret does, while the page is only the DMs'.
+        const change = (body: object) => api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${w.mira.id}/audience`, body).then(ok);
+        await change({ audience: "dms" });
+        for (const item of [{ kind: "field", key: "status" }, { kind: "title" }]) await change({ audience: "chosen", readers: [w.breeId], item });
+        const once = `${LONG_NAME} sees this once ${LONG_NAME} can read the page.`;
+        const parts = async () => [await aliasOf(dm.page, (line) => press(size, line)), await detailsOf(dm.page, (line) => press(size, line))];
+        await dm.page.reload();
+        for (const part of await parts()) await part.getByText(once, { exact: true }).waitFor();
+        await layoutOk(dm.page, size, "values-not-yet");
+        await change({ audience: "party" });
+        await dm.page.reload();
+        for (const part of await parts()) {
+          await part.getByRole("button", { name: /^Who sees .*: Shared with / }).waitFor();
+          assert.equal(await part.getByText(once, { exact: true }).count(), 0);
+        }
       } finally {
         await done(dm.context);
       }
@@ -776,7 +792,7 @@ describe("removing a value while the page's history cannot tell", () => {
   }
 });
 
-test("an Undo that is refused says why beside the label, the page's, a value's and a secret's, and the label says who sees it now", async () => {
+test("an Undo that is refused says why beside the label, the page's, a value's, the real name's and a secret's, and the label says who sees it now", async () => {
   const w = await world(LAPTOP);
   const dm = await open(LAPTOP, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
   try {
@@ -815,6 +831,7 @@ test("an Undo that is refused says why beside the label, the page's, a value's a
     const secret = dm.page.getByRole("group", { name: /^Secret: / });
     const items = [
       { place: status, name: "Status", item: { kind: "field", key: "status" } },
+      { place: await aliasOf(dm.page), name: "the real name", item: { kind: "title" } },
       { place: secret, name: "this secret", item: { kind: "secret", id: w.secret } },
     ];
     for (const { place, name, item } of items) {
