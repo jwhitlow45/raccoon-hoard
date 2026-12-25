@@ -1006,11 +1006,13 @@ closes, with a warn line, `sockets closed for a commit whose outcome is
 unknown`. For a write to one page, only that page closes on every tab that
 has it open, as busy, with a warn line, `pages closed for a commit whose
 outcome is unknown`. The server goes on asking how that write ended, and
-until it knows, the page answers busy to anyone who can read it. Once it
-knows it writes a second `commit settled` line with `late` true and reads
-again what the write could have changed, and the tabs connect again, or
-open the page again, and read what the database holds. Several such lines
-mean the database is unreachable or overloaded.
+ends the write's connection to the database as soon as it can reach the
+database, if it could not before. Until it knows, the page answers busy to
+anyone who can read it. Once it knows it writes a second `commit settled`
+line with `late` true and reads again what the write could have changed,
+and the tabs connect again, or open the page again, and read what the
+database holds. Several such lines mean the database is unreachable or
+overloaded.
 Each campaign with open tabs has its members read again once a minute,
 each at a time of its own. A read that fails writes a warn
 line, `membership check failed, reading again`, and tries once more 10

@@ -117,7 +117,9 @@ before(async () => {
     live: {
       caps: { floorAccounts: 20, total: 1_000 },
       checkMs: CHECK_TEST_MS,
-      settle: { pollMs: 20, lateFirstMs: 20, lateMaxMs: 100, now: () => (settleBlind ? (blindClock += 60_000) : Date.now()) },
+      // No deadline it reaches, so neither the settle nor the follow ends a backend a test lands or drops itself, which
+      // settle.itest.ts holds (LIVE-ANSWERS-OPUS-9).
+      settle: { pollMs: 20, lateFirstMs: 20, lateMaxMs: 100, endAfterMs: Number.MAX_SAFE_INTEGER, now: () => (settleBlind ? (blindClock += 60_000) : Date.now()) },
     },
   });
   await app.listen({ port: 0, host: "127.0.0.1" });
@@ -357,9 +359,12 @@ describe("every hold the catalog declares is taken", () => {
       try {
         const release = await stall(t.campaign);
         const answer = send();
+        // Waited for, not timed, since a loaded machine can take longer than any fixed wait to bring the request to its hold.
+        const taken = () => (narrows ? capacity.used("others").count + capacity.used("own").count : capacity.used("common").count);
+        await until("the hold's room is taken", () => taken() > 0);
         assert.ok(await pending(answer), "the request waits for the executor");
-        if (narrows) assert.equal(capacity.used("others").count + capacity.used("own").count, 1, "its hold narrows, taking its reserve's room while it waits");
-        else assert.equal(capacity.used("common").count, 1, "its hold's room is taken while it waits");
+        if (narrows) assert.equal(taken(), 1, "its hold narrows, taking its reserve's room while it waits");
+        else assert.equal(taken(), 1, "its hold's room is taken while it waits");
         release();
         assert.equal((await within(answer, key)).status, c.status);
       } finally {
@@ -534,8 +539,9 @@ describe("a hold's COMMIT whose answer was lost", () => {
     await stillOpen(await socket(player, campaign));
   });
 
-  test("that lands after the hold answered is rechecked once it lands, closing a socket that connected meanwhile", async () => {
+  test("that lands after the hold answered is rechecked once it lands, closing a socket that connected meanwhile, whose opens answer busy until then", async () => {
     const { dm, player, campaign } = await table();
+    const page = await insertPage(owner, { campaign, audience: "party" });
     const first = await socket(player, campaign);
     const before = log.entries().length;
     loseCommit = "late";
@@ -543,11 +549,16 @@ describe("a hold's COMMIT whose answer was lost", () => {
     assert.equal((await call("DELETE", `/api/campaigns/${campaign}/members/${player.account}`, dm, { body: { endSharedInvites: false } })).status, 500);
     settleBlind = false;
     await endedNow(first);
-    // Until the removal lands the player is a member still, and connects again.
+    // Until the removal lands the player is a member still, and connects again, but opens nothing while a campaign hold's
+    // write is followed, since the open would join on what the write may have changed (D-261225-2).
     const again = await socket(player, campaign);
     await stillOpen(again);
+    const answer = await answerTo(again, again.open(page));
+    assert.deepEqual([answer.t, answer.why, answer.retry], ["closed", "busy", BUSY_RETRY_S]);
     await kept!.land();
     kept = null;
+    // The follow's line before the close, which the timed check could otherwise bring first.
+    await until("the follow reads the removal final", () => log.entries().slice(before).some((e) => e.msg === "commit settled" && e.late === true));
     await endedNow(again);
     const late = log.entries().slice(before).filter((e) => e.msg === "commit settled" && e.late === true);
     assert.deepEqual(

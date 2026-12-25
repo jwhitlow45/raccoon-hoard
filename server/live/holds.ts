@@ -11,7 +11,7 @@ import { ROUTE_HOLDS, type HoldDeclaration } from "../http/holds.ts";
 import { SYSTEM, type Executors } from "./executor.ts";
 import { liveKey } from "./keys.ts";
 import type { Outcome } from "./rechecks.ts";
-import type { Settler } from "./settle.ts";
+import type { Settled, Settler } from "./settle.ts";
 
 /**
  * A route's hold (docs/design/m5-coediting.md, sections 5.2 and 5.9): a
@@ -187,6 +187,9 @@ function allowed(decl: HoldDeclaration | undefined, key: string, need: HoldReque
   if (need.narrows !== null && !decl.narrows) throw new Error(`${key} declares a hold that narrows nothing`);
 }
 
+/** What a follow needs of the settle before it: whether it asked for the backend's ending, and how long it took. */
+type Settle = Pick<Settled, "asked" | "tookMs">;
+
 export class Holds {
   readonly capacity: HoldCapacity;
   readonly #executors: Executors;
@@ -209,7 +212,7 @@ export class Holds {
    * write for each 20 seconds of its executor's time, since each unknown
    * outcome holds the executor that long.
    */
-  readonly #late = new Map<string, { records: Array<{ record: CommitRecord; page: string | null }>; page: string | null }>();
+  readonly #late = new Map<string, { records: Array<{ record: CommitRecord; page: string | null; settled: Settle }>; page: string | null }>();
 
   readonly #log: HoldsLog;
 
@@ -272,11 +275,11 @@ export class Holds {
     } catch (err) {
       const lost = err instanceof CommitOutcomeUnknown ? err.record : null;
       if (lost !== null) {
-        const settled = await this.#settler.settle(lost);
+        const { asked, ...settled } = await this.#settler.settle(lost);
         this.#log.info({ campaignId: need.campaigns[0], task: "hold", ...settled }, "commit settled");
         if (settled.outcome === "unknown") {
           outcome = "unknown";
-          for (const campaign of need.campaigns) this.#follow(campaign, need.campaigns.length === 1 ? (need.page ?? null) : null, lost);
+          for (const campaign of need.campaigns) this.#follow(campaign, need.campaigns.length === 1 ? (need.page ?? null) : null, lost, { asked, tookMs: settled.tookMs });
         }
       }
       throw err;
@@ -288,14 +291,14 @@ export class Holds {
   }
 
   /** Follows a write whose outcome stayed unknown, and rechecks what it covered on the campaign's executor each time an outcome reads final. */
-  #follow(campaign: string, page: string | null, record: CommitRecord): void {
+  #follow(campaign: string, page: string | null, record: CommitRecord, settled: Settle): void {
     const waiting = this.#late.get(campaign);
     if (waiting) {
-      waiting.records.push({ record, page });
+      waiting.records.push({ record, page, settled });
       waiting.page = null;
       return;
     }
-    const watch = { records: [{ record, page }], page };
+    const watch = { records: [{ record, page, settled }], page };
     this.#late.set(campaign, watch);
     const started = Date.now();
     // A recheck queued and not yet started reads after every outcome that is final by then, so one waits at a time.
@@ -311,7 +314,8 @@ export class Holds {
     };
     void (async () => {
       while (watch.records.length > 0) {
-        const outcome = await this.#settler.follow(watch.records[0]!.record);
+        const next = watch.records[0]!;
+        const outcome = await this.#settler.follow(next.record, next.settled);
         if (outcome === null) break;
         watch.records.shift();
         this.#log.info({ campaignId: campaign, task: "hold", outcome, late: true, tookMs: Date.now() - started }, "commit settled");

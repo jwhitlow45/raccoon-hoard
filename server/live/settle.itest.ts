@@ -13,7 +13,8 @@ import { Settler, type SettleOptions } from "./settle.ts";
  * on the settle's own connection, a transaction still running ended at
  * its deadline, that connection shared by two settles at once, and that
  * connection lost, or held by a database that never answers, which still
- * answers within the settle's bound.
+ * answers within the settle's bound, and a follow that ends a backend the
+ * settle never reached.
  */
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
@@ -63,17 +64,21 @@ async function runningWrite(): Promise<{ client: pg.PoolClient; record: CommitRe
   return { client, record: rows[0]! };
 }
 
-/** A TCP relay to the database whose connections the test can cut, or a listener that takes connections and never answers. */
-async function relay(silent: boolean): Promise<{ port: number; taken: () => number; cut: () => void; hush: () => void; close: () => Promise<void> }> {
+/**
+ * A TCP relay to the database whose connections the test can cut, or a listener that takes connections and never
+ * answers until `wake()`, which cuts those and passes each later one on.
+ */
+async function relay(silent: boolean): Promise<{ port: number; taken: () => number; cut: () => void; hush: () => void; wake: () => void; close: () => Promise<void> }> {
   const sockets = new Set<net.Socket>();
   let taken = 0;
+  let quiet = silent;
   const target = { host: String(config.host ?? "localhost"), port: Number(config.port ?? 5432) };
   const server = net.createServer((inbound) => {
     taken += 1;
     sockets.add(inbound);
     inbound.on("close", () => sockets.delete(inbound));
     inbound.on("error", () => undefined);
-    if (silent) return;
+    if (quiet) return;
     const outbound = net.connect(target);
     sockets.add(outbound);
     outbound.on("close", () => sockets.delete(outbound));
@@ -92,6 +97,10 @@ async function relay(silent: boolean): Promise<{ port: number; taken: () => numb
     port: (server.address() as AddressInfo).port,
     taken: () => taken,
     cut,
+    wake: () => {
+      quiet = false;
+      cut();
+    },
     // Each connection stays open and passes nothing more either way, as a peer that stopped answering.
     hush: () => {
       for (const [inbound, outbound] of pairs) {
@@ -122,7 +131,7 @@ describe("settling a COMMIT whose answer was lost", () => {
       const { client, record } = await runningWrite();
       await client.query("rollback");
       client.release();
-      assert.deepEqual({ ...(await s.settle(record)), tookMs: 0 }, { outcome: "aborted", terminated: false, tookMs: 0 });
+      assert.deepEqual({ ...(await s.settle(record)), tookMs: 0 }, { outcome: "aborted", terminated: false, tookMs: 0, asked: false });
     } finally {
       await s.close();
     }
@@ -187,7 +196,7 @@ describe("settling a COMMIT whose answer was lost", () => {
       assert.equal((await s.settle(await committedWrite())).outcome, "committed");
       assert.ok(Date.now() - started < 1_000, "the second settle's reads went between the first one's");
       await client.query("rollback");
-      assert.deepEqual({ ...(await waiting), tookMs: 0 }, { outcome: "aborted", terminated: false, tookMs: 0 });
+      assert.deepEqual({ ...(await waiting), tookMs: 0 }, { outcome: "aborted", terminated: false, tookMs: 0, asked: false });
     } finally {
       client.release();
       await s.close();
@@ -231,13 +240,14 @@ describe("settling a COMMIT whose answer was lost", () => {
     const s = settler({}, { lateFirstMs: 20, lateMaxMs: 80 });
     const { client, record } = await runningWrite();
     try {
-      const following = s.follow(record);
+      // Short of the settle's 10-second deadline, counted from its start, the follow ends nothing.
+      const following = s.follow(record, { asked: false, tookMs: 0 });
       await new Promise((resolve) => setTimeout(resolve, 300));
       await client.query("commit");
       assert.equal(await following, "committed");
       const again = await runningWrite();
       try {
-        const stopped = s.follow(again.record);
+        const stopped = s.follow(again.record, { asked: true, tookMs: 0 });
         await s.close();
         assert.equal(await stopped, null);
       } finally {
@@ -247,6 +257,27 @@ describe("settling a COMMIT whose answer was lost", () => {
     } finally {
       client.release();
       await s.close();
+    }
+  });
+
+  test("a follow after a settle that never reached the database ends the backend still in its transaction, and reads it aborted (LIVE-ANSWERS-OPUS-14)", async () => {
+    const r = await relay(true);
+    const s = settler({ host: "127.0.0.1", port: r.port }, { endAfterMs: 200, unknownAfterMs: 800, queryMs: 150, lateFirstMs: 20, lateMaxMs: 80 });
+    const landed = async () => (await pool.query<{ n: string }>("select count(*)::text as n from settle_probe where n = 2")).rows[0]?.n;
+    const before = await landed();
+    const { client, record } = await runningWrite();
+    client.on("error", () => undefined);
+    try {
+      const settled = await s.settle(record);
+      assert.deepEqual([settled.outcome, settled.asked, settled.terminated], ["unknown", false, false]);
+      // The database answers again, and the backend still sits idle in its transaction, as no COMMIT reached it.
+      r.wake();
+      assert.equal(await s.follow(record, settled), "aborted");
+      assert.equal(await landed(), before, "its write never landed");
+    } finally {
+      client.release(true);
+      await s.close();
+      await r.close();
     }
   });
 

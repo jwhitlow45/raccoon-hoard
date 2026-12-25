@@ -87,22 +87,27 @@ function gate(): { wait: Promise<void>; open: () => void } {
   return { wait, open };
 }
 
-function setup(opts: { capacity?: HoldCapacity; waitMs?: number; limits?: Partial<ExecutorLimits>; recheck?: Recheck; settles?: "committed" | "aborted" | "unknown"; follows?: (record: CommitRecord) => Promise<"committed" | "aborted" | "unknown" | null> } = {}) {
+function setup(
+  opts: { capacity?: HoldCapacity; waitMs?: number; limits?: Partial<ExecutorLimits>; recheck?: Recheck; settles?: "committed" | "aborted" | "unknown"; asks?: boolean; follows?: (record: CommitRecord) => Promise<"committed" | "aborted" | "unknown" | null> } = {},
+) {
   const executors = new Executors({ limits: opts.limits ?? {} });
   const order: string[] = [];
   const rechecks: Array<[string, string | null, string]> = [];
   const settled: CommitRecord[] = [];
   const followed: CommitRecord[] = [];
+  /** Whether each follow was told the settle had asked for its backend's ending. */
+  const followAsked: boolean[] = [];
   const logged: string[] = [];
   const settler = {
     settle: async (record: CommitRecord) => {
       settled.push(record);
       order.push("settle");
-      return { outcome: opts.settles ?? "committed", terminated: false, tookMs: 0 };
+      return { outcome: opts.settles ?? "committed", terminated: false, tookMs: 0, asked: opts.asks ?? false };
     },
     // A settler that closes before the outcome reads final, unless the test says when it does.
-    follow: async (record: CommitRecord) => {
+    follow: async (record: CommitRecord, follow: { asked: boolean; tookMs: number }) => {
       followed.push(record);
+      followAsked.push(follow.asked);
       return (await opts.follows?.(record)) ?? null;
     },
   } as unknown as Settler;
@@ -113,7 +118,7 @@ function setup(opts: { capacity?: HoldCapacity; waitMs?: number; limits?: Partia
       order.push(`recheck ${campaign}`);
     });
   const holds = new Holds({ executors, settler, recheck, log: { info: (_fields, msg) => logged.push(msg), error: (_fields, msg) => logged.push(msg) }, capacity: opts.capacity, waitMs: opts.waitMs });
-  return { executors, holds, order, rechecks, settled, followed, logged };
+  return { executors, holds, order, rechecks, settled, followed, followAsked, logged };
 }
 
 /** Holds a campaign's executor with a system task until the answer is called, so a hold queued behind it waits. */
@@ -605,7 +610,7 @@ describe("holds and transactions", () => {
       settle: async () => {
         settling();
         await settleDone;
-        return { outcome: "committed", terminated: false, tookMs: 0 };
+        return { outcome: "committed", terminated: false, tookMs: 0, asked: false };
       },
       follow: async () => null,
     } as unknown as Settler;
@@ -708,6 +713,16 @@ describe("a hold's recheck", () => {
     );
     assert.deepEqual(order, ["settle", "recheck c1"]);
     assert.deepEqual(rechecks, [["c1", null, "unknown"]]);
+  });
+
+  test("the follow asks for the backend's ending only where the settle never did (LIVE-ANSWERS-OPUS-14)", async () => {
+    for (const asks of [false, true]) {
+      const { holds, followed, followAsked } = setup({ settles: "unknown", asks });
+      const { pool } = fakePool({ xid: "99", commitFails: true });
+      await assert.rejects(holds.run(request(PAGE_NARROWS), "a", need(["c1"], "others", "p1"), () => withTx(pool, async () => "x")), CommitOutcomeUnknown);
+      await until(() => followed.length === 1);
+      assert.deepEqual(followAsked, [asks]);
+    }
   });
 
   /** Two page holds of c1, on `pages`, whose COMMITs were lost and stay unknown, with each record's outcome landing when the test says. */
