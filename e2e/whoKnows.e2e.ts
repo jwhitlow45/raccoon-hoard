@@ -7,33 +7,35 @@ import { PRESS_AGAIN_MS } from "../client/lib/pressAgain.ts";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, draws, E2E_PORT, holdClock, hurried, launchChrome, pastDoubleTap, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, draws, E2E_PORT, holdClock, hurried, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
  * **Who knows what** in the browser (docs/design/m4-audiences.md, sections
  * 5.5 and 8, Appendix C, and section 12's Flows end to end and Narrow
- * screens for commit 4). A DM opens it from the index, below Members,
- * opens Bree's list and reads what she reads now, an 80-character title
- * among them, a page shared with five chosen Players, one with a
- * 40-character display name, and one shared before the history kept, and
- * what she no longer reads, with **Share again**. **Share again** opens
- * the audience picker with her picked, whose **Share with Bree** moves the
- * page to what she reads now, and its line's **Undo** moves it back.
- * The party's list says what every Player and Viewer reads. Each state is
- * checked at 320, 360 and 390 px, by taps, and at 768 and 1,280 px, for
- * sideways overflow, cut breadcrumbs and, on the phone, targets under
- * 44 px. Then, at one width each, a double tap on **Share again** shares
- * nothing (D-261223-41), its picker opens with the right choice for a
- * page, a secret and a value, on a Player's list and the party's, a Player
- * who left meets the audience route's refusal, **Share again** built on a list another DM or a
- * departure has made stale is refused and builds on the list read again
- * (D-261207-7), a refusal that lands after the DM moved on to another
- * member's list leaves that list as it was, **Show more** goes on and
- * starts again from the top once its cursor's page is deleted, a Player
- * and a Viewer never see the index's row nor the screen at its path, and a
- * page's line with **Undo** goes with an archive and stays gone when the
- * campaign reopens (commit 3's review, OPUS-5). axe-core is not a
+ * screens for commit 4). A DM opens it from the index, below Members, and
+ * finds one line for the party, open, and one for each Player, which says
+ * how much they know beyond it. Bree's opens what she reads now, an
+ * 80-character title among them and a page shared with five chosen Players,
+ * one with a 40-character display name, and what was hidden from her
+ * again, with **Share again**. **Share again** opens the audience picker
+ * with her picked, whose **Share with Bree** leaves the row in its place
+ * with **Undo** until the page is opened again. The party's says what every
+ * Player and Viewer reads, its newest first and a page shared before the
+ * history kept. Each state is checked at 320, 360 and 390 px, by taps, and
+ * at 768 and 1,280 px, for sideways overflow, cut breadcrumbs and, on the
+ * phone, targets under 44 px. Then, at one width each, a double tap on
+ * **Share again** shares nothing (D-261223-41), its picker opens with the
+ * right choice for a page, a secret and a value, on a Player's list and the
+ * party's, and closes once the entry's page is in the trash, a Player who
+ * left meets the audience route's refusal and loses their line, with
+ * another row's **Undo** left as it was, **Share again** built on a list
+ * another DM or a departure has made stale is refused and builds on the list
+ * read again (D-261207-7), the party's list opens from its newest to the
+ * rest, **Show more** goes on and starts again from the top once its
+ * cursor's page is deleted, a Player and a Viewer never see the index's row
+ * nor the screen at its path, and a page's **Undo** goes with an archive and
+ * stays gone when the campaign reopens (commit 3's review, OPUS-5). axe-core is not a
  * dependency of this app, so these checks and
  * the controls' accessible names, which every step finds them by, stand
  * for an automated accessibility scan. Every page records each
@@ -219,9 +221,12 @@ async function fromIndex(page: Page, size: Size): Promise<void> {
   await page.getByRole("heading", { level: 1, name: "Who knows what" }).waitFor();
 }
 
-/** **Share again** opens the audience picker for the entry, which this answers. */
-async function openAgain(page: Page, size: Size, entry: string): Promise<Locator> {
-  await press(size, page.getByRole("button", { name: `Share again: ${entry}`, exact: true }));
+/** The line of the party or of a Player, and the list it opens. */
+const lineOf = (page: Page, name: string) => page.locator("main").getByRole("region", { name, exact: true });
+
+/** **Share again** opens the audience picker for the entry of that list, which this answers. */
+async function openAgain(page: Page, size: Size, list: Locator, entry: string): Promise<Locator> {
+  await press(size, list.getByRole("button", { name: `Share again: ${entry}`, exact: true }));
   // The heading says what kind of thing it is, and the line under it which one, with its page.
   const picker = page.getByRole("dialog", { name: `Who sees this ${!entry.includes(", ") ? "page" : entry.includes(", secret: ") ? "secret" : "value"}`, exact: true });
   await picker.getByText(entry, { exact: true }).waitFor();
@@ -246,98 +251,142 @@ async function ticked(picker: Locator): Promise<string[]> {
   return PLAYER_NAMES.filter((name) => on.includes(name));
 }
 
-function region(page: Page, name: "Reads now" | "No longer reads"): Locator {
-  return page.getByRole("region", { name, exact: true });
+type Words = { innerText: string };
+
+/** Each line as it is read from left to right: whose it is, what is said under the name, and how much its list holds. */
+async function linesOf(page: Page): Promise<string[]> {
+  return page.locator("main").getByRole("heading", { level: 2 }).getByRole("button").evaluateAll((all) => (all as unknown as Words[]).map((line) => line.innerText.split("\n").filter((w) => w !== "").join(" | ")));
 }
 
-/** The lines of a region's entries, each its title, then its line, as Appendix C writes them, the day put as `<day>`. */
-async function lines(page: Page, name: "Reads now" | "No longer reads"): Promise<string[]> {
-  const items = region(page, name).getByRole("listitem");
-  const out: string[] = [];
-  for (const item of await items.all()) {
-    // The link's second child, after the page's cover or its slot (docs/design/m4b-covers.md, section 5.3): the name and the type, and the line under them.
-    const words = item.getByRole("link").locator(":scope > :nth-child(2)");
-    const title = (await words.locator(":scope > :first-child > :first-child").textContent()) ?? "";
-    const line = (await words.locator(":scope > :nth-child(2)").textContent()) ?? "";
-    out.push(`${title} · ${line.replace(/[A-Z][a-z]{2} \d{1,2}(, \d{4})?/, "<day>")}`);
-  }
-  return out;
+/** The entries under one heading of a list, each its title, then its words, the day put as `<day>`. */
+async function entriesOf(list: Locator, name: "Reads now" | "Hidden again"): Promise<string[]> {
+  const all = await list.getByRole("list", { name, exact: true }).getByRole("link").evaluateAll((links) =>
+    (links as unknown as Array<{ getAttribute(name: string): string; ownerDocument: { getElementById(id: string): Words & { firstElementChild: Words } } }>).map((link) => [
+      link.ownerDocument.getElementById(link.getAttribute("aria-labelledby")).firstElementChild.innerText,
+      link.ownerDocument.getElementById(link.getAttribute("aria-describedby")).innerText,
+    ]),
+  );
+  return all.map(([title, words]) => `${title} · ${words!.trim().replaceAll(/\n+/g, ", ").replace(/[A-Z][a-z]{2} \d{1,2}(, \d{4})?/, "<day>")}`);
+}
+
+const hasFocus = (at: Locator) => at.evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement);
+
+/** Where every line, entry and button of the page stands. */
+async function places(page: Page): Promise<string[]> {
+  return page.locator("main").locator("h2 button, li a, li button").evaluateAll((all) => (all as unknown as Array<{ getBoundingClientRect(): { x: number; y: number; height: number } }>).map((el) => el.getBoundingClientRect()).map((b) => `${b.x.toFixed(1)} ${b.y.toFixed(1)} ${b.height.toFixed(1)}`));
 }
 
 describe("Who knows what, end to end", () => {
   for (const size of SIZES) {
-    test(`a DM opens Who knows what from the index, reads Bree's list and the party's, and shares a page again and undoes it, at ${size.width} px`, async () => {
+    test(`a DM opens Who knows what from the index, reads the party's list and Bree's, and shares a page again and undoes it, at ${size.width} px`, async () => {
       const w = await campaignWithCast();
       const p = await seedPages(w, size.width);
       const { context, page } = await open(size, `/c/${w.id}`, w.dm);
       try {
         await fromIndex(page, size);
         await page.getByText("What each player can read, and what was hidden from them again.", { exact: true }).waitFor();
-        const rows = page.locator("main").getByRole("button", { name: / · (Player|every player and Viewer)$/ });
-        await rows.first().waitFor();
-        assert.deepEqual(await rows.allTextContents(), ["Bree · Player", "Corin · Player", "Dana · Player", "Eli · Player", `${LONG_NAME} · Player`, "The party · every player and Viewer"]);
-        await layoutOk(page, size, "who-knows-what-members");
+        // One line each, the party's first and open. Each says how much is in it, and a Player's what they know beyond the party.
+        const others = ["Corin", "Dana", "Eli", LONG_NAME].map((name) => `${name} | 1 of their own, 1 hidden again`);
+        const theirs = (bree: string) => [`The party${size.width < 640 ? "" : " | Every player and Viewer reads this"} | 2 shared, 1 hidden again`, `Bree | ${bree}`, ...others];
+        await poll(async () => assert.deepEqual(await linesOf(page), theirs("2 of their own, 1 hidden again")));
+        const party = lineOf(page, "The party");
+        assert.deepEqual(await entriesOf(party, "Reads now"), ["The Docks · Shared with the party · <day>", "The Old Mill · Shared before the history kept"]);
+        assert.deepEqual(await entriesOf(party, "Hidden again"), ["Ledger · Hidden from the party · <day> · may remember"]);
+        assert.equal(await page.getByRole("button", { name: /^Share again/ }).count(), 1, "nothing the party reads offers it, and the Players' lines are shut");
+        await layoutOk(page, size, "who-knows-what-party");
 
-        // Bree: what she reads now, newest first, the Old Mill last, then the Ledger she no longer reads.
-        await press(size, page.getByRole("button", { name: "Bree · Player", exact: true }));
-        await page.getByRole("heading", { level: 2, name: "Bree" }).waitFor();
-        await region(page, "No longer reads").waitFor();
-        assert.deepEqual(await lines(page, "Reads now"), [
-          "The Drowned Bells · Shared with Bree · <day>",
-          "The Docks · Shared with the party · <day>",
-          `${p.mira.title} · Shared with Bree · <day>`,
-          "The Old Mill · Shared before the history kept",
-        ]);
-        assert.deepEqual(await lines(page, "No longer reads"), ["Ledger · Hidden from Bree · <day> · may remember"]);
-        assert.equal(await region(page, "Reads now").getByRole("button", { name: /^Share again/ }).count(), 0, "nothing she reads offers Share again");
+        // Bree: what only she and some others read, newest first, then the Ledger that was hidden from her with the party.
+        const bree = lineOf(page, "Bree");
+        await openLine(bree);
+        assert.deepEqual(await entriesOf(bree, "Reads now"), ["The Drowned Bells · Shared with Bree · <day>", `${p.mira.title} · Shared with Bree · <day>`]);
+        assert.deepEqual(await entriesOf(bree, "Hidden again"), ["Ledger · Hidden from Bree · <day> · may remember"]);
         await layoutOk(page, size, "who-knows-what-bree");
 
         // Share again shares nothing itself. Its picker has Bree picked, and Cancel leaves the list as it was, with the focus back on the button.
-        let picker = await openAgain(page, size, "Ledger");
+        const again = bree.getByRole("button", { name: "Share again: Ledger", exact: true });
+        let picker = await openAgain(page, size, bree, "Ledger");
         assert.deepEqual(await ticked(picker), ["Bree"]);
         await layoutOk(page, size, "who-knows-what-picker", { dialog: true });
         await press(size, picker.getByRole("button", { name: "Cancel" }));
         await picker.waitFor({ state: "hidden" });
-        assert.equal(await page.getByRole("button", { name: "Share again: Ledger", exact: true }).evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement), true, "Cancel gives the focus back");
+        assert.equal(await hasFocus(again), true, "Cancel gives the focus back");
         assert.deepEqual(await stored(p.ledger.id), { audience: "dms", readers: 0 });
 
-        // The picker's own button names her: the Ledger moves to what she reads now, and the line offers Undo, which moves it back.
-        picker = await openAgain(page, size, "Ledger");
+        // The picker's own button names her. The Ledger keeps its place and says what happened, and Undo stands where Share again did.
+        await draws(page);
+        const before = await places(page);
+        picker = await openAgain(page, size, bree, "Ledger");
         await press(size, picker.getByRole("button", { name: "Share with Bree", exact: true }));
         await picker.waitFor({ state: "hidden" });
-        assert.equal(await page.getByRole("heading", { level: 2, name: "Bree" }).evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement), true, "the focus is back on her list");
-        const notice = page.getByRole("status").filter({ hasText: "Shared with Bree." });
-        await notice.getByRole("button", { name: "Undo" }).waitFor();
-        await region(page, "Reads now").getByRole("link", { name: /^Ledger/ }).waitFor();
+        const undo = bree.getByRole("button", { name: "Undo: Shared with Bree. Ledger", exact: true });
+        await undo.waitFor();
+        assert.equal(await hasFocus(undo), true, "the focus is where it was");
+        assert.deepEqual(await entriesOf(bree, "Hidden again"), ["Ledger · Shared with Bree · just now"]);
         assert.deepEqual(await stored(p.ledger.id), { audience: "chosen", readers: 1 });
-        assert.equal((await lines(page, "Reads now"))[0], "Ledger · Shared with Bree · <day>");
+        await poll(async () => assert.deepEqual(await linesOf(page), theirs("3 of their own")));
+        await draws(page);
+        assert.deepEqual(await places(page), before, "nothing moves");
         await layoutOk(page, size, "who-knows-what-shared-again");
-        await press(size, notice.getByRole("button", { name: "Undo" }));
+        await press(size, undo);
         await page.getByRole("status").filter({ hasText: "Ledger is back as it was." }).waitFor();
-        await region(page, "No longer reads").getByRole("link", { name: /^Ledger/ }).waitFor();
+        await again.waitFor();
+        assert.equal(await hasFocus(again), true);
+        assert.deepEqual(await entriesOf(bree, "Hidden again"), ["Ledger · Hidden from Bree · <day> · may remember"]);
         assert.deepEqual(await stored(p.ledger.id), { audience: "dms", readers: 0 });
+        await poll(async () => assert.deepEqual(await linesOf(page), theirs("2 of their own, 1 hidden again")));
+        assert.deepEqual(await places(page), before);
 
-        // The party: what every Player and Viewer reads, and the Ledger hidden from them.
-        await press(size, page.getByRole("button", { name: "Back to Who knows what", exact: true }));
-        await press(size, page.getByRole("button", { name: "The party · every player and Viewer", exact: true }));
-        await page.getByRole("heading", { level: 2, name: "The party" }).waitFor();
-        await region(page, "No longer reads").waitFor();
-        assert.deepEqual(await lines(page, "Reads now"), ["The Docks · Shared with the party · <day>", "The Old Mill · Shared before the history kept"]);
-        assert.deepEqual(await lines(page, "No longer reads"), ["Ledger · Hidden from the party · <day> · may remember"]);
-        await layoutOk(page, size, "who-knows-what-party");
+        // Shared once more, it stands with what she reads now when the page is opened again.
+        picker = await openAgain(page, size, bree, "Ledger");
+        await press(size, picker.getByRole("button", { name: "Share with Bree", exact: true }));
+        await undo.waitFor();
+        await page.reload();
+        await openLine(bree);
+        await bree.getByRole("link", { name: /^Ledger/ }).waitFor();
+        assert.equal((await entriesOf(bree, "Reads now"))[0], "Ledger · Shared with Bree · <day>");
+        assert.equal(await bree.getByRole("heading", { name: "Hidden again", exact: true }).count(), 0);
 
         // The 40-character name: no row of theirs is wider than the screen.
-        await press(size, page.getByRole("button", { name: "Back to Who knows what", exact: true }));
-        await press(size, page.getByRole("button", { name: `${LONG_NAME} · Player`, exact: true }));
-        await page.getByRole("heading", { level: 2, name: LONG_NAME }).waitFor();
-        await region(page, "No longer reads").waitFor();
-        assert.deepEqual(await lines(page, "No longer reads"), [`Ledger · Hidden from ${LONG_NAME} · <day> · may remember`]);
+        const long = lineOf(page, LONG_NAME);
+        await openLine(long);
+        await long.getByRole("link", { name: /^Ledger/ }).waitFor();
+        assert.deepEqual(await entriesOf(long, "Hidden again"), [`Ledger · Hidden from ${LONG_NAME} · <day> · may remember`]);
         await layoutOk(page, size, "who-knows-what-long-name");
       } finally {
         await done(context);
       }
     });
   }
+
+  test("the party's list opens with its newest four, and what opens the rest says how much is left and takes the focus to the first of it", async () => {
+    const w = await campaignWithCast();
+    for (const n of [1, 2, 3, 4, 5, 6, 7]) {
+      const { id } = await newPage(w.dm, w.id, "lore", `Page ${n}`);
+      await share(w.dm, w.id, id, { audience: "party" });
+      if (n < 3) await share(w.dm, w.id, id, { audience: "dms" });
+    }
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/who-knows-what`, w.dm);
+    try {
+      const party = lineOf(page, "The party");
+      // One left alone would be shown, not counted.
+      await party.getByRole("link", { name: /^Page 3/ }).waitFor();
+      assert.equal(await party.getByRole("listitem").count(), 7);
+      const { id } = await newPage(w.dm, w.id, "lore", "Page 8");
+      await share(w.dm, w.id, id, { audience: "party" });
+      await page.reload();
+      const rest = party.getByRole("button", { name: "Show 2 more and 2 hidden again", exact: true });
+      await rest.waitFor();
+      assert.deepEqual((await entriesOf(party, "Reads now")).map((words) => words.slice(0, 6)), ["Page 8", "Page 7", "Page 6", "Page 5"]);
+      assert.equal(await party.getByRole("heading", { name: "Hidden again", exact: true }).count(), 0);
+      await rest.focus();
+      await page.keyboard.press("Enter");
+      await rest.waitFor({ state: "detached" });
+      assert.equal(await party.getByRole("listitem").count(), 8);
+      assert.equal(await hasFocus(party.getByRole("link", { name: /^Page 4/ })), true);
+    } finally {
+      await done(context);
+    }
+  });
 });
 
 describe("Share again asks first (D-261223-41)", () => {
@@ -353,14 +402,17 @@ describe("Share again asks first (D-261223-41)", () => {
       page.on("request", (r) => {
         if (r.method() === "POST" && r.url().endsWith("/audience")) sent++;
       });
-      await press(PHONE, page.getByRole("button", { name: "Bree · Player", exact: true }));
-      const again = page.getByRole("button", { name: /^Share again: / }).first();
+      const bree = lineOf(page, "Bree");
+      await openLine(bree);
+      const again = bree.getByRole("button", { name: /^Share again: / }).first();
       await again.scrollIntoViewIfNeeded();
       const middle = async (control: Locator) => {
         const box = (await control.boundingBox())!;
         return [box.x + box.width / 2, box.y + box.height / 2] as const;
       };
       const spot = await middle(again);
+      // The row takes no press for a moment after its line opened.
+      await new Promise((r) => setTimeout(r, PRESS_AGAIN_MS));
       await hurried(page);
       await page.touchscreen.tap(...spot);
       await page.touchscreen.tap(...spot);
@@ -377,6 +429,8 @@ describe("Share again asks first (D-261223-41)", () => {
 
       // The page's clock stands still, so the moment lasts as long as the test needs.
       await holdClock(page);
+      // Nor does the page take a press for a moment after the picker has closed.
+      await pastDoubleTap(page);
       await page.touchscreen.tap(...spot);
       await picker.waitFor();
       // Its history comes with an answer of its own, and moves the button until it stands.
@@ -406,8 +460,7 @@ describe("Share again asks first (D-261223-41)", () => {
     await share(dm, id, ledger.id, { audience: "dms" });
     const { context, page } = await open(LAPTOP, `/c/${id}/who-knows-what`, dm);
     try {
-      await press(LAPTOP, page.getByRole("button", { name: "The party · every player and Viewer", exact: true }));
-      const picker = await openAgain(page, LAPTOP, "Ledger");
+      const picker = await openAgain(page, LAPTOP, lineOf(page, "The party"), "Ledger");
       const boxes = async () => {
         // The list may scroll, so each place is read from its top.
         await picker.evaluate((el: { scrollTop: number }) => (el.scrollTop = 0));
@@ -448,14 +501,15 @@ describe("Share again asks first (D-261223-41)", () => {
     await share(w.dm, w.id, mira.id, { audience: "dms" });
     const { context, page } = await open(PHONE, `/c/${w.id}/who-knows-what`, w.dm);
     try {
-      await press(PHONE, page.getByRole("button", { name: "Bree · Player", exact: true }));
+      const list = lineOf(page, "Bree");
+      await openLine(list);
       for (const [entry, picked] of [
         ["Ledger", ["Bree", "Corin"]],
         ["Mira Vell", ["Bree"]],
         ["Mira Vell, secret: The ledgers are forged.", ["Bree"]],
         ["Mira Vell, status", ["Bree"]],
       ] as const) {
-        const picker = await openAgain(page, PHONE, entry);
+        const picker = await openAgain(page, PHONE, list, entry);
         assert.equal(await picker.getByRole("radio", { name: "Chosen players" }).isChecked(), true, entry);
         assert.deepEqual(await ticked(picker), picked, entry);
         await picker.getByRole("button", { name: "Share with Bree", exact: true }).waitFor();
@@ -467,16 +521,14 @@ describe("Share again asks first (D-261223-41)", () => {
         await picker.waitFor({ state: "hidden" });
       }
       // The secret is shared, and nothing else of the page.
-      const picker = await openAgain(page, PHONE, "Mira Vell, secret: The ledgers are forged.");
+      const picker = await openAgain(page, PHONE, list, "Mira Vell, secret: The ledgers are forged.");
       await press(PHONE, picker.getByRole("button", { name: "Share with Bree", exact: true }));
       await page.getByRole("status").filter({ hasText: "Shared with Bree." }).waitFor();
       const { rows } = await db.query<{ audience: string; readers: string[] }>("select audience, readers from page_secrets where id = $1", [secret]);
       assert.deepEqual(rows, [{ audience: "chosen", readers: [bree] }]);
       assert.deepEqual(await stored(mira.id), { audience: "dms", readers: 0 });
 
-      await press(PHONE, page.getByRole("button", { name: "Back to Who knows what", exact: true }));
-      await press(PHONE, page.getByRole("button", { name: "The party · every player and Viewer", exact: true }));
-      const party = await openAgain(page, PHONE, "Mira Vell");
+      const party = await openAgain(page, PHONE, lineOf(page, "The party"), "Mira Vell");
       assert.equal(await party.getByRole("radio", { name: /^The party/ }).isChecked(), true);
       assert.deepEqual(await ticked(party), []);
       await press(PHONE, party.getByRole("button", { name: "Share with the party", exact: true }));
@@ -503,14 +555,15 @@ describe("Who knows what, refused and gated", () => {
     await share(w.dm, w.id, mira.id, { audience: "dms" });
     const { context, page } = await open(PHONE, `/c/${w.id}/who-knows-what`, w.dm);
     try {
-      await press(PHONE, page.getByRole("button", { name: "Bree · Player", exact: true }));
+      const bree = lineOf(page, "Bree");
+      await openLine(bree);
       let answer = () => {};
       const held = new Promise<void>((resolve) => (answer = resolve));
       await page.route(`**/api/campaigns/${w.id}/pages/${mira.id}`, async (route) => {
         await held;
         await route.continue();
       });
-      const picker = await openAgain(page, PHONE, "Mira Vell, secret: The ledgers are forged.");
+      const picker = await openAgain(page, PHONE, bree, "Mira Vell, secret: The ledgers are forged.");
       await picker.getByText("Shared with Corin", { exact: true }).waitFor();
       assert.equal(await picker.getByText(/^Now:/).count(), 0);
       answer();
@@ -535,64 +588,67 @@ describe("Who knows what, refused and gated", () => {
     for (const readers of [[bree, corin], [corin]]) await share(w.dm, w.id, ledger.id, { audience: "chosen", readers });
     const { context, page } = await open(PHONE, `/c/${w.id}/who-knows-what`, w.dm);
     try {
-      await press(PHONE, page.getByRole("button", { name: "Bree · Player", exact: true }));
-      const picker = await openAgain(page, PHONE, "Ledger");
+      const bree = lineOf(page, "Bree");
+      await openLine(bree);
+      const picker = await openAgain(page, PHONE, bree, "Ledger");
       await picker.getByText(/^Now: Corin and you/).waitFor();
       const trashed = await api(w.dm, "DELETE", `/api/campaigns/${w.id}/pages/${ledger.id}`);
       assert.equal(trashed.status, 204, await trashed.clone().text());
       await page.evaluate(SHOWN_AGAIN);
       await picker.waitFor({ state: "hidden" });
-      await region(page, "No longer reads").getByText(/ · In the trash · may remember$/).waitFor();
+      await bree.getByText(/ · In the trash · may remember$/).waitFor();
       assert.equal(await page.getByRole("button", { name: /^Share again/ }).count(), 0);
-      assert.equal(await page.getByRole("heading", { level: 2, name: "Bree" }).evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement), true, "the focus is back on her list");
+      assert.equal(await hasFocus(bree.getByRole("heading").getByRole("button")), true, "the focus is on her line, since the row offers nothing any more");
     } finally {
       await done(context);
     }
   });
 
-  test("a Player who left before their Share again's picker opens is offered no share, and their list closes to the members read again", async () => {
+  test("a Player who left before their Share again's picker opens is offered no share, and their line goes once the members are read again", async () => {
     const w = await campaignWithCast();
     const p = await seedPages(w, 4);
     const { context, page } = await open(PHONE, `/c/${w.id}/who-knows-what`, w.dm);
     try {
-      await press(PHONE, page.getByRole("button", { name: "Corin · Player", exact: true }));
-      const again = page.getByRole("button", { name: "Share again: Ledger", exact: true });
+      const corin = lineOf(page, "Corin");
+      await openLine(corin);
+      const again = corin.getByRole("button", { name: "Share again: Ledger", exact: true });
       await again.waitFor();
       const removed = await api(w.dm, "DELETE", `/api/campaigns/${w.id}/members/${p.ids[1]!}`);
       assert.equal(removed.status, 204, await removed.clone().text());
       await press(PHONE, again);
       await page.getByText("Corin isn't a player here any more.", { exact: true }).waitFor();
-      await page.getByRole("button", { name: "Bree · Player", exact: true }).waitFor();
-      // The list leaves once the members are read again, which may be after the line above shows.
-      await page.getByRole("button", { name: "Corin · Player", exact: true }).waitFor({ state: "hidden" });
+      // The line leaves once the members are read again, which may be after the words above show.
+      await corin.waitFor({ state: "detached" });
+      await lineOf(page, "Bree").waitFor();
       assert.equal(await page.getByRole("dialog").count(), 0);
     } finally {
       await done(context);
     }
   });
 
-  test("a Player who left meets the audience route's refusal at Share again, and their list closes to the members read again", async () => {
+  test("a Player who left meets the audience route's refusal at Share again, and their line goes once the members are read again", async () => {
     const w = await campaignWithCast();
     const p = await seedPages(w, 1);
     const { context, page } = await open(PHONE, `/c/${w.id}/who-knows-what`, w.dm);
     try {
-      await press(PHONE, page.getByRole("button", { name: "Corin · Player", exact: true }));
-      const picker = await openAgain(page, PHONE, "Ledger");
+      const corin = lineOf(page, "Corin");
+      await openLine(corin);
+      const picker = await openAgain(page, PHONE, corin, "Ledger");
       const removed = await api(w.dm, "DELETE", `/api/campaigns/${w.id}/members/${p.ids[1]!}`);
       assert.equal(removed.status, 204, await removed.clone().text());
       await press(PHONE, picker.getByRole("button", { name: "Share with Corin", exact: true }));
-      // Refused as no Player now, the list closes, as a refused read of it does, and the members are read again without Corin.
+      // Refused as no Player now, as a refused read of the list is, and the members are read again without Corin.
       await page.getByText("Corin isn't a player here any more.", { exact: true }).waitFor();
       assert.deepEqual(await stored(p.ledger.id), { audience: "dms", readers: 0 });
-      await page.getByRole("button", { name: "Bree · Player", exact: true }).waitFor();
-      assert.equal(await page.getByRole("button", { name: "Corin · Player", exact: true }).count(), 0);
+      await corin.waitFor({ state: "detached" });
+      await lineOf(page, "Bree").waitFor();
       await layoutOk(page, PHONE, "who-knows-what-left");
     } finally {
       await done(context);
     }
   });
 
-  test("a refusal that lands after the DM moved on to another member's list leaves that list, its words and its line with Undo as they were", async () => {
+  test("a refusal that lands after the DM shared from another member's list takes its own line away and says why, and leaves the other's row with Undo as it was", async () => {
     const w = await campaignWithCast();
     const p = await seedPages(w, 2);
     // A page only Corin no longer reads, so his Share again changes another page than Bree's.
@@ -608,28 +664,27 @@ describe("Who knows what, refused and gated", () => {
         await released;
         await route.continue();
       });
-      await page.getByRole("button", { name: "Bree · Player", exact: true }).click();
-      const held = await openAgain(page, LAPTOP, "Ledger");
+      const [bree, corin] = [lineOf(page, "Bree"), lineOf(page, "Corin")];
+      await openLine(bree);
+      const held = await openAgain(page, LAPTOP, bree, "Ledger");
       await held.getByRole("button", { name: "Share with Bree", exact: true }).click();
       await held.getByRole("button", { name: "Cancel" }).click();
       // Bree leaves, so the held share will be refused naming her.
       const removed = await api(w.dm, "DELETE", `/api/campaigns/${w.id}/members/${p.ids[0]!}`);
       assert.equal(removed.status, 204, await removed.clone().text());
-      await page.getByRole("button", { name: "Back to Who knows what", exact: true }).click();
-      await page.getByRole("button", { name: "Corin · Player", exact: true }).click();
-      await page.getByRole("heading", { level: 2, name: "Corin" }).waitFor();
-      await (await openAgain(page, LAPTOP, "Corin's Map")).getByRole("button", { name: "Share with Corin", exact: true }).click();
-      const line = page.getByRole("status").filter({ hasText: "Shared with Corin." });
-      await line.getByRole("button", { name: "Undo" }).waitFor();
+      await openLine(corin);
+      await (await openAgain(page, LAPTOP, corin, "Corin's Map")).getByRole("button", { name: "Share with Corin", exact: true }).click();
+      const undo = corin.getByRole("button", { name: "Undo: Shared with Corin. Corin's Map", exact: true });
+      await undo.waitFor();
+      await undo.focus();
       const refused = page.waitForResponse((res) => res.url().endsWith(`/pages/${p.ledger.id}/audience`));
       release();
       assert.equal((await refused).status(), 409);
-      // Long enough for the refusal's handlers to run, which a wrong one does at once.
-      await page.waitForTimeout(500);
-      assert.equal(await page.getByRole("heading", { level: 2, name: "Corin" }).count(), 1, "Corin's list stays open");
-      assert.equal(await page.getByText("Bree isn't a player here any more.").count(), 0, "no words of Bree's refusal");
+      await page.getByText("Bree isn't a player here any more.", { exact: true }).waitFor();
+      await bree.waitFor({ state: "detached" });
+      assert.equal(await hasFocus(undo), true, "the words take no focus from what the DM went on to");
       // Corin's controller still stands: its Undo sends and lands.
-      await line.getByRole("button", { name: "Undo" }).click();
+      await undo.click();
       await page.getByRole("status").filter({ hasText: "Corin's Map is back as it was." }).waitFor();
       assert.deepEqual(await stored(map.id), { audience: "dms", readers: 0 });
       assert.deepEqual(await stored(p.ledger.id), { audience: "dms", readers: 0 });
@@ -656,19 +711,26 @@ describe("Who knows what, refused and gated", () => {
     const readers = async () => (await db.query<{ readers: string[] }>("select readers from pages where id = $1", [made.id])).rows[0]!.readers.sort();
     const { context, page } = await open(LAPTOP, `/c/${w.id}/who-knows-what`, w.dm);
     try {
-      await page.getByRole("button", { name: "Bree · Player", exact: true }).click();
-      const picker = await openAgain(page, LAPTOP, title);
+      const bree = lineOf(page, "Bree");
+      await openLine(bree);
+      let picker = await openAgain(page, LAPTOP, bree, title);
       assert.deepEqual(await ticked(picker), ["Bree", ...before]);
       await change(w, idOf, made.id);
       const changed = await readers();
       await picker.getByRole("button", { name: "Share with Bree", exact: true }).click();
-      await picker.getByText(`Who sees ${title} changed since this list was read. Check it, then share it again.`, { exact: true }).waitFor();
+      const refused = picker.getByText(`Who sees ${title} changed since this list was read. Check it, then share it again.`, { exact: true });
+      await refused.waitFor();
       // The refused share wrote nothing.
       assert.deepEqual(await readers(), changed);
       await poll(async () => assert.deepEqual(await ticked(picker), now));
+      // Shut and opened again, the picker says nothing of what was refused before.
+      await picker.getByRole("button", { name: "Cancel", exact: true }).click();
+      picker = await openAgain(page, LAPTOP, bree, title);
+      assert.equal(await refused.count(), 0);
+      await poll(async () => assert.deepEqual(await ticked(picker), now));
       await picker.getByRole("button", { name: "Share with Bree", exact: true }).click();
-      await page.getByRole("status").filter({ hasText: "Shared with Bree." }).getByRole("button", { name: "Undo" }).waitFor();
-      await region(page, "Reads now").getByRole("link", { name: new RegExp(`^${title}`) }).waitFor();
+      await bree.getByRole("button", { name: `Undo: Shared with Bree. ${title}`, exact: true }).waitFor();
+      assert.deepEqual(await entriesOf(bree, "Hidden again"), [`${title} · Shared with Bree · just now`]);
       assert.deepEqual(await readers(), now.map(idOf).sort());
     } finally {
       await done(context);
@@ -707,10 +769,13 @@ describe("Who knows what, refused and gated", () => {
     );
     const { context, page } = await open(PHONE, `/c/${w.id}/who-knows-what`, w.dm);
     try {
-      await press(PHONE, page.getByRole("button", { name: "Bree · Player", exact: true }));
-      const entries = region(page, "Reads now").getByRole("listitem");
+      const entries = lineOf(page, "The party").getByRole("list", { name: "Reads now", exact: true }).getByRole("listitem");
       const more = page.getByRole("button", { name: "Show more", exact: true });
       await more.waitFor();
+      // The rest of what is read first, which promises no number while more may follow it.
+      assert.equal(await entries.count(), 4);
+      await press(PHONE, more);
+      await entries.nth(99).waitFor();
       assert.equal(await entries.count(), 100);
       await more.tap({ trial: true });
       const { x, y, width, height } = (await more.boundingBox())!;
@@ -761,7 +826,7 @@ describe("Who knows what, refused and gated", () => {
     }
   });
 
-  test("a page's line with Undo goes when the campaign is archived, and stays gone when it reopens (OPUS-5)", async () => {
+  test("the Undo beside a page's box goes when the campaign is archived, and stays gone when it reopens (OPUS-5)", async () => {
     const w = await campaignWithCast();
     const made = await newPage(w.dm, w.id, "lore", "Ledger");
     const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${made.id}`, w.dm);
@@ -771,20 +836,20 @@ describe("Who knows what, refused and gated", () => {
       await picker.getByRole("radio", { name: /^The party/ }).click();
       await picker.getByRole("button", { name: "Share with the party", exact: true }).click();
       await picker.waitFor({ state: "hidden" });
-      const line = page.getByRole("status").filter({ hasText: "Shared with the party." });
-      await line.getByRole("button", { name: "Undo" }).waitFor();
+      const undo = page.getByRole("button", { name: "Undo: Shared with the party.", exact: true });
+      await undo.waitFor();
       // Another DM archives the campaign, and the tab reads it again when it is shown again.
       await db.query("update campaigns set archived_at = now() where id = $1", [w.id]);
       await page.evaluate(SHOWN_AGAIN);
       await page.getByText("This campaign is archived, so it's read only for everyone.").first().waitFor();
-      await line.waitFor({ state: "detached" });
+      await undo.waitFor({ state: "detached" });
       // And reopens it.
       await db.query("update campaigns set archived_at = null where id = $1", [w.id]);
       await page.evaluate(SHOWN_AGAIN);
       await page.getByRole("button", { name: "Who sees this page: The party sees this page", exact: true }).waitFor();
-      assert.equal(await page.getByRole("status").filter({ hasText: "Shared with the party." }).count(), 0, "the line set before the archive is gone");
-      // The editor's bar keeps its own Undo, so only a line's is counted.
-      assert.equal(await page.getByRole("status").getByRole("button", { name: "Undo" }).count(), 0);
+      assert.equal(await page.getByRole("status").filter({ hasText: "Shared with the party." }).count(), 0, "what was said before the archive is gone");
+      // The editor's bar keeps its own Undo.
+      assert.equal(await page.getByRole("button", { name: /^Undo: / }).count(), 0);
       assert.deepEqual(await stored(made.id), { audience: "party", readers: 0 });
     } finally {
       await done(context);
@@ -797,11 +862,12 @@ describe("Who knows what's protections", () => {
     assert.ok(watched.length >= 5, "the suite watched its pages");
     assert.deepEqual(seenViolations, []);
     // Chrome logs every answer of 400 or more as a failed resource: the 409s of a share built on a stale read or naming a
-    // Player who left, and the 400 of a cursor whose page went for good.
+    // Player who left, the 409 of the list of one who left, and the 400 of a cursor whose page went for good.
+    const listOfNobody = /^Failed to load resource: the server responded with a status of 409 \(Conflict\) \(\S+\/who-knows-what\?member=[\w-]+\)$/;
     const refusedShare = /^Failed to load resource: the server responded with a status of 409 \(Conflict\) \(\S+\/audience\)$/;
     const staleCursor = /^Failed to load resource: the server responded with a status of 400 \(Bad Request\) \(\S+\/who-knows-what\?member=\S+&after=\S+\)$/;
     for (const watch of consoles) {
-      assert.deepEqual(watch.errors.filter((e) => !refusedShare.test(e) && !staleCursor.test(e)), []);
+      assert.deepEqual(watch.errors.filter((e) => ![refusedShare, listOfNobody, staleCursor].some((known) => known.test(e))), []);
       assert.deepEqual(watch.warnings, []);
     }
   });

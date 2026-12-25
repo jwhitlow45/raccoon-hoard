@@ -62,12 +62,13 @@ export function OpenButton({
  * The next part of a list, under its rows: words alone with an arrow down.
  * It says nothing of open or shut, since it goes on and never back. `edge`
  * is how far in from the column's edge the rows' words start, which its own
- * letters stand on.
+ * letters stand on. Words that say how much is left take a second line where
+ * the column is too narrow for one.
  */
 export function ShowMore({ edge = 0, busy = false, onClick, children = "Show more" }: { edge?: number; busy?: boolean; onClick: () => void; children?: string }) {
   return (
-    <button type="button" {...(edge < HANG ? { "data-hangs": "" } : {})} aria-busy={busy || undefined} onClick={clicks(busy, onClick)} {...drawn(kinds.leave, stateOf({ busy }), { alignSelf: "flex-start", marginLeft: edge - HANG })}>
-      <Words>{children}</Words>
+    <button type="button" data-wraps="" {...(edge < HANG ? { "data-hangs": "" } : {})} aria-busy={busy || undefined} onClick={clicks(busy, onClick)} {...drawn(kinds.leave, stateOf({ busy }), { alignSelf: "flex-start", marginLeft: edge - HANG, maxWidth: `calc(100% - ${edge - HANG}px)` })}>
+      <Words style={{ textAlign: "start" }}>{children}</Words>
       {busy ? <Spinner size={16} doing="Loading" /> : <OpenArrow />}
     </button>
   );

@@ -1,4 +1,4 @@
-import type { AudienceIds, RevealItem } from "#shared/pages.ts";
+import type { AudienceIds, PageAudience, RevealItem } from "#shared/pages.ts";
 import type { KnowsEntry } from "#shared/whoKnows.ts";
 import { idsOf } from "./sharing.ts";
 import type { KnowsWho } from "./whoKnowsWords.ts";
@@ -6,9 +6,15 @@ import type { KnowsWho } from "./whoKnowsWords.ts";
 /*
  * What **Who knows what** decides on the device (docs/design/m4-audiences.md,
  * section 5.5): which entries offer **Share again**, the choice its picker
- * opens with, and how a further 100 entries join those shown. The server decides
- * every change again through the audience route.
+ * opens with, and how a further 100 entries, or the same list read again,
+ * join those shown. The server decides every change again through the
+ * audience route.
  */
+
+/** Whether an audience lets a list's member read what has it: the party's lets every Player and Viewer. */
+export function letsRead(audience: PageAudience, who: KnowsWho): boolean {
+  return audience.kind === "party" || (who.kind === "player" && audience.kind === "chosen" && (audience.readers ?? []).some((r) => r.id === who.id));
+}
 
 /**
  * The choice **Share again**'s picker opens with for an entry the open list's
@@ -42,6 +48,24 @@ export function sharesAgain(entry: Pick<KnowsEntry, "reads" | "trashed" | "audie
 export function appendEntries(shown: readonly KnowsEntry[], more: readonly KnowsEntry[]): KnowsEntry[] {
   const seen = new Set(shown.map((e) => e.entry));
   return [...shown, ...more.filter((e) => !seen.has(e.entry))];
+}
+
+/**
+ * A list read again, with the entries of `kept` as they were and where they
+ * stood, each after the entry it followed among those no longer read. They
+ * were shared again a moment ago, so the new answer has them elsewhere, and
+ * an entry that moved then would take **Undo** from under a finger.
+ */
+export function keepEntries(shown: readonly KnowsEntry[], read: readonly KnowsEntry[], kept: ReadonlySet<string>): KnowsEntry[] {
+  const out = read.filter((e) => !kept.has(e.entry));
+  const place = (entry: string) => out.findIndex((e) => e.entry === entry && !e.reads);
+  for (const [i, e] of shown.entries()) {
+    if (!kept.has(e.entry)) continue;
+    const before = shown.slice(0, i).findLast((b) => place(b.entry) >= 0);
+    const first = out.findIndex((b) => !b.reads);
+    out.splice(before !== undefined ? place(before.entry) + 1 : first < 0 ? out.length : first, 0, e);
+  }
+  return out;
 }
 
 /**

@@ -235,13 +235,12 @@ describe("who knows what", () => {
     const breeList = await list(dm, campaign, bree.id);
     assert.deepEqual(breeList.map(said), [
       [b, true, "shared chosen", false],
-      [a, true, "shared party", false],
       [d, false, "hidden chosen", false],
       [e, false, "shared party", true],
     ]);
     assert.deepEqual(
       breeList.map((x) => x.change?.at),
-      [bAt, at.a, at.d, at.e],
+      [bAt, at.d, at.e],
     );
     assert.deepEqual(breeList[0]!.audience, {
       kind: "chosen",
@@ -250,24 +249,24 @@ describe("who knows what", () => {
         { id: corin.id, displayName: "Corin" },
       ].sort((x, y) => (x.displayName < y.displayName ? -1 : 1)),
     });
-    assert.deepEqual(breeList[2]!.audience, { kind: "dms", readers: [] });
+    assert.deepEqual(breeList[1]!.audience, { kind: "dms", readers: [] });
     assert.ok(breeList.every((x) => x.title.startsWith("Canary page ") && x.type === "person"));
 
     // Corin reads b since its last change, which gave it to Corin and not to Bree.
     assert.deepEqual((await list(dm, campaign, corin.id)).map(said), [
       [b, true, "shared chosen", false],
       [c, true, "shared chosen", false],
-      [a, true, "shared party", false],
       [e, false, "shared party", true],
     ]);
     assert.equal((await list(dm, campaign, corin.id))[1]!.change?.at, cAt);
+    // What the party reads now stands in its own list alone.
     assert.deepEqual((await list(dm, campaign, "party")).map(said), [
       [a, true, "shared party", false],
       [e, false, "shared party", true],
     ]);
   });
 
-  test("a party page counts for a Player who joined after it was shared and after it was hidden, and a Player who left and came back may remember what was shared with them", async () => {
+  test("a page hidden from the party counts for a Player who joined after it was, what the party reads now is in no Player's list, and a Player who left and came back may remember what was shared with them", async () => {
     const { dm, bree, campaign } = await table();
     const [shown, hidden, mine] = [await page(campaign), await page(campaign), await page(campaign)];
     await shared(dm, campaign, shown, party);
@@ -276,7 +275,8 @@ describe("who knows what", () => {
     await shared(dm, campaign, mine, chosen(bree));
     const dana = await member("Dana");
     await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'player')", [campaign, dana.id]);
-    assert.deepEqual((await list(dm, campaign, dana.id)).map(said), [
+    assert.deepEqual((await list(dm, campaign, dana.id)).map(said), [[hidden, false, "hidden party", false]]);
+    assert.deepEqual((await list(dm, campaign, "party")).map(said), [
       [shown, true, "shared party", false],
       [hidden, false, "hidden party", false],
     ]);
@@ -286,7 +286,6 @@ describe("who knows what", () => {
     assert.deepEqual((await owner.query<{ audience: string }>("select audience from pages where id = $1", [mine])).rows[0]!.audience, "dms");
     const back = await list(dm, campaign, bree.id);
     assert.deepEqual(back.map(said), [
-      [shown, true, "shared party", false],
       [mine, false, "shared chosen", false],
       [hidden, false, "hidden party", false],
     ]);
@@ -329,13 +328,10 @@ describe("who knows what", () => {
     assert.equal((await owner.query("select 1 from reveals where page_id = $1 and seq = 1", [trimmed])).rowCount, 0, "the share went");
     // Made the party's as the owner, as no route makes a page, with no history at all.
     const never = await page(campaign, { audience: "party" });
-    assert.deepEqual((await list(dm, campaign, bree.id)).map(said), [...[trimmed, never].sort().map((id) => [id, true, null, false])]);
+    assert.deepEqual((await list(dm, campaign, bree.id)).map(said), [[trimmed, true, null, false]]);
     // The party reads its page, and Corin, whom the newest change took off the trimmed page, may remember it.
     assert.deepEqual((await list(dm, campaign, "party")).map(said), [[never, true, null, false]]);
-    assert.deepEqual((await list(dm, campaign, corin.id)).map(said), [
-      [never, true, null, false],
-      [trimmed, false, "hidden chosen", false],
-    ]);
+    assert.deepEqual((await list(dm, campaign, corin.id)).map(said), [[trimmed, false, "hidden chosen", false]]);
 
     // In a campaign of its own, shared with the party, then the allowance took that change as the campaign's oldest:
     // 2,064 newer changes of 16,256 bytes on other pages leave 1,792 bytes of the 32 MiB, and a change naming 120
@@ -357,7 +353,6 @@ describe("who knows what", () => {
     const many = await insertPlayers(owner, other.campaign, 120);
     await shared(other.dm, other.campaign, await page(other.campaign), { audience: "chosen", readers: many });
     assert.equal((await owner.query("select 1 from reveals where id = $1", [gone])).rowCount, 0, "the allowance took the share");
-    assert.deepEqual((await list(other.dm, other.campaign, other.bree.id)).map(said), [[taken, true, null, false]]);
     assert.deepEqual((await list(other.dm, other.campaign, "party")).map(said), [[taken, true, null, false]]);
   });
 
@@ -390,26 +385,27 @@ describe("who knows what", () => {
     assert.equal((await knows(dm, campaign, { member: bree.id })).statusCode, 409);
   });
 
-  test("100 entries a request, newest first, paged by the last entry's page ID, with a cursor that no longer places answered 400", async () => {
+  test("100 entries a request, newest first, paged by the last entry's page ID and with the whole list's counts, with a cursor that no longer places answered 400", async () => {
     const { dm, bree, campaign } = await table();
     const made: string[] = [];
-    for (let i = 0; i < 230; i++) made.push(await insertPage(owner, { campaign, audience: i < 205 ? "party" : "dms" }));
+    for (let i = 0; i < 230; i++) made.push(await insertPage(owner, { campaign, audience: i < 205 ? "chosen" : "dms", readers: i < 205 ? [bree.id] : [] }));
     // Each page's share, as the owner, a second apart, oldest first, then the last 25 shared and hidden again.
     await owner.query(
-      `insert into reveals (campaign_id, page_id, id, from_audience, to_audience, seq, at)
-       select $1, p.id, gen_random_uuid(), 'dms', 'party', 1, timestamptz '2026-01-01' + make_interval(secs => p.n)
+      `insert into reveals (campaign_id, page_id, id, from_audience, to_audience, to_readers, seq, at)
+       select $1, p.id, gen_random_uuid(), 'dms', 'chosen', array[$3::uuid], 1, timestamptz '2026-01-01' + make_interval(secs => p.n)
          from unnest($2::uuid[]) with ordinality as p (id, n)`,
-      [campaign, made],
+      [campaign, made, bree.id],
     );
     await owner.query(
-      `insert into reveals (campaign_id, page_id, id, from_audience, to_audience, seq, at)
-       select $1, p.id, gen_random_uuid(), 'party', 'dms', 2, timestamptz '2026-02-01' + make_interval(secs => p.n)
+      `insert into reveals (campaign_id, page_id, id, from_audience, from_readers, to_audience, seq, at)
+       select $1, p.id, gen_random_uuid(), 'chosen', array[$3::uuid], 'dms', 2, timestamptz '2026-02-01' + make_interval(secs => p.n)
          from unnest($2::uuid[]) with ordinality as p (id, n)`,
-      [campaign, made.slice(205)],
+      [campaign, made.slice(205), bree.id],
     );
     const first = (await knows(dm, campaign, { member: bree.id })).json<KnowsEntriesAnswer>();
     assert.equal(first.entries.length, 100);
     assert.equal(first.after, first.entries.at(-1)!.pageId);
+    assert.deepEqual(first.counts, { reads: 205, hidden: 25 });
     const all = await list(dm, campaign, bree.id);
     assert.deepEqual(
       all.map((x) => x.pageId),
@@ -423,6 +419,7 @@ describe("who knows what", () => {
       all.slice(200).map((x) => x.pageId),
     );
     assert.equal(last.after, null);
+    assert.deepEqual(last.counts, { reads: 205, hidden: 25 });
     // A page deleted for good, a page of no list and a made-up ID no longer place.
     await owner.query("delete from pages where id = $1", [made[50]]);
     const outside = await insertPage(owner, { campaign });
@@ -433,7 +430,7 @@ describe("who knows what", () => {
     }
     // Ties in time go by page ID.
     await owner.query("update reveals set at = timestamptz '2026-03-01' where campaign_id = $1", [campaign]);
-    const tied = await list(dm, campaign, "party");
+    const tied = await list(dm, campaign, bree.id);
     assert.deepEqual(
       tied.map((x) => x.pageId),
       [...made.slice(0, 50), ...made.slice(51, 205)].sort().concat([...made.slice(205)].sort()),
@@ -478,7 +475,7 @@ describe("who knows what", () => {
     const { dm, bree, campaign } = await table();
     await insertPage(owner, { campaign, owner: bree.id });
     await insertPage(owner, { campaign, owner: dm.id });
-    const shown = await page(campaign, { audience: "party" });
+    const shown = await page(campaign, { audience: "chosen", readers: [bree.id] });
     assert.deepEqual((await list(dm, campaign, bree.id)).map((x) => x.pageId), [shown]);
     await owner.query("update campaigns set archived_at = now() where id = $1", [campaign]);
     assert.deepEqual((await list(dm, campaign, bree.id)).map((x) => x.pageId), [shown]);

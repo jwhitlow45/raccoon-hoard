@@ -255,7 +255,8 @@ function wrappedLabels(): string[] {
     const style = w.getComputedStyle(el);
     if (style.display === "none" || style.visibility === "hidden") continue;
     const text = (el.textContent ?? "").trim();
-    if (text === "" || el.closest("[contenteditable=true]") !== null) continue;
+    // So are a line that opens a part and says under its title what the part is about.
+    if (text === "" || el.closest("[contenteditable=true], h2, h3") !== null) continue;
     // The label's text alone, since an icon beside it sits at its own height. A line box below another's bottom is a second line.
     const rects: Rect[] = [];
     const walker = w.document.createTreeWalker(el, 4);
@@ -420,8 +421,7 @@ describe("screens", () => {
 
         // Who knows what: the party's pages, one with a cover and one without.
         await page.goto(`${server.origin}/c/${campaign.id}/who-knows-what`);
-        await press(size, page.getByRole("button", { name: "The party · every player and Viewer", exact: true }));
-        await page.getByRole("region", { name: "Reads now", exact: true }).locator("li").nth(1).waitFor();
+        await page.getByRole("region", { name: "The party", exact: true }).getByRole("listitem").nth(1).waitFor();
         await coversLoaded(page, "main img[data-cover]");
         const knowsEdges = await nameEdges(page, "main li a > span:nth-child(2)");
         assert.ok(knowsEdges.length >= 2);

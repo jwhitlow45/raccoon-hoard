@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { drawn, kinds } from "../lib/kinds.ts";
 import { cardPadding, color, font, gap, leading, space, weight } from "../lib/theme.ts";
 import { card } from "./Form.tsx";
@@ -25,12 +25,14 @@ export function FoldCard({ children }: { children: ReactNode }) {
  * line, for one that can be long and stands whole in the part. A part that
  * was open once stays in the page while its line is shut, so what was typed
  * in it is still there. `whole` is a title that keeps one line wherever the
- * card has the room, with the value under it where both don't fit. `level`
- * is the heading's. `types` puts the cursor in the part's first field as a
- * tap opens it. A part that shuts with the focus in it gives the focus to
- * its line.
+ * card has the room, with the value under it where both don't fit. `keeps`
+ * is a value that changes with what somebody does in the part: the line
+ * stays as tall as any value has made it, so nothing under it moves, until
+ * the page is opened again. `level` is the heading's. `types` puts the
+ * cursor in the part's first field as a tap opens it. A part that shuts with
+ * the focus in it gives the focus to its line.
  */
-export function Fold({ id, label, title, mark, under, value, holds, cuts = false, open, toggle, types = false, whole = false, level = 3, lineRef, children }: { id: string; label?: string; title: string; mark?: ReactNode; under?: string | undefined; value?: ReactNode; holds?: ReactNode; cuts?: boolean; open: boolean; toggle: () => void; types?: boolean; whole?: boolean; level?: 2 | 3; lineRef?: RefObject<HTMLButtonElement | null>; children: ReactNode }) {
+export function Fold({ id, label, title, mark, under, value, holds, cuts = false, keeps = false, open, toggle, types = false, whole = false, level = 3, lineRef, children }: { id: string; label?: string; title: string; mark?: ReactNode; under?: string | undefined; value?: ReactNode; holds?: ReactNode; cuts?: boolean; keeps?: boolean; open: boolean; toggle: () => void; types?: boolean; whole?: boolean; level?: 2 | 3; lineRef?: RefObject<HTMLButtonElement | null>; children: ReactNode }) {
   const [opened, setOpened] = useState(open);
   if (open && !opened) setOpened(true);
   const ownLine = useRef<HTMLButtonElement>(null);
@@ -42,6 +44,8 @@ export function Fold({ id, label, title, mark, under, value, holds, cuts = false
     if (!open && part.current?.contains(document.activeElement)) line.current?.focus();
     tapped.current = false;
   }, [open, types, line]);
+  const [said, setSaid] = useState<readonly string[]>([]);
+  if (keeps && typeof value === "string" && !said.includes(value)) setSaid([...said, value]);
   const Heading = `h${level}` as const;
   const says = under === undefined ? null : <span style={{ fontSize: font.small, fontWeight: weight.regular, color: color.textMuted, lineHeight: leading.body, overflowWrap: "break-word" }}>{under}</span>;
   return (
@@ -59,16 +63,28 @@ export function Fold({ id, label, title, mark, under, value, holds, cuts = false
           {...drawn(kinds.openLine, "rest", { display: "flex", width: "100%", minHeight: 56, paddingBlock: space(2.5), paddingInline: cardPadding, gap: gap.within + gap.line, outlineOffset: -4, textAlign: "left", whiteSpace: "normal" })}
         >
           {mark}
-          <span style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: gap.within + gap.line }}>
-            <span style={{ flex: whole ? "1 1 auto" : `1 1 ${space(24)}px`, minWidth: "min-content", display: "flex", flexDirection: "column" }}>
-              <Words style={{ fontWeight: weight.bold, lineHeight: leading.tight }}>{title}</Words>
-              {!whole && says}
+          <span style={{ flex: "1 1 auto", minWidth: 0, display: "grid", gridTemplateColumns: "minmax(0, 1fr)" }}>
+            <span style={row}>
+              <span style={titleOf(whole)}>
+                <Words style={titleWords}>{title}</Words>
+                {!whole && says}
+              </span>
+              {(value ?? holds) !== undefined && (
+                <Words style={{ ...valueWords, visibility: value === undefined ? "hidden" : undefined, ...(cuts ? { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } : {}) }}>{value ?? holds}</Words>
+              )}
+              {/* The value stands beside the title alone, so what is said under the two has the whole line. */}
+              {whole && says !== null && <span style={{ flex: "1 0 100%", display: "flex", flexDirection: "column", minWidth: 0 }}>{says}</span>}
             </span>
-            {(value ?? holds) !== undefined && (
-              <Words style={{ flex: "0 1 auto", maxWidth: "100%", overflowWrap: "break-word", fontSize: font.body, fontWeight: weight.regular, lineHeight: leading.tight, color: color.textMuted, visibility: value === undefined ? "hidden" : undefined, ...(cuts ? { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } : {}) }}>{value ?? holds}</Words>
-            )}
-            {/* The value stands beside the title alone, so what is said under the two has the whole line. */}
-            {whole && says !== null && <span style={{ flex: "1 0 100%", display: "flex", flexDirection: "column", minWidth: 0 }}>{says}</span>}
+            {said
+              .filter((earlier) => earlier !== value)
+              .map((earlier) => (
+                <span key={earlier} aria-hidden="true" style={{ ...row, visibility: "hidden" }}>
+                  <span style={titleOf(whole)}>
+                    <Words room={title} style={titleWords} />
+                  </span>
+                  <Words room={earlier} style={valueWords} />
+                </span>
+              ))}
           </span>
           <OpenArrow open={open} />
         </button>
@@ -79,3 +95,9 @@ export function Fold({ id, label, title, mark, under, value, holds, cuts = false
     </section>
   );
 }
+
+/** A line's title and its value beside it, or under it where both don't fit. Where a line keeps room for a longer value, the title stays at the top of it, where it was. */
+const row: CSSProperties = { gridArea: "1 / 1", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "center", alignContent: "flex-start", columnGap: gap.within + gap.line };
+const titleOf = (whole: boolean): CSSProperties => ({ flex: whole ? "1 1 auto" : `1 1 ${space(24)}px`, minWidth: "min-content", display: "flex", flexDirection: "column" });
+const titleWords: CSSProperties = { fontWeight: weight.bold, lineHeight: leading.tight };
+const valueWords: CSSProperties = { flex: "0 1 auto", maxWidth: "100%", overflowWrap: "break-word", fontSize: font.body, fontWeight: weight.regular, lineHeight: leading.tight, color: color.textMuted };

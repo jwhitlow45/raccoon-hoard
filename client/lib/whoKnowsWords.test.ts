@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { KnowsEntry } from "#shared/whoKnows.ts";
-import { itemWords, emptyWords, entryLine, entryName, entryWords, KNOWS_WORDS, memberRowWords, notPlayerWords, partyRowWords, shareAgainName, whoWords, type KnowsWho } from "./whoKnowsWords.ts";
+import { itemWords, countWords, emptyWords, entryLine, entryName, entryWords, justNowWords, KNOWS_WORDS, notPlayerWords, shareAgainName, sharedRoom, showRestWords, whoWords, type KnowsWho } from "./whoKnowsWords.ts";
 
 /** The words of Who knows what (docs/design/m4-audiences.md, section 5.5, Appendix C). */
 
@@ -18,13 +18,39 @@ test("the screen's own words, as Appendix C writes them", () => {
   assert.equal(KNOWS_WORDS.title, "Who knows what");
   assert.equal(KNOWS_WORDS.intro, "What each player can read, and what was hidden from them again.");
   assert.equal(KNOWS_WORDS.readsNow, "Reads now");
-  assert.equal(KNOWS_WORDS.noLonger, "No longer reads");
+  assert.equal(KNOWS_WORDS.hiddenAgain, "Hidden again");
   assert.equal(KNOWS_WORDS.shareAgain, "Share again");
   assert.equal(KNOWS_WORDS.showMore, "Show more");
-  assert.equal(memberRowWords({ displayName: "Bree" }), "Bree · Player");
-  assert.equal(partyRowWords(), "The party · every player and Viewer");
   assert.equal(whoWords(bree), "Bree");
   assert.equal(whoWords(party), "The party");
+});
+
+test("a line says how much is in it, the party's of what is shared, a Player's of what is theirs beyond it", () => {
+  assert.equal(countWords(party, { reads: 17, hidden: 2 }), "17 shared, 2 hidden again");
+  assert.equal(countWords(party, { reads: 1, hidden: 0 }), "1 shared");
+  assert.equal(countWords(party, { reads: 0, hidden: 0 }), "nothing yet");
+  assert.equal(countWords(party, { reads: 0, hidden: 1 }), "nothing now, 1 hidden again", "never yet over what they may remember");
+  assert.equal(countWords(bree, { reads: 2, hidden: 1 }), "2 of their own, 1 hidden again");
+  assert.equal(countWords(bree, { reads: 0, hidden: 0 }), "nothing of their own");
+  assert.equal(showRestWords(13, 2), "Show 13 more and 2 hidden again");
+  assert.equal(showRestWords(2, 0), "Show 2 more");
+});
+
+test("an entry changed on this page says so only where the change gave it to the list's member or took it", () => {
+  const chosen = (...ids: string[]) => ({ kind: "chosen" as const, readers: ids.map((id) => ({ id, displayName: id })) });
+  const theParty = { kind: "party" as const, readers: [] };
+  const dms = { kind: "dms" as const, readers: [] };
+  assert.deepEqual(justNowWords({ reads: false }, bree, chosen("b", "c")), { shared: true, words: "Shared with Bree · just now" });
+  assert.deepEqual(justNowWords({ reads: false }, bree, theParty), { shared: true, words: "Shared with the party · just now" });
+  assert.deepEqual(justNowWords({ reads: false }, party, theParty), { shared: true, words: "Shared with the party · just now" });
+  assert.equal(justNowWords({ reads: false }, bree, chosen("c")), null, "Corin's alone");
+  assert.equal(justNowWords({ reads: false }, party, chosen("b")), null, "one Player is not the party");
+  assert.equal(justNowWords({ reads: false }, bree, dms), null, "after Undo it says what it said before");
+  assert.equal(justNowWords({ reads: true }, bree, chosen("b", "c")), null);
+  assert.deepEqual(justNowWords({ reads: true }, bree, dms), { shared: false, words: "Hidden from Bree · just now · may remember" });
+  // Everything it can say of a share has its room.
+  assert.deepEqual(sharedRoom(bree), ["Shared with the party · just now", "Shared with Bree · just now"]);
+  assert.deepEqual(new Set(sharedRoom(party)), new Set(["Shared with the party · just now"]));
 });
 
 test("a page read now says how it is read now, from its current audience, and the day of the change that gave it", () => {
@@ -48,10 +74,11 @@ test("a page no longer read says the change that took it or gave it, the trash, 
   assert.equal(entryWords({ ...hidden, change: null }, bree, now), "may remember");
 });
 
-test("an empty list says yet only when nothing was shared, and now when something was hidden again", () => {
-  assert.equal(emptyWords(bree, false), "Nothing is shared with Bree yet.");
+test("an empty list says yet only when nothing was shared, and now when something was hidden again, and a Player's that they read what the party does", () => {
   assert.equal(emptyWords(party, false), "Nothing is shared with the party yet.");
-  assert.equal(emptyWords(bree, true), "Nothing is shared with Bree now.");
+  assert.equal(emptyWords(party, true), "Nothing is shared with the party now.");
+  assert.equal(emptyWords(bree, false), "Reads what the party reads, and nothing more.");
+  assert.equal(emptyWords(bree, true), "Reads what the party reads, and nothing more.");
 });
 
 test("a Player who is no Player now, and Share again's name", () => {

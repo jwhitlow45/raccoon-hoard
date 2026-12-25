@@ -803,11 +803,17 @@ const LETS_READ = (audience: string, readers: string) => `(${audience} = 'party'
  * (LEAVE-SOL-02). The cursor's place is read in the same statement too, so
  * the next request starts after it as it stands then, and `"no_cursor"`
  * answers a cursor that names no entry of the member's list.
+ *
+ * A Player's list leaves out what the party reads now, which the party's
+ * own list says once for them all. `counts` says how many entries each
+ * part holds, whatever this request sends of them.
  */
 export async function projectWhoKnows(q: Queryable, campaignId: string, member: string | null, after?: string): Promise<KnowsEntriesAnswer | "no_cursor" | "not_a_player"> {
   const { rows: answered } = await q.query<
     {
       player: boolean;
+      count_reads: number;
+      count_hidden: number;
       id: string;
       entry: string;
       item: RevealItemKind;
@@ -860,7 +866,7 @@ export async function projectWhoKnows(q: Queryable, campaignId: string, member: 
     change: r.at === null || r.hidden === null || r.via === null ? null : { at: r.at.toISOString(), hidden: r.hidden, via: r.via },
     cover: listCover(r),
   }));
-  return { entries, after: more ? (entries.at(-1)?.entry ?? null) : null };
+  return { entries, after: more ? (entries.at(-1)?.entry ?? null) : null, counts: { reads: answered[0].count_reads, hidden: answered[0].count_hidden } };
 }
 
 /** How much of a secret's words its entry in Who knows what carries, so the DM tells two secrets of a page apart. */
@@ -901,7 +907,8 @@ const KNOWS_EXCERPT_MAX = 80;
  * overlap (M4C4-ASTRA-06), and a page with no change kept lets them read
  * it throughout as it does now. An entry's key is its page's ID, and for
  * an item the page's ID with the item's, which also orders entries that
- * share a time. The cursor's place is found once, in `cur`, materialized
+ * share a time. What the party reads now stays out of a Player's `dated`,
+ * and `tally` counts what is left. The cursor's place is found once, in `cur`, materialized
  * and joined, so a later request costs what the first does: a test for it
  * inside each row's filter reads `placed` again for every row
  * (hoard-m4-build4's OPUS-1), which server/http/whoKnows.itest.ts fails in
@@ -934,23 +941,23 @@ export const WHO_KNOWS_SQL = `with hist as (
                window i as (partition by c.page_id, c.item, c.secret_id, c.field_key order by c.seq rows between unbounded preceding and unbounded following)) w
         group by w.page_id, w.item, w.secret_id, w.field_key),
      ent as (
-       select e.page_id, e.item, e.secret_id, e.field_key, bool_or(e.now) as now, bool_or(e.lets) as lets, bool_or(e.live) as live,
+       select e.page_id, e.item, e.secret_id, e.field_key, bool_or(e.now) as now, bool_or(e.lets) as lets, bool_or(e.party) as party, bool_or(e.live) as live,
               max(e.gave) as gave, max(e.took) as took, max(e.last) as last, max(e.gave_at) as gave_at, max(e.gave_via) as gave_via,
               max(e.last_at) as last_at, bool_or(e.last_hidden) as last_hidden, max(e.last_via) as last_via, range_agg(e.lets_at) as lets_at
-         from (select h.page_id, h.item, h.secret_id, h.field_key, false as now, null::boolean as lets, null::boolean as live,
+         from (select h.page_id, h.item, h.secret_id, h.field_key, false as now, null::boolean as lets, null::boolean as party, null::boolean as live,
                       h.gave, h.took, h.last, h.gave_at, h.gave_via, h.last_at, h.last_hidden, h.last_via, h.lets_at
                  from hist h
                union all
-               select p.id, 'page', null, null, true, ${LETS_READ("p.audience", "p.readers")}, p.trashed_at is null,
+               select p.id, 'page', null, null, true, ${LETS_READ("p.audience", "p.readers")}, p.audience = 'party', p.trashed_at is null,
                       null, null, null, null, null, null, null, null, null
                  from pages p where p.campaign_id = $1 and p.owner_id is null
                union all
-               select s.page_id, 'secret', s.id, null, true, ${LETS_READ("s.audience", "s.readers")}, null,
+               select s.page_id, 'secret', s.id, null, true, ${LETS_READ("s.audience", "s.readers")}, s.audience = 'party', null,
                       null, null, null, null, null, null, null, null, null
                  from page_secrets s where s.campaign_id = $1
                union all
                select v.page_id, case when v.part = 'title' then 'title' else 'field' end, null, case when v.part = 'title' then null else v.part end,
-                      true, ${LETS_READ("v.audience", "v.readers")}, null,
+                      true, ${LETS_READ("v.audience", "v.readers")}, v.audience = 'party', null,
                       null, null, null, null, null, null, null, null, null
                  from page_true_values v where v.campaign_id = $1) e
         group by e.page_id, e.item, e.secret_id, e.field_key),
@@ -958,6 +965,7 @@ export const WHO_KNOWS_SQL = `with hist as (
        select e.*,
               bool_or(e.now) filter (where e.item = 'page') over g as dm_page,
               bool_or(e.live and e.lets) filter (where e.item = 'page') over g as page_reads,
+              bool_or(e.live and e.party) filter (where e.item = 'page') over g as page_party,
               bool_or(not e.live) filter (where e.item = 'page') over g as page_trashed,
               range_agg(case when e.lets_at is not null then e.lets_at when e.lets then '{[0,)}'::int4multirange else '{}'::int4multirange end)
                 filter (where e.item = 'page') over g as page_lets_at
@@ -966,7 +974,9 @@ export const WHO_KNOWS_SQL = `with hist as (
      dated as (
        select d.*, d.reads and d.gave > coalesce(d.took, 0) as given
          from (select q.*, case when q.item = 'page' then q.live and q.lets else q.page_reads and q.lets end as reads
-                 from paged q where q.dm_page and q.now) d),
+                 from paged q
+                where q.dm_page and q.now
+                  and ($2::uuid is null or not case when q.item = 'page' then q.live and q.party else q.page_party and q.party end)) d),
      placed as (
        select l.page_id, l.item, l.secret_id, coalesce(l.secret_id::text, l.field_key, '') as ikey,
               case when l.item = 'page' then l.page_id::text else l.page_id::text || '/' || l.item || '/' || coalesce(l.secret_id::text, l.field_key, '') end as entry,
@@ -985,11 +995,14 @@ export const WHO_KNOWS_SQL = `with hist as (
            or (c.entry is not null and (s.part > c.part or (s.part = c.part and (s.sort_at < c.sort_at or (s.sort_at = c.sort_at and s.entry >= c.entry)))))
         order by s.part, s.sort_at desc, s.entry
         limit $4),
+     -- Materialized as cur is, or the join below may count the whole list again for each row it sends.
+     tally as materialized (select count(*) filter (where c.reads)::int as count_reads, count(*) filter (where not c.reads)::int as count_hidden from placed c),
      -- Whether the member is a Player now, in this statement, which a list of no Player never reaches.
      who as materialized (
        select $2::uuid is null or exists (select 1 from campaign_members m where m.campaign_id = $1 and m.account_id = $2::uuid and m.role = 'player') as player)
-select w.player, x.*
+select w.player, n.*, x.*
   from who w
+  cross join tally n
   left join lateral (
     select s.page_id as id, s.entry, s.item, s.ikey, ${VIEWER_TITLE("p")} as title, p.type, s.reads, s.trashed, s.at, s.hidden, s.via, ${AUDIENCE},
            case when si.id is not null then json_build_object('kind', ${SHOWN_KIND("si")}, 'readers', ${READERS_JSON("si")})

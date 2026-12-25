@@ -32,6 +32,7 @@ import { projectWhoKnows } from "./project.ts";
  * As built of milestone 4c's commit 4's review fixes). Its invariants:
  *
  * - **Reads now** is exactly the DM pages outside the trash whose current audience is the party's, or chosen Players' naming the member, whatever history holds, so a page read now is never missing (D-261206-39).
+ * - **A Player's list leaves out what the party reads now**, page or item, which the party's own list holds, and `counts` says how many entries each part of a list holds.
  * - **Its date** is the newest kept change that let the member read the page when the one before did not, unless a kept change since took it away, else none, "Shared before the history kept".
  * - **No longer reads** is exactly the other DM pages a kept change let the member read on either side, each dated by the newest such change, hidden when that change took it away.
  * - **The party's changes count for every Player**, those who joined after them and those who left and came back included.
@@ -142,6 +143,7 @@ function modelList(pages: readonly ModelPage[], history: readonly ModelChange[],
     for (const it of [{ kind: "page" as const, key: "", audience: p.audience }, ...p.items]) {
       const kept = history.filter((c) => c.page === p.id && c.item === it.kind && c.key === it.key && (lets(c.from, who) || lets(c.to, who))).sort((a, b) => b.seq - a.seq);
       const reads = pageReads && lets(it.audience, who);
+      if (who !== "party" && !p.trashed && lets(p.audience, "party") && lets(it.audience, "party")) continue;
       let dating: ModelChange | null = null;
       if (reads) {
         for (const c of kept) {
@@ -298,6 +300,7 @@ test("every Player's list and the party's equal the model's, through shares, hid
         const got = await withScope(app, dm, (tx) => projectWhoKnows(tx, campaign, who === "party" ? null : accounts[who]!));
         assert.ok(got !== "no_cursor" && got !== "not_a_player");
         assert.equal(got.after, null);
+        assert.deepEqual(got.counts, { reads: got.entries.filter((e) => e.reads).length, hidden: got.entries.filter((e) => !e.reads).length });
         const expected = modelList(pages, history, who)
           .map((e) => ({ ...e, at: e.change === null ? null : at.get(`${e.change.page} ${e.change.seq}`)! }))
           .sort((a, b) => (a.reads !== b.reads ? (a.reads ? -1 : 1) : (b.at?.getTime() ?? -Infinity) - (a.at?.getTime() ?? -Infinity) || (a.entry < b.entry ? -1 : 1)));

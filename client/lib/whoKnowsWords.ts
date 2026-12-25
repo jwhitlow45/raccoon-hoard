@@ -1,12 +1,14 @@
 import { PAGE_TYPES } from "#shared/pageTypes.ts";
-import type { KnowsEntry, KnowsMember } from "#shared/whoKnows.ts";
+import type { PageAudience } from "#shared/pages.ts";
+import type { KnowsEntriesAnswer, KnowsEntry } from "#shared/whoKnows.ts";
 import { shortDayWords } from "./trashWords.ts";
+import { letsRead } from "./whoKnows.ts";
 
 /**
  * The words of **Who knows what** (docs/design/m4-audiences.md, section 5.5,
- * Appendix C): its members, each member's list of what they read now and
- * what they no longer read, and its refusals, in one place so the screen
- * says each state the same way. Words Appendix C leaves out are marked. A
+ * Appendix C): the line of the party and of each Player, the list it opens
+ * of what they read now and what was hidden from them again, and its
+ * refusals, in one place so the screen says each state the same way. Words Appendix C leaves out are marked. A
  * title or a display name is whatever its writer typed, so every sentence
  * here reads with any of them.
  */
@@ -15,15 +17,17 @@ export const KNOWS_WORDS = {
   title: "Who knows what",
   intro: "What each player can read, and what was hidden from them again.",
   readsNow: "Reads now",
-  noLonger: "No longer reads",
+  hiddenAgain: "Hidden again",
   shareAgain: "Share again",
   showMore: "Show more",
   beforeHistory: "Shared before the history kept",
   mayRemember: "may remember",
   // Words Appendix C leaves out.
   loading: "Loading…",
+  notRead: "Couldn't be read",
   inTrash: "In the trash",
-  allMembers: "Back to Who knows what",
+  everyone: "Every player and Viewer reads this",
+  nothingMore: "Reads what the party reads, and nothing more.",
   // The picker's words for a campaign with no Players.
   noPlayers: "No players yet. Invite them from Members.",
 } as const;
@@ -31,17 +35,23 @@ export const KNOWS_WORDS = {
 /** Whose list is open: a Player's, by display name, or the party's, which counts what every Player and Viewer reads. */
 export type KnowsWho = { kind: "party" } | { kind: "player"; id: string; displayName: string };
 
-/** A member's row: "Bree · Player". */
-export function memberRowWords(member: Pick<KnowsMember, "displayName">): string {
-  return `${member.displayName} · Player`;
+/**
+ * How much a list holds, at the end of its line: "17 shared, 2 hidden
+ * again" for the party, and for a Player "2 of their own", since theirs says
+ * only what goes beyond what the party reads.
+ */
+export function countWords(who: KnowsWho, counts: KnowsEntriesAnswer["counts"]): string {
+  const { reads, hidden } = counts;
+  const now = who.kind === "player" ? `${reads === 0 ? "nothing" : reads} of their own` : reads > 0 ? `${reads} shared` : hidden > 0 ? "nothing now" : "nothing yet";
+  return hidden === 0 ? now : `${now}, ${hidden} hidden again`;
 }
 
-/** The party's row, after every Player's. */
-export function partyRowWords(): string {
-  return "The party · every player and Viewer";
+/** What opens the rest of a list past its newest: "Show 13 more and 2 hidden again". */
+export function showRestWords(more: number, hidden: number): string {
+  return `Show ${more} more${hidden === 0 ? "" : ` and ${hidden} hidden again`}`;
 }
 
-/** The open list's heading: the Player's name, or "The party". */
+/** The line that opens a list, and what a sentence calls it: the Player's name, or "The party". */
 export function whoWords(who: KnowsWho): string {
   return who.kind === "party" ? "The party" : who.displayName;
 }
@@ -62,8 +72,7 @@ function named(who: KnowsWho): string {
  */
 export function entryWords(entry: Pick<KnowsEntry, "reads" | "trashed" | "audience" | "change">, who: KnowsWho, now: Date = new Date()): string {
   if (entry.reads) {
-    const how = who.kind === "player" && entry.audience.kind === "chosen" ? `Shared with ${who.displayName}` : "Shared with the party";
-    return entry.change === null ? KNOWS_WORDS.beforeHistory : `${how} · ${shortDayWords(entry.change.at, now)}`;
+    return entry.change === null ? KNOWS_WORDS.beforeHistory : `${sharedWords(entry.audience, who)} · ${shortDayWords(entry.change.at, now)}`;
   }
   const parts: string[] = [];
   if (entry.change !== null) {
@@ -75,19 +84,41 @@ export function entryWords(entry: Pick<KnowsEntry, "reads" | "trashed" | "audien
   return parts.join(" · ");
 }
 
+/** How an entry of a list says that its member reads it now: "Shared with Bree", or "Shared with the party" where all of them do. */
+function sharedWords(audience: Pick<PageAudience, "kind">, who: KnowsWho): string {
+  return who.kind === "player" && audience.kind === "chosen" ? `Shared with ${who.displayName}` : "Shared with the party";
+}
+
+/**
+ * What an entry says once a change made on this page let its member read
+ * it or took it from them, "Shared with Bree · just now", and whether it
+ * let them, or null where the change left that as it was. The entry stands
+ * where it stood, so its words say it under a heading that no longer fits.
+ */
+export function justNowWords(entry: Pick<KnowsEntry, "reads">, who: KnowsWho, given: PageAudience): { words: string; shared: boolean } | null {
+  const shared = letsRead(given, who);
+  if (shared === entry.reads) return null;
+  return { shared, words: shared ? `${sharedWords(given, who)} · just now` : `Hidden from ${named(who)} · just now · ${KNOWS_WORDS.mayRemember}` };
+}
+
+/** What `justNowWords()` can say of an entry that was hidden, whose room its line holds. */
+export function sharedRoom(who: KnowsWho): string[] {
+  return (["party", "chosen"] as const).map((kind) => `${sharedWords({ kind }, who)} · just now`);
+}
+
 /** A whole entry as Appendix C writes it: "Mira Vell · Shared with Bree · Dec 4". */
 export function entryLine(entry: Pick<KnowsEntry, "title" | "reads" | "trashed" | "audience" | "change">, who: KnowsWho, now: Date = new Date()): string {
   return `${entry.title} · ${entryWords(entry, who, now)}`;
 }
 
 /**
- * The empty list's words: "Nothing is shared with Bree yet." when nothing
- * was ever shared with them that history keeps, and "Nothing is shared
- * with Bree now." under Reads now when something was, then hidden again,
- * so the list never says "yet" over what they may remember.
+ * What a list says where its member reads nothing in it. The party's says
+ * "Nothing is shared with the party yet.", or "now" over what was hidden
+ * again, so it never says "yet" over what they may remember. A Player reads
+ * what the party does all the same.
  */
 export function emptyWords(who: KnowsWho, someHidden: boolean): string {
-  return `Nothing is shared with ${named(who)} ${someHidden ? "now" : "yet"}.`;
+  return who.kind === "player" ? KNOWS_WORDS.nothingMore : `Nothing is shared with the party ${someHidden ? "now" : "yet"}.`;
 }
 
 /** A Player whose list was asked for and who is no Player now (`409 not_a_player`): "Bree isn't a player here any more." */

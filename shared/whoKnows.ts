@@ -88,5 +88,10 @@ export type KnowsEntry = {
 /** The list of members: each Player, by display name. The party is always there and needs no row. */
 export type KnowsMembersAnswer = { members: KnowsMember[] };
 
-/** A member's list: what they read now, newest first, then what they no longer read, newest first, and the last entry's key when more follow. */
-export type KnowsEntriesAnswer = { entries: KnowsEntry[]; after: string | null };
+/**
+ * A member's list: what they read now, newest first, then what they no
+ * longer read, newest first, and the last entry's key when more follow. A
+ * Player's leaves out what the party reads now, which the party's own says.
+ * `counts` is how many entries the whole list holds of each.
+ */
+export type KnowsEntriesAnswer = { entries: KnowsEntry[]; after: string | null; counts: { reads: number; hidden: number } };

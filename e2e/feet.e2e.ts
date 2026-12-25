@@ -376,10 +376,12 @@ describe("where a form ends", () => {
         await share("dms", "Hide from the party");
         await page.goto(`${server.origin}${campaign}/who-knows-what`);
         await button(page, new RegExp(LONG)).click();
-        await button(page, /^Share again/).click();
+        await button(page.getByRole("region", { name: LONG }), /^Share again/).click();
         const sheet = page.getByRole("dialog");
         const main = button(sheet, `Share with ${LONG}`);
-        await main.waitFor();
+        // Its choices and its history, since it opens without them where they take more than 300 ms.
+        await sheet.getByRole("checkbox").first().waitFor();
+        await sheet.getByText(/^Now: .*\. Hidden /).waitFor();
         const [cancel, step] = [await ends(button(sheet, "Cancel")), await ends(main)];
         assert.ok(near(cancel.top, step.top) && step.left - cancel.right <= 8, `one line: ${JSON.stringify([cancel, step])}`);
         const cut = await main.locator("[data-words]").evaluate((el) => {

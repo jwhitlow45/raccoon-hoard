@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { PageAudience } from "#shared/pages.ts";
+import { PARTY, type KnowsEntriesAnswer, type KnowsEntry } from "#shared/whoKnows.ts";
+import { ApiError } from "./api.ts";
+import { KnowsLists, type KnowsList } from "./knowsLists.ts";
+
+/** The lists of Who knows what as one page reads and holds them (docs/design/m4-audiences.md, section 5.5). */
+
+const dms: PageAudience = { kind: "dms", readers: [] };
+const theParty: PageAudience = { kind: "party", readers: [] };
+
+function entry(id: string, reads: boolean): KnowsEntry {
+  return { entry: id, item: "page", pageId: id, title: id, type: "lore", reads, trashed: false, audience: reads ? theParty : dms, change: null, cover: null };
+}
+
+const answer = (entries: KnowsEntry[], after: string | null = null): KnowsEntriesAnswer => ({ entries, after, counts: { reads: entries.filter((e) => e.reads).length, hidden: entries.filter((e) => !e.reads).length } });
+
+/** The lists over a server whose every answer the test gives. */
+function lists() {
+  const asked: Array<{ of: string; answer: (a: KnowsEntriesAnswer | null) => Promise<void>; refuse: (e: unknown) => Promise<void> }> = [];
+  const kept = new Set<string>();
+  const made = new KnowsLists({
+    read: (key, after) =>
+      new Promise((resolve, reject) => {
+        const settled = async (settle: () => void) => {
+          settle();
+          await new Promise((r) => setImmediate(r));
+        };
+        asked.push({ of: after === undefined ? key : `${key} after ${after}`, answer: (a) => settled(() => resolve(a)), refuse: (e) => settled(() => reject(e)) });
+      }),
+    kept: (key, id) => kept.has(`${key} ${id}`),
+  });
+  const ready = (key: string) => {
+    const list = made.snapshot().get(key);
+    assert.equal(list?.status, "ready", key);
+    return list as Extract<KnowsList, { status: "ready" }>;
+  };
+  return { made, asked, kept, ready, ids: (key: string) => ready(key).entries.map((e) => e.entry), last: () => asked.at(-1)! };
+}
+
+/** The lists with the party's and two Players' read. */
+async function read(party: KnowsEntry[], bree: KnowsEntry[], corin: KnowsEntry[]) {
+  const l = lists();
+  l.made.start();
+  l.made.players(["bree", "corin"]);
+  for (const list of [party, bree, corin]) await l.last().answer(answer(list));
+  l.asked.length = 0;
+  return l;
+}
+
+test("the lists are read one after another, the party's first, and one that is opened goes next", async () => {
+  const l = lists();
+  l.made.start();
+  l.made.players(["bree", "corin", "dana"]);
+  assert.deepEqual(l.asked.map((a) => a.of), [PARTY], "one at a time");
+  l.made.opened("dana");
+  for (const next of ["dana", "bree", "corin"]) {
+    await l.last().answer(answer([]));
+    assert.equal(l.last().of, next);
+  }
+  await l.last().answer(answer([]));
+  assert.equal(l.asked.length, 4);
+});
+
+test("a list that couldn't be read says so and lets the next go on, and one read before keeps its rows", async () => {
+  const l = lists();
+  l.made.start();
+  l.made.players(["bree"]);
+  await l.last().answer(answer([entry("a", true)]));
+  await l.last().refuse(new Error("away"));
+  assert.equal(l.made.snapshot().get("bree")!.status, "failed");
+  l.made.retry("bree");
+  assert.equal(l.made.snapshot().get("bree")!.status, "loading");
+  await l.last().answer(answer([entry("b", true)]));
+  l.made.again();
+  await l.last().refuse(new Error("away"));
+  await l.last().answer(null);
+  assert.deepEqual([l.ids(PARTY), l.ids("bree")], [["a"], ["b"]]);
+});
+
+test("a change counts in every line, moves no row of an open list, and brings a shut one's rows anew", async () => {
+  const l = await read([entry("a", true)], [entry("x", false)], [entry("x", false), entry("y", true)]);
+  l.kept.add("bree x");
+  l.made.changed("bree", "x", theParty, new Set([PARTY, "bree"]));
+  assert.equal(l.made.entry("bree", "x")!.audience, theParty, "what the next change builds on");
+  assert.equal(l.ready("corin").given.get("x"), theParty, "in every list that has it");
+  // Its own list first, then the party's, which is open too, and Corin's, which is shut.
+  assert.equal(l.last().of, "bree");
+  await l.last().answer({ ...answer([]), counts: { reads: 0, hidden: 0 } });
+  assert.deepEqual([l.ids("bree"), l.ready("bree").counts], [["x"], { reads: 0, hidden: 0 }]);
+  assert.equal(l.last().of, PARTY);
+  await l.last().answer(answer([entry("x", true), entry("a", true)]));
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).counts.reads], [["a"], 2]);
+  await l.last().answer(answer([entry("y", true)]));
+  assert.deepEqual(l.ids("corin"), ["y"]);
+  assert.equal(l.ready("corin").given.size, 0, "read since, so its rows say it themselves");
+});
+
+test("an answer asked for before a change is thrown away and asked for again, as it may not hold it", async () => {
+  const l = await read([entry("a", true)], [entry("x", false)], []);
+  l.made.again();
+  const old = l.last();
+  assert.equal(old.of, PARTY);
+  l.made.changed("bree", "x", theParty, new Set([PARTY, "bree"]));
+  await old.answer(answer([]));
+  assert.deepEqual(l.ids(PARTY), ["a"]);
+  // Bree's was still to be read for its rows, and so is the party's now.
+  l.kept.add("bree x");
+  const next = new Map([["bree", answer([entry("b", true)])], ["corin", answer([])], [PARTY, answer([entry("x", true)])]]);
+  while (l.asked.length < 4) await l.last().answer(next.get(l.last().of)!);
+  await l.last().answer(next.get(l.last().of)!);
+  assert.deepEqual([l.ids(PARTY), l.ids("bree")], [["x"], ["b", "x"]]);
+});
+
+test("a list read again keeps what was shared from it where it stood, while that can be undone", async () => {
+  const l = await read([], [entry("a", true), entry("x", false), entry("y", false), entry("z", false)], []);
+  l.kept.add("bree y");
+  l.made.changed("bree", "y", theParty, new Set(["bree"]));
+  l.made.again();
+  while (l.last().of !== "bree" || l.asked.length < 2) await l.last().answer(answer([]));
+  await l.last().answer(answer([entry("y", true), entry("a", true), entry("x", false), entry("z", false)]));
+  assert.deepEqual(l.ids("bree"), ["a", "x", "y", "z"]);
+  assert.equal(l.made.entry("bree", "y")!.audience, theParty);
+});
+
+test("Show more goes on from the last entry, waits for its answer, and starts again where that entry has gone", async () => {
+  const l = lists();
+  l.made.start();
+  await l.last().answer(answer([entry("a", true)], "a"));
+  void l.made.more(PARTY);
+  void l.made.more(PARTY);
+  assert.deepEqual(l.asked.map((a) => a.of), [PARTY, `${PARTY} after a`], "asked for once");
+  assert.equal(l.ready(PARTY).asking, true);
+  await l.last().answer(answer([entry("a", true), entry("b", true)], "b"));
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).after, l.ready(PARTY).asking], [["a", "b"], "b", false]);
+  void l.made.more(PARTY);
+  await l.last().refuse(new ApiError(400, "invalid_body", null, { field: "after" }));
+  assert.equal(l.last().of, PARTY, "from the start");
+  await l.last().answer(answer([entry("c", true)]));
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).asking], [["c"], false]);
+});
+
+test("the next entries of a list whose rows were read again meanwhile join nothing", async () => {
+  const l = lists();
+  l.made.start();
+  await l.last().answer(answer([entry("a", true)], "a"));
+  void l.made.more(PARTY);
+  const more = l.last();
+  l.made.again();
+  await l.last().answer(answer([entry("c", true)], "c"));
+  await more.answer(answer([entry("b", true)]));
+  assert.deepEqual([l.ids(PARTY), l.ready(PARTY).after], [["c"], "c"]);
+});
+
+test("a Player who left takes their list along, and nothing reaches a page that ended until it starts again", async () => {
+  const l = await read([], [entry("x", true)], []);
+  l.made.players(["corin"]);
+  assert.deepEqual([...l.made.snapshot().keys()], [PARTY, "corin"]);
+  assert.equal(l.made.entry("bree", "x"), null);
+  l.made.again();
+  const late = l.last();
+  l.made.end();
+  await late.answer(answer([entry("z", true)]));
+  assert.deepEqual(l.ids(PARTY), []);
+  l.made.start();
+  await l.last().answer(answer([entry("z", true)]));
+  assert.deepEqual(l.ids(PARTY), ["z"]);
+});

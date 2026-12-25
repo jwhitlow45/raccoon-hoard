@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PageAudience } from "#shared/pages.ts";
 import type { KnowsEntry } from "#shared/whoKnows.ts";
-import { appendEntries, itemOf, shareAgainTo, sharesAgain } from "./whoKnows.ts";
+import { appendEntries, itemOf, keepEntries, letsRead, shareAgainTo, sharesAgain } from "./whoKnows.ts";
 import type { KnowsWho } from "./whoKnowsWords.ts";
 
 /** What Who knows what decides on the device: Share again's audience, where it is offered, and the next 100 entries (docs/design/m4-audiences.md, section 5.5). */
@@ -48,6 +48,26 @@ test("the next 100 entries join those shown, each page once, a moved one keeping
     ["a", "b", "c"],
   );
   assert.deepEqual(appendEntries([], [c!]).map((e) => e.pageId), ["c"]);
+});
+
+test("a list read again keeps the entries asked for as they were, each after the entry it followed among those no longer read", () => {
+  const of = (ids: string, reads = false) => [...ids].map((pageId) => entry({ pageId, reads }));
+  const ids = (list: readonly KnowsEntry[]) => list.map((e) => `${e.pageId}${e.reads ? "" : "-"}`).join(" ");
+  const shown = [...of("ab", true), ...of("wxyz")];
+  // Shared again, so what is read has it at the top.
+  assert.equal(ids(keepEntries(shown, [...of("yab", true), ...of("wxz")], new Set(["y"]))), "a b w- x- y- z-");
+  assert.equal(ids(keepEntries(shown, [...of("wab", true), ...of("xyz")], new Set(["w"]))), "a b w- x- y- z-", "the first of them");
+  assert.equal(ids(keepEntries(shown, [...of("wxab", true), ...of("yz")], new Set(["w", "x"]))), "a b w- x- y- z-", "two in a row");
+  assert.equal(ids(keepEntries(shown, [...of("xab", true), ...of("z")], new Set(["x", "z"]))), "a b x- z-", "after the last that is still there");
+  assert.equal(ids(keepEntries(of("w"), of("w", true), new Set(["w"]))), "w-", "alone");
+  assert.equal(ids(keepEntries(of("w"), [], new Set(["w"]))), "w-", "a Player's list, once the party reads it");
+  assert.equal(ids(keepEntries(shown, of("ba", true), new Set())), "b a", "nothing kept");
+});
+
+test("an audience lets a list's member read by the party's or by their own name in it", () => {
+  assert.deepEqual([letsRead(partyAudience, bree), letsRead(partyAudience, party)], [true, true]);
+  assert.deepEqual([letsRead(chosen("b", "c"), bree), letsRead(chosen("c"), bree), letsRead(chosen("b"), party)], [true, false, false]);
+  assert.deepEqual([letsRead(dms, bree), letsRead({ kind: "author" }, party)], [false, false]);
 });
 
 test("an item's entry is its own: Share again sends its item, an item whose audience names the member waits for its page, and a page's items each join the list once", () => {
