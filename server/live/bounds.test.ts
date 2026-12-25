@@ -8,7 +8,7 @@ import { editorSchema } from "#shared/editor/schema.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
 import { RICH_BODY } from "../fixtures/richBody.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
-import { checkPart, checkWhole, convertPart, type PartFacts } from "./bounds.ts";
+import { checkPart, checkWhole, convertPart, measureWhole, type PartFacts } from "./bounds.ts";
 import { makeScratch, type Scratch } from "./scratch.ts";
 
 /** The conversion of an edit's scratches and milestone 4c's bounds on them (docs/design/m5-coediting.md, Appendix L step 7). */
@@ -28,8 +28,8 @@ const linked = (link: string) => p("the inn", [{ type: "pageLink", attrs: { link
 const image = (asset: string) => ({ type: "image", attrs: { asset, alt: "" } });
 const doc = (...content: unknown[]): BodyJson => ({ type: "doc", content });
 
-function facts(json: BodyJson, body = false): PartFacts {
-  const checked = checkPart(json, body);
+function facts(json: BodyJson, body = false, before: { bytes: number; reach: number } | null = null): PartFacts {
+  const checked = checkPart(json, body, before);
   assert.ok(checked.ok, JSON.stringify(checked));
   return checked.facts;
 }
@@ -111,5 +111,52 @@ describe("the whole document's bounds", () => {
     assert.deepEqual(checkWhole(facts(doc(mention(h)), true), [facts(doc(linked(h)))]), { ok: false, why: "invalid" }, "mixed across parts");
     assert.deepEqual(checkWhole(body, [facts(doc(mention(h))), facts(doc(mention(h)))]), { ok: false, why: "invalid" }, "two secrets");
     assert.ok(checkWhole(facts(doc(mention(h)), true), [facts(doc(mention(h), mention(h)))]).ok, "the body and one secret, and twice in one secret");
+  });
+});
+
+describe("a part past its bound (D-261225-28, M4C-ALIAS-CYCLE)", () => {
+  const filler = (bytes: number) => Array.from({ length: Math.ceil(bytes / 1000) }, () => p("x".repeat(990)));
+  const named = (text: string) => ({ type: "paragraph", content: [{ type: "pageMention", attrs: { link: randomUUID(), text } }] });
+  /** A part's facts whatever its size, as the room measured it before the edit. */
+  const measured = (json: BodyJson) => facts(json, true, { bytes: Number.MAX_SAFE_INTEGER, reach: Number.MAX_SAFE_INTEGER });
+
+  test("is refused with no measure before it, and for an edit that raises its JSON, and passes one that cuts it", () => {
+    const blocks = filler(BODY_MAX_BYTES + 3000);
+    const before = measured(doc(...blocks));
+    assert.ok(before.bytes > BODY_MAX_BYTES);
+    const refused = checkPart(doc(...blocks), true);
+    assert.ok(!refused.ok && refused.why === "too_big" && refused.part === "body");
+    assert.ok(checkPart(doc(...blocks.slice(1)), true, before).ok, "a cut");
+    assert.ok(checkPart(doc(...blocks), true, before).ok, "nothing raised");
+    const grown = checkPart(doc(...blocks, p("y")), true, before);
+    assert.ok(!grown.ok && grown.why === "too_big");
+  });
+
+  test("is refused for an edit that adds a mention there, though its JSON shrinks, and passes an alias's shorter labels", () => {
+    const blocks = filler(BODY_MAX_BYTES + 3000);
+    const before = measured(doc(...blocks));
+    // A paragraph swapped for one 110 characters shorter that ends in a mention: a few bytes fewer, and 316 more of reach.
+    const swapped = doc(...blocks.slice(1), { type: "paragraph", content: [{ type: "text", text: "x".repeat(880) }, { type: "pageMention", attrs: { link: randomUUID(), text: "Mira" } }] });
+    assert.ok(measured(swapped).bytes < before.bytes && measured(swapped).reach > before.reach);
+    assert.ok(!checkPart(swapped, true, before).ok, "a mention raised its reach");
+    // Long labels, then an alias that shortens them: the JSON falls, the reach stays, and a mention added back is refused.
+    const long = doc(...blocks, ...Array.from({ length: 5 }, () => named("M".repeat(80))));
+    const aliased = JSON.parse(JSON.stringify(long).replaceAll("M".repeat(80), "M")) as BodyJson;
+    const atLong = measured(long);
+    assert.equal(measured(aliased).reach, atLong.reach);
+    assert.ok(checkPart(aliased, true, atLong).ok);
+    assert.ok(!checkPart(doc(...(aliased.content as unknown[]), named("M")), true, measured(aliased)).ok, "a sixth mention");
+  });
+
+  test("holds the whole document to the same rule", () => {
+    const body = facts(doc(p("body")), true);
+    const big = measured(doc(...filler(240 * 1024)));
+    const secrets = [big, big, big];
+    const whole = measureWhole(body, secrets);
+    assert.ok(whole.bytes > DOCUMENT_MAX_BYTES);
+    assert.ok(!checkWhole(body, secrets).ok);
+    assert.ok(checkWhole(body, secrets, whole).ok);
+    assert.ok(!checkWhole(body, secrets, { bytes: whole.bytes, reach: whole.reach - 1 }).ok);
+    assert.ok(!checkWhole(body, secrets, { bytes: whole.bytes - 1, reach: whole.reach }).ok);
   });
 });

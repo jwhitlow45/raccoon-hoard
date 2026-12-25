@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
-import { BODY_MAX_BYTES, BODY_MAX_HANDLES, BODY_MAX_IMAGES, checkBody, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, SECRETS_MAX, type BodyJson } from "#shared/editor/check.ts";
+import { BODY_MAX_BYTES, BODY_MAX_HANDLES, BODY_MAX_IMAGES, byteLength, checkBody, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, SECRETS_MAX, type BodyJson } from "#shared/editor/check.ts";
 import { linkBlocks } from "#shared/editor/handles.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { ROOM_ORIGIN, type Scratch } from "./scratch.ts";
@@ -34,8 +34,18 @@ export function convertPart(scratch: Scratch, body: boolean): BodyJson | null {
   return json;
 }
 
-/** What the whole document's bounds read of one checked part: its canonical JSON's bytes, the handles its mentions and its page links hold, and its images. */
-export type PartFacts = { bytes: number; mentions: ReadonlySet<string>; pageLinks: ReadonlySet<string>; images: number };
+/**
+ * What the whole document's bounds read of one checked part: its canonical
+ * JSON's bytes, its reach, the handles its mentions and its page links
+ * hold, and its images.
+ */
+export type PartFacts = { bytes: number; reach: number; mentions: ReadonlySet<string>; pageLinks: ReadonlySet<string>; images: number };
+
+/** The most bytes a label takes in JSON: 80 code points of 4 bytes, and a title holds no character JSON writes longer but a quotation mark and a backslash. */
+const LABEL_REACH = 320;
+
+/** What a part, or the whole document, measured before an edit: its JSON's bytes and its reach. */
+export type Measured = { bytes: number; reach: number };
 
 /** A refusal of the bounds, as an edit's `refused` carries it (Appendix B). */
 export type BoundsRefusal = { ok: false; why: "invalid" } | { ok: false; why: "too_big"; part: "body" | "secret" | "document"; bytes: number; max: number };
@@ -43,19 +53,45 @@ export type BoundsRefusal = { ok: false; why: "invalid" } | { ok: false; why: "t
 /**
  * One part's own bounds, `checkBody()` on the body and a secret's 64 KiB
  * on a secret, with its canonical JSON, the form a store writes, and its
- * facts.
+ * facts. A part past its size bound is refused only when the edit raised
+ * its JSON or its reach above what `before` measured, as milestone 6's
+ * rule has it (D-261225-28): a hide's rewrite can leave a part past its
+ * bound by longer labels alone, and an edit that only cuts it, or moves
+ * nothing, is not refused for that, while an edit that adds a mention
+ * there raises the reach, so no turn of aliases and mentions grows a part
+ * without end (M4C-ALIAS-CYCLE).
  */
-export function checkPart(json: unknown, body: boolean): { ok: true; json: BodyJson; facts: PartFacts } | BoundsRefusal {
-  const checked = checkBody(json, body ? {} : { maxBytes: SECRET_MAX_BYTES });
-  if (!checked.ok) return checked.problem === "too_big" ? { ok: false, why: "too_big", part: body ? "body" : "secret", bytes: checked.bytes, max: body ? BODY_MAX_BYTES : SECRET_MAX_BYTES } : { ok: false, why: "invalid" };
-  return { ok: true, json: checked.doc, facts: factsOf(checked.doc, checked.bytes) };
+export function checkPart(json: unknown, body: boolean, before: Measured | null = null): { ok: true; json: BodyJson; facts: PartFacts } | BoundsRefusal {
+  const max = body ? BODY_MAX_BYTES : SECRET_MAX_BYTES;
+  const checked = checkBody(json, { maxBytes: before === null ? max : Math.max(max, before.bytes) });
+  if (!checked.ok) return checked.problem === "too_big" ? { ok: false, why: "too_big", part: body ? "body" : "secret", bytes: checked.bytes, max } : { ok: false, why: "invalid" };
+  const facts = factsOf(checked.doc, checked.bytes);
+  if (facts.bytes > max && (before === null || facts.reach > before.reach)) return { ok: false, why: "too_big", part: body ? "body" : "secret", bytes: facts.bytes, max };
+  return { ok: true, json: checked.doc, facts };
 }
 
 function factsOf(doc: BodyJson, bytes: number): PartFacts {
   const mentions = new Set<string>();
   const pageLinks = new Set<string>();
   for (const block of linkBlocks(doc)) for (const link of block.links) (link.kind === "mention" ? mentions : pageLinks).add(link.handle);
-  return { bytes, mentions, pageLinks, images: imagesIn(doc) };
+  return { bytes, reach: bytes + mentionReach(doc), mentions, pageLinks, images: imagesIn(doc) };
+}
+
+/**
+ * What a part's mentions add to its reach: for each, 320 bytes less its
+ * label's as the JSON holds it, escapes counted and quotation marks not,
+ * never less than zero. A label an alias lengthens takes the same reach,
+ * so a hide's rewrite never raises it.
+ */
+function mentionReach(doc: BodyJson): number {
+  let reach = 0;
+  const stack: unknown[] = [doc];
+  while (stack.length > 0) {
+    const node = stack.pop() as { type?: unknown; attrs?: { text?: unknown }; content?: unknown };
+    if (node.type === "pageMention") reach += Math.max(0, LABEL_REACH - (byteLength(JSON.stringify(typeof node.attrs?.text === "string" ? node.attrs.text : "")) - 2));
+    if (Array.isArray(node.content)) stack.push(...node.content);
+  }
+  return reach;
 }
 
 /** The image nodes a checked body holds, in a loop, as `checkBody()` counts them. */
@@ -79,18 +115,29 @@ function imagesIn(doc: BodyJson): number {
  */
 const SECRET_WRAP_BYTES = 32 + 36 + 14 + 2 - (25 + 2) + 1;
 
+/** The whole document's bytes, the body's and each secret's with its wrapping, and its reach, which the wrapping adds to as it adds to the bytes. */
+export function measureWhole(body: PartFacts, secrets: readonly PartFacts[]): Measured {
+  let bytes = body.bytes;
+  let reach = body.reach;
+  for (const s of secrets) {
+    bytes += s.bytes + SECRET_WRAP_BYTES;
+    reach += s.reach + SECRET_WRAP_BYTES;
+  }
+  return { bytes, reach };
+}
+
 /**
  * The whole document's bounds (section 7), as `checkState()` holds a save
  * to them: 512 KiB, 100 secrets, 500 handles and 100 images, no handle
  * both a mention's and a page link's, and none two secrets', which the
  * corrections renew before this runs. The whole document's size is the
  * body's and each secret's with its wrapping, the bytes of the document a
- * DM's next read gives.
+ * DM's next read gives. A document past 512 KiB is refused only when the
+ * edit raised its bytes or its reach above `before`, as a part is.
  */
-export function checkWhole(body: PartFacts, secrets: readonly PartFacts[]): { ok: true } | BoundsRefusal {
-  let bytes = body.bytes;
-  for (const s of secrets) bytes += s.bytes + SECRET_WRAP_BYTES;
-  if (bytes > DOCUMENT_MAX_BYTES) return { ok: false, why: "too_big", part: "document", bytes, max: DOCUMENT_MAX_BYTES };
+export function checkWhole(body: PartFacts, secrets: readonly PartFacts[], before: Measured | null = null): { ok: true } | BoundsRefusal {
+  const whole = measureWhole(body, secrets);
+  if (whole.bytes > DOCUMENT_MAX_BYTES && (before === null || whole.bytes > Math.max(DOCUMENT_MAX_BYTES, before.bytes) || whole.reach > before.reach)) return { ok: false, why: "too_big", part: "document", bytes: whole.bytes, max: DOCUMENT_MAX_BYTES };
   if (secrets.length > SECRETS_MAX) return { ok: false, why: "invalid" };
   const mentions = new Set(body.mentions);
   const pageLinks = new Set(body.pageLinks);
