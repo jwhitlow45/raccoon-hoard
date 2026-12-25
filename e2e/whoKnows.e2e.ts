@@ -527,6 +527,29 @@ describe("Who knows what, refused and gated", () => {
     }
   });
 
+  test("another DM moves a page to the trash while Share again's picker is open: the picker closes, and the page's row says it is in the trash", async () => {
+    const w = await campaignWithCast();
+    const [bree, corin] = await Promise.all(w.players.map(accountId));
+    const ledger = await newPage(w.dm, w.id, "lore", "Ledger");
+    // Hidden from Bree, and still Corin's.
+    for (const readers of [[bree, corin], [corin]]) await share(w.dm, w.id, ledger.id, { audience: "chosen", readers });
+    const { context, page } = await open(PHONE, `/c/${w.id}/who-knows-what`, w.dm);
+    try {
+      await press(PHONE, page.getByRole("button", { name: "Bree · Player", exact: true }));
+      const picker = await openAgain(page, PHONE, "Ledger");
+      await picker.getByText(/^Now: Corin and you/).waitFor();
+      const trashed = await api(w.dm, "DELETE", `/api/campaigns/${w.id}/pages/${ledger.id}`);
+      assert.equal(trashed.status, 204, await trashed.clone().text());
+      await page.evaluate(SHOWN_AGAIN);
+      await picker.waitFor({ state: "hidden" });
+      await region(page, "No longer reads").getByText(/ · In the trash · may remember$/).waitFor();
+      assert.equal(await page.getByRole("button", { name: /^Share again/ }).count(), 0);
+      assert.equal(await page.getByRole("heading", { level: 2, name: "Bree" }).evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement), true, "the focus is back on her list");
+    } finally {
+      await done(context);
+    }
+  });
+
   test("a Player who left before their Share again's picker opens is offered no share, and their list closes to the members read again", async () => {
     const w = await campaignWithCast();
     const p = await seedPages(w, 4);

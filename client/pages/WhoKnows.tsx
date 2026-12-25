@@ -73,14 +73,16 @@ export function WhoKnows({ campaign, dmCount, narrow, retry }: { campaign: Pick<
   // What takes the focus back once the picker closes: the Share again that opened it, or after a share the list's
   // heading, since the entry then leaves its group with its button.
   const backTo = useRef<HTMLElement | null>(null);
-  const picked = picking === null ? null : entryNow(picking.entry);
+  const held = picking === null ? null : entryNow(picking.entry);
+  // Once its page is in the trash nobody can share it again before **Restore**, as its row says then.
+  const picked = held?.trashed === true ? null : held;
   const pickerShown = picked !== null;
   useEffect(() => {
     if (pickerShown) return () => {
       (backTo.current?.isConnected ? backTo.current : headingRef.current)?.focus({ preventScroll: true });
       backTo.current = null;
     };
-    // The list read again holds the entry no more, so there is nothing to pick for.
+    // The list read again holds the entry no more, or in the trash, so there is nothing to pick for.
     setPicking(null);
   }, [pickerShown]);
   const sharingRef = useRef<Sharing | null>(null);
