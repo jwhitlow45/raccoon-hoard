@@ -941,6 +941,39 @@ served("with passwords on", {}, () => {
       await button(email, "Change email").tap();
       await said(email, "That confirmation ran out. Confirm again.");
 
+      // The same answer once the line was shut moves nobody away from the line they went on to.
+      await confirm(email);
+      await said(email, "Confirmed. Make this change within 5 minutes.");
+      await db.query("delete from sso_proofs where user_id = $1", [await idOf(account.email)]);
+      let answer = () => {};
+      const held = new Promise<void>((resolve) => (answer = resolve));
+      await page.route("**/api/account/email", async (route) => {
+        await held;
+        await route.continue();
+      });
+      await email.getByLabel("New email").fill(newAddress("later"));
+      await button(email, "Change email").tap();
+      await button(email, "Cancel").tap();
+      for (const name of ["Display name", "Single sign-on", "Signed-in devices"]) await opened(page, name);
+      const top = () => page.evaluate(() => (globalThis as unknown as { scrollY: number }).scrollY);
+      await page.evaluate(() => (globalThis as unknown as { scrollTo(x: number, y: number): void }).scrollTo(0, 100_000));
+      await waitFor("the page's end", async () => (await top()) > 100 || null);
+      const before = await top();
+      const refused = page.waitForResponse("**/api/account/email");
+      answer();
+      await refused;
+      await page.waitForTimeout(300);
+      assert.equal(await top(), before);
+      await page.unroute("**/api/account/email");
+
+      // Its only proof is spent with the change, so the form goes, and the words in its place take the focus.
+      await confirm(email);
+      await email.getByLabel("New email").fill(newAddress("moved"));
+      await button(email, "Change email").tap();
+      await waitFor("the form gone", async () => (await email.getByLabel("New email").count()) === 0 || null);
+      await button(email, "Confirm with Example ID").waitFor();
+      assert.match((await focused(page)) ?? "", /^(Email changed\.|Check )/);
+
       await confirm(password);
       await password.getByLabel("New password", { exact: true }).fill(NEW_PASSWORD);
       await button(password, "Set password").tap();
@@ -1009,9 +1042,10 @@ served("with passwords on", {}, () => {
       // Another line's press is the newest, so the first line shuts without it.
       const password = await opened(page, "Password");
       await button(password, "Confirm with Example ID").tap();
-      await out(3);
       await button(email, "Cancel").tap();
+      // It goes out once the older one has ended, since each answer writes the browser's one cookie.
       answer(1);
+      await out(3);
       answer(2);
       await atProvider(page);
       await said(password, "Confirmed. Make this change within 5 minutes.");

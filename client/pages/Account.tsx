@@ -219,7 +219,8 @@ function ProveHere({ proving, open, lapsed, leave }: { proving: Proving; open: b
   const saidRef = useRef<HTMLParagraphElement>(null);
   const words = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
-    if (said !== null) focusInCard(saidRef.current);
+    // In a line shut meanwhile the words can't take the focus, and the page stays where its person is.
+    if (said !== null && open) focusInCard(saidRef.current);
   }, [said]);
   const arrived = notice?.outcome === "confirmed" && proof === "confirmed";
   useEffect(() => {
@@ -339,6 +340,7 @@ function EmailLine({ line, account, email, proving, onChanged, passwordChanges }
   // Pressed again as the answer empties the fields, it would refuse the empty ones where it says what it did.
   const guard = usePressGuard([done ?? ""]);
   useFocusOnError(error, { newEmail: nextRef, emailPassword: passwordRef }, statusRef);
+  useOutcomeFocus(statusRef, done !== null && !formShows(proof));
   const pending = waiting !== null && waiting !== account.email ? waiting : null;
   useEffect(() => {
     if (passwordChanges === 0) return;
@@ -381,6 +383,8 @@ function EmailLine({ line, account, email, proving, onChanged, passwordChanges }
       if (sessionGeneration() !== since) return;
       setNext("");
       setPassword("");
+      // The spent sign-in was this account's only proof, so the form goes, with the button that was pressed.
+      if (!proving.account.hasPassword) outcomeReplacesControl();
       confirmSpent(proving);
       if (moved) {
         accountFieldsChanged(moved.id, { email: moved.email, emailConfirmed: moved.emailConfirmed }, since);
@@ -416,7 +420,7 @@ function EmailLine({ line, account, email, proving, onChanged, passwordChanges }
             <LineFoot line={line} busy={busy} guard={guard} act="Change email" drop={drop} worked={{ word: "Changed", sentence: done, shown: done === WORDS.emailChanged }} error={error} words={done === WORDS.emailChanged ? null : done} statusRef={statusRef} />
           </form>
         ) : (
-          <StatusLine message={done} drawn={done !== null} tone="info" />
+          <StatusLine message={done} drawn={done !== null} tone="info" statusRef={statusRef} />
         )}
       </div>
     </Fold>

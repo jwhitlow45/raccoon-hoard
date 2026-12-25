@@ -319,10 +319,10 @@ function StepNumber({ n, next }: { n: number; next: boolean }) {
   );
 }
 
-/** What a step asks for and the words about it, one group under the step's name. */
 /** What the line of a finished step says, with the room it takes before that. */
 const DONE = <strong style={{ fontWeight: weight.strong }}>Done</strong>;
 
+/** What a step asks for and the words about it, one group under the step's name. */
 const stepParts: CSSProperties = { display: "flex", flexDirection: "column", gap: gap.within, minWidth: 0 };
 
 function Row({ align = "center", children }: { align?: CSSProperties["alignItems"]; children: ReactNode }) {
