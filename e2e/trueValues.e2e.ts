@@ -7,7 +7,7 @@ import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, aliasOf, detailsOf, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -562,7 +562,6 @@ describe("where the alias and value controls show", () => {
         await press(size, aliasBox(page, ALIAS));
         await card.getByText(valueWords.aliasMissing, { exact: true }).waitFor();
         assert.equal(await aliasBox(page, ALIAS).getAttribute("aria-expanded"), "true");
-        await pastDoubleTap(page);
         await press(size, aliasBox(page, ALIAS));
         await sleep(100);
         assert.equal(await card.getByText(valueWords.aliasMissing, { exact: true }).isVisible(), true, "and still, since the page keeps its old name");
@@ -578,13 +577,11 @@ describe("where the alias and value controls show", () => {
         await layoutOk(page, size, "alias-refused");
         await page.unroute("**/properties", refuse);
         await name.fill("The Lamplighter");
-        await pastDoubleTap(page);
         await press(size, aliasBox(page, ALIAS));
         await aliasBox(page, "The Lamplighter").waitFor();
         await card.waitFor({ state: "hidden" });
 
         // Taken away by another DM while a name was being typed.
-        await pastDoubleTap(page);
         await press(size, aliasBox(page, "The Lamplighter"));
         await name.fill("The Ferr");
         await change(w, { alias: null });
@@ -611,7 +608,6 @@ describe("where the alias and value controls show", () => {
       await press(PHONE, line);
       const words = "Use a whole number from 0 to 10,000.";
       await line.getByText(words, { exact: true }).waitFor();
-      await pastDoubleTap(page);
       await press(PHONE, line);
       await panel.getByText(words, { exact: true }).waitFor();
       await layoutOk(page, PHONE, "number-refused");
