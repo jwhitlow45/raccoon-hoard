@@ -9,7 +9,7 @@ import { projectDocuments, projectLive, projectLiveFacts, type LiveAccess, type 
 import { deliverPage, type OverloadLog, type SendBuffers, type Subscriber, type SubscriptionMessage } from "./deliver.ts";
 import type { Executors } from "./executor.ts";
 import type { Seat } from "./registry.ts";
-import { roomState, sameHistories, storedState, type Have, type Loaded, type Room, type Rooms } from "./rooms.ts";
+import { roomState, sameHistories, servesStored, storedState, type Have, type Loaded, type Room, type Rooms } from "./rooms.ts";
 
 /**
  * Pages opened over the socket (docs/design/m5-coediting.md, sections 1,
@@ -237,6 +237,15 @@ export class LivePages {
   }
 
   /**
+   * Unloads the rooms a recheck covers, the page's or with `page` null the campaign's, when the recheck's read failed or
+   * its write's outcome stayed unknown: the write may have changed what they hold, and an open that takes a stale room
+   * serves the text from before it (ROOMS-OPUS-2).
+   */
+  unload(campaign: string, page: string | null): void {
+    for (const room of this.#d.rooms.list(campaign, page)) this.#d.rooms.unload(campaign, room.page);
+  }
+
+  /**
    * Ends `page`'s subscription on every socket that holds it, with no read, as a hold whose outcome stayed unknown must
    * (D-261223-134), and answers how many it ended. One with no open of the page queued behind it answers `busy` with its
    * retry, not `gone`, so the tab opens the page again, and none deletes its device copy for a write that may never have
@@ -306,7 +315,10 @@ export class LivePages {
    * An open's read and join, in one task, so no recheck falls between them. An open no longer the page's latest joins
    * nothing. A page a write still followed covers answers `busy` after the read, and only with access, so it names no
    * page its viewer cannot read (D-261225-2). A writer's open loads the page's room, in the same task, and a reader's
-   * takes the room's documents when one is loaded and the stored ones, read with its access, otherwise.
+   * takes the room's documents when one is loaded and the stored ones, read with its access, otherwise. A room loaded
+   * before the open whose histories are not those the open's own read gives as stored, for the documents its viewer
+   * reads, as a write no recheck has followed yet leaves it, has the page rechecked in the same task, and the open
+   * answers `busy`, so its tab opens the page again from the room as the recheck left it (ROOMS-OPUS-2, ROOMS-FABLE-1).
    */
   async #join(s: PageSocket, page: string, preview: string | null, o: number, have: Readonly<Record<string, Have>>, latest: () => boolean): Promise<void> {
     if (s.closing || s.seat.ended || !latest()) return;
@@ -344,6 +356,17 @@ export class LivePages {
       return;
     }
     let room: Room | null = this.#d.rooms.get(s.campaign, page);
+    if (room !== null && !servesStored(room, access.histories)) {
+      try {
+        await this.recheck(s.campaign, this.#d.socketsOf(s.campaign), page);
+      } catch (err) {
+        if (!(err instanceof PoolBusy)) this.#d.log.error({ err, campaignId: s.campaign, pageId: page }, "page recheck failed");
+        this.unload(s.campaign, page);
+      }
+      if (s.closing || s.seat.ended || !latest()) return;
+      this.#lost(s, page, o, "busy", BUSY_RETRY_S);
+      return;
+    }
     let anchors = new Map<string, string>();
     if (access.edit) {
       let loaded: Loaded;

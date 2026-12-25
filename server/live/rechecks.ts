@@ -53,10 +53,11 @@ export type MemberRead = { turn: number; live: boolean; member: { role: Role; na
 /** Whether the hold's write is known to have committed or aborted, or its COMMIT's outcome stayed unknown. */
 export type Outcome = "known" | "unknown";
 
-/** The open pages' part of a recheck: read again, or for an unknown outcome closed, with no read. */
+/** The open pages' part of a recheck: read again, or for an unknown outcome closed, with no read, and the rooms a failed or unknown recheck covers unloaded. */
 export type PageRechecks<S> = {
   recheck(campaign: string, sockets: readonly S[], page: string | null): Promise<void>;
   drop(campaign: string, sockets: readonly S[], page: string): number;
+  unload(campaign: string, page: string | null): void;
 };
 
 export type RechecksDeps<S extends CheckedSocket> = {
@@ -146,12 +147,16 @@ export class Rechecks<S extends CheckedSocket> {
         await this.#d.pages.recheck(key, sockets, page);
       } catch (err) {
         this.#d.log.error({ err, campaignId: key, pageId: page }, "membership recheck failed");
+        // The write may have changed what the page's room holds, and the next open would take it as it was.
+        this.#d.pages.unload(key, page);
         for (const s of holding) end(s.seat);
       }
       return;
     }
     const seats = this.#d.seatsOf(key).filter((seat) => !seat.ended);
     if (outcome === "unknown") {
+      // Every room of the campaign goes, as a page hold's unknown outcome takes its page's, since the write may have changed any.
+      this.#d.pages.unload(key, null);
       if (seats.length === 0) return;
       this.#d.log.warn({ campaignId: key, sockets: seats.length }, "sockets closed for a commit whose outcome is unknown");
       for (const seat of seats) end(seat);
@@ -161,6 +166,7 @@ export class Rechecks<S extends CheckedSocket> {
       await this.#read(key, seats);
     } catch (err) {
       this.#d.log.error({ err, campaignId: key }, "membership recheck failed");
+      this.#d.pages.unload(key, null);
       for (const seat of seats) end(seat);
     }
   }
@@ -212,6 +218,7 @@ export class Rechecks<S extends CheckedSocket> {
         return;
       }
       this.#d.log.error({ err, campaignId: campaign }, "membership recheck failed");
+      this.#d.pages.unload(campaign, null);
       for (const seat of seats) end(seat);
     } finally {
       if (!reading) {

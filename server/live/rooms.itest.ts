@@ -504,6 +504,30 @@ describe("a room", () => {
     assert.deepEqual({ history: (again.body as Doc).history, state: (again.body as Doc).state }, { history: after.ydoc_id, state: null }, "the save left no state, so the reader keeps the JSON it reads, under the history that names it");
   });
 
+  test("an open that finds the room holding other histories than its own read gives as stored, as a write no recheck followed leaves it, has the page rechecked and answers busy, and the next open takes what is stored (ROOMS-OPUS-2)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const dm = await connect(w, w.dm);
+    const built = await answer(dm, dm.open(page));
+    assert.ok(contentOf((built.body as Doc).state!).includes("Harbor lights"));
+    // A write of the body no recheck followed, as a recheck whose read failed or a save that took no hold leaves the room.
+    await owner.query(
+      `update pages set body = $2::jsonb, body_rev = body_rev + 1, body_ydoc = null, ydoc_id = gen_random_uuid(), ydoc_structs = null, ydoc_build_structs = null where id = $1`,
+      [page, JSON.stringify(doc(paragraph(text("Tide changed"))))],
+    );
+    await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
+    const player = await connect(w, w.player);
+    const first = await answer(player, player.open(page));
+    assert.deepEqual(first, { t: "closed", page, o: first.o, why: "busy", retry: BUSY_RETRY_S }, "no text from before the write");
+    await settled(dm);
+    const reset = dm.messages.find((m) => m.t === "reset" && m.doc === "body");
+    assert.ok(reset && contentOf(reset.state as string).includes("Tide changed"), "the recheck loaded the room again for the DM who edits it");
+    const again = await answer(player, player.open(page));
+    assert.equal(again.t, "opened");
+    assert.ok(contentOf((again.body as Doc).state!).includes("Tide changed"));
+    assert.equal((again.body as Doc).history, (await storedPage(page)).ydoc_id);
+  });
+
   test("a reader of a page no one loaded hears of each write that changes the JSON it reads, a save's and a hide's rewrite, again after it opens the page anew, and of none that changes only a secret it cannot read (ROOMS-ASTRA-01)", async () => {
     const w = await world();
     const made = async (title: string) => ((await call(w, w.dm, "POST", "/pages", { type: "person", title })).json<{ page: { id: string } }>().page.id);

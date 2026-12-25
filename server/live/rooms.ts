@@ -189,6 +189,17 @@ export function sameHistories(room: Room, now: { body: string | null; secrets: R
   return true;
 }
 
+/**
+ * Whether a room holds each document a viewer reads under the history the viewer's access reads as stored, so it may
+ * serve that viewer. A write outside the room that no recheck has followed yet leaves another history stored, and the
+ * room would serve the text from before it (ROOMS-OPUS-2).
+ */
+export function servesStored(room: Room, now: { body: string | null; secrets: ReadonlyMap<string, string | null> }): boolean {
+  if (room.body.history !== now.body) return false;
+  for (const [id, history] of now.secrets) if (room.secrets.get(id)?.history !== history) return false;
+  return true;
+}
+
 /** What a document of a room or of the store gives a subscription, for a tab whose `have` holds its history only what it lacks. */
 export type Have = { history: string; sv: string };
 

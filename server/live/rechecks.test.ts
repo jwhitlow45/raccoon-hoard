@@ -25,12 +25,13 @@ function rechecks(seats: Seat[], opts: { failures?: number; checkMs?: number; re
   let failures = opts.failures ?? 0;
   const reads: Array<{ campaign: string; at: number }> = [];
   const lines: string[] = [];
+  const unloaded: Array<[string, string | null]> = [];
   const started = Date.now();
   const r = new Rechecks({
     executors: new Executors(),
     seatsOf: (campaign) => seats.filter((s) => s.campaign === campaign),
     // No page is open in these tests, whose sockets only keep their campaigns checked.
-    pages: { recheck: async () => undefined, drop: () => 0 },
+    pages: { recheck: async () => undefined, drop: () => 0, unload: (campaign, page) => unloaded.push([campaign, page]) },
     readMember: async (_session, _account, campaign): Promise<MemberRead> => {
       reads.push({ campaign, at: Date.now() - started });
       await sleep(opts.readMs?.(campaign) ?? 0);
@@ -45,7 +46,7 @@ function rechecks(seats: Seat[], opts: { failures?: number; checkMs?: number; re
     checkMs: opts.checkMs ?? 3_600_000,
     retryMs: opts.retryMs ?? 50,
   });
-  return { r, reads, lines };
+  return { r, reads, lines, unloaded };
 }
 
 describe("a timed check whose read fails", () => {
@@ -73,15 +74,17 @@ describe("a timed check whose read fails", () => {
 
   test("ends the seats it was reading when the second read fails too", async () => {
     const seats = [seat("c1", "s1"), seat("c1", "s2")];
-    const { r, lines } = rechecks(seats, { failures: 2 });
+    const { r, lines, unloaded } = rechecks(seats, { failures: 2 });
     try {
       await r.checkNow("c1");
+      assert.deepEqual(unloaded, [], "a first failed read keeps the rooms");
       await sleep(150);
       assert.deepEqual(
         seats.map((s) => s.ended),
         [true, true],
       );
       assert.deepEqual(lines, ["membership check failed, reading again", "membership recheck failed"]);
+      assert.deepEqual(unloaded, [["c1", null]], "and the second unloads the campaign's rooms");
     } finally {
       r.stop();
     }
@@ -96,13 +99,27 @@ describe("a timed check whose read fails", () => {
     assert.equal(reads.length, 1, "the failed read alone");
   });
 
-  test("while a hold's recheck that fails ends its seats at once", async () => {
+  test("while a hold's recheck that fails ends its seats at once and unloads the campaign's rooms, which the write may have left stale (ROOMS-OPUS-2)", async () => {
     const seats = [seat("c1", "s1")];
-    const { r, lines } = rechecks(seats, { failures: 1 });
+    const { r, lines, unloaded } = rechecks(seats, { failures: 1 });
     try {
       await r.recheck("c1", null);
       assert.equal(seats[0]!.ended, true);
       assert.deepEqual(lines, ["membership recheck failed"]);
+      assert.deepEqual(unloaded, [["c1", null]]);
+    } finally {
+      r.stop();
+    }
+  });
+
+  test("and a campaign hold whose outcome stayed unknown unloads the campaign's rooms with no read, as a page hold's takes its page's (ROOMS-OPUS-2)", async () => {
+    const seats = [seat("c1", "s1")];
+    const { r, reads, unloaded } = rechecks(seats);
+    try {
+      await r.recheck("c1", null, "unknown");
+      assert.equal(seats[0]!.ended, true);
+      assert.equal(reads.length, 0);
+      assert.deepEqual(unloaded, [["c1", null]]);
     } finally {
       r.stop();
     }
@@ -111,12 +128,14 @@ describe("a timed check whose read fails", () => {
   test("while a page hold's recheck that fails ends at once only the sockets that hold its page", async () => {
     const seats = [seat("c1", "s1"), seat("c1", "s2")];
     const lines: string[] = [];
+    const unloaded: Array<[string, string | null]> = [];
     const r = new Rechecks({
       executors: new Executors(),
       seatsOf: (campaign) => seats.filter((s) => s.campaign === campaign),
       pages: {
         recheck: () => Promise.reject(new Error("the pool had no connection")),
         drop: () => 0,
+        unload: (campaign, page) => unloaded.push([campaign, page]),
       },
       readMember: async (): Promise<MemberRead> => ({ turn: 1, live: true, member: { role: "player" as Role, name: "n" } }),
       setRole: () => undefined,
@@ -132,6 +151,7 @@ describe("a timed check whose read fails", () => {
         [true, false],
       );
       assert.deepEqual(lines, ["membership recheck failed"]);
+      assert.deepEqual(unloaded, [["c1", "p1"]], "the page's room goes, which the write may have left stale");
     } finally {
       r.stop();
     }
