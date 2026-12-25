@@ -98,6 +98,10 @@ describe("OpenButton", () => {
     assert.equal(arrow(html(AudienceOpen, { kind: "only", open: false, children: "Only you" })), "color:inherit", "a label's is in its audience's color");
     assert.equal(arrow(html(OpenButton, { open: false, disabled: true, children: "Wren" })), "color:inherit", "as dim as its words");
   });
+
+  test("words that take a second line start under the first, before their arrow (MEMBERS-FIRST-FABLE-5)", () => {
+    for (const markup of [html(AudienceOpen, { kind: "chosen", open: false, children: "Shared with Tamsin" }), html(AudienceBox, { kind: "party", open: false, children: "The party sees this page" }), html(OpenButton, { open: false, words: true, children: "Earlier changes" })]) assert.match(markup, /<span data-words="" style="[^"]*text-align:start/);
+  });
 });
 
 describe("Choose", () => {

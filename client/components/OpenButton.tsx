@@ -58,7 +58,7 @@ export function OpenButton({
       {...drawn(words ? kinds.leave : kinds.open, state, place)}
     >
       {sign !== undefined && <Icon name={sign} size={16} />}
-      <Words style={{ overflow: "hidden", textOverflow: "ellipsis", ...(end ? { flex: 1 } : {}), ...(end || sign !== undefined ? { textAlign: "start" } : {}) }}>{children}</Words>
+      <Words style={{ overflow: "hidden", textOverflow: "ellipsis", ...(end ? { flex: 1 } : {}), ...(end || words || sign !== undefined ? { textAlign: "start" } : {}) }}>{children}</Words>
       {/* One that is off is as dim as its words. */}
       <OpenArrow open={open} on={words ? "words" : disabled ? "their" : "box"} />
     </button>

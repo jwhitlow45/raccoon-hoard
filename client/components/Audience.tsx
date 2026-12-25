@@ -88,7 +88,7 @@ export function AudienceOpen({ kind, open, style, children, ...rest }: Omit<Butt
   return (
     <button type="button" data-hangs="" {...rest} aria-haspopup="dialog" aria-expanded={open} {...drawn(kinds.leave, "rest", { flex: "0 1 auto", minWidth: 0, maxWidth: `calc(100% + ${HANG}px)`, marginLeft: -HANG, gap: space(1.5), color: look.text, fontSize: font.small, fontWeight: weight.strong, ...style })} data-kind="open">
       <Icon name={look.icon} size={12} />
-      <Words style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{children}</Words>
+      <Words style={{ textAlign: "start", overflow: "hidden", textOverflow: "ellipsis" }}>{children}</Words>
       <OpenArrow open={open} on="their" />
     </button>
   );
