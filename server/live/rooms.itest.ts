@@ -576,6 +576,23 @@ describe("a room", () => {
     assert.equal(secrets.get(kept)!.ydoc_id, keptDoc.history, "the secret sent unchanged keeps its history");
   });
 
+  test("a reader of a document whose state the counting marked unreadable, under a history, stays at a recheck, since the open and the recheck read the same history (ROOMS-OPUS-12)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const dm = await connect(w, w.dm);
+    const built = (await answer(dm, dm.open(page))).body as Doc;
+    dm.send({ t: "close", page });
+    await until("the room unloaded", () => liveOf(app).rooms.get(w.campaign, page) === null);
+    await owner.query("update pages set ydoc_structs = -1 where id = $1", [page]);
+    const player = await connect(w, w.player);
+    const read = await answer(player, player.open(page));
+    assert.deepEqual({ history: (read.body as Doc).history, state: (read.body as Doc).state }, { history: built.history, state: null }, "no state to take, and the history all the same");
+    const before = player.messages.length;
+    await liveOf(app).pages.recheck(w.campaign, [...liveOf(app).sockets].filter((s) => s.campaign === w.campaign), page);
+    await settled(player);
+    assert.deepEqual(player.messages.slice(before).filter((m) => m.page === page), [], "nothing changed, so nothing goes");
+  });
+
   test("a subscription holding a document a write outside any room gave another history closes busy at that write's recheck", async () => {
     const w = await world();
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
