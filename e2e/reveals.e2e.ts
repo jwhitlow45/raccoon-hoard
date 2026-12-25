@@ -212,6 +212,16 @@ async function pageHistorySays(page: Page, size: Size, words: string): Promise<v
 /** The label of a page's part, a secret, the real name or a value, which opens its picker. */
 const labelOf = (within: Locator, item: string) => within.getByRole("button", { name: new RegExp(`^Who sees ${item}: `) });
 
+/** Waits until the open picker says that Bree reads the item and who shared it, or tells what is on the page in its place. */
+async function saysSharedNow(page: Page): Promise<void> {
+  try {
+    await pickerOf(page).getByText(new RegExp(`^Now: ${LONG_NAME} and you\\. Shared .* · by Ash$`)).waitFor();
+  } catch (err) {
+    const [pickers, labels] = [await pickerOf(page).allInnerTexts(), await page.getByRole("button", { name: /^Who sees / }).evaluateAll((all) => (all as unknown as Array<{ getAttribute(n: string): string | null }>).map((el) => el.getAttribute("aria-label")))];
+    throw new Error(`${pickers.length === 0 ? "no picker is open" : `the picker says ${JSON.stringify(pickers)}`}, the page has ${labels.join(", ")}, and the focus is on ${await focusedName(page)}`, { cause: err });
+  }
+}
+
 /** Hides an item from everyone in its picker, from the label that opens it. */
 async function hide(size: Size, label: Locator, from: string): Promise<void> {
   // A picker opened before the page is read again would still say that only the DMs see it, and have nothing to hide.
@@ -338,7 +348,7 @@ describe("revealing and hiding again", () => {
         await waitFor("the real name Bree's again", async () => (await audiences(w.mira.id)).some(([what, a]) => what === "title" && a === "chosen") || null);
         // Who sees it since that Undo, and under it the reveal and the hide before.
         await press(size, labelOf(card, "the real name"));
-        await picker.getByText(new RegExp(`^Now: ${LONG_NAME} and you\\. Shared .* · by Ash$`)).waitFor();
+        await saysSharedNow(again.page);
         await press(size, picker.getByRole("button", { name: "Earlier changes", exact: true }));
         await picker.getByRole("list", { name: "History" }).getByRole("listitem").nth(1).waitFor();
         await layoutOk(again.page, size, "item-history", { fullPage: false });
@@ -575,7 +585,7 @@ describe("a list of Other names only the DM sees", () => {
         // Its history in the picker: the Undo, which says who sees it now, and the reveal and the hide before it.
         await press(size, labelOf(panel, "Other names"));
         // The page is read again after the Undo, and until then the picker has the audience before it.
-        await picker.getByText(new RegExp(`^Now: ${LONG_NAME} and you\\. Shared .* · by Ash$`)).waitFor();
+        await saysSharedNow(dm.page);
         await press(size, picker.getByRole("button", { name: "Earlier changes", exact: true }));
         await picker.getByRole("list", { name: "History" }).getByRole("listitem").nth(1).waitFor();
         assert.equal(await picker.getByRole("list", { name: "History" }).getByRole("listitem").count(), 2);
