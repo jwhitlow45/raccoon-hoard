@@ -29,14 +29,21 @@ import { RETRY_LATER_MS, RETRY_STEPS_MS } from "../lib/autosave.ts";
  * text may be from before a save or a hide the subscription already
  * follows, an old name included, and nothing would tell the tab (section
  * 5.3, ROOMS-OPUS-18). A read answers only for the subscription that asked,
- * and only if no message about the page came while it was on its way:
- * otherwise the page is read again while a document still has no state,
- * so a text from before a hide that landed meanwhile never shows. A
- * document held with a state shows from it: a `reset` wins over any text,
- * read or on its way, and once every document has a state the text goes.
- * A read that fails leaves the page as it was and is asked again after the
- * waits a save's retry takes.
+ * and only if no message about the page came while it was on its way. Any
+ * message that changes the page while a document still has no state has
+ * the page read again, whether a read is on its way or one has answered,
+ * so a text from before a hide that landed meanwhile never shows, and a
+ * secret an `update` removes leaves the text in the same step. A document
+ * held with a state shows from it: a `reset` wins over any text, read or
+ * on its way, and once every document has a state the text goes. A read
+ * that fails, or has not answered in 30 seconds, leaves the page as it was
+ * and is asked again after the waits a save's retry takes, and a read of
+ * no more use, for a page closed or opened again or whose every document
+ * has a state, is aborted (TABS-ASTRA-01, TABS-ASTRA-02).
  */
+
+/** How long a read of the page waits for its answer before it counts as failed, as a save of the page's text waits. */
+export const READ_MS = 30_000;
 
 /** A document as the tab holds it: its history and the document built from what the server sent. */
 export type HeldDoc = { history: string; doc: Y.Doc };
@@ -59,8 +66,8 @@ export type HeldPage = {
   text: Page | null;
 };
 
-/** A read over HTTP on its way: the page it is for, and whether a message about the page came meanwhile. */
-type Reading = { held: HeldPage; again: boolean };
+/** A read over HTTP on its way: the page it is for, whether a message about the page came meanwhile, and its end. */
+type Reading = { held: HeldPage; again: boolean; abort: AbortController; late: ReturnType<typeof setTimeout> };
 
 /** A page the tab wants open: its last open's number, and once answered what it holds. */
 type Wanted = {
@@ -78,8 +85,8 @@ type Wanted = {
 export type PageDocumentsOptions = {
   /** Sends a message when the socket is open, and answers whether it went. */
   send: (msg: ClientMessage) => boolean;
-  /** Reads the page over HTTP as `GET .../pages/:pageId` answers it, null when the read failed. */
-  read: (page: string) => Promise<Page | null>;
+  /** Reads the page over HTTP as `GET .../pages/:pageId` answers it, null when the read failed, ending it when `signal` aborts. */
+  read: (page: string, signal: AbortSignal) => Promise<Page | null>;
   /** Called after each message that changed a page, and after each read over HTTP that answered for it. */
   onChange?: (page: string) => void;
 };
@@ -165,8 +172,9 @@ export class PageDocuments {
           if (before.body && before.body !== next.body) before.body.doc.destroy();
           for (const [id, s] of before.secrets) if (s.held && next.secrets.get(id)?.held !== s.held) s.held.doc.destroy();
         }
+        this.#endRead(wanted);
         wanted.page = next;
-        if (body.state === null || secrets.some((s) => s.state === null)) this.#readText(page, wanted, next);
+        if (lacksState(next)) this.#startReading(page, wanted, next);
         break;
       }
       case "update": {
@@ -191,15 +199,17 @@ export class PageDocuments {
         }
         held.order = change.order;
         if (msg.facts !== undefined) held.facts = msg.facts as LiveFacts;
-        if ((change.add ?? []).some((s) => s.state === null)) this.#readText(page, wanted, held);
-        else this.#changed(wanted, held);
+        // A secret its viewer may no longer read leaves the text before anything hears of the change.
+        const removed = new Set(change.remove ?? []);
+        if (held.text && removed.size > 0) held.text = { ...held.text, secrets: held.text.secrets.filter((s) => !removed.has(s.id)) };
+        this.#changed(page, wanted, held);
         break;
       }
       case "mode": {
         if (!wanted.page) return;
         wanted.page.mode = msg.mode as LiveMode;
         if (msg.facts !== undefined) wanted.page.facts = msg.facts as LiveFacts;
-        this.#changed(wanted, wanted.page);
+        this.#changed(page, wanted, wanted.page);
         break;
       }
       case "reset": {
@@ -219,7 +229,7 @@ export class PageDocuments {
           s.held?.doc.destroy();
           s.held = next;
         }
-        this.#changed(wanted, held);
+        this.#changed(page, wanted, held);
         break;
       }
       case "closed": {
@@ -254,13 +264,23 @@ export class PageDocuments {
   }
 
   #startReading(page: string, wanted: Wanted, held: HeldPage): void {
+    this.#endRead(wanted);
     if (wanted.readRetry !== null) clearTimeout(wanted.readRetry);
     wanted.readRetry = null;
-    const reading: Reading = { held, again: false };
+    const abort = new AbortController();
+    let late!: ReturnType<typeof setTimeout>;
+    // The store ends a read itself, so one whose `read` ignores the signal counts as failed all the same.
+    const timedOut = new Promise<null>((resolve) => {
+      late = setTimeout(() => {
+        abort.abort();
+        resolve(null);
+      }, READ_MS);
+    });
+    const reading: Reading = { held, again: false, abort, late };
     wanted.reading = reading;
-    void this.#read(page)
-      .catch(() => null)
+    void Promise.race([this.#read(page, abort.signal).catch(() => null), timedOut])
       .then((text) => {
+        clearTimeout(late);
         // An answer for a page closed since, or for what a later `opened` replaced, is dropped.
         if (wanted.reading !== reading || this.#wanted.get(page) !== wanted || wanted.page !== held) return;
         wanted.reading = null;
@@ -284,17 +304,27 @@ export class PageDocuments {
   }
 
   /**
-   * After a message that changed the page: a read on its way may return a text from before it, so it reads again once
-   * it answers, and a page whose every document now has a state needs no text, nor the retry of a read that failed
-   * (ROOMS-OPUS-18).
+   * After a message that changed the page: while a document still has no state, the page is read again, at once or,
+   * with a read on its way that may return a text from before the message, once it answers, and the text it holds
+   * stands meanwhile. A page whose every document now has a state needs no text, no read and no retry
+   * (ROOMS-OPUS-18, TABS-ASTRA-01).
    */
-  #changed(wanted: Wanted, held: HeldPage): void {
-    if (wanted.reading?.held === held) wanted.reading.again = true;
-    if (lacksState(held)) return;
+  #changed(page: string, wanted: Wanted, held: HeldPage): void {
+    if (lacksState(held)) {
+      this.#readText(page, wanted, held);
+      return;
+    }
     held.text = null;
-    if (wanted.readRetry !== null) clearTimeout(wanted.readRetry);
-    wanted.readRetry = null;
-    wanted.readFailures = 0;
+    this.#stopReading(wanted);
+  }
+
+  /** Aborts the read on its way, which can no longer answer for anything. */
+  #endRead(wanted: Wanted): void {
+    const reading = wanted.reading;
+    if (!reading) return;
+    clearTimeout(reading.late);
+    reading.abort.abort();
+    wanted.reading = null;
   }
 
   /**
@@ -315,7 +345,7 @@ export class PageDocuments {
   #stopReading(wanted: Wanted): void {
     if (wanted.readRetry !== null) clearTimeout(wanted.readRetry);
     wanted.readRetry = null;
-    wanted.reading = null;
+    this.#endRead(wanted);
     wanted.readFailures = 0;
   }
 

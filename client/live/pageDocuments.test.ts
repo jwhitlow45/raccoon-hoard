@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mock, test } from "node:test";
+import { afterEach, mock, test } from "node:test";
 import * as Y from "yjs";
 import { SECRETS_MAX } from "#shared/editor/check.ts";
 import { MAX_FRAME_BYTES } from "#shared/live/limits.ts";
@@ -34,13 +34,20 @@ function sent(state: Y.Doc, history = HISTORY) {
   return { history, sv: b64(Y.encodeStateVector(state)), state: b64(Y.encodeStateAsUpdate(state)) };
 }
 
+/** Each store a test made, whose pages close after it, so no read's wait or retry outlives the test. */
+const made: Array<{ store: PageDocuments; out: ClientMessage[] }> = [];
+
+afterEach(() => {
+  for (const { store, out } of made.splice(0)) for (const m of out) if (m.t === "open") store.close(m.page);
+});
+
 function harness() {
   const out: ClientMessage[] = [];
   let open = true;
   const changed: string[] = [];
   /** Each read over HTTP the store began, answered when the test says. */
-  const reads: Array<{ page: string; answer: (text: Page | null) => void }> = [];
-  const read = (page: string) => new Promise<Page | null>((resolve) => reads.push({ page, answer: resolve }));
+  const reads: Array<{ page: string; answer: (text: Page | null) => void; signal: AbortSignal }> = [];
+  const read = (page: string, signal: AbortSignal) => new Promise<Page | null>((resolve) => reads.push({ page, answer: resolve, signal }));
   /** The text the page showed after each change. */
   const shown: string[] = [];
   const store: PageDocuments = new PageDocuments({
@@ -51,6 +58,7 @@ function harness() {
       shown.push(JSON.stringify(store.page(p)?.text ?? null));
     },
   });
+  made.push({ store, out });
   return {
     store,
     out,
@@ -446,4 +454,81 @@ test("a reset that comes while the read over HTTP is on its way wins: its answer
   assert.equal(h.store.page(PAGE)?.text, null);
   assert.equal(h.reads.length, 3);
   assert.ok(h.shown.every((t) => !t.includes(NAME)), "the text from before the reset never showed");
+});
+
+test("a secret an update removes leaves the text in the same step, and any change while a document has no state reads the page again, the cut text standing meanwhile (TABS-ASTRA-01)", async () => {
+  const h = harness();
+  const withSecret = (words: string) => ({ ...textOf(words), secrets: [{ id: SECRET, at: 1, body: { type: "doc", content: [] }, updatedAt: "2026-12-25T00:00:00.000Z" }] }) as unknown as Page;
+  h.store.open(PAGE);
+  h.store.receive(unbuilt(0, [{ id: SECRET, anchor: "AQ==", ...sent(docOf("The keeper drinks")) }]));
+  h.reads[0]!.answer(withSecret("The harbor"));
+  await settled();
+  assert.deepEqual(h.store.page(PAGE)?.text?.secrets.map((s) => s.id), [SECRET], "settled, with the secret");
+  const seen: Array<string[] | undefined> = [];
+  const store = h.store;
+  const at = h.changed.length;
+  h.store.receive({ t: "update", page: PAGE, secrets: { remove: [SECRET], order: [] }, facts: FACTS });
+  seen.push(store.page(PAGE)?.text?.secrets.map((s) => s.id));
+  assert.equal(h.changed.length, at + 1);
+  assert.deepEqual(JSON.parse(h.shown.at(-1)!).secrets, [], "at the very onChange the text holds no removed secret");
+  assert.deepEqual(seen, [[]]);
+  assert.equal(h.reads.length, 2, "read again, since the body still has no state");
+  assert.equal(h.store.page(PAGE)?.text?.body !== undefined, true, "the cut text stands meanwhile");
+  h.reads[1]!.answer(textOf("The harbor at dusk"));
+  await settled();
+  // A mode with the read settled and the body still without a state reads again too.
+  h.store.receive({ t: "mode", page: PAGE, mode: "read", m: 2 });
+  assert.equal(h.reads.length, 3);
+});
+
+test("a read gets a signal that aborts once the read is of no use, and one that has not answered in 30 seconds counts as failed (TABS-ASTRA-02)", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const h = harness();
+    h.store.open(PAGE);
+    h.store.receive(unbuilt(0));
+    const first = h.reads[0]!;
+    assert.equal(first.signal.aborted, false);
+    // Opened again with every state: the read for the old subscription ends, and nothing is read.
+    h.store.connected();
+    h.store.receive({ t: "opened", page: PAGE, o: 1, mode: "read", body: sent(docOf("Built")), secrets: [], facts: FACTS });
+    assert.equal(first.signal.aborted, true, "the page opened again");
+    assert.equal(h.reads.length, 1);
+    // Opened again with a document still without a state: the old read ends and a new one goes.
+    h.store.connected();
+    h.store.receive(unbuilt(2));
+    const second = h.reads[1]!;
+    h.store.connected();
+    h.store.receive(unbuilt(3));
+    assert.equal(second.signal.aborted, true, "opened again while it was on its way");
+    const third = h.reads[2]!;
+    // Every document gets a state: nothing more to read.
+    h.store.receive({ t: "reset", page: PAGE, doc: "body", history: NEW_HISTORY, state: sent(docOf("Built")).state, rebase: false });
+    assert.equal(third.signal.aborted, true, "every document has a state");
+    // Closed: its read ends.
+    h.store.connected();
+    h.store.receive(unbuilt(4));
+    const fourth = h.reads[3]!;
+    h.store.close(PAGE);
+    assert.equal(fourth.signal.aborted, true, "the page closed");
+
+    // A read that never answers ends after 30 seconds as a failure, and is asked again 2 seconds later.
+    h.store.open(PAGE);
+    h.store.receive(unbuilt(5));
+    const slow = h.reads[4]!;
+    mock.timers.tick(29_999);
+    assert.equal(slow.signal.aborted, false);
+    mock.timers.tick(1);
+    assert.equal(slow.signal.aborted, true, "ended at 30 seconds");
+    await settled();
+    assert.equal(h.store.page(PAGE)?.text, null, "the page as it was");
+    mock.timers.tick(2_000);
+    assert.equal(h.reads.length, 6, "asked again after a failed read's first wait");
+    // A late answer to the read that timed out shows nothing.
+    slow.answer(textOf(`The traitor is ${NAME}`));
+    await settled();
+    assert.equal(h.store.page(PAGE)?.text, null);
+  } finally {
+    mock.timers.reset();
+  }
 });
