@@ -217,6 +217,7 @@ test("the words never call a real name a true title, nor a value only you see a 
   }
   assert.equal(valueWords.bothValues("Status", "Alive", "Dead"), "Status: Alive ·\u00a0Only you: Dead");
   assert.equal(valueWords.aliasLine("Mira Vell", 0), "Players see this name in place of Mira Vell. Anyone who already read Mira Vell may remember it.");
+  assert.equal(valueWords.removeStep("Sabine Orrel, the ferry's owner"), "Remove this alias? From now on, players who read this page see Sabine Orrel, the ferry's owner.", "nothing after a name that holds a comma");
 });
 
 /** A DM's page whose Status only the DMs read, "alive" for everyone else. */

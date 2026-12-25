@@ -46,8 +46,8 @@ export const valueWords = {
     `Players see this name in place of ${title}${pages === 0 ? "" : `, on this page and on the ${pages === 1 ? "one that links" : `${pages.toLocaleString("en-US")} that link`} to it`}. Anyone who already read ${title} may remember it.`,
   /** **Remove alias** refused because the page's own writes, the real name's among them, aren't stored. */
   notRemovedUnsaved: "Your last changes to this page aren't saved, so the alias isn't removed yet.",
-  /** The step before an alias is removed. */
-  removeStep: (title: string) => `Remove this alias? Players who read this page see ${title} from now on.`,
+  /** The step before an alias is removed. The name stands last, since the words after one that holds a comma would read as part of it. */
+  removeStep: (title: string) => `Remove this alias? From now on, players who read this page see ${title}.`,
   /** The words under a DM's title while an alias stands, and once the party reads the real name as well. They say what is set, as the counts beside them do, since no player may read the page yet. */
   forPlayers: (alias: string) => `For players: ${alias}`,
   forPlayersReal: "For players: the real name",
