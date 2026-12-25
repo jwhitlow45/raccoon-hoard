@@ -1,5 +1,5 @@
 import { BACKOFF, CLIENT_ANSWER_MS, CLIENT_HELLO_MS, CLIENT_OPEN_MS, CLIENT_PING_MS, CLIENT_REQUEST_MS, CLOSE, LIVE_VERSION, QUESTION } from "#shared/live/limits.ts";
-import { ServerMessageIn } from "#shared/live/messages.ts";
+import { ServerMessageIn, type ClientMessage } from "#shared/live/messages.ts";
 import { ApiError, type LiveAnswer } from "../lib/api.ts";
 import { backoffDelay, realClock, Timer, type Clock } from "./timing.ts";
 
@@ -129,10 +129,17 @@ export type LiveOptions = {
   env?: ConnectionEnv;
   /** The tab's ID, made once a page load. */
   tab?: string;
+  /** Each page message once the socket is open: `opened`, `update`, `mode`, `reset` and `closed`, for the page store (client/live/pageDocuments.ts). */
+  onPage?: (msg: Record<string, unknown>) => void;
 };
+
+/** The messages about an open page, which go to the page store unread here. */
+const PAGE_MESSAGES = new Set(["opened", "update", "mode", "reset", "closed"]);
 
 export type LiveConnection = {
   state(): LiveState;
+  /** Sends a message on the open socket after its `welcome`, and answers whether it went. */
+  send(msg: ClientMessage): boolean;
   /** The tab left the campaign: closes `1000`, and nothing more happens. */
   dispose(): void;
 };
@@ -386,6 +393,10 @@ export function connectLive(opts: LiveOptions): LiveConnection {
     } catch {
       return;
     }
+    if (state.status === "open" && typeof json === "object" && json !== null && PAGE_MESSAGES.has((json as { t?: unknown }).t as string)) {
+      opts.onPage?.(json as Record<string, unknown>);
+      return;
+    }
     const parsed = ServerMessageIn.safeParse(json);
     if (!parsed.success) return;
     const msg = parsed.data;
@@ -481,6 +492,15 @@ export function connectLive(opts: LiveOptions): LiveConnection {
 
   return {
     state: () => state,
+    send(msg) {
+      if (!ws || ws.readyState !== OPEN || state.status !== "open") return false;
+      try {
+        ws.send(JSON.stringify(msg));
+        return true;
+      } catch {
+        return false;
+      }
+    },
     dispose() {
       if (disposed) return;
       disposed = true;

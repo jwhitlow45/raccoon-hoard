@@ -1,0 +1,352 @@
+import * as Y from "yjs";
+import { type ClientMessage, type LiveDocState, type LiveFacts, type LiveMode, type LiveSecretDoc, openMessage } from "#shared/live/messages.ts";
+import type { Page } from "#shared/pages.ts";
+import { RETRY_LATER_MS, RETRY_STEPS_MS } from "../lib/autosave.ts";
+
+/**
+ * The pages a tab holds open over its live socket, each with the documents
+ * the server sent (docs/design/m5-coediting.md, sections 5.3 and 6,
+ * Appendix A): the body and each secret its viewer reads, as `Y.Doc`s
+ * under the history each came with, each secret's anchor into the body
+ * while the body has a state, and the page's mode and facts.
+ *
+ * The documents outlive the socket. After every `welcome` each page the
+ * tab still wants opens again with `have`, each document's history and
+ * state vector, the body first and then the secrets in the page's order,
+ * as many as fit one frame (`openMessage()`), so the server sends only
+ * what a document of the same history lacks and the whole state of one it
+ * built again or the frame left out. A `closed`
+ * with `busy` opens the page again after the wait it names, and any other
+ * `closed` ends it. Nothing here edits: the editor's binding comes with
+ * section 13's item 5.
+ *
+ * A document that comes with no state, which no writer's open has built
+ * since its JSON last changed, the tab shows from the page read over HTTP
+ * after the message that sent it, an `opened` or an `update` that adds a
+ * secret, never from a read before: `GET` names no history, so an earlier
+ * text may be from before a save or a hide the subscription already
+ * follows, an old name included, and nothing would tell the tab (section
+ * 5.3, ROOMS-OPUS-18). A read answers only for the subscription that asked,
+ * and only if no message about the page came while it was on its way:
+ * otherwise the page is read again while a document still has no state,
+ * so a text from before a hide that landed meanwhile never shows. A
+ * document held with a state shows from it: a `reset` wins over any text,
+ * read or on its way, and once every document has a state the text goes.
+ * A read that fails leaves the page as it was and is asked again after the
+ * waits a save's retry takes.
+ */
+
+/** A document as the tab holds it: its history and the document built from what the server sent. */
+export type HeldDoc = { history: string; doc: Y.Doc };
+
+/** A secret the viewer reads: its document, or none before a writer's open built it, and its anchor beside the body's state. */
+export type HeldSecret = { held: HeldDoc | null; anchor: string | null };
+
+export type HeldPage = {
+  mode: LiveMode;
+  body: HeldDoc | null;
+  secrets: Map<string, HeldSecret>;
+  /** The secrets' IDs in the viewer's order. */
+  order: string[];
+  facts: LiveFacts;
+  /**
+   * The page as read over HTTP after the last message that sent a document
+   * with no state, for each document held here with none, or null before
+   * that read answers and while every document came with one.
+   */
+  text: Page | null;
+};
+
+/** A read over HTTP on its way: the page it is for, and whether a message about the page came meanwhile. */
+type Reading = { held: HeldPage; again: boolean };
+
+/** A page the tab wants open: its last open's number, and once answered what it holds. */
+type Wanted = {
+  o: number;
+  page: HeldPage | null;
+  retry: ReturnType<typeof setTimeout> | null;
+  reading: Reading | null;
+  /** The wait before reading again after a read that failed, and how many failed in a row. */
+  readRetry: ReturnType<typeof setTimeout> | null;
+  readFailures: number;
+};
+
+export type PageDocumentsOptions = {
+  /** Sends a message when the socket is open, and answers whether it went. */
+  send: (msg: ClientMessage) => boolean;
+  /** Reads the page over HTTP as `GET .../pages/:pageId` answers it, null when the read failed. */
+  read: (page: string) => Promise<Page | null>;
+  /** Called after each message that changed a page, and after each read over HTTP that answered for it. */
+  onChange?: (page: string) => void;
+};
+
+export class PageDocuments {
+  readonly #send: PageDocumentsOptions["send"];
+  readonly #read: PageDocumentsOptions["read"];
+  readonly #onChange: (page: string) => void;
+  readonly #wanted = new Map<string, Wanted>();
+  /** Documents kept from pages whose subscription ended, by page, so the next open sends them as `have`. */
+  readonly #kept = new Map<string, HeldPage>();
+  #o = 0;
+
+  constructor(opts: PageDocumentsOptions) {
+    this.#send = opts.send;
+    this.#read = opts.read;
+    this.#onChange = opts.onChange ?? (() => undefined);
+  }
+
+  /** What the tab holds of a page, once an `opened` answered. */
+  page(id: string): HeldPage | null {
+    return this.#wanted.get(id)?.page ?? null;
+  }
+
+  /** Opens a page, at once when the socket is open, and otherwise at the next `welcome`. */
+  open(page: string): void {
+    if (!this.#wanted.has(page)) this.#wanted.set(page, { o: -1, page: null, retry: null, reading: null, readRetry: null, readFailures: 0 });
+    this.#ask(page);
+  }
+
+  close(page: string): void {
+    const wanted = this.#wanted.get(page);
+    if (!wanted) return;
+    if (wanted.retry !== null) clearTimeout(wanted.retry);
+    this.#stopReading(wanted);
+    this.#wanted.delete(page);
+    if (wanted.page) destroy(wanted.page);
+    const kept = this.#kept.get(page);
+    if (kept) destroy(kept);
+    this.#kept.delete(page);
+    this.#send({ t: "close", page });
+  }
+
+  /** The socket's `welcome`: every page the tab wants opens again, with the documents it holds. */
+  connected(): void {
+    for (const page of this.#wanted.keys()) this.#ask(page);
+  }
+
+  /** A page message from the server: `opened`, `update`, `mode`, `reset` or `closed`. Any other is not the store's. */
+  receive(msg: Record<string, unknown>): void {
+    const page = typeof msg.page === "string" ? msg.page : null;
+    if (page === null) return;
+    const wanted = this.#wanted.get(page);
+    if (!wanted) return;
+    switch (msg.t) {
+      case "opened": {
+        if (msg.o !== wanted.o) return;
+        const before = wanted.page ?? this.#kept.get(page) ?? null;
+        this.#kept.delete(page);
+        const body = msg.body as LiveDocState;
+        const secrets = msg.secrets as LiveSecretDoc[];
+        const next: HeldPage = {
+          mode: msg.mode as LiveMode,
+          body: take(before?.body ?? null, body),
+          secrets: new Map(secrets.map((s) => [s.id, { held: take(before?.secrets.get(s.id)?.held ?? null, s), anchor: s.anchor ?? null }])),
+          order: secrets.map((s) => s.id),
+          facts: msg.facts as LiveFacts,
+          text: null,
+        };
+        // Documents the new subscription no longer lists, as a secret hidden while the socket was away, go.
+        if (before) {
+          if (before.body && before.body !== next.body) before.body.doc.destroy();
+          for (const [id, s] of before.secrets) if (s.held && next.secrets.get(id)?.held !== s.held) s.held.doc.destroy();
+        }
+        wanted.page = next;
+        if (body.state === null || secrets.some((s) => s.state === null)) this.#readText(page, wanted, next);
+        break;
+      }
+      case "update": {
+        const held = wanted.page;
+        if (!held) return;
+        const change = msg.secrets as { add?: LiveSecretDoc[]; remove?: string[]; order: string[]; anchors?: Record<string, string> };
+        for (const id of change.remove ?? []) {
+          held.secrets.get(id)?.held?.doc.destroy();
+          held.secrets.delete(id);
+        }
+        for (const s of change.add ?? []) held.secrets.set(s.id, { held: take(null, s), anchor: s.anchor ?? null });
+        for (const [id, anchor] of Object.entries(change.anchors ?? {})) {
+          const s = held.secrets.get(id);
+          if (s) s.anchor = anchor;
+        }
+        held.order = change.order;
+        if (msg.facts !== undefined) held.facts = msg.facts as LiveFacts;
+        if ((change.add ?? []).some((s) => s.state === null)) this.#readText(page, wanted, held);
+        else this.#changed(wanted, held);
+        break;
+      }
+      case "mode": {
+        if (!wanted.page) return;
+        wanted.page.mode = msg.mode as LiveMode;
+        if (msg.facts !== undefined) wanted.page.facts = msg.facts as LiveFacts;
+        this.#changed(wanted, wanted.page);
+        break;
+      }
+      case "reset": {
+        const held = wanted.page;
+        if (!held) return;
+        const doc = fromState(msg.state as string);
+        const next: HeldDoc = { history: msg.history as string, doc };
+        if (msg.doc === "body") {
+          held.body?.doc.destroy();
+          held.body = next;
+        } else {
+          const s = held.secrets.get(msg.doc as string);
+          if (!s) {
+            doc.destroy();
+            return;
+          }
+          s.held?.doc.destroy();
+          s.held = next;
+        }
+        this.#changed(wanted, held);
+        break;
+      }
+      case "closed": {
+        if (msg.o !== wanted.o) return;
+        this.#stopReading(wanted);
+        // The documents stay for the next open's `have`, and a page closed for good gives them up.
+        if (wanted.page) this.#kept.set(page, wanted.page);
+        wanted.page = null;
+        if (msg.why === "busy" && typeof msg.retry === "number") {
+          wanted.retry = setTimeout(() => {
+            wanted.retry = null;
+            if (this.#wanted.get(page) === wanted) this.#ask(page);
+          }, msg.retry * 1000);
+        } else {
+          this.#wanted.delete(page);
+          const kept = this.#kept.get(page);
+          if (kept) destroy(kept);
+          this.#kept.delete(page);
+        }
+        break;
+      }
+      default:
+        return;
+    }
+    this.#onChange(page);
+  }
+
+  /** Reads the page over HTTP for what `held` holds now, or, with a read for it on its way, has that read read again. */
+  #readText(page: string, wanted: Wanted, held: HeldPage): void {
+    if (wanted.reading?.held === held) wanted.reading.again = true;
+    else this.#startReading(page, wanted, held);
+  }
+
+  #startReading(page: string, wanted: Wanted, held: HeldPage): void {
+    if (wanted.readRetry !== null) clearTimeout(wanted.readRetry);
+    wanted.readRetry = null;
+    const reading: Reading = { held, again: false };
+    wanted.reading = reading;
+    void this.#read(page)
+      .catch(() => null)
+      .then((text) => {
+        // An answer for a page closed since, or for what a later `opened` replaced, is dropped.
+        if (wanted.reading !== reading || this.#wanted.get(page) !== wanted || wanted.page !== held) return;
+        wanted.reading = null;
+        if (reading.again) {
+          if (lacksState(held)) this.#startReading(page, wanted, held);
+          return;
+        }
+        if (text === null) {
+          const wait = RETRY_STEPS_MS[wanted.readFailures] ?? RETRY_LATER_MS;
+          wanted.readFailures++;
+          wanted.readRetry = setTimeout(() => {
+            wanted.readRetry = null;
+            if (this.#wanted.get(page) === wanted && wanted.page === held && wanted.reading === null) this.#startReading(page, wanted, held);
+          }, wait);
+          return;
+        }
+        wanted.readFailures = 0;
+        held.text = text;
+        this.#onChange(page);
+      });
+  }
+
+  /**
+   * After a message that changed the page: a read on its way may return a text from before it, so it reads again once
+   * it answers, and a page whose every document now has a state needs no text, nor the retry of a read that failed
+   * (ROOMS-OPUS-18).
+   */
+  #changed(wanted: Wanted, held: HeldPage): void {
+    if (wanted.reading?.held === held) wanted.reading.again = true;
+    if (lacksState(held)) return;
+    held.text = null;
+    if (wanted.readRetry !== null) clearTimeout(wanted.readRetry);
+    wanted.readRetry = null;
+    wanted.readFailures = 0;
+  }
+
+  #stopReading(wanted: Wanted): void {
+    if (wanted.readRetry !== null) clearTimeout(wanted.readRetry);
+    wanted.readRetry = null;
+    wanted.reading = null;
+    wanted.readFailures = 0;
+  }
+
+  #ask(page: string): void {
+    const wanted = this.#wanted.get(page)!;
+    const held = wanted.page ?? this.#kept.get(page) ?? null;
+    const o = this.#o++;
+    if (!this.#send(openMessage({ page, o }, held ? haveOf(held) : []))) return;
+    wanted.o = o;
+    // An answer to the open before this one changes nothing, and what the page held stays the base of this one's.
+    if (wanted.page) this.#kept.set(page, wanted.page);
+    wanted.page = null;
+  }
+}
+
+/** Whether a document the page holds came with no state, which only the page read over HTTP shows. */
+function lacksState(page: HeldPage): boolean {
+  return page.body === null || [...page.secrets.values()].some((s) => s.held === null);
+}
+
+/** Each document the page holds, `body` and then each secret in the page's order, with its history and state vector. */
+function haveOf(page: HeldPage): Array<[string, { history: string; sv: string }]> {
+  const held = (doc: HeldDoc) => ({ history: doc.history, sv: toBase64(Y.encodeStateVector(doc.doc)) });
+  const have: Array<[string, { history: string; sv: string }]> = page.body ? [["body", held(page.body)]] : [];
+  for (const id of page.order) {
+    const s = page.secrets.get(id)?.held;
+    if (s) have.push([id, held(s)]);
+  }
+  return have;
+}
+
+/**
+ * A document as an `opened` or an `update` sends it: none with no state,
+ * as a write that changed its JSON leaves it under a new history, what the
+ * tab held with `diff` applied for the same history, and otherwise a
+ * document built from the whole state.
+ */
+function take(before: HeldDoc | null, sent: LiveDocState): HeldDoc | null {
+  if (sent.history === null || sent.state === null) return null;
+  if (sent.diff) {
+    // The server sends a difference only for the history the tab named, so a missing base is the server's mistake.
+    if (!before || before.history !== sent.history) throw new Error("a difference for a document the tab does not hold");
+    Y.applyUpdate(before.doc, fromBase64(sent.state));
+    return before;
+  }
+  return { history: sent.history, doc: fromState(sent.state) };
+}
+
+function fromState(state: string): Y.Doc {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, fromBase64(state));
+  return doc;
+}
+
+function destroy(page: HeldPage): void {
+  page.body?.doc.destroy();
+  for (const s of page.secrets.values()) s.held?.doc.destroy();
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary);
+}
+
+function fromBase64(text: string): Uint8Array {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}

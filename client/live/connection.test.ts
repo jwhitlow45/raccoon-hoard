@@ -16,6 +16,7 @@ import { backoffDelay } from "./timing.ts";
 
 const SESSION = "6b0c2a1e-1f7b-4d1a-9c3e-2b4f5a6c7d8e";
 const TAB = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+const PAGE = "3d4e5f6a-7b8c-4d9e-8f0a-1b2c3d4e5f6a";
 
 /** The question's answers. */
 const ROOM: LiveAnswer = { status: 204, error: null, cap: null };
@@ -28,6 +29,7 @@ function harness(opts: { recheck?: (signal: AbortSignal) => Promise<boolean>; se
   const env = new FakeEnv();
   const sockets: FakeSocket[] = [];
   const states: LiveState[] = [];
+  const pageMessages: Array<Record<string, unknown>> = [];
   /** Each question: when it was asked, and how many sockets the tab had made by then. */
   const asked: Array<{ at: number; sockets: number }> = [];
   const connection = connectLive({
@@ -48,6 +50,7 @@ function harness(opts: { recheck?: (signal: AbortSignal) => Promise<boolean>; se
     random: opts.random ?? (() => 0.5),
     env,
     tab: TAB,
+    onPage: (msg) => pageMessages.push(msg),
   });
   const last = () => sockets.at(-1)!;
   /** Opens the newest socket and has the server welcome it. */
@@ -72,7 +75,7 @@ function harness(opts: { recheck?: (signal: AbortSignal) => Promise<boolean>; se
     const s = connection.state();
     return s.status === "connecting" ? s.full : undefined;
   };
-  return { clock, env, sockets, states, asked, connection, last, welcome, tick, refused, full };
+  return { clock, env, sockets, states, pageMessages, asked, connection, last, welcome, tick, refused, full };
 }
 
 describe("the connection", () => {
@@ -85,6 +88,32 @@ describe("the connection", () => {
     assert.deepEqual(h.last().sent, [{ t: "hello", v: LIVE_VERSION, session: SESSION, tab: TAB }]);
     h.last().message({ t: "welcome", v: 1, member: "m", name: "Mira", color: 3 });
     assert.deepEqual(h.connection.state(), { status: "open", welcome: { member: "m", name: "Mira", color: 3 } });
+  });
+
+  test("passes each page message to the page store once welcomed, unread, and sends the store's messages only on a welcomed socket", async () => {
+    const h = harness();
+    await settle();
+    assert.equal(h.connection.send({ t: "close", page: PAGE }), false, "no socket yet");
+    h.last().open();
+    assert.equal(h.connection.send({ t: "close", page: PAGE }), false, "not welcomed yet");
+    // Before the welcome a page message is no answer to anything of this socket's.
+    h.last().message({ t: "opened", page: PAGE, o: 0 });
+    h.last().message({ t: "welcome", v: LIVE_VERSION, member: "m", name: "Mira", color: 3 });
+    const page = [
+      { t: "opened", page: PAGE, o: 0, mode: "read", extra: 1 },
+      { t: "update", page: PAGE, secrets: { order: [] } },
+      { t: "mode", page: PAGE, mode: "edit" },
+      { t: "reset", page: PAGE, doc: "body" },
+      { t: "closed", page: PAGE, o: 0, why: "gone" },
+    ];
+    for (const m of page) h.last().message(m);
+    h.last().message({ t: "pong" });
+    h.last().message({ t: "unknown", page: PAGE });
+    assert.deepEqual(h.pageMessages, page);
+    assert.equal(h.connection.send({ t: "close", page: PAGE }), true);
+    assert.deepEqual(h.last().sent.at(-1), { t: "close", page: PAGE });
+    h.last().serverClose(1006);
+    assert.equal(h.connection.send({ t: "close", page: PAGE }), false, "the socket closed");
   });
 
   test("the back-off: 250 ms doubling to 5 seconds, within 30 percent either way, and a minute after 4011", () => {
