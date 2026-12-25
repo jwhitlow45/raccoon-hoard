@@ -5,9 +5,21 @@ import { isUuid } from "../campaigns/scope.ts";
 /** The actor of a route under `/api/campaigns/:id`: the account asking and the campaign its path names. */
 export type Actor = { account: string; campaign: string };
 
-/** The actor of a route under `/api/campaigns/:id`, from the session's account and the path. */
+/**
+ * The actor of a route under `/api/campaigns/:id`, from the session's
+ * account and the path, its campaign in lower case. The policies read a
+ * UUID in any case, and the live executors, rechecks and seats are keyed
+ * by one spelling, so an address in capitals must reach the campaign's own
+ * (server/live/keys.ts). One that is no UUID still answers `404` at its
+ * first statement.
+ */
 export function actorOf(accountId: string, req: FastifyRequest): Actor {
-  return { account: accountId, campaign: (req.params as { id: string }).id };
+  return { account: accountId, campaign: idParam((req.params as { id: string }).id) };
+}
+
+/** A path's ID in the one spelling the live maps key by. */
+export function idParam(id: string): string {
+  return id.toLowerCase();
 }
 
 /**

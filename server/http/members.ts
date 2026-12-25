@@ -8,14 +8,10 @@ import { waitingForCleanup } from "../campaigns/readerCleanups.ts";
 import { isUuid, withScope } from "../campaigns/scope.ts";
 import { roleFirst } from "../live/holds.ts";
 import type { AuthDeps } from "./deps.ts";
-
-/** The actor of a route under `/api/campaigns/:id`: the account asking and the campaign its path names. */
-function actorOf(accountId: string, req: FastifyRequest): { account: string; campaign: string } {
-  return { account: accountId, campaign: (req.params as { id: string }).id };
-}
+import { actorOf, idParam } from "./pagePaths.ts";
 
 function memberParam(req: FastifyRequest): string {
-  return (req.params as { accountId: string }).accountId;
+  return idParam((req.params as { accountId: string }).accountId);
 }
 
 const DM_ONLY: readonly Role[] = ["dm"];

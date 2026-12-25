@@ -1,5 +1,6 @@
 import type { Role } from "#shared/campaigns.ts";
 import { SOCKET_CAPS, type SocketCap } from "#shared/live/limits.ts";
+import { liveKey } from "./keys.ts";
 
 /**
  * Who holds a socket (docs/design/m5-coediting.md, sections 5.1 and 7): the
@@ -91,6 +92,7 @@ export class SeatRegistry {
 
   /** Takes a seat when one fits, else names the cap that refused it. */
   take(fields: { session: string; account: string; campaign: string; address: string }): Seat | { refused: SocketCap } {
+    liveKey(fields.campaign);
     const refused = this.refuses(fields.session, fields.address, fields.account);
     if (refused !== null) return { refused };
     const seat: Seat = { ...fields, ended: false, onEnded: null, role: null, roleRead: 0 };

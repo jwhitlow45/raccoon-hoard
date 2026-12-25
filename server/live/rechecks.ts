@@ -1,6 +1,7 @@
 import type { Role } from "#shared/campaigns.ts";
 import { CHECK_MS } from "#shared/live/limits.ts";
 import { SYSTEM, type Executors } from "./executor.ts";
+import { liveKey } from "./keys.ts";
 import { end, type Seat } from "./registry.ts";
 
 /**
@@ -86,7 +87,7 @@ export class Rechecks {
    * only that page's subscriptions, which come with `open`.
    */
   async recheck(campaign: string, page: string | null, outcome: Outcome = "known"): Promise<void> {
-    const sockets = this.socketsOf(campaign).filter((s) => !s.closing && !s.seat.ended);
+    const sockets = this.socketsOf(liveKey(campaign)).filter((s) => !s.closing && !s.seat.ended);
     if (outcome === "unknown") {
       if (page !== null || sockets.length === 0) return;
       this.#d.log.warn({ campaignId: campaign, sockets: sockets.length }, "sockets closed for a commit whose outcome is unknown");

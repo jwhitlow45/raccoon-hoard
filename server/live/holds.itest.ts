@@ -266,6 +266,49 @@ describe("a held route", () => {
   });
 });
 
+describe("an address that spells the campaign's ID in capitals", () => {
+  // The policies read a UUID in any case, so such an address reaches the campaign, and its hold must be the campaign's own.
+  test("holds the campaign's own executor for a removal, which has ended the member's seat by its answer", async () => {
+    const { dm, player, campaign } = await table();
+    await socket(player, campaign);
+    const seat = seatOf(player, campaign);
+    const release = await stall(campaign);
+    const removal = call("DELETE", `/api/campaigns/${campaign.toUpperCase()}/members/${player.account.toUpperCase()}`, dm, { body: { endSharedInvites: false } });
+    assert.ok(await pending(removal), "the removal waits for the campaign's executor");
+    release();
+    assert.equal((await within(removal, "the removal")).status, 204);
+    assert.equal(seat.ended, true);
+  });
+
+  test("holds it for a page's narrowing and a campaign's deletion too", async () => {
+    const { dm, player, campaign } = await table();
+    const playerSocket = await socket(player, campaign);
+    const page = await insertPage(owner, { campaign, audience: "party" });
+    const upper = campaign.toUpperCase();
+    let release = await stall(campaign);
+    const trash = call("DELETE", `/api/campaigns/${upper}/pages/${page.toUpperCase()}`, dm);
+    assert.ok(await pending(trash), "the trash waits for the campaign's executor");
+    release();
+    assert.equal((await within(trash, "the trash")).status, 204);
+    const name = (await owner.query<{ name: string }>("select name from campaigns where id = $1", [campaign])).rows[0]!.name;
+    release = await stall(campaign);
+    const deletion = call("DELETE", `/api/campaigns/${upper}`, dm, { body: { name } });
+    assert.ok(await pending(deletion), "the deletion waits for the campaign's executor");
+    release();
+    assert.equal((await within(deletion, "the deletion")).status, 204);
+    await endedNow(playerSocket);
+  });
+
+  test("never reaches the live maps in capitals: each refuses another spelling as a bug", async () => {
+    const { executors, registry, rechecks, holds } = liveOf(app);
+    const upper = randomUUID().toUpperCase();
+    assert.throws(() => executors.queue(upper, SYSTEM, 0, (release) => release()), /lower case/);
+    assert.throws(() => registry.take({ session: randomUUID(), account: randomUUID(), campaign: upper, address: "x" }), /lower case/);
+    await assert.rejects(rechecks.recheck(upper, null), /lower case/);
+    await assert.rejects(holds.system(upper, async () => undefined), /lower case/);
+  });
+});
+
 describe("a request refused before its hold takes no hold and no place in the queue", () => {
   test("no session answers 401 while the campaign's executor is held", async () => {
     const { dm, player, campaign } = await table();

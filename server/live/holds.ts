@@ -8,6 +8,7 @@ import { requireMember } from "../campaigns/membership.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { ROUTE_HOLDS, type HoldDeclaration } from "../http/holds.ts";
 import { SYSTEM, type Executors } from "./executor.ts";
+import { liveKey } from "./keys.ts";
 import type { Outcome } from "./rechecks.ts";
 import type { Settler } from "./settle.ts";
 
@@ -146,6 +147,9 @@ export function routeKey(req: FastifyRequest): string {
 function allowed(decl: HoldDeclaration | undefined, key: string, need: HoldRequest): void {
   if (decl === undefined || decl.hold === "none") throw new Error(`${key} declares no hold`);
   if (need.campaigns.length === 0) throw new Error(`${key}: a hold names a campaign`);
+  // A campaign named twice would wait on its own executor.
+  if (new Set(need.campaigns.map(liveKey)).size !== need.campaigns.length) throw new Error(`${key}: a hold names a campaign twice`);
+  if (need.page !== undefined) liveKey(need.page);
   if (need.campaigns.length > 1 && decl.hold !== "campaigns") throw new Error(`${key} declares one campaign's hold`);
   if (need.page === undefined && decl.hold === "page") throw new Error(`${key} declares a page's hold`);
   if (need.narrows !== null && !decl.narrows) throw new Error(`${key} declares a hold that narrows nothing`);
@@ -205,6 +209,7 @@ export class Holds {
   /** The system's own hold of one campaign, as the purge takes it: it narrows, never expires and is charged nothing. */
   async system<T>(campaign: string, fn: () => Promise<T>): Promise<T> {
     if (insideTx()) throw new Error("a live hold inside a transaction");
+    liveKey(campaign);
     const releases = await this.#acquire([campaign], SYSTEM, 0, null);
     try {
       return await this.#write({ campaigns: [campaign], narrows: "others", record: null }, fn);

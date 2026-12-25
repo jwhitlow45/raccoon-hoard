@@ -1,4 +1,5 @@
 import { SOCKET_CAPS, WAITING } from "#shared/live/limits.ts";
+import { liveKey } from "./keys.ts";
 
 /**
  * Each campaign's executor (docs/design/m5-coediting.md, section 5.2,
@@ -268,7 +269,7 @@ export class Executors {
 
   /** The campaign's executor, made when it has none. */
   of(campaign: string): Executor {
-    let ex = this.#byCampaign.get(campaign);
+    let ex = this.#byCampaign.get(liveKey(campaign));
     if (!ex) {
       ex = new Executor(campaign, this.input, this.limits);
       const made = ex;

@@ -36,13 +36,10 @@ import { INVITEE, INVITER, MAIL_BUDGETS, MAIL_CAMPAIGN_INVITES_KEY, mailInviteeK
 import { answerThenQueue, campaignInviteJob } from "../mail/jobs.ts";
 import type { BoundAccount } from "../mail/queue.ts";
 import type { AuthDeps } from "./deps.ts";
+import { actorOf } from "./pagePaths.ts";
 
 const DM_ONLY: readonly Role[] = ["dm"];
 
-/** The actor of a route under `/api/campaigns/:id`: the account asking and the campaign its path names. */
-function actorOf(accountId: string, req: FastifyRequest): { account: string; campaign: string } {
-  return { account: accountId, campaign: (req.params as { id: string }).id };
-}
 
 function inviteParam(req: FastifyRequest): string {
   return (req.params as { inviteId: string }).inviteId;

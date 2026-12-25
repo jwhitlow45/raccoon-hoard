@@ -12,6 +12,7 @@ import { withScope } from "../campaigns/scope.ts";
 import { roleFirst } from "../live/holds.ts";
 import { projectCounts, projectOnlyMePages } from "../pages/project.ts";
 import type { AuthDeps } from "./deps.ts";
+import { actorOf as pathActor } from "./pagePaths.ts";
 import { previewOf, viewerRole, withViewer } from "./preview.ts";
 
 const DAY = 24 * 3_600;
@@ -19,7 +20,7 @@ const DM_ONLY: readonly Role[] = ["dm"];
 
 /** The actor of a route under `/api/campaigns/:id`: the session's account in the path's campaign. */
 function actorOf(session: SessionContext, req: FastifyRequest): { account: string; campaign: string } {
-  return { account: session.accountId, campaign: (req.params as { id: string }).id };
+  return pathActor(session.accountId, req);
 }
 
 /** How many DMs the campaign has, which every member reads in the member list. */
