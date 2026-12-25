@@ -89,6 +89,13 @@ export type RoomsDeps = {
 
 export const ROOM_LEFT_MS = 60_000;
 
+/**
+ * The least client a build draws. Every drawn client takes five bytes, so a state's size never varies with its draw,
+ * and a test can tell a drawn client from a number that came from data, as one carrying a hidden byte count would
+ * (ROOMS-FABLE-6).
+ */
+export const DRAWN_CLIENT_MIN = 2 ** 28;
+
 /** How often a page whose JSON cannot be built writes its error line again, while its tabs retry the open. */
 export const UNBUILDABLE_LOG_MS = 600_000;
 
@@ -308,7 +315,7 @@ function take(doc: string, stored: StoredDocument): Taken {
   if (stored.json === null) throw new Unbuildable(doc, new Error("no JSON read"));
   let ydoc: Y.Doc;
   try {
-    ydoc = buildDocument(stored.json, randomInt(1, 2 ** 32));
+    ydoc = buildDocument(stored.json, randomInt(DRAWN_CLIENT_MIN, 2 ** 32));
   } catch (err) {
     throw new Unbuildable(doc, err);
   }

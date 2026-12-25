@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { DRAWN_CLIENT_MIN } from "../live/rooms.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
 
 /**
@@ -64,13 +65,18 @@ export function contentOf(state: string): string {
 /**
  * A stream of messages with each document's random parts replaced by what
  * they stand for, so two servers that built the same content compare
- * equal: each history by the order it first appears in the stream, each
- * state by its content, each state vector by its clocks without their
- * clients, and each anchor by the index it resolves to in the page's body,
- * as the stream last gave it. No anchor comes beside a body with no
- * state (STORED-DOCS-OPUS-11), so a secret sent with none compares with
- * none, and an anchor whose body the stream holds no state of stays as
- * sent.
+ * equal, and nothing else: each history by the order it first appears in
+ * the stream, and each client a build drew (`DRAWN_CLIENT_MIN` and up) by
+ * the order it first appears, while any other client keeps its number,
+ * since it came from no draw. Each state is compared by its structs, kind,
+ * client, clock, length, origins, parent and content, and its delete set,
+ * each state vector by its clients and clocks, and each anchor by its
+ * parts and the index it resolves to in the page's body, as the stream
+ * last gave it. Then each message's size in bytes, which every drawn
+ * client's five bytes keep equal (ROOMS-FABLE-6). No anchor comes beside
+ * a body with no state (STORED-DOCS-OPUS-11), so a secret sent with none
+ * compares with none, and an anchor whose body the stream holds no state
+ * of resolves to nothing.
  */
 export function comparableStream(messages: readonly Message[]): unknown[] {
   const labels = new Map<string, string>();
@@ -80,18 +86,40 @@ export function comparableStream(messages: readonly Message[]): unknown[] {
     if (l === undefined) labels.set(h, (l = `history ${labels.size + 1}`));
     return l;
   };
+  const clients = new Map<number, string>();
+  const client = (n: number) => {
+    if (n < DRAWN_CLIENT_MIN) return `fixed ${n}`;
+    let l = clients.get(n);
+    if (l === undefined) clients.set(n, (l = `client ${clients.size + 1}`));
+    return l;
+  };
+  const id = (x: Y.ID | null) => (x === null ? null : [client(x.client), x.clock]);
+  const vector = (sv: string | undefined) => (sv === undefined ? undefined : [...Y.decodeStateVector(Buffer.from(sv, "base64"))].map(([c, clock]) => [client(c), clock]));
+  const structs = (state: string) => {
+    const { structs: all, ds } = Y.decodeUpdate(Buffer.from(state, "base64"));
+    return {
+      structs: all.map((x) => {
+        const head = { client: client(x.id.client), clock: x.id.clock, length: x.length };
+        if (!(x instanceof Y.Item)) return { kind: x instanceof Y.GC ? "gc" : "skip", ...head };
+        const parent = x.parent === null ? null : typeof x.parent === "string" ? x.parent : x.parent instanceof Y.ID ? id(x.parent) : "type";
+        return { kind: "item", ...head, origin: id(x.origin), rightOrigin: id(x.rightOrigin), parent, parentSub: x.parentSub, content: contentOfItem(x.content) };
+      }),
+      deleted: [...ds.clients].map(([c, items]) => [client(c), items.map((d) => [d.clock, d.len])]),
+    };
+  };
   const bodies = new Map<string, Y.Doc>();
-  const clocks = (sv: string | undefined) => (sv === undefined ? undefined : [...Y.decodeStateVector(Buffer.from(sv, "base64")).values()].sort((x, y) => x - y));
   const anchorIn = (page: string, anchor: string | undefined) => {
     if (anchor === undefined) return undefined;
+    const pos = Y.decodeRelativePosition(Buffer.from(anchor, "base64"));
+    const parts = { type: id(pos.type), tname: pos.tname, item: id(pos.item), assoc: pos.assoc };
     const body = bodies.get(page);
-    if (!body) return anchor;
-    const at = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(Buffer.from(anchor, "base64")), body);
-    return at === null ? "unresolved" : `index ${at.index}`;
+    if (!body) return { ...parts, at: null };
+    const at = Y.createAbsolutePositionFromRelativePosition(pos, body);
+    return { ...parts, at: at === null ? "unresolved" : at.index };
   };
   const doc = (d: Doc) => {
-    const out: Record<string, unknown> = { history: label(d.history), sv: clocks(d.sv), state: d.state === null ? null : contentOf(d.state) };
-    if (d.storedSv !== undefined) out.storedSv = clocks(d.storedSv);
+    const out: Record<string, unknown> = { history: label(d.history), sv: vector(d.sv), state: d.state === null ? null : structs(d.state) };
+    if (d.storedSv !== undefined) out.storedSv = vector(d.storedSv);
     if (d.diff) out.diff = true;
     return out;
   };
@@ -102,15 +130,17 @@ export function comparableStream(messages: readonly Message[]): unknown[] {
   };
   const out = messages.map((m) => {
     const page = m.page as string;
+    const bytes = Buffer.byteLength(JSON.stringify(m));
     if (m.t === "opened") {
       const body = m.body as Doc;
       keepBody(page, body.state);
-      return { ...m, body: doc(body), secrets: (m.secrets as SecretDoc[]).map((s) => ({ id: s.id, anchor: anchorIn(page, s.anchor), ...doc(s) })) };
+      return { ...m, bytes, body: doc(body), secrets: (m.secrets as SecretDoc[]).map((s) => ({ id: s.id, anchor: anchorIn(page, s.anchor), ...doc(s) })) };
     }
     if (m.t === "update") {
       const secrets = m.secrets as { add?: SecretDoc[]; anchors?: Record<string, string> };
       return {
         ...m,
+        bytes,
         secrets: {
           ...secrets,
           ...(secrets.add ? { add: secrets.add.map((s) => ({ id: s.id, anchor: anchorIn(page, s.anchor), ...doc(s) })) } : {}),
@@ -120,10 +150,65 @@ export function comparableStream(messages: readonly Message[]): unknown[] {
     }
     if (m.t === "reset") {
       if (m.doc === "body") keepBody(page, m.state as string);
-      return { ...m, history: label(m.history as string), state: contentOf(m.state as string) };
+      return { ...m, bytes, history: label(m.history as string), state: structs(m.state as string) };
     }
-    return m;
+    return { ...m, bytes };
   });
   for (const body of bodies.values()) body.destroy();
+  return out;
+}
+
+/** An item's content as a test compares it: its kind and what it holds, a type by its kind and name. */
+function contentOfItem(content: Y.Item["content"]): unknown {
+  if (content instanceof Y.ContentString) return { string: content.str };
+  if (content instanceof Y.ContentFormat) return { format: content.key, value: content.value };
+  if (content instanceof Y.ContentDeleted) return { deleted: content.len };
+  if (content instanceof Y.ContentType) return { type: content.type.constructor.name, name: content.type instanceof Y.XmlElement ? content.type.nodeName : null };
+  if (content instanceof Y.ContentEmbed) return { embed: content.embed };
+  if (content instanceof Y.ContentAny) return { any: content.arr };
+  return { other: content.constructor.name };
+}
+
+/**
+ * What a tab holds of a page's documents after `messages`, as `have` names it: each document's history and state
+ * vector, from each `opened`, `update` and `reset` of the page, and none for a document it holds no state of.
+ */
+export function haveOf(messages: readonly Message[], page: string): Array<[string, { history: string; sv: string }]> {
+  const held = new Map<string, { history: string; sv: string }>();
+  for (const m of messages) {
+    if (m.page !== page) continue;
+    if (m.t === "update") for (const id of (m.secrets as { remove?: string[] }).remove ?? []) held.delete(id);
+    for (const { doc, d } of docsOf(m)) {
+      if (d.history === null || d.state === null) {
+        held.delete(doc);
+        continue;
+      }
+      const sv = m.t === "reset" ? Buffer.from(Y.encodeStateVectorFromUpdate(Buffer.from(d.state, "base64"))).toString("base64") : d.sv;
+      held.set(doc, { history: d.history, sv });
+    }
+  }
+  return [...held];
+}
+
+/**
+ * Every client number a message carries, in each state's structs and delete set, each state vector and each anchor.
+ * A build draws each client from `DRAWN_CLIENT_MIN` up, so any other is a number that came from data.
+ */
+export function clientsOf(msg: Message): number[] {
+  const out: number[] = [];
+  for (const { d } of docsOf(msg)) {
+    if (d.state !== null) {
+      const { structs, ds } = Y.decodeUpdate(Buffer.from(d.state, "base64"));
+      for (const x of structs) out.push(x.id.client);
+      out.push(...ds.clients.keys());
+    }
+    for (const sv of [d.sv, d.storedSv]) if (sv) out.push(...Y.decodeStateVector(Buffer.from(sv, "base64")).keys());
+  }
+  const anchors = [...docsOf(msg).map(({ d }) => (d as Partial<SecretDoc>).anchor), ...(msg.t === "update" ? Object.values((msg.secrets as { anchors?: Record<string, string> }).anchors ?? {}) : [])];
+  for (const a of anchors) {
+    if (a === undefined) continue;
+    const pos = Y.decodeRelativePosition(Buffer.from(a, "base64"));
+    for (const x of [pos.type, pos.item]) if (x !== null) out.push(x.client);
+  }
   return out;
 }

@@ -8,9 +8,10 @@ import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { liveConfig, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
-import { bytesHold, bytesOf, docsOf } from "../fixtures/liveStates.ts";
+import { bytesHold, bytesOf, clientsOf, comparableStream, docsOf } from "../fixtures/liveStates.ts";
 import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
+import { DRAWN_CLIENT_MIN } from "./rooms.ts";
 import { liveOf } from "./socket.ts";
 
 /**
@@ -23,7 +24,10 @@ import { liveOf } from "./socket.ts";
  * throughout, so its room is loaded before each write and loads again
  * after it. Each planted word and each hidden ID is searched in the raw
  * bytes of every state, state vector and anchor, where Yjs would keep
- * deleted text and old names, and never in a decoded document.
+ * deleted text and old names, and never in a decoded document. Every
+ * client number they carry must be one a build drew, and the three
+ * readers' first documents compare alike by their structs, so a number
+ * that carried what a reader may not read would show (ROOMS-FABLE-6).
  */
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
@@ -202,6 +206,14 @@ describe("the bytes of every state a reader receives", () => {
       assert.ok(carries(opens, words.party, false), `${name} still reads the party's secret`);
       for (const needle of [words.cut, words.real, toCut]) assert.equal(carries(messages, needle, true), null, `${name}: an open after the writes carries ${needle}`);
     }
+
+    // Throughout: every client a reader met is one a build drew, and the readers' first documents are alike, struct by struct.
+    for (const [name, s] of Object.entries(readers)) for (const m of s.messages) for (const n of clientsOf(m)) assert.ok(n >= DRAWN_CLIENT_MIN, `${name}: a ${String(m.t)} holds client ${n}, which no build drew`);
+    const docsAlike = (name: string) => {
+      const [first] = comparableStream([firsts.get(name)!]) as Array<{ body: unknown; secrets: unknown }>;
+      return { body: first!.body, secrets: first!.secrets };
+    };
+    for (const name of ["vale", "preview"]) assert.deepStrictEqual(docsAlike(name), docsAlike("bree"), `${name} took the documents bree took`);
 
     // Throughout: no secret another reads, its text or its ID, in any byte or field any reader received.
     for (const [name, s] of Object.entries(readers)) {

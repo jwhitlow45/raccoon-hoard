@@ -9,9 +9,10 @@ import { CLOSE } from "#shared/live/limits.ts";
 import { closeTwin, buildCase, canariesFor, hiddenChange, hiddenChangeOn, hiddenTwin, IMAGE_CANARY, plant, readsPage, readsSecret, seeded, VIEWERS, VIEWER_LABELS, type Canaries, type Device, type TwinCase, type ViewerName } from "../fixtures/twins.ts";
 import { insertSession, openSocket, refusedUpgradeWhole, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
 import { openLiveTwin, type LiveTwin, type TwinClock } from "../fixtures/liveTwins.ts";
-import { bytesHold, comparableStream } from "../fixtures/liveStates.ts";
+import { bytesHold, clientsOf, comparableStream, haveOf } from "../fixtures/liveStates.ts";
 import { seedWorld, type SeedPage, type SeedWorld } from "../itesting.ts";
 import { MESSAGE_CLASSES } from "./deliver.ts";
+import { DRAWN_CLIENT_MIN } from "./rooms.ts";
 import { liveOf } from "./socket.ts";
 
 /**
@@ -25,18 +26,22 @@ import { liveOf } from "./socket.ts";
  * the same address on an app over each, opens every page of both worlds
  * four at a time, as itself or as its preview, with pages of another
  * campaign and none, while rows it cannot read change in twin B alone
- * between steps and the 60-second check runs in both. Then the same
+ * between steps and the 60-second check runs in both. A DM's socket holds
+ * one page the viewer reads open from before the steps, so its room is
+ * loaded throughout, and each step opens one page the viewer held again
+ * with `have`, each twin's socket naming what it holds. Then the same
  * writes it can see run in both, a secret hidden from it, a page it reads
  * sent to the trash, and a page of its own sent to the trash and back,
  * with a DM's saves of a page it holds before the hide: a hidden secret
  * put in before a shared one and moved past it in twin B alone, the shared
  * one moved in both, and an alias set with no room held, then a hidden
- * secret saved alone in twin B,
+ * secret saved alone in twin B and another deleted in twin B alone,
  * and a hidden page's narrowing hold in twin B alone, and a Player is
  * removed while connected. Every other step's hidden change is on a page
  * the viewer holds open, where one is left to make. Its stream of
  * messages, the headers of its accepted upgrade and the close it met, or
- * its whole refused upgrade, must be equal in both, and no canary planted
+ * its whole refused upgrade, must be equal in both, each state by its
+ * structs and each message by its size, and no canary planted
  * in a row it cannot read may reach a message or a header, nor its text
  * or a hidden image's ID a log line.
  * The catalog test then holds that every message type has a class, and
@@ -226,10 +231,12 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
         const seen = received.get(name) ?? new Set<string>();
         received.set(name, seen);
         const compare = (where: string) => {
-          // Each build draws its client and history at random, so states compare by what they hold.
+          // Each build draws its client and history at random, so those compare by the order they first appear.
           assert.deepStrictEqual(comparableStream(p.b.messages), comparableStream(p.a.messages), `${VIEWER_LABELS[name]}: the streams are alike ${where}`);
           clean(`${VIEWER_LABELS[name]} ${where}`, p.a.messages, canaries, c.campaign);
           clean(`${VIEWER_LABELS[name]} ${where}`, p.b.messages, canaries, c.campaign);
+          // The twins seed no state, so every client the viewer meets is one a build drew, never a number from data.
+          for (const s of [p.a, p.b]) for (const m of s.messages) for (const n of clientsOf(m)) assert.ok(n >= DRAWN_CLIENT_MIN, `${VIEWER_LABELS[name]} ${where}: a ${String(m.t)} holds client ${n}, which no build drew`);
           for (const msg of p.a.messages) seen.add(String(msg.t));
         };
         try {
@@ -240,6 +247,30 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
           compare("after hello");
           const held: string[] = [];
           const pages = pagesToOpen(c, twin, rand);
+          const dms = [await insertSession(a.owner, c.accounts.ash), await insertSession(b.owner, c.accounts.ash)] as const;
+          // The pages the writes it can see use after the steps: a secret hidden from it, a page it reads sent to the
+          // trash, and its own page to the trash and back.
+          const role = c.world.members.find((m) => m.campaign === c.campaign && m.account === c.viewer.account)?.role;
+          const readerOnly = role !== "dm" || device.preview !== undefined;
+          const shown = (pg: SeedPage) => pg.campaign === c.campaign && pg.owner === null && pg.trashedAt === null && pg.audience === "party" && readsPage(c.world, c.viewer.reader, pg);
+          const secret = readerOnly ? (c.world.secrets ?? []).find((sc) => sc.campaign === c.campaign && sc.audience !== "dms" && readsSecret(c.world, c.viewer.reader, sc) && shown(c.world.pages.find((pg) => pg.id === sc.page)!)) : undefined;
+          const hide = readerOnly ? c.world.pages.find((pg) => shown(pg) && pg.id !== secret?.page) : undefined;
+          const own = ownPage(c);
+          // A DM holds a page the viewer reads open from before the steps, another than those, so its room is loaded
+          // throughout, and the steps' hidden changes and rechecks meet it (ROOMS-FABLE-6).
+          const later = new Set([secret?.page, hide?.id, own?.id]);
+          const early = c.world.pages.find((pg) => pg.campaign === c.campaign && pg.owner === null && pg.trashedAt === null && !later.has(pg.id) && readsPage(c.world, c.viewer.reader, pg) && twin.pages.some((t) => t.id === pg.id && t.trashedAt === null));
+          const earlyBuilders: TestSocket[] = [];
+          if (early) {
+            for (const [side, t] of [a, b].entries()) {
+              const s = await openSocket({ port: t.port, campaign: c.campaign, headers: { "cf-connecting-ip": "10.9.0.4" }, cookie: dms[side]!.cookie });
+              earlyBuilders.push(s);
+              builders.push(s);
+              await s.hello(dms[side]!);
+              const o = s.open(early.id);
+              await until("the DM's early open", () => s.messages.some((m) => m.t === "opened" && m.o === o), WAIT_MS);
+            }
+          }
           const owner = counting(b.owner);
           let changes = 0;
           let onHeld = 0;
@@ -254,6 +285,15 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
               assert.equal(p.b.open(page, device.preview), o);
               await answered(p, o);
               if (p.a.messages.some((m) => m.t === "opened" && m.o === o)) held.push(page);
+            }
+            // One page held opens again with `have`, each twin's socket naming what it holds of it.
+            const again = held.at(0);
+            if (again !== undefined) {
+              for (const s of [p.a, p.b]) s.send({ t: "close", page: again });
+              const o = p.a.open(again, device.preview, Object.fromEntries(haveOf(p.a.messages, again)));
+              assert.equal(p.b.open(again, device.preview, Object.fromEntries(haveOf(p.b.messages, again))), o);
+              await answered(p, o);
+              if (!p.a.messages.some((m) => m.t === "opened" && m.o === o)) held.shift();
             }
             // Each step's change is on a page the viewer holds open until one landed there, then every other step's, so
             // the 60-second check reads it again on a subscription, and only a change that wrote a row counts
@@ -270,8 +310,6 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
             compare(`after step ${at / 4}`);
           }
           assert.ok(changes >= 3, `rows the viewer cannot read changed between steps (${changes})`);
-          const role = c.world.members.find((m) => m.campaign === c.campaign && m.account === c.viewer.account)?.role;
-          const readerOnly = role !== "dm" || device.preview !== undefined;
           if (readerOnly) assert.ok(onHeld > 0, "a row the viewer cannot read changed on a page it held open");
           assert.ok(
             p.a.messages.some((m) => m.t === "opened"),
@@ -283,11 +321,14 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
             p.a.send({ t: "close", page });
             p.b.send({ t: "close", page });
           }
-          const dms = [await insertSession(a.owner, c.accounts.ash), await insertSession(b.owner, c.accounts.ash)] as const;
-          const shown = (pg: SeedPage) => pg.campaign === c.campaign && pg.owner === null && pg.trashedAt === null && pg.audience === "party" && readsPage(c.world, c.viewer.reader, pg);
-          const secret = readerOnly ? (c.world.secrets ?? []).find((sc) => sc.campaign === c.campaign && sc.audience !== "dms" && readsSecret(c.world, c.viewer.reader, sc) && shown(c.world.pages.find((pg) => pg.id === sc.page)!)) : undefined;
-          const hide = readerOnly ? c.world.pages.find((pg) => shown(pg) && pg.id !== secret?.page) : undefined;
-          const own = ownPage(c);
+          // The early room goes, so a DM's open below builds the page it may name.
+          for (const s of earlyBuilders) s.send({ t: "close", page: early!.id });
+          for (const s of earlyBuilders) {
+            const pongs = s.messages.filter((m) => m.t === "pong").length;
+            s.send({ t: "ping" });
+            await until("the early builder's close", () => s.messages.filter((m) => m.t === "pong").length > pongs, WAIT_MS);
+          }
+          if (early) for (const t of [a, b]) liveOf(t.app).rooms.unload(c.campaign, early.id);
           for (const page of [secret?.page, hide?.id, own?.id]) {
             if (page === undefined) continue;
             const o = p.a.open(page, device.preview);
@@ -408,6 +449,22 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
               const again = onPage(p.a, reopened).find((m) => m.t === "opened");
               assert.ok(again && (again.body as { state: string | null }).state === null, "the page opened again without the body's state");
               assert.ok((again.secrets as Array<Record<string, unknown>>).every((x) => !("anchor" in x)), "and with no anchor");
+
+              // In twin B alone, the hidden secret deleted: nothing about the page reaches the viewer (ROOMS-FABLE-6).
+              const quietDelete = p.b.messages.length;
+              const fourth = await dmDocument(b, dms[1]!, "10.9.0.1", c.campaign, secret.page);
+              const kept = fourth.content.filter((x) => !isSecret(x, passer.attrs!.id!));
+              const deleted = await b.app.inject({
+                method: "POST",
+                url: `${route(secret.page)}/body`,
+                remoteAddress: "10.9.0.1",
+                headers: { "content-type": "application/json", "sec-fetch-site": "same-origin", cookie: dms[1]!.cookie, [PAGE_SESSION_HEADER]: dms[1]!.id },
+                payload: JSON.stringify({ baseRev: fourth.rev, saveId: randomUUID(), doc: { type: "doc", content: kept }, newLinks: {}, deleted: [passer.attrs!.id!] }),
+              });
+              assert.equal(deleted.statusCode, 200, `a DM's deletion: ${deleted.body}`);
+              await settle(p);
+              compare("after a hidden secret deleted in twin B");
+              assert.deepEqual(onPage(p.b, quietDelete), [], "nothing about the page reached the viewer");
             } finally {
               await moveBudget(over);
             }
