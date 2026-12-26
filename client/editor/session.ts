@@ -87,6 +87,8 @@ export class PageSession {
   private storedRev: number;
   /** What the close settles with, once asked. */
   private closing: Promise<SaveOutcome | null> | null = null;
+  /** The changes of the app's own that wait for a word to be done. */
+  private readonly afterWord = new Set<() => void>();
   /** Each save sent and not yet answered, by the signal that gives it up. */
   private readonly out = new Set<AbortController>();
   private bytes: number | null = null;
@@ -241,8 +243,12 @@ export class PageSession {
         const doc = this.disposed ? null : this.opts.unlink!(handles);
         if (doc !== null) this.edited(doc);
       };
-      if (this.opts.onceComposed === undefined) unlink();
-      else this.opts.onceComposed(unlink);
+      const change = () => {
+        if (this.afterWord.delete(change)) unlink();
+      };
+      this.afterWord.add(change);
+      if (this.opts.onceComposed === undefined) change();
+      else this.opts.onceComposed(change);
     }
     return outcome;
   }
@@ -310,6 +316,8 @@ export class PageSession {
    */
   close(): Promise<SaveOutcome | null> {
     if (this.closing) return this.closing;
+    // No word goes on in a page that closes, and a body that still names a refused link would be refused again.
+    for (const change of [...this.afterWord]) change();
     const stored = this.auto.settled();
     if (!this.disposed && !this.closed) {
       for (const { req, after } of this.auto.close(this.now())) {

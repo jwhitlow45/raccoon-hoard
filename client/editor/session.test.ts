@@ -116,6 +116,39 @@ test("a refused page link turns into text once no word is being put together, an
   }
 });
 
+test("a refused page link whose word still goes on as the page closes turns into text first, and the closing save goes without it", async () => {
+  const P = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const sent: Array<{ req: SaveRequest; answer: (value: unknown) => void; fail: (err: unknown) => void }> = [];
+  const waiting: Array<() => void> = [];
+  let turned = 0;
+  const made = new PageSession({
+    rev: 1,
+    doc: body("A"),
+    signedIn: () => true,
+    signedOut: quiet,
+    send: (req) => new Promise((answer, fail) => sent.push({ req, answer, fail })),
+    unlink: () => {
+      turned++;
+      return body("the docks as text");
+    },
+    onceComposed: (change) => waiting.push(change),
+  });
+  made.edited(body("B"));
+  void made.finish();
+  sent[0]!.fail(new ApiError(400, "link_refused", null, { links: [P] }));
+  await settle();
+  assert.deepEqual([turned, waiting.length], [0, 1], "the word goes on");
+  const closing = made.close();
+  assert.equal(turned, 1);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1]!.req.doc, body("the docks as text").toJSON());
+  sent[1]!.answer({ bodyRev: 2, links: {} });
+  assert.deepEqual(await closing, { kind: "saved", bodyRev: 2 });
+  // The word's end comes all the same, and changes nothing more.
+  waiting[0]!();
+  assert.equal(turned, 1);
+});
+
 test("text kept from a closed editor builds on the highest revision its saves were stored as, one answered after the close included", async () => {
   const { made, sent } = session(1);
   made.edited(body("B"));
