@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type RefCallback, type RefObject } from "react";
-import { inPlace, PressGuard, rowsMoved, SteeredPresses } from "../lib/pressAgain.ts";
+import { inPlace, PRESS_AGAIN_MS, PressGuard, rowsMoved, SteeredPresses } from "../lib/pressAgain.ts";
 import { inLayout, layoutBox, type LayoutBox } from "../lib/scale.ts";
 
 const LIST = "list";
@@ -293,7 +293,7 @@ function hearPress(e: globalThis.MouseEvent): void {
     const control = byKeys ? null : (e.target as Element).closest("button, a, label");
     pressed = control === null ? null : layoutBox(control.getBoundingClientRect());
   }
-  if (alwaysCounts(e) || !behind.refuses(WINDOW, e.timeStamp)) return;
+  if ((alwaysCounts(e) || !behind.refuses(WINDOW, e.timeStamp)) && (byKeys || !meantForTaken(e))) return;
   e.preventDefault();
   e.stopPropagation();
 }
@@ -340,21 +340,56 @@ export function guardPage(): void {
   behind.moved(WINDOW, performance.now());
 }
 
+/** What a press lands on. */
+export const PRESSED = "button, input, select, textarea, label, a";
+/** Text that is written in takes a press as well, by its lines. */
+export const WRITTEN = "[contenteditable='true'] :is(p, h1, h2, h3, img)";
+const AIMED_AT = `${PRESSED}, ${WRITTEN}, [role='option']`;
+
+/** What went by itself: when, the place it had, and where all that takes a press stood then. */
+type Taken = { at: number; place: DOMRect; stood: ReadonlyMap<Element, DOMRect> };
+let taken: Taken[] = [];
+const forget = (at: number) => (taken = taken.filter((one) => at - one.at < PRESS_AGAIN_MS));
+
+/** As near as a line's height is rounded to another at some interface sizes. */
+const STILL = 2;
+const stoodStill = (was: DOMRect | undefined, now: DOMRect): boolean => was !== undefined && (["top", "right", "bottom", "left"] as const).every((side) => Math.abs(was[side] - now[side]) <= STILL);
+
 /**
- * The same for a step, a card or a menu that goes by itself, as once
- * another DM changed what it is about: what stood under it comes up to
- * where a press for it is on its way. One that the person here closes
- * guards nothing, so their next press counts at once, and neither does one
+ * Whether a finger or the mouse may have been on its way to something else
+ * than what it has pressed: to what has just gone from there, or to what
+ * stood there until the page moved up. What stood in this very place
+ * before, and in sight, was meant.
+ */
+function meantForTaken(e: globalThis.MouseEvent): boolean {
+  if (forget(e.timeStamp).length === 0) return false;
+  const on = (e.target as Element).closest(AIMED_AT);
+  return taken.some(({ place, stood }) => (e.clientX >= place.left && e.clientX <= place.right && e.clientY >= place.top && e.clientY <= place.bottom) || (on !== null && !stoodStill(stood.get(on), on.getBoundingClientRect())));
+}
+
+/**
+ * For a step, a card or a menu that goes by itself, as once another DM
+ * changed what it is about: what stood under it comes up to where a press
+ * for it is on its way. For a moment no press by a finger or the mouse
+ * counts where it stood, nor on what stands elsewhere since or is new.
+ * What stood still takes a press at once, and a key always presses, as it
+ * is aimed at no place.
+ *
+ * One that the person here closes guards nothing, and neither does one
  * whose own button waited for the answer that took it away, nor one that
  * goes with its page. `box` finds the element, once as it opens.
  */
 export function useGuardAsTaken(box: () => HTMLElement | null, open = true): void {
   useLayoutEffect(() => {
     if (!open) return;
-    const taken = box();
+    const el = box();
     const on = location.pathname;
     return () => {
-      if (!acting && location.pathname === on && !taken?.querySelector("[aria-busy='true']")) guardPage();
+      if (el === null || acting || location.pathname !== on || el.querySelector("[aria-busy='true']")) return;
+      // React takes the element out after this, but may have made other changes already. What those moved passes for still.
+      const stood = new Map(Array.from(document.querySelectorAll(AIMED_AT), (one) => [one, one.getBoundingClientRect()]));
+      const at = performance.now();
+      forget(at).push({ at, place: el.getBoundingClientRect(), stood });
     };
   }, [open]);
 }

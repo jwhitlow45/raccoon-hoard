@@ -822,20 +822,25 @@ describe("what another person's change takes away", () => {
       const w = globalThis as unknown as Marked;
       w.heard = [];
       w.places = new Map(
-        [...w.document.querySelectorAll("main button, main a, main select, main input")].flatMap((el) => {
+        [...w.document.querySelectorAll("button, a, select, input")].flatMap((el) => {
           const box = el.getBoundingClientRect();
           return el.contains(w.document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)) ? [[el, JSON.stringify(box)] as const] : [];
         }),
       );
     });
-  /** The middle of each control in view that stands elsewhere than `mark()` found it, or that no finger could hit then. Each notes a press that reaches it, and does nothing by it. */
-  const moved = (page: Page) =>
-    page.evaluate(() => {
+  /**
+   * The middle of each control in view that stands elsewhere than `mark()`
+   * found it, or that no finger could hit then, or with `still` of each
+   * that stands where it did. Each notes a press that reaches it, and does
+   * nothing by it.
+   */
+  const controls = (page: Page, still: boolean, among = "button, a, select, input") =>
+    page.evaluate(({ still, among }) => {
       const w = globalThis as unknown as Marked;
-      return [...w.document.querySelectorAll("main button, main a, main select, main input")].flatMap((el) => {
+      return [...w.document.querySelectorAll(among)].flatMap((el) => {
         const box = el.getBoundingClientRect();
         const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-        if (w.places.get(el) === JSON.stringify(box) || box.width === 0 || at.y < 0 || at.y > w.innerHeight || !el.contains(w.document.elementFromPoint(at.x, at.y))) return [];
+        if ((w.places.get(el) === JSON.stringify(box)) !== still || box.width === 0 || at.y < 0 || at.y > w.innerHeight || !el.contains(w.document.elementFromPoint(at.x, at.y))) return [];
         const name = (el.getAttribute("aria-label") ?? el.textContent ?? el.tagName).slice(0, 40);
         el.addEventListener("click", (e) => {
           w.heard.push(name);
@@ -844,7 +849,7 @@ describe("what another person's change takes away", () => {
         }, true);
         return [{ name, at }];
       });
-    });
+    }, { still, among });
   const heard = (page: Page) => page.evaluate(() => (globalThis as unknown as Marked).heard.splice(0));
 
   type World = Awaited<ReturnType<typeof world>> & { ash: TestAccount };
@@ -968,12 +973,17 @@ describe("what another person's change takes away", () => {
           await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
           await opened.waitFor({ state: "detached" });
           await draws(page);
-          const under = await moved(page);
+          const under = await controls(page, false);
           assert.ok(under.length > 0, "something came up");
           for (const { at } of under) await tapAt(page, size, at);
           assert.deepEqual(await heard(page), [], "the finger was on its way to what stood there");
+          // What stands over the page's changes, which no list around it guards.
+          const stood = await controls(page, true, "header button, header a, [aria-label='Page actions']");
+          assert.ok(stood.length > 0, "something stood still");
+          for (const { at } of stood) await tapAt(page, size, at);
+          assert.deepEqual(await heard(page), stood.map(({ name }) => name), "it was meant");
           await pastDoubleTap(page);
-          for (const { at } of (await moved(page)).slice(0, 1)) await tapAt(page, size, at);
+          for (const { at } of (await controls(page, false)).slice(0, 1)) await tapAt(page, size, at);
           assert.equal((await heard(page)).length, 1, "a moment later a press counts");
         } finally {
           await context.close();

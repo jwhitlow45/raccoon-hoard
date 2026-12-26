@@ -23,7 +23,8 @@ if (typeof window !== "undefined") for (const type of ["pointerdown", "mousedown
  * gone from it, a second tap in the same place does nothing: a button that
  * deletes may stand there now. Called as the page changes, before it is
  * drawn. A change that no press here brought is `guardPage()`'s, which
- * takes every press (client/components/rowsInPlace.ts).
+ * takes every press, or `useGuardAsTaken()`'s, which takes one on what has
+ * moved (client/components/rowsInPlace.ts).
  *
  * The press is the last one that made a click. What does as it says before
  * its click, as a line of the `/` menu, hands over its own event, `by`
