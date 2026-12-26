@@ -264,7 +264,7 @@ describe("a DM's pages, end to end", () => {
         await list.getByRole("link", { name: /The Docks/ }).waitFor();
         assert.deepEqual((await rows()).map((row) => row.replace(/ \| Changed.*/, "")), ["Maren Vosk | Only you | Person", "The Docks | Place", "Find the sunk bell | Only you | Quest", "The Lantern Guild | Only you | Faction", "The Tide | Only you | Lore", "Corin Ashdown | Only you | Character", "Low water | Only you | Session", "A letter | Only you | Handout"]);
         assert.match((await rows())[1]!, /Changed 2 days ago$/);
-        // On a phone it has a line of its own at one place in every row, whatever else the row says (WORDS-FABLE-17).
+        // On a phone it has a line of its own in every row here, so their room can be held while they load.
         const stand = await list.getByRole("listitem").evaluateAll((items) =>
           (items as unknown as Array<{ getBoundingClientRect(): { left: number; top: number; height: number }; querySelectorAll(s: string): Iterable<{ textContent: string; children: { length: number }; getBoundingClientRect(): { left: number; top: number } }> }>).map((item) => {
             const row = item.getBoundingClientRect();
@@ -302,6 +302,38 @@ describe("a DM's pages, end to end", () => {
         await context.close();
       }
     });
+
+  test("a type's list names its pages in 16 px, and on a phone says when each changed after its Status, so that eight rows fit", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    for (const name of ["Old Tam", "Hesper Vane", "Reeve Finch", "Sabine Korr", "Tobben Lusk", "Maren Vosk", "Ilse Corrow", "Ferryman Doole"]) {
+      const { id } = await newPage(dm, campaign.id, "person", name);
+      await db.query("insert into page_fields (campaign_id, page_id, key, value) values ($1, $2, 'status', '\"alive\"')", [campaign.id, id]);
+      await db.query("update pages set audience = 'party', updated_at = now() - interval '2 hours' where id = $1", [id]);
+    }
+    for (const size of [PHONE, LAPTOP]) {
+      const { context, page } = await open(size, `/c/${campaign.id}/people`, dm);
+      try {
+        const rows = page.getByRole("main").getByRole("listitem");
+        await rows.nth(7).waitFor();
+        const read = await rows.evaluateAll((items) =>
+          (items as unknown as Array<{ getBoundingClientRect(): { bottom: number }; querySelectorAll(s: string): Iterable<object & { textContent: string; children: { length: number }; getBoundingClientRect(): { top: number } }> }>).map((item) => {
+            const parts = [...item.querySelectorAll("span")].filter((el) => el.children.length === 0 && el.textContent !== "");
+            const top = (starts: RegExp) => Math.round(parts.find((el) => starts.test(el.textContent))!.getBoundingClientRect().top);
+            return { bottom: item.getBoundingClientRect().bottom, size: (globalThis as unknown as { getComputedStyle(el: object): { fontSize: string } }).getComputedStyle(parts[0]!).fontSize, level: top(/^Changed /) - top(/^Alive/) };
+          }),
+        );
+        assert.deepEqual([...new Set(read.map((row) => row.size))], ["16px"]);
+        if (size === PHONE) {
+          assert.ok(read.every((row) => Math.abs(row.level) <= 1), `after the Status, on its line: ${JSON.stringify(read)}`);
+          assert.ok(read.at(-1)!.bottom <= size.height, `eight rows fit: ${JSON.stringify(read)}`);
+        }
+        await layoutOk(page, size, "people-eight");
+      } finally {
+        await context.close();
+      }
+    }
+  });
 
   test("Day one's step 2 adds a page, which opens with its panel, takes a title, a Status and Other names, changes type after its words, and shows in its list", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });

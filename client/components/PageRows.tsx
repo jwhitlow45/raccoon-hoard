@@ -6,7 +6,8 @@ import { DOT } from "../lib/dot.ts";
 import { changedWords, markOf, statusWords } from "../lib/pageWords.ts";
 import { statusSeen } from "../lib/pageStatus.ts";
 import { pagePath } from "../lib/router.ts";
-import { audience, color, font, gap, space, touch, weight } from "../lib/theme.ts";
+import { useLayoutFrom } from "../lib/scale.ts";
+import { audience, color, font, gap, layout, space, touch, weight } from "../lib/theme.ts";
 import { AudienceWord } from "./Audience.tsx";
 import { CoverAvatar } from "./coverAvatar.ts";
 import { GoArrow, goRow } from "./GoRow.tsx";
@@ -46,16 +47,20 @@ export const wordsStart = (rows: readonly PageListRow[]) => (hasCovers(rows) ? R
  * that is not the party's, which only a DM is told, its Status word, with
  * a lock or an eye where only some see that Status, and its first Other name.
  * A list of every type together says the type in place of the Status and
- * the name. When it changed stands before the arrow, or on a phone on a
- * line of its own under the rest, at one place in every row whatever else
- * a row says (WORDS-FABLE-17). There the title takes a second line too. In
- * a list with a cover in it every row keeps the cover's slot, so the names
- * line up (docs/design/m4b-covers.md, section 5.3).
+ * the name. When it changed stands before the arrow, or on a phone after
+ * the rest, on their line where it fits, so eight short rows fit a window.
+ * There the title takes a second line too. On a DM's Home, whose rows hold
+ * their room while they load, a phone's date has a line of its own in every
+ * row, or their height would hang on how long its words are. In a list with
+ * a cover in it every row keeps the cover's slot, so the names line up
+ * (docs/design/m4b-covers.md, section 5.3).
  */
 function Row({ campaignId, dmCount, row, covers, types, narrow }: { campaignId: string; dmCount: number; row: PageListRow; covers: boolean; types: boolean; narrow: boolean }) {
   const status = types ? null : statusWords(row.type, row.status);
   const also = types ? PAGE_TYPES[row.type].label : row.otherName === null ? null : `also ${row.otherName}`;
-  const changed = <span style={{ flex: narrow ? "1 0 100%" : "0 0 auto", ...(narrow ? {} : { whiteSpace: "nowrap" }), fontSize: font.small, color: color.textMuted }}>{changedWords(row.updatedAt)}</span>;
+  // As in every list of pages: under 320 px a word of twelve letters is too long for the line at a larger size.
+  const roomy = useLayoutFrom(layout.smallestPhone);
+  const changed = <span style={{ flex: !narrow ? "0 0 auto" : types ? "1 0 100%" : "0 1 auto", minWidth: 0, ...(narrow ? {} : { whiteSpace: "nowrap" }), fontSize: font.small, color: color.textMuted }}>{changedWords(row.updatedAt)}</span>;
   const size = covers ? AVATAR.list : MARK;
   return (
     <Link href={pagePath(campaignId, row.id)} {...goRow({ gap: covers ? ROW.coverGap : ROW.gap, minHeight: types ? typesRowHeight(narrow) : touch + space(3), paddingBlock: covers ? space(1.5) : space(2), paddingInlineStart: (covers ? ROW.coverSide : ROW.side) - 1 })}>
@@ -64,7 +69,7 @@ function Row({ campaignId, dmCount, row, covers, types, narrow }: { campaignId: 
         <CoverAvatar campaignId={campaignId} type={row.type} cover={row.cover} size={size} />
       </span>
       <span style={{ flex: "1 1 0", display: "flex", flexDirection: "column", justifyContent: "center", gap: LINES_APART, minWidth: 0, ...(covers ? { minHeight: size } : {}) }}>
-        <MarkedName title={row.title} mark={types ? null : markOf(row.type, row.status)} whole={narrow} style={{ fontWeight: weight.strong, lineHeight: `${TITLE_LINE}px` }} />
+        <MarkedName title={row.title} mark={types ? null : markOf(row.type, row.status)} whole={narrow} style={{ fontSize: roomy ? font.input : font.body14, fontWeight: weight.strong, lineHeight: `${TITLE_LINE}px` }} />
         <span style={{ display: "flex", flexWrap: "wrap", columnGap: space(3), fontSize: font.small, lineHeight: `${WORDS_LINE}px`, color: color.textMuted, minWidth: 0 }}>
           {row.audience !== undefined && (
             <AudienceWord kind={audienceLook(row.audience.kind)} quiet>
