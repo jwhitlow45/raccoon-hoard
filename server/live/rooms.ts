@@ -257,23 +257,27 @@ export class Rooms {
    * unstored one, and at once for one that added links or images. A
    * document whose last store was refused waits for the room's retry, so
    * a full disk is not tried at every edit. The room's idle timer starts
-   * again.
+   * again. During a shutdown the edit is recorded as unstored all the
+   * same, with no timer, so the shutdown's store, which runs after it on
+   * the executor, takes it (EDIT-OPUS-26).
    */
   accepted(room: Room, edit: Accepted): void {
     const held = this.#rooms.get(key(room.campaign, room.page));
-    if (!held || held.room !== room || this.#stopped) return;
+    if (!held || held.room !== room) return;
     const now = Date.now();
     const seq = ++this.#seq;
     held.marks.set(edit.tab, Math.max(held.marks.get(edit.tab) ?? 0, edit.n));
-    clearTimeout(held.idle);
-    held.idle = this.#idleTimer(held);
+    if (!this.#stopped) {
+      clearTimeout(held.idle);
+      held.idle = this.#idleTimer(held);
+    }
     for (const [doc, { urgent }] of edit.docs) {
       let u = held.unstored.get(doc);
       if (!u) held.unstored.set(doc, (u = { first: now, last: now, changedAt: edit.at, authors: new Map(), refused: null, timer: null }));
       u.last = now;
       u.changedAt = edit.at;
       u.authors.set(edit.account, seq);
-      if (u.refused !== null) continue;
+      if (u.refused !== null || this.#stopped) continue;
       if (u.timer !== null) clearTimeout(u.timer);
       const due = urgent ? 0 : Math.max(0, Math.min(u.last + (this.#d.quietMs ?? STORE_QUIET_MS), u.first + (this.#d.firstMs ?? STORE_FIRST_MS)) - now);
       const timer: ReturnType<typeof setTimeout> = setTimeout(() => {

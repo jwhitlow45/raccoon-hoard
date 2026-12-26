@@ -203,9 +203,10 @@ describe("a room's stores", () => {
       lost: (_room, docs) => told.push(["lost", [...docs]]),
       changed: () => told.push(["changed"]),
     };
+    const executors = new Executors();
     const r = new Rooms({
       load: async (_c, _a, page): Promise<Loaded> => ({ room: room(page, opts.secrets ?? []), changed: new Set(), anchors: new Map(), rev: 1 }),
-      executors: new Executors(),
+      executors,
       log: { warn: () => undefined, error: () => undefined },
       store: async (ask) => {
         asks.push(ask);
@@ -218,7 +219,7 @@ describe("a room's stores", () => {
       leftMs: opts.leftMs ?? 10_000,
       idleMs: opts.idleMs ?? 10_000,
     });
-    return { r, asks, told };
+    return { r, asks, told, executors };
   }
 
   async function opened(r: Rooms, page = PAGE): Promise<Room> {
@@ -412,5 +413,19 @@ describe("a room's stores", () => {
     await stopping;
     assert.equal(t.r.size, 0);
     assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 1 }]]);
+  });
+
+  test("at shutdown store an edit queued before it and applied after, with no timer of its own (EDIT-OPUS-26)", async () => {
+    const t = storing({ secrets: ["s1"] });
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: false }));
+    const applied = t.executors.run(CAMPAIGN, "a1", 0, async () => t.r.accepted(rm, edit("a1", 2, { s1: false })));
+    await t.r.stop();
+    await applied;
+    assert.equal(t.asks.length, 1, "one store, the shutdown's");
+    assert.deepEqual([...t.asks[0]!.docs].sort(), ["body", "s1"]);
+    assert.deepEqual(t.told, [["stored", 2, ["body", "s1"], { "t-a1": 2 }]]);
+    await wait(150);
+    assert.equal(t.asks.length, 1, "no timer stored again after the shutdown");
   });
 });
