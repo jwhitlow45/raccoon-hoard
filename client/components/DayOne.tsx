@@ -278,7 +278,7 @@ function AddPageStep({ campaign, began, dmCount, current, retry }: { campaign: P
           <TextField id="day-one-name" label="Name" placeholder="Maren Vosk" autoComplete="off" readOnly={archived} value={title} onChange={(e) => setTitle(e.target.value)} error={error} inputRef={titleRef} />
         </div>
         <Field id="day-one-type" label="Type" style={{ flex: "0 1 160px" }}>
-          <select id="day-one-type" disabled={archived} value={type} onChange={(e) => setType(e.target.value as PageType)} {...selectLook()}>
+          <select id="day-one-type" disabled={archived} value={type} onChange={(e) => setType(e.target.value as PageType)} {...selectLook({ off: archived })}>
             {PAGE_TYPE_KEYS.map((t) => (
               <option key={t} value={t}>
                 {PAGE_TYPES[t].label}

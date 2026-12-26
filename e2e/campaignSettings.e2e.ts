@@ -735,6 +735,8 @@ describe("narrow screens", () => {
         await press(size, homeStep(page, 1).line);
         await page.getByText("Reopen the campaign to invite people.").waitFor();
         await page.locator("#day-one-name").waitFor();
+        const type = page.locator("#day-one-type");
+        assert.deepEqual([await type.isDisabled(), await type.getAttribute("data-off")], [true, ""], "a list that can't be opened is drawn as off");
         await layoutOk(page, size, "day-one-archived");
 
         // A campaign made for this width and deleted, with the longest name.

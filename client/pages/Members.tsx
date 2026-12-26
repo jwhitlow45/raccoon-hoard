@@ -232,7 +232,7 @@ function InvitePanel({ campaign, screen, retry, made, sent }: { campaign: Campai
               aria-invalid={error?.field === "uses" || undefined}
               aria-describedby={error?.field === "uses" ? "invite-uses-error" : undefined}
               onChange={(e) => setUses(e.target.value)}
-              {...fieldLook({ wrong: error?.field === "uses", style: role === "dm" ? { color: color.textMuted } : {} })}
+              {...fieldLook({ wrong: error?.field === "uses", off: role === "dm" })}
             />
             {error?.field === "uses" && (
               <p id="invite-uses-error" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body }}>

@@ -568,7 +568,10 @@ describe("narrow screens", () => {
         assert.equal(await roles.locator(":focus").textContent(), "DM", "the focus goes with the pick");
         assert.equal(await roles.locator('[tabindex="0"]').count(), 1);
         await panel.getByText("A DM reads and changes everything, your secrets included. A DM invite works for one person, as a link only.").waitFor();
-        assert.equal(await panel.getByLabel("How many people").inputValue(), "1");
+        const uses = panel.getByLabel("How many people");
+        assert.equal(await uses.inputValue(), "1");
+        // Off, and drawn so: its edge is no longer that of a field to write in.
+        assert.deepEqual([await uses.isDisabled(), await uses.getAttribute("data-off"), (await borderColor(uses)) === CONTROL_BORDER], [true, "", false]);
         await press(size, panel.getByRole("button", { name: "Make invite" }));
         await panel.getByText(/^Anyone with this link can join as a DM until .+, up to 1 person\. Copy it now: this is the only time it shows\.$/).waitFor();
         await live.getByText("DM · 0 of 1 joined").waitFor();
