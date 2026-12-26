@@ -155,6 +155,29 @@ describe("the structure walk", () => {
     assert.equal(walkPasses(scratchOf(room, item([3, 4])).ydoc), false);
   });
 
+  test("refuses an item whose origin or right origin stands in another text than its own, which crosses the two lists (EDIT-OPUS-9)", () => {
+    const room = roomDoc();
+    const texts: Y.XmlText[] = [];
+    const visit = (type: Y.XmlFragment | Y.XmlElement) => {
+      for (const child of type.toArray()) {
+        if (child instanceof Y.XmlText && child._start !== null && child._start.length > 1) texts.push(child);
+        else if (child instanceof Y.XmlElement) visit(child);
+      }
+    };
+    visit(room.getXmlFragment(BODY_FRAGMENT));
+    const [one, two] = texts as [Y.XmlText, Y.XmlText];
+    const at = (text: Y.XmlText, i: number) => Y.createID(text._start!.id.client, text._start!.id.clock + i);
+    // One struct as client 41 at clock 0: "hello" between two IDs, its parent taken from the first.
+    const hello = (origin: Y.ID, right: Y.ID) => {
+      const enc = new Y.UpdateEncoderV1();
+      new Y.Item(Y.createID(41, 0), null, origin, null, right, null, null, new Y.ContentString("hello")).write(enc, 0);
+      return Uint8Array.from([1, 1, 41, 0, ...enc.toUint8Array(), 0]);
+    };
+    assert.ok(walkPasses(scratchOf(room, hello(at(one, 0), at(one, 1))).ydoc), "inside one text");
+    assert.equal(walkPasses(scratchOf(room, hello(at(one, 0), at(two, 1))).ydoc), false, "a right origin in another text");
+    assert.equal(walkPasses(scratchOf(room, hello(at(two, 0), at(one, 1))).ydoc), false, "an origin in another text");
+  });
+
   test("bounds how deep types nest at the body's 20 levels, a deleted chain included", () => {
     const chain = (levels: number, deleted: boolean) => (f: Y.XmlFragment) => {
       const top = new Y.XmlElement("blockquote");
