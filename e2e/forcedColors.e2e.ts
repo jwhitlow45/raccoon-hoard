@@ -116,6 +116,10 @@ describe("forced colors", () => {
         const index = page.getByRole("navigation", { name: "Campaign" });
         assert.notEqual((await look(index.getByRole("link", { name: "Members", exact: true }))).boxShadow, "none");
         assert.equal((await look(index.getByRole("link", { name: "Settings", exact: true }))).boxShadow, "none");
+        for (const name of ["Members", "Quests"]) {
+          const line = index.getByRole("link", { name: new RegExp(`^${name}`) });
+          assert.equal((await look(line.locator("svg"))).stroke, (await look(line.locator("svg + span"))).color, `the icon of ${name} is in the color of its words`);
+        }
       });
       const arrow = (await look(page.locator("select").first())).backgroundImage;
       assert.match(arrow, /%23000/, "a dark arrow on the light ground");

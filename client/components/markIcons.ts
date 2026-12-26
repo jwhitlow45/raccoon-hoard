@@ -44,7 +44,7 @@ const SVG_ATTRS = { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", 
 export function iconElement(shapes: readonly Shape[], size: number, color?: string): ReactElement {
   return createElement(
     "svg",
-    { width: size, height: size, viewBox: SVG_ATTRS.viewBox, fill: "none", stroke: color ?? "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true", style: { flex: "0 0 auto" } },
+    { width: size, height: size, viewBox: SVG_ATTRS.viewBox, fill: "none", stroke: color ?? "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true", "data-own-color": color === undefined ? undefined : "", style: { flex: "0 0 auto" } },
     shapes.map(([tag, attrs], i) => createElement(tag, { key: i, ...attrs })),
   );
 }

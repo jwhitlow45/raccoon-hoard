@@ -442,6 +442,11 @@ dialog[data-hoard-sheet="index"]::backdrop {
     stroke: ButtonText;
   }
 
+  /* A page type's icon (components/sectionIcons.ts) keeps its color, picked for the app's dark ground and faint on a light one, so it takes the color of its words. */
+  [data-own-color] {
+    stroke: currentColor;
+  }
+
   /* The line of a list that Enter would pick, as in the / and @ menus. */
   [role="option"][aria-selected="true"] {
     outline: 2px solid Highlight;
