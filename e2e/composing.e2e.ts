@@ -493,36 +493,66 @@ test("a key right after the cursor left what was selected acts where the cursor 
   }
 });
 
-test("a letter or a word at a cursor between two dividers leaves both, where the editor still has all of the text as selected", async () => {
-  type Made = { StaticRange: new (at: object) => unknown; InputEvent: new (type: string, init: object) => unknown; CompositionEvent: new (type: string, init: object) => unknown; getSelection(): { collapse(node: object, at: number): void } };
-  const divider = { type: "horizontalRule" };
-  for (const kind of ["beforeinput", "compositionstart"] as const) {
-    await setText({ type: "doc", content: [divider, { type: "paragraph" }, divider] });
-    await page.evaluate(() => ((globalThis as unknown as Dom).document.querySelector(".hoard-editor")!.editor.commands as unknown as { selectAll(): void }).selectAll());
-    // The bar is drawn anew for it, which sets the browser's selection once more.
-    await sleep(100);
-    // By hand and in one turn: the cursor is in the line while ProseMirror holds that move back, which it undoes a turn later.
-    const said = await page.evaluate((type) => {
-      const dom = globalThis as unknown as Dom & Made;
-      const root = dom.document.querySelector(".hoard-editor")!;
-      const { editor } = root;
-      const { domObserver, state } = editor.view as unknown as { domObserver: { suppressSelectionUpdates(): void }; state: { selection: { from: number; to: number } } };
-      const line = root.querySelector("p")!;
-      const selected = state.selection.to - state.selection.from;
-      domObserver.suppressSelectionUpdates();
-      dom.getSelection().collapse(line, 0);
-      const range = new dom.StaticRange({ startContainer: line, startOffset: 0, endContainer: line, endOffset: 0 });
-      const event = (type === "beforeinput" ? new dom.InputEvent(type, { inputType: "insertText", data: "X", targetRanges: [range], bubbles: true, cancelable: true }) : new dom.CompositionEvent(type, { bubbles: true, data: "" })) as { getTargetRanges?(): unknown[] };
-      // WebKit 2388, CI's, leaves them out of an event a page makes.
-      if (event.getTargetRanges?.().length === 0) event.getTargetRanges = () => [range];
-      (line as unknown as Target).dispatchEvent(event);
-      const blocks: string[] = [];
-      editor.state.doc.forEach((node) => blocks.push(node.type.name));
-      if (type === "compositionstart") (line as unknown as Target).dispatchEvent(new dom.CompositionEvent("compositionend", { bubbles: true, data: "" }));
-      return { selected, blocks };
-    }, kind);
-    assert.deepEqual(said, { selected: 4, blocks: ["horizontalRule", "paragraph", "horizontalRule"] }, kind);
-    await sleep(100);
+/** One line between two dividers, with these words or with none. */
+const betweenDividers = (words: string) => ({ type: "doc", content: [{ type: "horizontalRule" }, { type: "paragraph", content: words === "" ? [] : [{ type: "text", text: words }] }, { type: "horizontalRule" }] });
+
+test("a letter or a word in a line between two dividers leaves both, where the editor still has all of the text as selected", async () => {
+  type Made = Record<"StaticRange" | "InputEvent" | "KeyboardEvent" | "CompositionEvent", new (...given: unknown[]) => unknown> & { getSelection(): { setBaseAndExtent(from: object, start: number, to: object, end: number): void } };
+  const left: Record<string, unknown> = {};
+  const wanted: Record<string, unknown> = {};
+  // At a cursor in an empty line, and over all the letters of one.
+  for (const words of ["", "Hold"]) {
+    for (const kind of ["keypress", "beforeinput", "compositionstart"] as const) {
+      await setText(betweenDividers(words));
+      await page.evaluate(() => ((globalThis as unknown as Dom).document.querySelector(".hoard-editor")!.editor.commands as unknown as { selectAll(): void }).selectAll());
+      // The bar is drawn anew for it, which sets the browser's selection once more.
+      await sleep(100);
+      const over = `${kind} over "${words}"`;
+      wanted[over] = { selected: words.length + 4, blocks: ["horizontalRule", "paragraph", "horizontalRule"] };
+      // By hand and in one turn: only the line is selected while ProseMirror holds that move back, which it undoes a turn later.
+      left[over] = await page.evaluate((type) => {
+        const dom = globalThis as unknown as Dom & Made;
+        const root = dom.document.querySelector(".hoard-editor")!;
+        const { editor } = root;
+        const { domObserver, state } = editor.view as unknown as { domObserver: { suppressSelectionUpdates(): void }; state: { selection: { from: number; to: number } } };
+        const line = root.querySelector("p")!;
+        const letters = line.childNodes[0]?.data;
+        const [node, end] = letters === undefined ? [line, 0] : [line.childNodes[0]!, letters.length];
+        const selected = state.selection.to - state.selection.from;
+        domObserver.suppressSelectionUpdates();
+        dom.getSelection().setBaseAndExtent(node, 0, node, end);
+        const range = new dom.StaticRange({ startContainer: node, startOffset: 0, endContainer: node, endOffset: end });
+        const heard = { bubbles: true, cancelable: true };
+        const event = (
+          type === "keypress"
+            ? Object.defineProperty(new dom.KeyboardEvent(type, { key: "X", ...heard }) as object, "charCode", { value: 88 })
+            : type === "beforeinput"
+              ? new dom.InputEvent(type, { inputType: "insertText", data: "X", targetRanges: [range], ...heard })
+              : new dom.CompositionEvent(type, { bubbles: true, data: "" })
+        ) as { getTargetRanges?(): unknown[] };
+        // WebKit 2388, CI's, leaves them out of an event a page makes.
+        if (event.getTargetRanges?.().length === 0) event.getTargetRanges = () => [range];
+        (line as unknown as Target).dispatchEvent(event);
+        const blocks: string[] = [];
+        editor.state.doc.forEach((block) => blocks.push(block.type.name));
+        if (type === "compositionstart") (line as unknown as Target).dispatchEvent(new dom.CompositionEvent("compositionend", { bubbles: true, data: "" }));
+        return { selected, blocks };
+      }, kind);
+      await sleep(100);
+    }
+  }
+  assert.deepEqual(left, wanted);
+});
+
+test("a letter or a word after Select all takes the place of the whole page, the dividers at its ends too", async () => {
+  for (const composes of NO_COMPOSING ? [false] : [false, true]) {
+    for (const words of ["Hold", ""]) {
+      await setText(betweenDividers(words));
+      await page.keyboard.press("ControlOrMeta+a");
+      if (composes) await compose(PHONE);
+      else await page.keyboard.type("X");
+      await comesTo(letters(composes ? PHONE.leaves : "X"), `${composes ? "a word" : "a letter"} over "${words}"`, null);
+    }
   }
 });
 

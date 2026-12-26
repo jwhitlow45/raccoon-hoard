@@ -1,5 +1,5 @@
 import { Mark, type Node as ProseMirrorNode, type ResolvedPos } from "@tiptap/pm/model";
-import { AllSelection, Plugin, PluginKey, type Selection, type SelectionBookmark, TextSelection } from "@tiptap/pm/state";
+import { AllSelection, Plugin, PluginKey, Selection, type SelectionBookmark, TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { MAKES_PLACE } from "./composing.ts";
 import { APART, linkAround, linkOver } from "./linkRange.ts";
@@ -113,13 +113,25 @@ function shownSelected(view: EditorView, range: StaticRange | undefined): boolea
   // Two places with no letter between them, as a line's start and the page's own, are one.
   const inText = (from: number, to: number) => TextSelection.between(doc.resolve(from), doc.resolve(to));
   const [shown, held] = [inText(places.from, places.to), inText(selection.from, selection.to)];
-  return shown.from === held.from && shown.to === held.to;
+  return shown.from === held.from && shown.to === held.to && (!(selection instanceof AllSelection) || showsAll(view));
 }
 
 /** What the browser shows as selected now. */
 function browserRange(view: EditorView): StaticRange | undefined {
   const selection = view.dom.ownerDocument.getSelection();
   return selection !== null && selection.rangeCount > 0 ? selection.getRangeAt(0) : undefined;
+}
+
+/**
+ * Whether the browser shows the whole page as selected, the dividers at
+ * its ends too, which hold no place in the text. After **Select all** its
+ * selection goes around every line and divider. An input's own range is
+ * not asked: a browser can draw that one in to the letters.
+ */
+function showsAll(view: EditorView): boolean {
+  const places = placesOf(view, browserRange(view));
+  const { doc } = view.state;
+  return places !== null && places.from <= Selection.atStart(doc).from && places.to >= Selection.atEnd(doc).to;
 }
 
 /**
