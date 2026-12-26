@@ -1216,12 +1216,20 @@ describe("a DM who cannot write the page", () => {
     test(`reads a value's line starting with a capital, whoever reads it (B4-FABLE-12), at ${size.width} px`, async () => {
       const w = await world(size);
       await change(w.dm, w.id, w.mira.id, { audience: "party", item: { kind: "field", key: "status" } });
+      const odo = await newPage(w.dm, w.id, "person", "Odo");
+      await ok(await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${odo.id}/properties`, { trueValues: { status: "dead" } }));
       // Archived as the owner, as the archive route's own tests are run elsewhere.
       await db.query("update campaigns set archived_at = now() where id = $1", [w.id]);
       const dm = await open(size, `/c/${w.id}/pages/${w.mira.id}`, w.dm);
       try {
         await (await detailsOf(dm.page)).getByText("Shared with the party: Dead", { exact: true }).waitFor();
         await layoutOk(dm.page, size, "read-only-value");
+        // One with no value for everybody has the field's name over it all the same.
+        await dm.page.goto(new URL(`/c/${w.id}/pages/${odo.id}`, dm.page.url()).href);
+        const details = await detailsOf(dm.page);
+        const [name, value] = [(await details.getByText("Status", { exact: true }).boundingBox())!, (await details.getByText("Only you: Dead", { exact: true }).boundingBox())!];
+        assert.ok(name.y + name.height <= value.y + 1 && value.y - name.y < 40, `the name right over its value: ${JSON.stringify([name, value])}`);
+        await layoutOk(dm.page, size, "read-only-value-alone");
       } finally {
         await done(dm.context);
       }

@@ -212,6 +212,8 @@ function FieldBlock({
   useOutcomeFocus(opener, offered);
   const dmCount = useDmCount();
   const words = valueWords.addValue(field, dmCount);
+  // Where nobody writes, as in an archived campaign, an empty field draws nothing, so the value only the DMs see needs its name.
+  const alone = !canEdit && held && (state.server === null || pageWideFields(state.server)[field.key] === undefined);
   // It stands in its field's own group, so its words leave the field's name to a screen reader.
   const onlyYou = (
     <Add
@@ -229,8 +231,8 @@ function FieldBlock({
   );
   const own = { page, store, adding, setAdding, history };
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: canEdit ? gap.between : gap.within, width: "100%", minWidth: 0 }}>
-      <FieldRow field={field} store={store} state={state} canEdit={canEdit} links={links} also={offered && !left ? onlyYou : null} />
+    <div style={{ display: "flex", flexDirection: "column", gap: canEdit ? gap.between : alone ? gap.line : gap.within, width: "100%", minWidth: 0 }}>
+      <FieldRow field={field} named={alone} store={store} state={state} canEdit={canEdit} links={links} also={offered && !left ? onlyYou : null} />
       {offered && left && (
         <div style={{ width: "100%", minWidth: 0 }}>
           <ItemAudience item={{ kind: "field", key: field.key }} over />
@@ -244,8 +246,8 @@ function FieldBlock({
   );
 }
 
-/** One field: its label, then its value, or for a writer its control, or an Add with its name while it is empty. `also` is what else can be added to it. */
-function FieldRow({ field, store, state, canEdit, links, also }: { field: TypeField; store: PageStore; state: PageState; canEdit: boolean; links: Links; also: ReactNode }) {
+/** One field: its label, then its value, or for a writer its control, or an Add with its name while it is empty. `named` says that a value under it needs its label though it is empty, and `also` is what else can be added to it. */
+function FieldRow({ field, named, store, state, canEdit, links, also }: { field: TypeField; named: boolean; store: PageStore; state: PageState; canEdit: boolean; links: Links; also: ReactNode }) {
   const [adding, setAdding] = useState(false);
   const id = `field-${field.key}`;
   // A field's page-wide value, which its control writes, while a DM reads the one only they see below it.
@@ -263,7 +265,7 @@ function FieldRow({ field, store, state, canEdit, links, also }: { field: TypeFi
   }, [stored, draft]);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: gap.line, width: "100%", minWidth: 0 }}>
-      {tall && (
+      {(tall || named) && (
         <label id={`${id}-label`} htmlFor={canEdit && (!empty || adding) ? id : undefined} style={{ fontSize: font.small, color: color.textMuted, whiteSpace: "nowrap" }}>
           {field.label}
         </label>
