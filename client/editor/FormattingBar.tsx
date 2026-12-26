@@ -20,6 +20,7 @@ import { PageMenuList, useMenuCombobox } from "../components/PageMenuList.tsx";
 import { usePressGuard, type Guard } from "../components/rowsInPlace.ts";
 import { guardDoubleTap } from "../components/doubleTap.ts";
 import { Words } from "../components/Words.tsx";
+import { addressParts } from "../lib/addressParts.ts";
 import { barRows, leastIcon } from "../lib/barRows.ts";
 import { cutInside } from "../lib/cutInside.ts";
 import { EDITOR_WORDS, linkProblemWords } from "../lib/editorWords.ts";
@@ -714,10 +715,7 @@ function edge(over: boolean): CSSProperties {
 /** What a link goes to. 120 px leave **Remove link** on its line on a 390 px phone. */
 const linkGoes: CSSProperties = { flex: "1 1 120px", minWidth: 0, color: color.textMuted, fontSize: font.small };
 
-/** What nearly every address starts with, so it is only for a screen reader. */
-const SECURE = "https://";
-
-/** An address may be 2,000 characters long, which would fill a phone's window. It ends in an ellipsis on its third line and stays whole for a screen reader. */
+/** An address may be 2,000 characters long, which would fill a phone's window. What comes after its host ends in an ellipsis on its third line and stays whole for a screen reader. */
 const threeLines: CSSProperties = { display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 3, overflow: "hidden", overflowWrap: "anywhere" };
 
 /** Where a link goes, beside the buttons that change it. */
@@ -809,6 +807,7 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
     // Each keeps the body's focus as the bar's buttons do, since on a phone the bar goes when the body loses it, and
     // the tap's click would land on what stands under it.
     const keep = (e: { preventDefault: () => void }) => e.preventDefault();
+    const address = addressParts(href);
     const remove = () => (handle !== null ? onLink("pageLink", (chain) => chain.unsetMark("pageLink")) : onLink("link", (chain) => chain.unsetLink()));
     return (
       <div style={{ ...row, ...edge(over) }}>
@@ -818,8 +817,13 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
           </span>
         ) : (
           <span style={{ ...linkGoes, position: "relative" }}>
-            {href.startsWith(SECURE) && <span style={visuallyHidden}>{SECURE}</span>}
-            <span style={threeLines}>{href.startsWith(SECURE) ? href.slice(SECURE.length) : href}</span>
+            <span style={visuallyHidden}>{address.before}</span>
+            <span style={{ display: "flex", flexWrap: "wrap" }}>
+              <span style={{ maxWidth: "100%", overflowWrap: "anywhere" }}>{address.host}</span>
+              <span style={{ maxWidth: "100%" }}>
+                <span style={threeLines}>{address.rest}</span>
+              </span>
+            </span>
           </span>
         )}
         {target !== null && links !== null ? (

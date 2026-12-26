@@ -740,7 +740,7 @@ describe("outside links", () => {
       json = await storedJson(made.id);
       assert.equal(json.includes('"href":"https://example.com/Map"'), false, "removed, its words kept as text");
       assert.ok(json.includes("See https://Example.com/Map and "));
-      // An address as long as one may be ends on its third line.
+      // What follows the site of an address as long as one may be ends on its third line, here under the site's own.
       const long = `https://example.com/${"tide-tables-".repeat(160)}`;
       await editorOf(page).locator('a[href="https://example.com/ok"]').tap();
       await page.getByRole("button", { name: "Edit", exact: true }).tap();
@@ -748,7 +748,7 @@ describe("outside links", () => {
       await page.getByRole("button", { name: "Save link" }).tap();
       await editorOf(page).locator(`a[href="${long}"]`).tap();
       await page.getByText(long, { exact: true }).waitFor();
-      assert.deepEqual(await drawnRow(long), { level: true, beside: true, lines: 3 });
+      assert.deepEqual(await drawnRow(long), { level: true, beside: true, lines: 4 });
       await layoutOk(page, PHONE, "link-row-long");
       await saved(page);
       json = await storedJson(made.id);
@@ -758,6 +758,50 @@ describe("outside links", () => {
       await clean(page);
     } finally {
       await done(context);
+    }
+  });
+
+  test("a link's row shows the end of the longest site's name, and cuts only what follows it", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "lore", "Links");
+    const site = `${"accounts.example.com.".repeat(9)}owner.example`;
+    const links = { "a long site": `https://${site}/sign-in`, "a long path": `https://${site}/${"tide-tables-".repeat(60)}`, "a name before the site": "https://accounts.example.com@owner.example/" };
+    await seedBody(made.id, { type: "doc", content: Object.entries(links).map(([text, href]) => ({ type: "paragraph", content: [{ type: "text", text: "See " }, { type: "text", marks: [{ type: "link", attrs: { href } }], text }, { type: "text", text: "." }] })) });
+    for (const size of [PHONE, LAPTOP]) {
+      const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
+      try {
+        await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
+        for (const [text, href] of Object.entries(links)) {
+          const link = editorOf(page).getByText(text, { exact: true });
+          await (size.phone ? link.tap() : link.click());
+          const address = page.getByRole("toolbar", { name: "Formatting" }).getByText(href, { exact: true });
+          await address.waitFor();
+          await sleep(300);
+          await shots.take(page, `link-row-${text.replaceAll(" ", "-")}-${size.width}`, { fullPage: false });
+          const seen = await address.evaluate((el) => {
+            type Rect = { left: number; right: number; top: number; bottom: number };
+            type Node = { nodeType: number; textContent: string; childNodes: ArrayLike<Node>; contains(n: unknown): boolean; clientHeight: number; scrollHeight: number; getBoundingClientRect(): Rect };
+            const { document, getComputedStyle } = globalThis as unknown as { document: { createRange(): { setStart(n: Node, at: number): void; setEnd(n: Node, at: number): void; getClientRects(): ArrayLike<Rect> }; elementFromPoint(x: number, y: number): Node | null }; getComputedStyle(n: Node): { webkitLineClamp: string } };
+            const all = (n: Node): Node[] => [n, ...Array.from(n.childNodes).flatMap(all)];
+            const nodes = all(el as unknown as Node);
+            const words = nodes.find((n) => n.nodeType === 3 && n.textContent.endsWith("owner.example"))!;
+            const range = document.createRange();
+            range.setStart(words, words.textContent.length - "owner.example".length);
+            range.setEnd(words, words.textContent.length);
+            const cut = nodes.find((n) => n.nodeType === 1 && getComputedStyle(n).webkitLineClamp === "3")!;
+            return {
+              // The letters of the site's end lie on top where they are drawn, in the window and under nothing.
+              end: Array.from(range.getClientRects()).every((r) => document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)?.contains(words) === true),
+              cut: cut.scrollHeight > cut.clientHeight + 1,
+            };
+          });
+          assert.deepEqual(seen, { end: true, cut: text === "a long path" }, `${text} at ${size.width} px`);
+        }
+        await clean(page);
+      } finally {
+        await done(context);
+      }
     }
   });
 
