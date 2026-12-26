@@ -1,6 +1,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import type pg from "pg";
 import * as Y from "yjs";
+import { liveDoc } from "#shared/live/liveDoc.ts";
 import type { LiveDocState, UnstoredWhy } from "#shared/live/messages.ts";
 import { asOneRequest } from "../auth/tx.ts";
 import { lockCampaignShared, withScope } from "../campaigns/scope.ts";
@@ -572,7 +573,7 @@ function take(doc: string, stored: StoredDocument, draw: () => number): Taken {
   let differed = false;
   let costly = false;
   if (stored.state !== null && stored.history !== null && count !== null && count >= 0) {
-    const ydoc = new Y.Doc({ gc: true });
+    const ydoc = liveDoc({ gc: true });
     let applied = false;
     try {
       boundedApply(ydoc, stored.state);

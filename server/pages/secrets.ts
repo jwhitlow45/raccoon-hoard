@@ -4,6 +4,7 @@ import { BODY_MAX_BYTES, BODY_MAX_HANDLES, BODY_MAX_IMAGES, byteLength, DOCUMENT
 import { bodyHandles, mixedHandles } from "#shared/editor/handles.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
+import { liveDoc } from "#shared/live/liveDoc.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
 
@@ -271,7 +272,7 @@ export type StoredAnchor = { at: number; anchor: Uint8Array };
  * under `BUILD_CLIENT`. Throws for JSON the schema refuses.
  */
 export function buildDocument(json: BodyJson, clientId: number): Y.Doc {
-  const ydoc = new Y.Doc({ gc: true });
+  const ydoc = liveDoc({ gc: true });
   ydoc.clientID = clientId;
   try {
     prosemirrorJSONToYXmlFragment(editorSchema, json, ydoc.getXmlFragment(BODY_FRAGMENT));
@@ -346,7 +347,7 @@ function textMarksOnly<T>(node: T): T {
  * that do not apply.
  */
 export function anchorsInState(state: Uint8Array, secrets: ReadonlyArray<{ id: string; at: number }>, stored: ReadonlyMap<string, StoredAnchor> = new Map()): Map<string, Uint8Array> {
-  const ydoc = new Y.Doc();
+  const ydoc = liveDoc();
   try {
     Y.applyUpdate(ydoc, state);
     const anchors = anchorsIn(ydoc, secrets);
@@ -376,7 +377,7 @@ export function anchorsIn(body: Y.Doc, secrets: ReadonlyArray<{ id: string; at: 
 
 /** The top-level index an anchor resolves to in a body's Yjs state, or null when it resolves nowhere: what milestone 5 reads, and the tests. */
 export function anchorIndex(state: Uint8Array, anchor: Uint8Array): number | null {
-  const ydoc = new Y.Doc();
+  const ydoc = liveDoc();
   try {
     Y.applyUpdate(ydoc, state);
     return indexIn(ydoc, anchor);
