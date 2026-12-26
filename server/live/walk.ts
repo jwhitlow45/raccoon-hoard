@@ -12,6 +12,12 @@ import { BODY_FRAGMENT } from "../pages/secrets.ts";
  * the rest in the document, so without the walk an edit could store and
  * relay a root, an attribute or a mark no check ever reads.
  *
+ * An item whose origin or right origin stands in another list than its own
+ * is refused too: Yjs takes the parent from the origin and links the item
+ * beside the right origin, so the two lists cross, and the room and its
+ * open tabs then show the page otherwise than a tab that opens it later
+ * (EDIT-OPUS-9).
+ *
  * The walk also bounds how deep types nest, at the body's 20 levels
  * (`BODY_MAX_DEPTH`), deleted ones included. Anything deeper fails
  * `checkBody()` anyway, and y-prosemirror converts, and Yjs deletes and
@@ -75,10 +81,21 @@ export function walkPasses(ydoc: Y.Doc): boolean {
   for (const structs of ydoc.store.clients.values()) {
     for (const struct of structs) {
       if (struct instanceof Y.GC) continue;
-      if (!(struct instanceof Y.Item) || !itemPasses(struct, fragment, depths)) return false;
+      if (!(struct instanceof Y.Item) || !itemPasses(struct, fragment, depths) || !inOwnList(ydoc, struct, struct.origin) || !inOwnList(ydoc, struct, struct.rightOrigin)) return false;
     }
   }
   return true;
+}
+
+/**
+ * Whether an origin names nothing, or an item of the same parent and key.
+ * A GC passes: Yjs makes an item beside one a GC itself, and a store
+ * collects the items of a deleted type into one.
+ */
+function inOwnList(ydoc: Y.Doc, item: Y.Item, id: Y.ID | null): boolean {
+  if (id === null) return true;
+  const other = Y.getItem(ydoc.store, id);
+  return !(other instanceof Y.Item) || (other.parent === item.parent && other.parentSub === item.parentSub);
 }
 
 function itemPasses(item: Y.Item, fragment: Y.XmlFragment, depths: Map<AnyType, number>): boolean {
