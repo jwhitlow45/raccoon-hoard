@@ -40,11 +40,11 @@ export const MARK_SHAPES: Readonly<Record<StatusMark, readonly Shape[]>> = {
 /** The icon's own attributes, as Icon.tsx draws every icon. */
 const SVG_ATTRS = { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" } as const;
 
-/** An icon as a React element, drawn as Icon.tsx draws every icon, in the color of the text around it or in one of its own. */
-export function iconElement(shapes: readonly Shape[], size: number, color?: string): ReactElement {
+/** An icon as a React element, drawn as Icon.tsx draws every icon, in the color of the text around it or in one of its own, and `down` by so many of its 24 units. */
+export function iconElement(shapes: readonly Shape[], size: number, color?: string, down = 0): ReactElement {
   return createElement(
     "svg",
-    { width: size, height: size, viewBox: SVG_ATTRS.viewBox, fill: "none", stroke: color ?? "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true", "data-own-color": color === undefined ? undefined : "", style: { flex: "0 0 auto" } },
+    { width: size, height: size, viewBox: `0 ${-down} 24 24`, fill: "none", stroke: color ?? "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true", "data-own-color": color === undefined ? undefined : "", style: { flex: "0 0 auto" } },
     shapes.map(([tag, attrs], i) => createElement(tag, { key: i, ...attrs })),
   );
 }

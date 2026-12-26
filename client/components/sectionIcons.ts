@@ -109,10 +109,17 @@ export const SECTION_SHAPES: Readonly<Record<SectionIcon, readonly Shape[]>> = {
   ],
 };
 
+/**
+ * How far down a drawing goes in its square, in its 24 units, where the room
+ * over it and under it differ. Then its middle is the square's, where the
+ * words beside it stand. Its path data stay Lucide's.
+ */
+const DOWN: Partial<Record<SectionIcon, number>> = { house: 0.5, speech: 0.5, gem: -0.5 };
+
 /** The side of a section's icon beside its words, in the index and in a list without covers. */
 export const MARK = 16;
 
 /** A section's mark: its icon in its color, which a screen reader doesn't read, since the section's or the type's word stands beside it. */
 export function sectionIcon(section: Section, size = MARK): ReactElement {
-  return iconElement(SECTION_SHAPES[section.icon], size, section.mark);
+  return iconElement(SECTION_SHAPES[section.icon], size, section.mark, DOWN[section.icon]);
 }
