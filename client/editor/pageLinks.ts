@@ -17,6 +17,7 @@ import { PageMenu, rememberType, type Current } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { LinkView, mentionText } from "./linkView.ts";
 import { followRange, insertMention } from "./content.ts";
+import { ShownLinks } from "./shownLinks.ts";
 
 /*
  * Links in the editor (docs/design/m3-pages.md, section 5.7): mentions
@@ -108,10 +109,10 @@ function mentionCover(cover: ListCover, type: PageType, address: (imageId: strin
 }
 
 /** Draws a mention into its view: its target's title as a link with its cover and its Status mark, or its stored text. */
-function drawMention(dom: HTMLElement, node: ProseMirrorNode, view: LinkView, actions: LinkActions): void {
+function drawMention(dom: HTMLElement, node: ProseMirrorNode, view: LinkView, shown: ShownLinks, actions: LinkActions): void {
   dom.replaceChildren();
   const handle = String(node.attrs.link);
-  const target = view.resolve(handle);
+  const target = shown.resolve(handle);
   // The stored text and the target, which a copy of a selection inside the drawn name carries in its place, as the
   // body drawn without the editor holds them, where the editor's own copy does not see it (`copyStored()`, B3-FABLE-22).
   dom.setAttribute("data-text", view.storedText(handle, String(node.attrs.text ?? "")));
@@ -142,7 +143,7 @@ const LINKS_KEY = new PluginKey<DecorationSet>("hoardPageLinks");
  * Decorations, so the drawing follows the link map without touching the
  * body.
  */
-export function decorate(doc: ProseMirrorNode, view: LinkView): DecorationSet {
+export function decorate(doc: ProseMirrorNode, view: Pick<LinkView, "resolve" | "path">): DecorationSet {
   const decorations: Decoration[] = [];
   let run: { handle: string; end: number; mark: StatusMark | null } | null = null;
   const close = () => {
@@ -197,7 +198,7 @@ export function decorate(doc: ProseMirrorNode, view: LinkView): DecorationSet {
 }
 
 /** Page links drawn from the link map, opened on a click while the page reads only, and previewed while the pointer rests on one or the keyboard focuses it. */
-function pageLinksPlugin(view: LinkView, actions: LinkActions): Plugin {
+function pageLinksPlugin(shown: ShownLinks, actions: LinkActions): Plugin {
   const linkAt = (pm: EditorView, target: EventTarget | null): HTMLElement | null => {
     const element = target instanceof Element ? target.closest<HTMLElement>("a.hoard-page-link") : null;
     return element !== null && pm.dom.contains(element) ? element : null;
@@ -205,8 +206,8 @@ function pageLinksPlugin(view: LinkView, actions: LinkActions): Plugin {
   return new Plugin<DecorationSet>({
     key: LINKS_KEY,
     state: {
-      init: (_config, state: EditorState) => decorate(state.doc, view),
-      apply: (tr, set, _old, state) => (tr.docChanged || tr.getMeta(LINKS_KEY) === true ? decorate(state.doc, view) : set),
+      init: (_config, state: EditorState) => decorate(state.doc, shown),
+      apply: (tr, set, _old, state) => (tr.docChanged || tr.getMeta(LINKS_KEY) === true ? decorate(state.doc, shown) : set),
     },
     props: {
       decorations: (state) => LINKS_KEY.getState(state) ?? DecorationSet.empty,
@@ -243,7 +244,16 @@ function pageLinksPlugin(view: LinkView, actions: LinkActions): Plugin {
         },
       },
     },
-    view: (pm) => ({ destroy: view.subscribe(() => pm.dispatch(pm.state.tr.setMeta(LINKS_KEY, true))) }),
+    view(pm) {
+      const undraw = shown.subscribe(() => pm.dispatch(pm.state.tr.setMeta(LINKS_KEY, true)));
+      const unfollow = shown.follow(pm);
+      return {
+        destroy() {
+          unfollow();
+          undraw();
+        },
+      };
+    },
   });
 }
 
@@ -428,6 +438,7 @@ function menuSuggestion(deps: MenuDeps): Omit<SuggestionOptions<MatchRow, Mentio
  */
 export function linkExtensions(deps: MenuDeps & { actions: LinkActions }) {
   const { view, actions } = deps;
+  const shown = new ShownLinks(view);
   const mention = PageMention.extend({
     parseHTML() {
       return [
@@ -460,9 +471,9 @@ export function linkExtensions(deps: MenuDeps & { actions: LinkActions }) {
         dom.className = "hoard-mention";
         dom.setAttribute("data-type", "pageMention");
         let current = node;
-        const draw = () => drawMention(dom, current, view, actions);
+        const draw = () => drawMention(dom, current, view, shown, actions);
         draw();
-        const stop = view.subscribe(draw);
+        const stop = shown.subscribe(draw);
         return {
           dom,
           update: (next) => {
@@ -498,7 +509,7 @@ export function linkExtensions(deps: MenuDeps & { actions: LinkActions }) {
       return ["span", { "data-type": "pageLink", ...(pageId === null ? {} : { "data-hoard-page": pageId }) }, 0];
     },
     addProseMirrorPlugins() {
-      return [pageLinksPlugin(view, actions)];
+      return [pageLinksPlugin(shown, actions)];
     },
   });
 

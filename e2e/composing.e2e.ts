@@ -205,6 +205,22 @@ async function compose({ shows, leaves }: Composed, between: () => Promise<void>
 }
 
 const KANA = WORDS[0]!;
+/** "At the old <Port Ash> gate, at dusk", all of "the old <Port Ash> gate" one page link to a dead person's page. */
+const gate = (): Unit[] => [...letters("At "), ...letters("the old ", { page: handles.one }), name(handles.port), ...letters(" gate", { page: handles.one }), ...letters(", at dusk")];
+/** Places in and around that link, from where to where. */
+const PLACES: ReadonlyArray<[string, number, number]> = [
+  ["in the link's first words", 6, 6],
+  ["in its last word", 16, 16],
+  ["right before the link", 3, 3],
+  ["right after it", 17, 17],
+  ["in the words after it", 20, 20],
+  ["over a word in the link", 7, 10],
+  ["over its last word and on", 14, 19],
+  ["over all of it", 3, 17],
+];
+
+/** A word typed key by key, as a keyboard does it. */
+const type = (text: string): Promise<void> => page.keyboard.type(text);
 
 describe("a word composed around links and names", { skip: NO_COMPOSING }, () => {
   test("every letter of it stays right after a dead person's name and after a link to their page, whose Status a screen reader hears in the same place", async () => {
@@ -220,6 +236,57 @@ describe("a word composed around links and names", { skip: NO_COMPOSING }, () =>
       await comesTo(typed(line, at, at, KANA.leaves), where);
       const said = await page.locator(".hoard-editor p").first().ariaSnapshot();
       assert.match(said, line.some((unit) => unit.name) ? /link "Mira Vell , dead"/ : /link "the gate"[^]*img ", dead"/, said);
+    }
+  });
+
+  test("every other word of the line stays, while the word is put together in or beside a page link and after", async () => {
+    for (const [where, from, to] of PLACES) {
+      await setLine(gate());
+      await select(from, to);
+      const plain = (line: readonly Unit[]) => line.map((unit) => unit.is).join("");
+      const seen: string[] = [];
+      await compose(KANA, async () => {
+        await sleep(30);
+        seen.push(plain((await read()).held));
+      });
+      await sleep(100);
+      seen.push(plain((await read()).held));
+      assert.deepEqual(seen, [...KANA.shows, KANA.leaves].map((text) => plain(typed(gate(), from, to, text))), where);
+      assert.deepEqual(faults, [], where);
+    }
+  });
+});
+
+describe("what the app changes in the text while a word is put together", { skip: NO_COMPOSING }, () => {
+  /** Waits until a save of the page is answered, which one is a second after the last key. */
+  const answered = () => page.waitForResponse((res) => res.url().endsWith("/body"));
+
+  test("a page's new title and Status wait for the word, and every word stays", async () => {
+    const id = await newNotes("Titles");
+    await open(id, (route) => route.continue());
+    // The line keeps a name and a link to each page, so every save's answer names their targets.
+    const line = [...gate(), ...letters(" with "), name(handles.mira), ...letters(" or "), ...letters("her", { page: handles.two })];
+    const drawnName = () => page.locator(".hoard-editor p").first().locator(".hoard-mention", { hasText: "Mira" }).textContent();
+    try {
+      for (const [turn, at] of [6, 16, 12, 28].entries()) {
+        const [was, now] = turn % 2 === 0 ? [MIRA, "Mira the Elder"] : ["Mira the Elder", MIRA];
+        await setLine(line);
+        await waitFor("the line saved", async () => (await page.getByRole("status", { name: "Autosave" }).textContent())?.trim().startsWith("Saved"));
+        assert.equal(await drawnName(), was);
+        await api("POST", `/pages/${miraId}/properties`, { title: now, fields: { status: turn % 2 === 0 ? "missing" : "dead" } });
+        await select(at, at);
+        const [first, second, ...rest] = KANA.shows;
+        const renamed = answered();
+        for (const text of [first!, second!]) await cdp!.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+        await renamed;
+        await sleep(400);
+        assert.equal(await drawnName(), was, `at ${at}, while the word goes on`);
+        await compose({ shows: rest, leaves: KANA.leaves });
+        await waitFor(`the name to read ${now}`, async () => (await drawnName()) === now);
+        await comesTo(typed(line, at, at, KANA.leaves), `at ${at}`);
+      }
+    } finally {
+      await api("POST", `/pages/${miraId}/properties`, { title: MIRA, fields: { status: "dead" } });
     }
   });
 });
