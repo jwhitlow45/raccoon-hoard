@@ -180,7 +180,9 @@ describe("forced colors", () => {
   test("a done item keeps its check in the system's color for somebody who only reads the list", async () => {
     const { context, page } = await open(`/c/${campaign}/pages/${shared.id}`, bree);
     try {
-      const boxes = page.locator('[data-reads] ul[data-type="taskList"] li > label');
+      // The page draws its body first and swaps it for the editor's own view once that code is in. A list read before
+      // the swap can be taken off the page between two reads, and an element off the page has an empty computed style.
+      const boxes = page.locator('[data-reads] .hoard-editor ul[data-type="taskList"] li > label');
       await boxes.nth(1).waitFor();
       await forced(page, "read", async () => {
         const words = await look(page.getByRole("heading", { level: 1 }));
