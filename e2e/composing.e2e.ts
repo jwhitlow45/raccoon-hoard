@@ -1012,6 +1012,11 @@ test("the editor's signs stay in it: no copy, drag or save holds one, a Select a
   none((await sent).postData() ?? "", "a save");
 });
 
+/*
+ * One case is known to turn it red in Chrome, with FC_SEED=7 FC_RUNS=1000:
+ * a word that grows letter by letter, composed over the first letters of
+ * an outside link right after a name, has its first letter twice.
+ */
 test("any run of typing, composing, replacing and deleting leaves what the same steps give a plain line, and nothing outside the selection changes", async () => {
   const { seed, runs } = runSettings(process.env);
   let ready = false;
