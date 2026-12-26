@@ -990,6 +990,42 @@ describe("what another person's change takes away", () => {
         }
       });
 
+  test("a step that goes behind a sheet holds back no tap on the sheet", async () => {
+    const w = await world();
+    const ash = await signedUpAccount(server, { email: newAddress("ash"), displayName: "Ash" });
+    await addMember(w.id, ash.email, "dm");
+    const it = CASES.find(({ name }) => name === "a value's step")!;
+    const { context, page } = await open(PHONE, w.dm, it.at({ ...w, ash }));
+    try {
+      await editorReady(page);
+      const opened = await it.opens(page);
+      await opened.waitFor();
+      const at = await middle(opened);
+      await holdClock(page);
+      await page.getByRole("button", { name: "Menu", exact: true }).tap();
+      const sheet = page.getByRole("dialog");
+      await sheet.waitFor();
+      await pastDoubleTap(page);
+      await sheet.evaluate((el) => {
+        const w = globalThis as unknown as Marked;
+        w.heard = [];
+        (el as unknown as Button).addEventListener("click", (e) => {
+          w.heard.push("the sheet");
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }, true);
+      });
+      await it.goes({ ...w, ash });
+      await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
+      await opened.waitFor({ state: "detached" });
+      await draws(page);
+      await tapAt(page, PHONE, at);
+      assert.deepEqual(await heard(page), ["the sheet"]);
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const size of [PHONE, LAPTOP])
     test(`the card that the person's own press took away holds back no tap elsewhere, at ${size.width} px`, async () => {
       const w = await world();

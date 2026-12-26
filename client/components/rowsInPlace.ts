@@ -381,8 +381,9 @@ function meantForTaken(e: globalThis.MouseEvent): boolean {
  * is aimed at no place.
  *
  * One that the person here closes guards nothing, and neither does one
- * whose own button waited for the answer that took it away, nor one that
- * goes with its page. `box` finds the element, once as it opens.
+ * whose own button waited for the answer that took it away, one that goes
+ * with its page, nor one behind a sheet. `box` finds the element, once as
+ * it opens.
  */
 export function useGuardAsTaken(box: () => HTMLElement | null, open = true): void {
   useLayoutEffect(() => {
@@ -391,6 +392,8 @@ export function useGuardAsTaken(box: () => HTMLElement | null, open = true): voi
     const on = location.pathname;
     return () => {
       if (el === null || acting || location.pathname !== on || el.querySelector("[aria-busy='true']")) return;
+      // A sheet over it hid its going, and guards the page itself as it closes.
+      if (underSheet() && el.closest("dialog") === null) return;
       // React takes the element out after this, but may have made other changes already. What those moved passes for still.
       const stood = new Map(Array.from(document.querySelectorAll(AIMED_AT), (one) => [one, one.getBoundingClientRect()]));
       const at = performance.now();
