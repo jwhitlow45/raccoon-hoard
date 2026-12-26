@@ -90,6 +90,9 @@ function countWalk(item: Y.Item, transaction: Y.Transaction, offset: number, bud
     left = before instanceof Y.Item ? before : null;
   }
   const right = item.right;
+  // A key's value with nothing on its left is linked in after the loop by a second walk from the key's last value to its
+  // first, whether the loop ran or not: values each placed before the first walk the whole list each (EDIT-OPUS-20).
+  if (left === null && item.parentSub !== null) for (let r = parent._map.get(item.parentSub) ?? null; r !== null && r.left !== null; r = r.left) spend(budget);
   if (left === null ? right !== null && right.left === null : left.right === right) return;
   let o: Y.Item | null;
   if (left !== null) {
