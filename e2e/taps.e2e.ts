@@ -62,6 +62,14 @@ async function open(size: Size, path: string, account: TestAccount): Promise<{ c
   return { context, page, asked };
 }
 
+/** What Chrome logs for the reads that a test here cut off, each with its own address. */
+const cutOffLines = new Set<string>();
+
+function cutOff(route: Route): Promise<void> {
+  cutOffLines.add(`Failed to load resource: net::ERR_FAILED (${route.request().url()})`);
+  return route.abort();
+}
+
 async function press(size: Size, target: Locator): Promise<void> {
   if (size.phone) await target.tap();
   else await target.click();
@@ -1953,7 +1961,7 @@ describe("what a press brings", () => {
         const waits = async (path: string, opens: () => Promise<void>) => {
           out = false;
           let hangs = false;
-          await page.route((url) => url.pathname === `/api/campaigns/${w.id}/${path}`, (route) => (hangs ? void (out = true) : route.abort()));
+          await page.route((url) => url.pathname === `/api/campaigns/${w.id}/${path}`, (route) => (hangs ? void (out = true) : cutOff(route)));
           await opens();
           await again.waitFor();
           hangs = true;
@@ -2020,10 +2028,10 @@ describe("what a press brings", () => {
 
 test("no page logged an error or a warning but the refused type's, page's and list's, and the reads cut off", () => {
   assert.ok(consoles.length > 0, "the suite watched its pages");
-  // Chrome logs every answer of 400 or more as a failed resource, such as the type's, the page's and the list's that this suite refuses, and a read that met none, such as the list's and the members' it cuts off.
-  const refused = [/^Failed to load resource: the server responded with a status of 507 \(Insufficient Storage\) \(\S+\/(?:type|pages)\)$/, /^Failed to load resource: the server responded with a status of 503 \(Service Unavailable\) \(\S+\/pages\?type=place\S*\)$/, /^Failed to load resource: net::ERR_FAILED \(\S+\/(?:pages\?type=place\S*|members)\)$/];
+  // Chrome logs every answer of 400 or more as a failed resource, such as the type's, the page's and the list's that this suite refuses, and each read it cuts off, by its own address (`cutOff()`).
+  const refused = [/^Failed to load resource: the server responded with a status of 507 \(Insufficient Storage\) \(\S+\/(?:type|pages)\)$/, /^Failed to load resource: the server responded with a status of 503 \(Service Unavailable\) \(\S+\/pages\?type=place\S*\)$/];
   for (const watch of consoles) {
-    assert.deepEqual(watch.errors.filter((e) => !refused.some((known) => known.test(e))), []);
+    assert.deepEqual(watch.errors.filter((e) => !cutOffLines.has(e) && !refused.some((known) => known.test(e))), []);
     assert.deepEqual(watch.warnings, []);
   }
 });
