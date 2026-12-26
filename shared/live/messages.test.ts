@@ -69,6 +69,17 @@ describe("an edit", () => {
     assert.ok(!EditMessage.safeParse({ ...rest, rev: 40, base: { body: snapshot } }).success, "a copy's without own");
   });
 
+  test("may say it was typed, live or a copy's, and never says it was not (ruling 32)", () => {
+    const snapshot = b64(Y.encodeSnapshot(Y.emptySnapshot));
+    const { seen: _seen, ...rest } = live;
+    const copy = { ...rest, rev: 40, base: { body: snapshot }, own: { body: snapshot } };
+    assert.equal(EditMessage.parse({ ...live, typed: true }).typed, true);
+    assert.equal(EditMessage.parse({ ...copy, typed: true }).typed, true, "a device copy keeps it");
+    assert.equal(EditMessage.parse(live).typed, undefined, "missing, which counts as not typed");
+    assert.ok(!EditMessage.safeParse({ ...live, typed: false }).success, "false");
+    assert.ok(!EditMessage.safeParse({ ...live, typed: "yes" }).success, "anything else");
+  });
+
   test("its bounds: one part a document, the lists' caps, an anchor's 64 bytes, and nothing it does not name", () => {
     const secret = randomUUID();
     assert.ok(!EditMessage.safeParse({ ...live, parts: [live.parts[0], live.parts[0]] }).success, "two parts of one document");

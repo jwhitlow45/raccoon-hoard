@@ -154,8 +154,13 @@ export const EditSecrets = z.strictObject({
  * `base`, each document's state vector and delete set just before its
  * oldest change the room does not hold, and `own`, the delete set of the
  * IDs its changes since then deleted, each an encoded Yjs snapshot, the
- * second with no state vector. The socket takes it with part C's last
- * piece: until then `edit` is outside the union and closes `4003`.
+ * second with no state vector. `typed`, on either, says every change in it
+ * came from typing or deleting in the editor, so a tab that holds the
+ * guard's mark leaves it where it is (ruling 32). It is never `false`:
+ * an edit without it counts as one that may bring words back, and a device
+ * copy keeps the flag of each change beside `base` and `own`. The socket
+ * takes it with part C's last piece: until then `edit` is outside the
+ * union and closes `4003`.
  */
 export const EditMessage = z
   .strictObject({
@@ -167,6 +172,7 @@ export const EditMessage = z
     rev: Count.optional(),
     base: z.record(LiveDoc, YBytes).optional(),
     own: z.record(LiveDoc, YBytes).optional(),
+    typed: z.literal(true).optional(),
     parts: z.array(EditPart).max(DOCS_A_PAGE),
     links: z.record(LiveId, LiveId).optional(),
     secrets: EditSecrets.optional(),
