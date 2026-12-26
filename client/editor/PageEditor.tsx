@@ -764,6 +764,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         return held.size > 0 ? null : surface.state.doc;
       },
       onceComposed: (change) => void onceComposed(surface.view, change),
+      readPage: () => readLast(surface),
       ...(resume ? { resume } : {}),
     });
     if (!resume && behind) made.edited(surface.state.doc);
@@ -826,7 +827,10 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   // no later turn comes (PLAY-1).
   useEffect(() => {
     if (mode !== "edit") return;
-    const leaving = () => copyRef.current?.leaving();
+    const leaving = () => {
+      if (surface) readLast(surface);
+      copyRef.current?.leaving();
+    };
     const hidden = () => {
       if (document.visibilityState === "hidden") leaving();
     };
@@ -836,7 +840,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
       window.removeEventListener("beforeunload", leaving);
       document.removeEventListener("visibilitychange", hidden);
     };
-  }, [mode]);
+  }, [mode, surface]);
 
   // A page shown read only that keeps a copy says so, with its text to copy or discard.
   useEffect(() => {
@@ -1039,6 +1043,11 @@ function copyLineFor(why: ReadOnlyWhy): string {
     case "trashed":
       return EDITOR_WORDS.trashedKept;
   }
+}
+
+/** Has an editor read what the browser put in a moment ago, before its text goes for the last time. */
+function readLast(editor: Editor): void {
+  if (!editor.isDestroyed) readPage(editor.view);
 }
 
 /**
@@ -1568,14 +1577,8 @@ function EditorSurface({
     if (tr !== null) editor.view.dispatch(tr);
   }, [editor, removed]);
 
-  // A letter the browser put in a moment ago and the editor hasn't read yet goes in the closing save too. TipTap draws the
-  // text anew as the screen leaves, before the session closes, and the letter would be gone from it.
-  useLayoutEffect(
-    () => () => {
-      if (!editor.isDestroyed) readPage(editor.view);
-    },
-    [editor],
-  );
+  // As the screen leaves, TipTap draws the text anew before the session closes, and a letter not read yet would be gone.
+  useLayoutEffect(() => () => readLast(editor), [editor]);
 
   useEffect(() => {
     onEditor(editor);

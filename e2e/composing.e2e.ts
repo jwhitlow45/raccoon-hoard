@@ -776,22 +776,75 @@ test("a word the browser corrects stays in its link, the link's last word too", 
   }
 });
 
-test("a letter that stands in the page and that the editor hasn't read yet is in the save that goes as the page closes", async () => {
-  const id = await newNotes("Closing");
-  await open(id, (route) => route.continue());
-  const stored = page.waitForResponse((res) => res.url().endsWith("/body"));
-  await setLine(letters("Hello there"));
-  await stored;
-  const closing = page.waitForRequest((req) => req.url().endsWith("/body"));
-  await page.evaluate(() => {
-    const { document: doc } = globalThis as unknown as Dom;
-    const root = doc.querySelector(".hoard-editor")!;
-    // ProseMirror reads nothing while a later look at the page is planned, which here never comes.
-    (root.editor.view as unknown as { domObserver: { flushingSoon: number } }).domObserver.flushingSoon = 1e9;
-    root.querySelector("p")!.childNodes[0]!.data += "X";
-    (doc.querySelector('nav[aria-label="Breadcrumb"] a[href$="/lore"]') as unknown as { click(): void }).click();
+describe("a letter that stands in the page and that the editor hasn't read yet", () => {
+  /** What is pressed right after the letter, by its place and its words, or that the tab is asked to go, or nothing. */
+  type Then = { within: string; says: string } | "asked to go" | null;
+  const inMenu = (says: string): Then => ({ within: '[role="group"][aria-label="Page actions"] button', says });
+
+  /** Opens a new page whose line is stored, and answers its ID. */
+  async function openStored(): Promise<string> {
+    const id = await newNotes("Closing");
+    await open(id, (route) => route.continue());
+    const stored = page.waitForResponse((res) => res.url().endsWith(`${id}/body`));
+    await setLine(letters("Hello there"));
+    await stored;
+    await page.getByText("Saved", { exact: true }).first().waitFor();
+    return id;
+  }
+
+  /** Puts a letter in as a browser does and goes on to `then` in the same turn, before the editor reads it. */
+  async function putIn(then: Then): Promise<void> {
+    await page.evaluate((next) => {
+      type Pressed = { textContent: string; click(): void };
+      const { document: doc, dispatchEvent } = globalThis as unknown as Dom & { dispatchEvent(event: unknown): void };
+      const root = doc.querySelector(".hoard-editor")!;
+      // ProseMirror reads nothing while a later look at the page is planned, which here never comes.
+      (root.editor.view as unknown as { domObserver: { flushingSoon: number } }).domObserver.flushingSoon = 1e9;
+      root.querySelector("p")!.childNodes[0]!.data += "X";
+      if (next === "asked to go") dispatchEvent(new Event("beforeunload"));
+      else if (next !== null) (Array.from(doc.querySelectorAll(next.within)) as unknown as Pressed[]).find((shown) => shown.textContent.trim() === next.says)!.click();
+    }, then);
+  }
+
+  const ways: ReadonlyArray<{ how: string; then: Then }> = [
+    { how: "as another page opens", then: { within: 'nav[aria-label="Breadcrumb"] a', says: "Lore" } },
+    { how: "by Delete page", then: inMenu("Delete page") },
+    { how: "by Duplicate", then: inMenu("Duplicate") },
+    { how: "as the tab is asked to go", then: "asked to go" },
+  ];
+  for (const { how, then } of ways) {
+    test(`is in the save that goes ${how}`, async () => {
+      const id = await openStored();
+      const menu = how === "by Delete page" || how === "by Duplicate";
+      if (menu) {
+        await page.getByRole("button", { name: "Page actions" }).click();
+        await page.getByRole("group", { name: "Page actions" }).waitFor();
+        // A press right after the menu opened counts for nothing.
+        await sleep(600);
+      }
+      const saved = page.waitForResponse((res) => res.url().endsWith(`${id}/body`) && res.ok(), { timeout: 10_000 });
+      await putIn(then);
+      assert.match((await saved).request().postData() ?? "", /"Hello thereX"/);
+      if (!menu) return;
+      // In the copy that opens too, and in the page as it stands in the trash.
+      if (how === "by Duplicate") await page.waitForURL((url) => !url.pathname.endsWith(id));
+      await page.goto(how === "by Duplicate" ? page.url() : `${server.origin}/c/${campaignId}/pages/${id}`);
+      await page.getByText("Hello thereX", { exact: true }).waitFor({ timeout: 10_000 });
+    });
+  }
+
+  test("goes to the tab that takes the page with Edit here", async () => {
+    const id = await openStored();
+    const second = await context.newPage();
+    await second.goto(`${server.origin}/c/${campaignId}/pages/${id}`);
+    const take = second.getByRole("button", { name: "Edit here", exact: true });
+    await take.waitFor();
+    await putIn(null);
+    await take.click();
+    await page.getByText("Editing moved to another tab.").waitFor();
+    await second.getByRole("button", { name: "Add text", exact: true }).waitFor();
+    assert.equal(await second.locator(".hoard-editor p").first().textContent(), "Hello thereX");
   });
-  assert.match((await closing).postData() ?? "", /"Hello thereX"/);
 });
 
 test("a letter the browser puts in whatever the page says goes in once", async () => {

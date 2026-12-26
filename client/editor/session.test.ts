@@ -116,6 +116,46 @@ test("a refused page link turns into text once no word is being put together, an
   }
 });
 
+test("each last send reads the page first, so a letter the editor hadn't read goes with it, and before a waiting change of the app's own", async () => {
+  const P = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  for (const last of ["close", "finish", "handOff"] as const) {
+    const sent: Array<{ req: SaveRequest; fail: (err: unknown) => void }> = [];
+    const steps: string[] = [];
+    const made: PageSession = new PageSession({
+      rev: 1,
+      doc: body("A"),
+      signedIn: () => true,
+      signedOut: quiet,
+      send: (req) => new Promise((_answer, fail) => sent.push({ req, fail })),
+      unlink: () => {
+        steps.push("link");
+        return body("Bx as text");
+      },
+      onceComposed: () => undefined,
+      readPage: () => {
+        steps.push("read");
+        made.edited(body("Bx"));
+      },
+    });
+    if (last === "close") {
+      made.edited(body("B"));
+      void made.finish();
+      sent[0]!.fail(new ApiError(400, "link_refused", null, { links: [P] }));
+      await settle();
+      steps.length = 0;
+      sent.length = 0;
+    }
+    void made[last]();
+    await settle();
+    assert.deepEqual(steps.slice(0, 2), last === "close" ? ["read", "link"] : last === "finish" ? ["read"] : ["read", "read"], last);
+    assert.deepEqual(sent.at(-1)!.req.doc, body(last === "close" ? "Bx as text" : "Bx").toJSON(), last);
+    made.end();
+    const asked = steps.length;
+    void made.close();
+    assert.equal(steps.length, asked, "a session that ended reads nothing");
+  }
+});
+
 test("a refused page link whose word still goes on as the page closes turns into text first, and the closing save goes without it", async () => {
   const P = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   const sent: Array<{ req: SaveRequest; answer: (value: unknown) => void; fail: (err: unknown) => void }> = [];

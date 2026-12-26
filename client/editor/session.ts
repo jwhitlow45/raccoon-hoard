@@ -64,6 +64,8 @@ export type SessionOptions = {
   unlink?: (handles: readonly string[]) => ProseMirrorNode | null;
   /** Makes a change of the app's own to the editor's text, once no input method is putting a word together there (client/editor/composing.ts). Without it each comes at once. */
   onceComposed?: (change: () => void) => void;
+  /** Has the editor read what the browser put in a moment ago, which comes back through `edited()`. Asked before the text goes for the last time. */
+  readPage?: () => void;
   /** A copy taken up again: its pending save, which goes first and unchanged, or its unsaved body alone (Autosave's `resume`). */
   resume?: { pending: SaveRequest; pendingDoc: ProseMirrorNode } | { pending: null; unsaved: true };
   now?: () => number;
@@ -268,6 +270,11 @@ export class PageSession {
     return Math.max(this.storedRev, this.auto.revision());
   }
 
+  /** Takes the letters the editor hasn't read from the page yet, in a session that still sends. */
+  private readPage(): void {
+    if (!this.disposed) this.opts.readPage?.();
+  }
+
   /** Whether everything the editor holds is stored. */
   settled(): boolean {
     return this.auto.settled();
@@ -281,6 +288,7 @@ export class PageSession {
    * usual pace.
    */
   finish(): Promise<boolean> {
+    this.readPage();
     if (this.auto.settled() || this.closed) return Promise.resolve(this.auto.settled());
     return new Promise((resolve) => {
       const done = (ok: boolean) => {
@@ -316,6 +324,7 @@ export class PageSession {
    */
   close(): Promise<SaveOutcome | null> {
     if (this.closing) return this.closing;
+    this.readPage();
     // No word goes on in a page that closes, and a body that still names a refused link would be refused again.
     for (const change of [...this.afterWord]) change();
     const stored = this.auto.settled();
@@ -352,6 +361,7 @@ export class PageSession {
    * goes on. A tab that keeps no copy finishes its saves first instead.
    */
   async handOff(): Promise<boolean> {
+    this.readPage();
     this.givingUp = true;
     const given = await this.giveUp();
     if (!given) this.givingUp = false;
