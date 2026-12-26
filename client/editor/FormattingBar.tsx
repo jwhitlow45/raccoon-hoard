@@ -438,12 +438,13 @@ const iconBox: CSSProperties = { flex: `1 1 var(--bar-icon, ${touch}px)`, minWid
 
 /**
  * Buttons in one row that scrolls sideways, where they would take so many
- * lines that little of the text is left above the keyboard. It fades out at
- * its end while more come, and no more once the last is there. An arrow in
- * its place would look like a button, and one to the right means Go. The
- * buttons stand `apart`, and so much further that the row ends inside one
- * and never between two, which would look like the end. No more than 14 px
- * of that one's icon show there, so the fade leaves a quarter of it.
+ * lines that little of the text is left above the keyboard. The buttons
+ * stand `apart`, and so much further that the row ends inside one and never
+ * between two, which would look like the end. That one's icon dims over its
+ * last 8 px while more come, and no more once the last is there. Cut off at
+ * its whole strength, the list's looks like a narrow icon that is all there,
+ * and under half of it, like one switched off. An arrow in its place would
+ * look like a button, and one to the right means Go.
  *
  * With `wraps`, the look of a row that has the room, they wrap instead. The
  * row stays the same element, so what has the focus in it keeps it, and a
@@ -493,7 +494,7 @@ function OneRow({ apart, wraps, children }: { apart: number; wraps?: CSSProperti
       style={{
         ...buttonRow,
         flex: "0 0 auto",
-        ...(wraps ?? { minWidth: 0, gap: apart + further, flexWrap: "nowrap", overflowX: "auto", overscrollBehaviorX: "contain", scrollPaddingInline: `${space(1)}px ${fade}px`, maskImage: more ? `linear-gradient(to left, rgb(0 0 0 / 0.25), #000 ${fade}px)` : undefined }),
+        ...(wraps ?? { minWidth: 0, gap: apart + further, flexWrap: "nowrap", overflowX: "auto", overscrollBehaviorX: "contain", scrollPaddingInline: `${space(1)}px ${fade}px`, maskImage: more ? `linear-gradient(to left, rgb(0 0 0 / 0.5), #000 ${space(2)}px)` : undefined }),
       }}
     >
       {children}

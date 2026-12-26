@@ -12,18 +12,18 @@ function atEnd(wide: number[], width: number): [number, number] | null {
   return cut === undefined ? null : [width - cut.from, cut.to - width];
 }
 
-test("a row that goes on ends inside a button, with half of its icon or more in view and never all of it, whatever its width (MEMBERS-FIRST-FABLE-16, MEMBERS-FIRST-FABLE-19)", () => {
+test("a row that goes on ends inside a button, with more than half of its icon in view and never all of it, whatever its width (MEMBERS-FIRST-FABLE-16, MEMBERS-FIRST-FABLE-19)", () => {
   const bar = [44, 44, 107, ...Array.from({ length: 11 }, () => 44)];
-  for (let width = 240; width <= 330; width++) {
+  for (let width = 240; width <= 340; width++) {
     const [shows, hidden] = atEnd(bar, width) ?? [0, 0];
-    assert.ok(shows >= 22 && hidden >= 18, `${width} px: ${shows} and ${hidden}`);
+    assert.ok(shows >= 24 && hidden >= 18, `${width} px: ${shows} and ${hidden}`);
     assert.ok(cutInside(side(...bar), width) <= 15, `${width} px`);
   }
 });
 
 test("a row stands as close as it can where all of it fits, and where it ends well inside a wide button already", () => {
   assert.equal(cutInside(side(44, 44, 44), 140), 0);
-  assert.equal(cutInside(side(44, 44, 44), 139), 11, "the 4 px at its end don't fit");
+  assert.equal(cutInside(side(44, 44, 44), 139), 10.5, "the 4 px at its end don't fit");
   assert.equal(cutInside(side(150, 150, 150), 246), 0);
   assert.equal(cutInside(side(80, 80, 80), 170), 24, "it would end 6 px into the third");
   assert.equal(cutInside(side(150, 150, 150), 160), 0, "no room after the first shows more of the second");

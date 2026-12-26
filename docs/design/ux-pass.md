@@ -64,7 +64,8 @@ second page.
       wrapping onto a second line. So does the formatting bar where its
       icons would take three lines of what the keyboard leaves, as on a
       320 px phone (D-261223-625), and a table's buttons in a layout under
-      360 px. Such a row fades out at its end while more come.
+      360 px. Such a row ends inside a button while
+      more come, whose icon dims over its last 8 px, to half its strength.
     - Buttons and tabs never wrap. A label that does not fit gets a shorter
       word from the glossary, never a second line. Three kinds of button take
       one all the same, inside their box and only where a whole line is too

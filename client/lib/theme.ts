@@ -112,7 +112,7 @@ export const lineHeight = 20;
 /** Minimum touch target, per Apple's and Google's guidance (docs/design/ux-pass.md, rule 10). */
 export const touch = 44;
 
-/** How far in from its end a list or a row fades out while more of it comes: about half a target, so it never looks like a whole one switched off. */
+/** How far in from its end a list fades out while more of it comes: about half a target, so it never looks like a whole one switched off. A row that scrolls sideways keeps the button that the keyboard comes to as far from its end. */
 export const fade = space(6);
 
 export const layout = {
