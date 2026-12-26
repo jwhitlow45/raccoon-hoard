@@ -17,12 +17,13 @@ import { countSnapshot, countUpdate, type Counted, deleteSetOf } from "./preflig
 const INVALID: Counted = { ok: false, why: "invalid" };
 const PAST: Counted = { ok: false, why: "past" };
 
-/** The counts Y.decodeUpdate gives: its structs, and the ranges of its delete set. */
+/** The counts Y.decodeUpdate gives: its structs, each plain value as one, and the ranges of its delete set. */
 function decoded(update: Uint8Array): Counted {
   const { structs, ds } = Y.decodeUpdate(update);
   let ranges = 0;
   for (const items of ds.clients.values()) ranges += items.length;
-  return { ok: true, structs: structs.length, ranges };
+  // Each plain value counts as a struct of its own (EDIT-OPUS-14).
+  return { ok: true, structs: structs.reduce((n, s) => n + (s instanceof Y.Item && s.content instanceof Y.ContentAny ? s.content.arr.length : 1), 0), ranges };
 }
 
 /** What a struct is, by its class and its content's, so a test can show its update holds the kind it means to. */
@@ -286,8 +287,30 @@ describe("the refused kinds", () => {
     assert.deepEqual(countUpdate(oneItem(7, [3, 1, ...ascii("p")]), Infinity), { ok: true, structs: 1, ranges: 0 }, "an XML element");
     assert.deepEqual(countUpdate(oneItem(7, [6]), Infinity), { ok: true, structs: 1, ranges: 0 }, "an XML text");
     assert.deepEqual(countUpdate(oneItem(8, [1, 126]), Infinity), { ok: true, structs: 1, ranges: 0 }, "a plain value");
+    assert.deepEqual(countUpdate(oneItem(8, [3, 126, 120, 121]), Infinity), { ok: true, structs: 3, ranges: 0 }, "three plain values in one struct, each counted (EDIT-OPUS-14)");
     assert.deepEqual(countUpdate(Uint8Array.from([1, 1, 1, 0, 0, 5, 0]), Infinity), { ok: true, structs: 1, ranges: 0 }, "a GC struct");
     for (const u of [oneItem(1, [3]), oneItem(4, [1, ...ascii("b")]), oneItem(7, [6])]) assert.deepEqual(countUpdate(u, Infinity), decoded(u));
+  });
+
+  test("a format whose key is no mark of the schema is invalid, compared byte for byte, and each plain value counts as a struct (EDIT-OPUS-14, EDIT-OPUS-17)", () => {
+    for (const key of ["bold", "italic", "link", "pageLink"]) assert.deepEqual(countUpdate(oneItem(6, [key.length, ...ascii(key), 2, ...ascii("{}")]), Infinity), { ok: true, structs: 1, ranges: 0 }, key);
+    for (const key of ["", "b", "bolder", "Bold", "bold ", "comment", "bold--1", "東"]) assert.deepEqual(countUpdate(oneItem(6, [...varuint(ascii(key).length), ...ascii(key), 2, ...ascii("{}")]), Infinity), INVALID, key);
+    // A mark the schema lacks, as a text formats it, among ones it has.
+    const doc = new Y.Doc();
+    const text = doc.getText("t");
+    text.insert(0, "abc");
+    const before = Y.encodeStateVector(doc);
+    text.format(0, 1, { bold: {} });
+    assert.ok(countUpdate(Y.encodeStateAsUpdate(doc, before), Infinity).ok);
+    text.format(1, 1, { m1: {} });
+    assert.deepEqual(countUpdate(Y.encodeStateAsUpdate(doc, before), Infinity), INVALID);
+    // One struct of 48,000 values counts as 48,000 structs, so the preflight's bound stops it before the apply.
+    const list = new Y.Doc();
+    list.getArray("a").push(Array.from({ length: 48_000 }, () => 3));
+    const values = Y.encodeStateAsUpdate(list);
+    assert.equal(Y.decodeUpdate(values).structs.length, 1);
+    assert.deepEqual(countUpdate(values, Infinity), { ok: true, structs: 48_000, ranges: 0 });
+    assert.deepEqual(countUpdate(values, 1_000), PAST);
   });
 
   test("a struct of length 0 is invalid, a GC, deleted content, a string or plain values, which Yjs decodes and then throws on later (EDIT-OPUS-5)", () => {

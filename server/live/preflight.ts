@@ -1,3 +1,5 @@
+import { editorSchema } from "#shared/editor/schema.ts";
+
 /*
  * The preflight of an incoming Yjs update (docs/design/m5-coediting.md,
  * Appendix L step 2, and section 7's Workspaces row). The workspace a
@@ -32,7 +34,18 @@
  * a document's state and a snapshot read them from the struct store in
  * clock order, adjacent deleted structs merged, and `diffUpdate()` passes
  * on what it read. The property test holds every one of them to it.
+ *
+ * Two more rules keep costs out of the apply that only the walk after it
+ * would catch (D-261225-38). Each plain value of a struct counts as a
+ * struct of its own: one struct of 48,000 values of an attribute cost the
+ * scratch 4.9 seconds and the room 9.6 (EDIT-OPUS-14). Several values in
+ * one struct still pass, as honest tabs send them. And a format's key must
+ * be a mark of the editor's schema, compared as bytes and never decoded:
+ * marks of 24,000 names cost the apply 6.9 seconds (EDIT-OPUS-17).
  */
+
+/** The format keys the editor's schema has, as the UTF-8 bytes an update holds them in. */
+const MARK_KEYS: readonly Uint8Array[] = Object.keys(editorSchema.marks).map((name) => new TextEncoder().encode(name));
 
 /** The largest client or clock an ID may hold, and one past it the furthest a range or a client's structs may end. */
 const ID_MAX = 2 ** 32 - 1;
@@ -79,7 +92,7 @@ const BYTES_TAG = 116;
  */
 const ANY_DEPTH = 64;
 
-/** Counts an update's structs and its delete set's ranges, "past" once structs + ranges passes `limit`. */
+/** Counts an update's structs, each plain value as one, and its delete set's ranges, "past" once structs + ranges passes `limit`. */
 export function countUpdate(update: Uint8Array, limit: number): Counted {
   return count(update, limit, (r, tally) => {
     readStructs(r, tally);
@@ -136,6 +149,12 @@ class Tally {
 
   struct(): void {
     this.structs++;
+    this.#check();
+  }
+
+  /** A struct's values past its first, each counted as a struct. */
+  values(more: number): void {
+    this.structs += more;
     this.#check();
   }
 
@@ -209,6 +228,15 @@ class Reader {
   skipBytes(): void {
     this.skip(this.uint());
   }
+
+  /** Whether the next string's bytes are one of `keys`, the string passed over and never decoded. */
+  skipKeyIn(keys: readonly Uint8Array[]): boolean {
+    const length = this.uint();
+    if (length > this.left) throw INVALID;
+    const at = this.#pos;
+    this.#pos += length;
+    return keys.some((key) => key.length === length && key.every((b, i) => this.#bytes[at + i] === b));
+  }
 }
 
 /**
@@ -225,14 +253,14 @@ function readStructs(r: Reader, tally: Tally): void {
     let end = readId(r);
     for (let s = 0; s < structs; s++) {
       tally.struct();
-      end += readStruct(r);
+      end += readStruct(r, tally);
       if (end > ID_MAX + 1) throw INVALID;
     }
   }
 }
 
 /** One struct, read as yjs's readClientsStructRefs and readItemContent read it with UpdateDecoderV1, and its length, at most. */
-function readStruct(r: Reader): number {
+function readStruct(r: Reader, tally: Tally): number {
   const info = r.byte();
   const ref = info & 0x1f;
   if (ref === GC_REF) return length(r.uint());
@@ -255,8 +283,8 @@ function readStruct(r: Reader): number {
       return length(bytes);
     }
     case FORMAT_REF:
-      // A key, then a value yjs parses as JSON. Bytes that are not JSON pass here and fail at the apply.
-      r.skipBytes();
+      // A key, a mark of the schema, then a value yjs parses as JSON. Bytes that are not JSON pass here and fail at the apply.
+      if (!r.skipKeyIn(MARK_KEYS)) throw INVALID;
       r.skipBytes();
       return 1;
     case TYPE_REF: {
@@ -268,7 +296,8 @@ function readStruct(r: Reader): number {
     default: {
       const count = r.uint();
       skipAnys(r, count);
-      return length(count);
+      tally.values(length(count) - 1);
+      return count;
     }
   }
 }
