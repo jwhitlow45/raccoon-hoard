@@ -1,45 +1,44 @@
 import * as Y from "yjs";
-import { blockStructs, type DeleteSet, type IdRange, type SecretAction } from "#shared/live/secretAction.ts";
+import { editorSchema } from "#shared/editor/schema.ts";
+import type { DeleteSet, IdRange, SecretAction } from "#shared/live/secretAction.ts";
+import { BODY_FRAGMENT } from "../pages/secrets.ts";
 
 /*
  * The merge-loss guard (docs/design/m5-coediting.md, section 5.5 and
- * Appendix L step 6, D-261222-139, D-261222-159, D-261222-163,
+ * Appendix L step 6, D-261225-33, D-261222-159, D-261222-163,
  * D-261222-166, D-261222-179). Yjs merges a secret action and an edit its
- * sender had not seen as two edits of text, so typing into a block another
- * tab made secret would land in the body, readable by every Player. The
- * guard refuses as `stale`, in either order of arrival, whichever of the
- * two comes second, by the relays each live edit names as `seen`, and
- * checks a copy's edit, made under a subscription that is gone, against
- * what its `base` and `own` say it had seen.
+ * sender had not seen as two edits of text, so words another tab moved,
+ * split or typed into a block made secret could stand in the body,
+ * readable by every Player.
+ *
+ * A live edit is judged by documents alone. When a relay above its `seen`
+ * changed a document the edit's secret action takes from, or was a secret
+ * action taking from a document the edit names, or has lost its record,
+ * the edit answers the waiting kind of `stale` and its tab sends the same
+ * changes again as a copy's edit. Words move by deleting them where they
+ * stood and writing them again elsewhere, whatever command moves them, so
+ * no test by blocks can follow them (EDIT-OPUS-2). `checkCopy()` asks the
+ * precise question, by items, against what the copy's `base` and `own`
+ * say it had seen. Two moves of the same words that had not seen each
+ * other leave them twice, which no deletion shows once both stand, so each
+ * document keeps a mark (`DocMark`) an action must have seen.
  *
  * A room keeps a record of each relay: its number for each subscription,
- * its sending tab, and for each document the top-level blocks the relayed
- * edit inserted into, named as an origin, a right origin or a parent, or
- * deleted. A secret action's record also holds every struct of the blocks
- * it took, as ID ranges, and the secrets it deleted or drew from. Records
- * are packed in one array of 32-bit words a room, never objects, since an
- * object a record measured about 658 bytes and a packed one 41 to 49, and
- * are charged 64 bytes a record, 8 a subscription number, document, block
- * or secret it names and 16 an ID range. They live 2 minutes and at most
- * 128 KiB a room, the oldest going first, and a room's load starts with
- * none. An edit for which a relay above its `seen` has no record answers
- * the waiting kind of `stale`, and its tab sends the same changes again
- * as a copy's edit, so a quiet page refuses nothing.
+ * its sending tab, the documents it changed and those it took from.
+ * Records are packed in one array of 32-bit words a room, never objects,
+ * and charged 64 bytes a record and 8 a subscription number or document it
+ * names. They live 2 minutes and at most 128 KiB a room, the oldest going
+ * first, and a room's load starts with none.
  */
 
 /** What one record costs, beside what it names (D-261222-179). */
 export const RECORD_BYTES = 64;
-/** What a subscription number, a document, a block or a secret a record names costs. */
+/** What a subscription number or a document a record names costs. */
 export const NAME_BYTES = 8;
-/** What an ID range of a secret action's record costs. */
-export const RANGE_BYTES = 16;
 /** How long a record lives (D-261222-163). */
 export const RECORD_MS = 2 * 60_000;
 /** The most a room's records are charged, the oldest going first past it. */
 export const RECORDS_MAX_BYTES = 128 * 1024;
-
-/** A top-level block, named by its item's first ID. */
-export type BlockId = { client: number; clock: number };
 
 /** A relay's record before the room packs it. */
 export type RelayRecord = {
@@ -47,39 +46,32 @@ export type RelayRecord = {
   from: number;
   /** Each writer subscription's key and the number this relay took for it. */
   numbers: ReadonlyArray<readonly [sub: number, n: number]>;
-  /** By document, the top-level blocks the relayed edit touched (`touchedBlocks()`). */
-  blocks: ReadonlyMap<string, readonly BlockId[]>;
-  /** A secret action's structs taken, by document, and the secrets it deleted or drew from. */
-  action?: { took: ReadonlyMap<string, readonly IdRange[]>; secrets: readonly string[] };
+  /** The documents the relayed edit changed. */
+  changed: readonly string[];
+  /** The documents its secret action took blocks from, and the secrets it deleted, or none. */
+  took: readonly string[];
 };
 
-/** The guard's answer: go on, `stale`, or `waiting`, the waiting kind of `stale` a lost record gives. */
-export type GuardAnswer = "pass" | "stale" | "waiting";
-
-/** What the guard reads of a live edit (`liveFacts()`). */
+/** What the guard reads of a live edit. */
 export type LiveFacts = {
   /** The subscription's key, its `seen`, the number of the last relay it took, and the sending tab's key. */
   sub: number;
   seen: number;
   last: number;
   from: number;
-  /** By document, the IDs the edit's update names as an origin, a right origin or a parent, or deletes. */
-  names: ReadonlyMap<string, readonly IdRange[]>;
-  /** When the edit is a secret action: its blocks and their nearest live neighbors by document, and the secrets it deletes or draws from. */
-  action: ActionBlocks | null;
+  /** The documents the edit names: those it changes, and those whose changes the room already holds. */
+  docs: readonly string[];
+  /** The documents its secret action takes from, and the secrets it deletes, or none. */
+  took: readonly string[];
 };
 
-/**
- * A secret action as the guard reads it (`actionBlocks()`): by document, the
- * blocks it takes, and those with their nearest live neighbors, and the
- * secrets it deletes or draws from.
- */
-export type ActionBlocks = { taken: ReadonlyMap<string, readonly BlockId[]>; blocks: ReadonlyMap<string, readonly BlockId[]>; secrets: readonly string[] };
+/** The guard's answer: go on, the guard's `stale`, or `waiting`, the kind of `stale` after which the tab sends its changes again as a copy's edit. */
+export type GuardAnswer = "pass" | "stale" | "waiting";
 
-// A record's header, in words: its length, its charge, its time's high and low halves, its tab, whether it is an
-// action, and how many numbers, documents, ranges and secrets follow.
-const HEAD = 10;
-const [LEN, CHARGE, TIME_HI, TIME_LO, FROM, ACTION, NUMBERS, DOCS, RANGES, SECRETS] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
+// A record's header, in words: its length, its charge, its time's high and low halves, its tab, and how many
+// numbers, changed documents and documents taken from follow.
+const HEAD = 8;
+const [LEN, CHARGE, TIME_HI, TIME_LO, FROM, NUMBERS, CHANGED, TOOK] = [0, 1, 2, 3, 4, 5, 6, 7] as const;
 const TWO_32 = 2 ** 32;
 const WORD_MAX = TWO_32 - 1;
 const MIN_WORDS = 256;
@@ -143,15 +135,16 @@ export class GuardRecords {
   /**
    * Keeps a relay's record, the oldest going first past the bound. A record
    * past the bound alone is lost at once, and the others stay. So is one
-   * holding a value past 32 bits, a tab, a number or an ID, which a packed
-   * word would wrap into another (LIVE-ASTRA-02).
+   * holding a value past 32 bits, a tab or a number, which a packed word
+   * would wrap into another (LIVE-ASTRA-02).
    */
   record(relay: RelayRecord): void {
     this.#age();
     const named: number[] = [];
-    const words = this.#pack(relay, named);
-    const charge = words?.[CHARGE] ?? Number.POSITIVE_INFINITY;
-    if (words === null || charge > RECORDS_MAX_BYTES) {
+    // Charged before it names anything, so a record past the bound never takes index slots.
+    const charge = RECORD_BYTES + NAME_BYTES * (relay.numbers.length + new Set(relay.changed).size + new Set(relay.took).size);
+    const words = charge > RECORDS_MAX_BYTES ? null : this.#pack(relay, named);
+    if (words === null) {
       for (const [sub, n] of relay.numbers) this.#lose(sub, n);
       for (const doc of named) if (this.#docRefs[doc] === 0) this.#freeDoc(doc);
       return;
@@ -164,18 +157,27 @@ export class GuardRecords {
     for (const doc of named) this.#docRefs[doc]!++;
   }
 
-  /** The guard on a live edit, in Appendix L's order: a lost record, then a secret action first, then the edit first. */
-  checkLive(edit: LiveFacts): GuardAnswer {
+  /**
+   * The guard on a live edit: `waiting` when a relay above its `seen` from
+   * another tab or the room has lost its record, changed a document the
+   * edit's secret action takes from, or was a secret action taking from a
+   * document the edit names. A tab's own relays are never news to it. An
+   * edit that changes nothing is asked too: a cut of words an unseen action
+   * took changes nothing, and the paste after it alone would read as
+   * typing.
+   */
+  checkLive(edit: LiveFacts): "pass" | "waiting" {
     if (edit.seen >= edit.last) return "pass";
     this.#age();
     if (!this.#kept(edit.sub, edit.seen)) return "waiting";
+    const named = new Set(edit.docs);
+    const took = new Set(edit.took);
     for (let at = this.#start; at < this.#end; at += this.#words[at + LEN]!) {
-      const w = this.#words;
-      if (w[at + FROM] === edit.from || w[at + FROM] === 0) continue;
+      if (this.#words[at + FROM] === edit.from) continue;
       const n = this.#numberAt(at, edit.sub);
       if (n === null || n <= edit.seen) continue;
-      if (w[at + ACTION] === 1 && this.#namesTaken(at, edit.names)) return "stale";
-      if (edit.action !== null && this.#touches(at, edit.action)) return "stale";
+      if (took.size > 0 && this.#names(at, CHANGED, took)) return "waiting";
+      if (this.#names(at, TOOK, named)) return "waiting";
     }
     return "pass";
   }
@@ -199,9 +201,7 @@ export class GuardRecords {
     const at = this.#start;
     const w = this.#words;
     for (let i = 0; i < w[at + NUMBERS]!; i++) this.#lose(w[at + HEAD + 2 * i]!, w[at + HEAD + 2 * i + 1]!);
-    this.#eachDoc(at, (doc) => {
-      if (--this.#docRefs[doc]! === 0) this.#freeDoc(doc);
-    });
+    for (const doc of this.#docsOf(at)) if (--this.#docRefs[doc]! === 0) this.#freeDoc(doc);
     this.#bytes -= w[at + CHARGE]!;
     this.#start += w[at + LEN]!;
     if (this.#start === this.#end) this.#start = this.#end = 0;
@@ -249,49 +249,36 @@ export class GuardRecords {
     this.#freeDocs.push(doc);
   }
 
-  /** Each place a record names a document: its document runs, its ranges and its secrets. */
-  #eachDoc(at: number, visit: (doc: number) => void): void {
+  /** The document indices a record names, changed ones then those taken from. */
+  #docsOf(at: number): Uint32Array {
+    const from = at + HEAD + 2 * this.#words[at + NUMBERS]!;
+    return this.#words.subarray(from, from + this.#words[at + CHANGED]! + this.#words[at + TOOK]!);
+  }
+
+  /** Whether a record's changed documents, or those it took from, hold one of `docs`. */
+  #names(at: number, which: typeof CHANGED | typeof TOOK, docs: ReadonlySet<string>): boolean {
     const w = this.#words;
-    let i = this.#docsAt(at);
-    for (let d = 0; d < w[at + DOCS]!; d++) {
-      visit(w[i]!);
-      i += 2 + 2 * w[i + 1]!;
-    }
-    for (let r = 0; r < w[at + RANGES]!; r++, i += 4) visit(w[i]!);
-    for (let n = 0; n < w[at + SECRETS]!; n++, i++) visit(w[i]!);
+    let i = at + HEAD + 2 * w[at + NUMBERS]! + (which === TOOK ? w[at + CHANGED]! : 0);
+    for (const end = i + w[at + which]!; i < end; i++) if (docs.has(this.#docNames[w[i]!]!)) return true;
+    return false;
   }
 
   #pack(relay: RelayRecord, named: number[]): Uint32Array | null {
     const out: number[] = new Array(HEAD).fill(0);
-    let charge = RECORD_BYTES;
     const time = this.#now();
     out[TIME_HI] = Math.floor(time / TWO_32);
     out[TIME_LO] = time >>> 0;
     out[FROM] = relay.from;
     for (const [sub, n] of relay.numbers) out.push(sub, n);
     out[NUMBERS] = relay.numbers.length;
-    charge += NAME_BYTES * relay.numbers.length;
-    for (const [doc, blocks] of relay.blocks) {
-      if (blocks.length === 0) continue;
-      out.push(this.#docIndex(doc, named), blocks.length);
-      for (const b of blocks) out.push(b.client, b.clock);
-      out[DOCS]!++;
-      charge += NAME_BYTES * (1 + blocks.length);
-    }
-    if (relay.action !== undefined) {
-      out[ACTION] = 1;
-      for (const [doc, ranges] of relay.action.took) {
-        for (const r of mergeRanges(ranges)) {
-          out.push(this.#docIndex(doc, named), r.client, r.clock, r.len);
-          out[RANGES]!++;
-        }
-      }
-      for (const doc of relay.action.secrets) out.push(this.#docIndex(doc, named));
-      out[SECRETS] = relay.action.secrets.length;
-      charge += RANGE_BYTES * out[RANGES]! + NAME_BYTES * out[SECRETS]!;
-    }
+    const changed = [...new Set(relay.changed)];
+    const took = [...new Set(relay.took)];
+    for (const doc of changed) out.push(this.#docIndex(doc, named));
+    for (const doc of took) out.push(this.#docIndex(doc, named));
+    out[CHANGED] = changed.length;
+    out[TOOK] = took.length;
     out[LEN] = out.length;
-    out[CHARGE] = charge;
+    out[CHARGE] = RECORD_BYTES + NAME_BYTES * (relay.numbers.length + changed.length + took.length);
     return out.every((v) => Number.isInteger(v) && v >= 0 && v <= WORD_MAX) ? Uint32Array.from(out) : null;
   }
 
@@ -300,173 +287,19 @@ export class GuardRecords {
     for (let i = 0; i < w[at + NUMBERS]!; i++) if (w[at + HEAD + 2 * i] === sub) return w[at + HEAD + 2 * i + 1]!;
     return null;
   }
-
-  /** The offset of a record's first document run. */
-  #docsAt(at: number): number {
-    return at + HEAD + 2 * this.#words[at + NUMBERS]!;
-  }
-
-  /** The offset of a record's first range, past its document runs. */
-  #rangesAt(at: number): number {
-    let i = this.#docsAt(at);
-    for (let d = 0; d < this.#words[at + DOCS]!; d++) i += 2 + 2 * this.#words[i + 1]!;
-    return i;
-  }
-
-  /** Whether an action's record took an ID the edit names. */
-  #namesTaken(at: number, names: ReadonlyMap<string, readonly IdRange[]>): boolean {
-    const w = this.#words;
-    let i = this.#rangesAt(at);
-    for (let r = 0; r < w[at + RANGES]!; r++, i += 4) {
-      const named = names.get(this.#docName(w[i]!));
-      if (named === undefined) continue;
-      const [client, clock, len] = [w[i + 1]!, w[i + 2]!, w[i + 3]!];
-      if (named.some((n) => n.client === client && n.clock < clock + len && clock < n.clock + n.len)) return true;
-    }
-    return false;
-  }
-
-  /** Whether a record touched a block an action takes or neighbors, or any block of a secret it deletes or draws from. */
-  #touches(at: number, action: ActionBlocks): boolean {
-    const w = this.#words;
-    let i = this.#docsAt(at);
-    for (let d = 0; d < w[at + DOCS]!; d++) {
-      const doc = this.#docName(w[i]!);
-      const count = w[i + 1]!;
-      if (action.secrets.includes(doc)) return true;
-      const blocks = action.blocks.get(doc);
-      if (blocks !== undefined) for (let b = 0; b < count; b++) if (blocks.some((x) => x.client === w[i + 2 + 2 * b] && x.clock === w[i + 3 + 2 * b])) return true;
-      i += 2 + 2 * count;
-    }
-    return false;
-  }
-
-  #docName(index: number): string {
-    return this.#docNames[index]!;
-  }
 }
 
-/** Ranges sorted by client and clock, overlapping and adjacent ones joined. */
-export function mergeRanges(ranges: readonly IdRange[]): IdRange[] {
-  const sorted = [...ranges].sort((a, b) => a.client - b.client || a.clock - b.clock);
-  const out: IdRange[] = [];
-  for (const r of sorted) {
-    const last = out.at(-1);
-    if (last !== undefined && last.client === r.client && r.clock <= last.clock + last.len) last.len = Math.max(last.len, r.clock + r.len - last.clock);
-    else out.push({ ...r });
-  }
-  return out;
+/** A secret action as the guard reads it: the documents it takes blocks from, and the secrets it deletes or draws from. */
+export type ActionDocs = { takes: readonly string[]; secrets: readonly string[] };
+
+export function actionDocs(action: SecretAction): ActionDocs {
+  const takes = [...action.takes.keys()];
+  return { takes, secrets: [...new Set([...action.deletes, ...takes.filter((doc) => doc !== "body")])] };
 }
 
-/** The top-level item a struct sits in, or null for one outside the fragment, as a collected struct is. */
-function topOf(struct: Y.Item | Y.GC | Y.Skip, fragment: Y.XmlFragment): Y.Item | null {
-  if (!(struct instanceof Y.Item)) return null;
-  let at: Y.Item = struct;
-  while (at.parent !== fragment) {
-    const parent = at.parent;
-    if (!(parent instanceof Y.AbstractType) || parent._item === null) return null;
-    at = parent._item;
-  }
-  return at;
-}
-
-/** Each struct of a store an ID range holds, a split struct once. */
-function structsIn(store: Y.Doc["store"], range: IdRange, visit: (struct: Y.Item | Y.GC) => void): void {
-  const structs = store.clients.get(range.client);
-  if (structs === undefined || structs.length === 0) return;
-  const last = structs.at(-1)!;
-  if (range.clock >= last.id.clock + last.length) return;
-  for (let i = Y.findIndexSS(structs, Math.max(range.clock, structs[0]!.id.clock)); i < structs.length && structs[i]!.id.clock < range.clock + range.len; i++) visit(structs[i] as Y.Item | Y.GC);
-}
-
-/** A delete set's ranges as a list. */
-function rangesOf(ds: DeleteSet): IdRange[] {
-  const out: IdRange[] = [];
-  for (const [client, items] of ds.clients) for (const r of items) out.push({ client, clock: r.clock, len: r.len });
-  return out;
-}
-
-/** What an update names, by its structs' origins, right origins and parents, and its deletions. */
-function namedBy(update: Uint8Array): { structs: IdRange[]; named: IdRange[] } {
-  const decoded = Y.decodeUpdate(update);
-  const structs: IdRange[] = [];
-  const named = rangesOf(decoded.ds);
-  for (const s of decoded.structs) {
-    if (s instanceof Y.Skip) continue;
-    structs.push({ client: s.id.client, clock: s.id.clock, len: s.length });
-    if (!(s instanceof Y.Item)) continue;
-    for (const id of [s.origin, s.rightOrigin, s.parent instanceof Y.ID ? s.parent : null]) if (id !== null) named.push({ client: id.client, clock: id.clock, len: 1 });
-  }
-  return { structs: mergeRanges(structs), named: mergeRanges(named) };
-}
-
-/** The IDs a live edit's update names, by document, which a secret action's record is checked against. */
-export function namesOf(parts: ReadonlyArray<{ doc: string; update: Uint8Array }>): Map<string, IdRange[]> {
-  return new Map(parts.map((p) => [p.doc, namedBy(p.update).named]));
-}
-
-/**
- * The top-level blocks of a scratch an edit's update touched: those it
- * inserted into or inserted, those it names as an origin, a right origin
- * or a parent, and those it deletes, read on the scratch before it is
- * collected.
- */
-export function touchedBlocks(scratch: { ydoc: Y.Doc; fragment: Y.XmlFragment }, update: Uint8Array): BlockId[] {
-  const { structs, named } = namedBy(update);
-  const seen = new Set<Y.Item>();
-  const visit = (struct: Y.Item | Y.GC) => {
-    const top = topOf(struct, scratch.fragment);
-    if (top !== null) seen.add(top);
-  };
-  for (const range of [...structs, ...named]) structsIn(scratch.ydoc.store, range, visit);
-  return [...seen].map((item) => ({ client: item.id.client, clock: item.id.clock }));
-}
-
-/** The nearest live top-level item to the left of an item, then to its right. */
-function neighbors(item: Y.Item): Y.Item[] {
-  const out: Y.Item[] = [];
-  let left = item.left;
-  while (left !== null && left.deleted) left = left.left;
-  if (left !== null) out.push(left);
-  let right = item.right;
-  while (right !== null && right.deleted) right = right.right;
-  if (right !== null) out.push(right);
-  return out;
-}
-
-/**
- * A secret action as the guard reads it, from its scratches before they
- * are collected: each block it takes with the nearest live block on either
- * side, and the secrets it deletes or draws from. The body is drawn from
- * as any part is, but only a secret is named whole.
- */
-export function actionBlocks(action: SecretAction): ActionBlocks {
-  const blocks = new Map<string, BlockId[]>();
-  const takenIds = new Map<string, BlockId[]>();
-  for (const [doc, taken] of action.takes) {
-    takenIds.set(
-      doc,
-      taken.map((item) => ({ client: item.id.client, clock: item.id.clock })),
-    );
-    const all = new Set<Y.Item>();
-    for (const item of taken) {
-      all.add(item);
-      for (const n of neighbors(item)) all.add(n);
-    }
-    blocks.set(
-      doc,
-      [...all].map((item) => ({ client: item.id.client, clock: item.id.clock })),
-    );
-  }
-  const secrets = [...new Set([...action.deletes, ...[...action.takes.keys()].filter((doc) => doc !== "body")])];
-  return { taken: takenIds, blocks, secrets };
-}
-
-/** A secret action's record of what it took: every struct of each block, by document, read before the scratch is collected. */
-export function actionRecord(action: SecretAction): NonNullable<RelayRecord["action"]> {
-  const took = new Map<string, IdRange[]>();
-  for (const [doc, taken] of action.takes) took.set(doc, mergeRanges(taken.flatMap(blockStructs)));
-  return { took, secrets: actionBlocks(action).secrets };
+/** The documents a live edit's record and check name as taken from: those its action takes blocks from, and the secrets it deletes. */
+export function tookDocs(action: SecretAction | null): string[] {
+  return action === null ? [] : [...new Set([...action.takes.keys(), ...action.deletes])];
 }
 
 /**
@@ -483,7 +316,7 @@ export function readersKept(action: SecretAction, gaining: readonly string[], re
   return losing.every((from) => gainers.every((to) => from === to || readers(from) === readers(to)));
 }
 
-/** One document of a copy's edit as the guard reads it. */
+/** One document of a copy's edit, as the guard reads it. */
 export type CopyPart = {
   doc: string;
   /** The room's live document, accepted edits no store has taken included. */
@@ -491,67 +324,251 @@ export type CopyPart = {
   update: Uint8Array;
   /** The document's state vector and delete set just before the copy's oldest change the room does not hold. */
   base: Y.Snapshot;
-  /** The IDs the copy's changes since `base` deleted. */
+  /** The IDs the copy's changes since `base` deleted, a deleted block standing for what it held. */
   own: DeleteSet;
   /** The `body_rev` of the store whose secret action last took blocks from this document. */
   secretRev: number;
+  /** The document's mark, or null. */
+  mark: DocMark | null;
+  /** The sending tab's key, and whether the copy adds structs to the document. */
+  from: number;
+  gains: boolean;
 };
 
 /**
- * The guard on a copy's edit (D-261222-159, D-261222-166), against the
- * room's live documents with nothing stored first. `parts` holds every
- * document the edit changes, and every secret its action deletes or draws
- * from, with an empty update where the edit sends none. An item is unseen when
- * it is a struct beyond `base`'s state vector the edit did not make, or
- * deleted or collected in the room while neither `base`'s delete set nor
- * `own` holds it, itself or through a deleted block it went with. A copy
- * holding a secret action is `stale` when the blocks it takes, their
- * nearest live neighbors or a secret it deletes or draws from hold one. In
- * each document whose `secret_rev` is above `rev`, it is `stale` when a
- * struct it adds names an unseen deleted item as its origin, right origin
- * or parent, or when `own` names an item the room holds deleted and `base`
- * does not.
+ * A document's mark (D-261225-33): the room's state vector just after the
+ * last relay that may have finished a second copy of words two moves took
+ * without seeing each other, that relay's number, and the tabs whose
+ * deletions met words the room held deleted already, which may hold those
+ * words still. The room keeps it in memory alone, so a reload forgets it.
  */
-export function checkCopy(parts: readonly CopyPart[], rev: number, action: ActionBlocks | null): GuardAnswer {
+export type DocMark = { sv: ReadonlyMap<number, number>; relay: number; holders: ReadonlySet<number> };
+
+/**
+ * The guard on a copy's edit, by items (D-261225-33, D-261222-159,
+ * D-261222-166), for each document its secret action takes from or draws
+ * from, or whose `secret_rev` is above the copy's `rev`. Its own deletions
+ * O, its new structs N, what the room deleted and `base` does not hold R,
+ * and the room's structs beyond `base` it did not make U answer `stale`:
+ *
+ * - when O and R share an ID: two moves of the same words, or a deletion
+ *   of a block an action took, share their deletion, whatever block the
+ *   words went to.
+ * - when a struct of N names an ID of R as its origin, right origin or
+ *   parent: typing into or beside what an action took.
+ * - for an action, when a struct of U inside a block names an ID of O:
+ *   another tab typed into a block it takes. A new top-level block that
+ *   only stands beside one holds new words alone, and passes.
+ * - for an action, when the document's mark is past `base`: two moves of
+ *   the same words that had not seen each other duplicated them, and the
+ *   copy had not seen the second, which no deletion shows any more.
+ * - for a secret it deletes or draws from, when that secret holds anything
+ *   of U or R.
+ * - in a document a secret action took from since its `rev`, when it
+ *   would move the mark: the second copy of words moved twice, landing
+ *   after the action took the first.
+ *
+ * Words copied and not cut stay public by their writer's own choice.
+ */
+export function checkCopy(parts: readonly CopyPart[], rev: number, action: ActionDocs | null): "pass" | "stale" {
   for (const part of parts) {
-    const view = copyView(part);
-    // A block the action takes that somebody else deleted since `base` was moved or deleted meanwhile, and its new
-    // copy, if any, is a block the guard cannot trace: `own` covers the deletion, and a collected block keeps no
-    // children to read. Sending again an edit the room already took, after losing its answer, meets this too.
-    for (const block of action?.taken.get(part.doc) ?? []) {
-      const item = structAt(part.room, Y.createID(block.client, block.clock));
-      if (item !== null && isGone(item) && !view.baseGone(item)) return "stale";
-    }
-    const blocks = action?.blocks.get(part.doc);
-    if (action?.secrets.includes(part.doc)) {
-      for (const structs of part.room.store.clients.values()) for (const s of structs) if (view.unseen(s as Y.Item | Y.GC)) return "stale";
-    } else if (blocks !== undefined) {
-      for (const block of blocks) {
-        const item = itemAt(part.room, block);
-        if (item !== null && blockStructs(item).some((r) => anyUnseen(part.room, r, view))) return "stale";
-      }
-    }
-    if (part.secretRev <= rev) continue;
-    const held = Y.decodeStateVector(Y.encodeStateVector(part.room));
-    const decoded = Y.decodeUpdate(part.update);
-    for (const s of decoded.structs) {
-      if (!(s instanceof Y.Item) || s.id.clock + s.length <= (held.get(s.id.client) ?? 0)) continue;
-      for (const id of [s.origin, s.rightOrigin, s.parent instanceof Y.ID ? s.parent : null]) {
-        if (id === null) continue;
-        const named = structAt(part.room, id);
-        if (named !== null && isGone(named) && !view.seenGone(named)) return "stale";
-      }
-    }
-    const roomDeleted = new RangeIndex(rangesOf(Y.createDeleteSetFromStructStore(part.room.store)));
-    for (const r of rangesOf(part.own)) if (roomDeleted.someOutside(r, view.base)) return "stale";
+    const takes = action?.takes.includes(part.doc) ?? false;
+    const drawn = action?.secrets.includes(part.doc) ?? false;
+    if (!takes && !drawn && part.secretRev <= rev) continue;
+    if (takes && part.mark !== null && !holds(part.base.sv, part.mark.sv)) return "stale";
+    if (part.secretRev > rev && movesMark({ gains: part.gains, from: part.from, seen: 0, update: part.update, base: part.base, mark: part.mark })) return "stale";
+    const view = new CopyView(part);
+    if (view.ownMeetsUnseen() || view.newNamesUnseen()) return "stale";
+    if (takes && view.unseenNamesOwn()) return "stale";
+    if (drawn && view.anyUnseen()) return "stale";
   }
   return "pass";
 }
 
+/** An applied edit of one document, as `markAfter()` reads it. */
+export type MarkFacts = {
+  room: Y.Doc;
+  /** A live edit's delete set, or a copy's own deletions. */
+  deletions: DeleteSet;
+  /** Whether the edit adds structs to the document. */
+  gains: boolean;
+  /** The sending tab's key, and a live edit's `seen`. */
+  from: number;
+  seen: number;
+  /** The edit's update to the document. */
+  update: Uint8Array;
+  /** A copy's base, or null for a live edit. */
+  base: Y.Snapshot | null;
+  mark: DocMark | null;
+};
+
+/** More letters than a typing batch of 100 ms brings, so a holder's live edit past them may be a paste. */
+export const HOLDER_TYPING_CHARS = 2;
+
+/**
+ * What an applied edit, or one the room accepts as changing nothing, does
+ * to its document's mark (D-261225-33). `set` when its own deletions meet
+ * IDs the room holds deleted already, which a second move of the same
+ * words does when it had not seen the first: its tab joins the holders. A
+ * live edit's delete set names only what its tab saw standing. For a copy,
+ * a deleted block stands for what it held, and only deletions its `base`
+ * had not seen count. `move` when it adds structs and might be the paste
+ * of such a move, or a cut of one undone, which can come in an edit of its
+ * own after the cut: from a tab that had not seen the mark, or from a
+ * holder. A holder's live edit moves it only when it adds more than
+ * `HOLDER_TYPING_CHARS` letters, or a mention, an image or another leaf,
+ * so two people who once deleted the same words at once do not block each
+ * other's **Make secret** for as long as one of them types. A long batch
+ * after a stall counts as a paste, the safe side, and a holder's copy
+ * always moves it.
+ */
+export function markAfter(edit: MarkFacts): "set" | "move" | null {
+  if (meetsDeleted(edit.room, edit.deletions, edit.base === null ? null : { update: edit.update, base: edit.base })) return "set";
+  return movesMark(edit) ? "move" : null;
+}
+
+function movesMark(edit: { gains: boolean; from: number; seen: number; update: Uint8Array; base: Y.Snapshot | null; mark: DocMark | null }): boolean {
+  if (!edit.gains || edit.mark === null) return false;
+  if (edit.mark.holders.has(edit.from) && (edit.base !== null || bringsWords(edit.update))) return true;
+  return edit.base === null ? edit.seen < edit.mark.relay : !holds(edit.base.sv, edit.mark.sv);
+}
+
+/** Whether an update adds more than a typing batch's letters, or any leaf node: a mention, an image, a break or a rule. */
+function bringsWords(update: Uint8Array): boolean {
+  let letters = 0;
+  for (const s of Y.decodeUpdate(update).structs) {
+    if (!(s instanceof Y.Item)) continue;
+    if (s.content instanceof Y.ContentString) letters += s.content.str.length;
+    else if (s.content instanceof Y.ContentEmbed || s.content instanceof Y.ContentBinary) return true;
+    else if (s.content instanceof Y.ContentType && s.content.type instanceof Y.XmlElement) {
+      // A name the schema lacks never passes the walk, but counts here as a leaf, the safe side.
+      const node = editorSchema.nodes[s.content.type.nodeName];
+      if (node === undefined || node.isLeaf) return true;
+    }
+    if (letters > HOLDER_TYPING_CHARS) return true;
+  }
+  return false;
+}
+
+function meetsDeleted(room: Y.Doc, deletions: DeleteSet, copy: { update: Uint8Array; base: Y.Snapshot } | null): boolean {
+  if (copy !== null) return new CopyView({ doc: "", room, update: copy.update, base: copy.base, own: deletions, secretRev: 0, mark: null, from: 0, gains: false }).ownMeetsUnseen();
+  for (const range of rangesOf(deletions)) {
+    let met = false;
+    structsIn(room.store, range, (s) => {
+      if (isGone(s)) met = true;
+    });
+    if (met) return true;
+  }
+  return false;
+}
+
+/** Whether a state vector holds every struct another names. */
+function holds(sv: ReadonlyMap<number, number>, other: ReadonlyMap<number, number>): boolean {
+  for (const [client, clock] of other) if ((sv.get(client) ?? 0) < clock) return false;
+  return true;
+}
+
+/** What a copy had seen of one document, against the room's. */
+class CopyView {
+  readonly #part: CopyPart;
+  readonly #decoded: ReturnType<typeof Y.decodeUpdate>;
+  readonly #made: RangeIndex;
+  readonly #own: RangeIndex;
+  /** What the room deleted, or collected, that `base` does not hold, as joined ranges and their index. */
+  readonly #unseenDeleted: IdRange[];
+  readonly #unseenIndex: RangeIndex;
+
+  constructor(part: CopyPart) {
+    this.#part = part;
+    this.#decoded = Y.decodeUpdate(part.update);
+    const made: IdRange[] = [];
+    for (const s of this.#decoded.structs) if (!(s instanceof Y.Skip)) made.push({ client: s.id.client, clock: s.id.clock, len: s.length });
+    this.#made = new RangeIndex(made);
+    this.#own = new RangeIndex(rangesOf(part.own));
+    this.#unseenDeleted = subtract(mergeRanges(rangesOf(Y.createDeleteSetFromStructStore(part.room.store))), new RangeIndex(rangesOf(part.base.ds)));
+    this.#unseenIndex = new RangeIndex(this.#unseenDeleted);
+  }
+
+  /** O and R share an ID: a struct the room deleted unseen that the copy deleted too, itself or through a block it went with. */
+  ownMeetsUnseen(): boolean {
+    for (const range of this.#unseenDeleted) {
+      let met = false;
+      structsIn(this.#part.room.store, range, (s) => {
+        if (met) return;
+        const from = Math.max(range.clock, s.id.clock);
+        const to = Math.min(range.clock + range.len, s.id.clock + s.length);
+        met = this.#own.overlaps(s.id.client, from, to - from) || this.#ownAncestor(s);
+      });
+      if (met) return true;
+    }
+    return false;
+  }
+
+  /** A struct of N names an ID of R as its origin, right origin or parent. */
+  newNamesUnseen(): boolean {
+    const held = Y.decodeStateVector(Y.encodeStateVector(this.#part.room));
+    for (const s of this.#decoded.structs) {
+      if (!(s instanceof Y.Item) || s.id.clock + s.length <= (held.get(s.id.client) ?? 0)) continue;
+      for (const id of [s.origin, s.rightOrigin, s.parent instanceof Y.ID ? s.parent : null]) {
+        if (id !== null && this.#unseenIndex.overlaps(id.client, id.clock, 1)) return true;
+      }
+    }
+    return false;
+  }
+
+  /** A struct of U inside a block names an ID of O, itself or through a block it sits in. */
+  unseenNamesOwn(): boolean {
+    let found = false;
+    const fragment = this.#part.room.share.get(BODY_FRAGMENT);
+    this.#eachUnseen((s, from) => {
+      if (found || !(s instanceof Y.Item) || s.parent === fragment) return;
+      // The unseen part of a struct whose start the copy had seen sits right after its last seen ID.
+      const left = from > s.id.clock ? Y.createID(s.id.client, from - 1) : s.origin;
+      const parent = s.parent instanceof Y.AbstractType ? s.parent._item : null;
+      for (const id of [left, s.rightOrigin, parent?.id ?? null]) {
+        if (id === null) continue;
+        const named = structAt(this.#part.room, id);
+        if (named !== null && (this.#own.overlaps(id.client, id.clock, 1) || this.#ownAncestor(named))) found = true;
+      }
+    });
+    return found;
+  }
+
+  /** The document holds anything of U or R. */
+  anyUnseen(): boolean {
+    if (this.#unseenDeleted.length > 0) return true;
+    let found = false;
+    this.#eachUnseen(() => (found = true));
+    return found;
+  }
+
+  /** Each struct of the room past `base`'s state vector that the copy did not make, with the first clock of its unseen part. */
+  #eachUnseen(visit: (s: Y.Item | Y.GC, from: number) => void): void {
+    for (const [client, structs] of this.#part.room.store.clients) {
+      const known = this.#part.base.sv.get(client) ?? 0;
+      const last = structs.at(-1);
+      if (last === undefined || last.id.clock + last.length <= known) continue;
+      for (let i = known <= structs[0]!.id.clock ? 0 : Y.findIndexSS(structs, known); i < structs.length; i++) {
+        const s = structs[i] as Y.Item | Y.GC;
+        const from = Math.max(known, s.id.clock);
+        const end = s.id.clock + s.length;
+        if (from < end && !this.#made.covers(client, from, end - from)) visit(s, from);
+      }
+    }
+  }
+
+  /** Whether a block a struct sits in, at any depth, is one the copy deleted. */
+  #ownAncestor(s: Y.Item | Y.GC): boolean {
+    for (let at = s instanceof Y.Item && s.parent instanceof Y.AbstractType ? s.parent._item : null; at !== null; at = at.parent instanceof Y.AbstractType ? at.parent._item : null) {
+      if (this.#own.overlaps(at.id.client, at.id.clock, at.length)) return true;
+    }
+    return false;
+  }
+}
+
 /**
  * ID ranges by client, sorted and joined, so a question about one range is
- * a binary search, never a walk of them all (LIVE-ASTRA-04). Joined ranges
- * hold a range wholly only when one of them does.
+ * a binary search, never a walk of them all (LIVE-ASTRA-04).
  */
 class RangeIndex {
   readonly #by = new Map<number, { starts: number[]; ends: number[] }>();
@@ -573,18 +590,34 @@ class RangeIndex {
     return i >= 0 && clock + len <= at.ends[i]!;
   }
 
-  /** Whether these ranges hold an ID of `range` that `minus` does not. */
-  someOutside(range: IdRange, minus: RangeIndex): boolean {
-    const at = this.#by.get(range.client);
-    if (at === undefined) return false;
-    const end = range.clock + range.len;
-    for (let i = Math.max(0, lastAtOrBefore(at.starts, range.clock)); i < at.starts.length && at.starts[i]! < end; i++) {
-      const from = Math.max(at.starts[i]!, range.clock);
-      const to = Math.min(at.ends[i]!, end);
-      if (from < to && !minus.covers(range.client, from, to - from)) return true;
-    }
-    return false;
+  /** Whether the ranges hold any ID of `len` from `clock`. */
+  overlaps(client: number, clock: number, len: number): boolean {
+    const at = this.#by.get(client);
+    if (at === undefined || len <= 0) return false;
+    const i = lastAtOrBefore(at.starts, clock + len - 1);
+    return i >= 0 && at.ends[i]! > clock;
   }
+
+  /** The parts of `range` the ranges do not hold. */
+  outside(range: IdRange): IdRange[] {
+    const at = this.#by.get(range.client);
+    if (at === undefined) return [range];
+    const out: IdRange[] = [];
+    const end = range.clock + range.len;
+    let clock = range.clock;
+    for (let i = Math.max(0, lastAtOrBefore(at.starts, clock)); i < at.starts.length && at.starts[i]! < end && clock < end; i++) {
+      if (at.ends[i]! <= clock) continue;
+      if (at.starts[i]! > clock) out.push({ client: range.client, clock, len: at.starts[i]! - clock });
+      clock = Math.max(clock, at.ends[i]!);
+    }
+    if (clock < end) out.push({ client: range.client, clock, len: end - clock });
+    return out;
+  }
+}
+
+/** The parts of joined ranges an index does not hold. */
+function subtract(ranges: readonly IdRange[], minus: RangeIndex): IdRange[] {
+  return ranges.flatMap((r) => minus.outside(r));
 }
 
 /** The index of the last value at or below `value` in an ascending list, or -1. */
@@ -601,52 +634,40 @@ function lastAtOrBefore(values: readonly number[], value: number): number {
   return found;
 }
 
-/** What a copy had seen of one document. */
-function copyView(part: CopyPart): { unseen: (s: Y.Item | Y.GC) => boolean; seenGone: (s: Y.Item | Y.GC) => boolean; baseGone: (s: Y.Item | Y.GC) => boolean; base: RangeIndex } {
-  const made = new RangeIndex(namedBy(part.update).structs);
-  const base = new RangeIndex(rangesOf(part.base.ds));
-  const seenDeleted = new RangeIndex([...rangesOf(part.base.ds), ...rangesOf(part.own)]);
-  // A struct, or a deleted block it went with, that `ranges` holds.
-  const heldBy = (ranges: RangeIndex, s: Y.Item | Y.GC): boolean => {
-    for (let at: Y.Item | Y.GC | null = s; at !== null; at = at instanceof Y.Item && at.parent instanceof Y.AbstractType ? at.parent._item : null) {
-      if (ranges.covers(at.id.client, at.id.clock, at.length)) return true;
-    }
-    return false;
-  };
-  const seenGone = (s: Y.Item | Y.GC) => heldBy(seenDeleted, s);
-  const baseGone = (s: Y.Item | Y.GC) => heldBy(base, s);
-  const unseen = (s: Y.Item | Y.GC): boolean => {
-    const known = part.base.sv.get(s.id.client) ?? 0;
-    const end = s.id.clock + s.length;
-    if (end > known) {
-      const from = Math.max(known, s.id.clock);
-      if (!made.covers(s.id.client, from, end - from)) return true;
-    }
-    return isGone(s) && !seenGone(s);
-  };
-  return { unseen, seenGone, baseGone, base };
+/** Ranges sorted by client and clock, overlapping and adjacent ones joined. */
+export function mergeRanges(ranges: readonly IdRange[]): IdRange[] {
+  const sorted = [...ranges].sort((a, b) => a.client - b.client || a.clock - b.clock);
+  const out: IdRange[] = [];
+  for (const r of sorted) {
+    const last = out.at(-1);
+    if (last !== undefined && last.client === r.client && r.clock <= last.clock + last.len) last.len = Math.max(last.len, r.clock + r.len - last.clock);
+    else out.push({ ...r });
+  }
+  return out;
+}
+
+/** Each struct of a store an ID range holds, a split struct once. */
+function structsIn(store: Y.Doc["store"], range: IdRange, visit: (struct: Y.Item | Y.GC) => void): void {
+  const structs = store.clients.get(range.client);
+  if (structs === undefined || structs.length === 0) return;
+  const last = structs.at(-1)!;
+  if (range.clock >= last.id.clock + last.length) return;
+  for (let i = Y.findIndexSS(structs, Math.max(range.clock, structs[0]!.id.clock)); i < structs.length && structs[i]!.id.clock < range.clock + range.len; i++) visit(structs[i] as Y.Item | Y.GC);
+}
+
+/** A delete set's ranges as a list. */
+function rangesOf(ds: DeleteSet): IdRange[] {
+  const out: IdRange[] = [];
+  for (const [client, items] of ds.clients) for (const r of items) out.push({ client, clock: r.clock, len: r.len });
+  return out;
 }
 
 function isGone(s: Y.Item | Y.GC): boolean {
   return s instanceof Y.GC || s.deleted;
 }
 
-/** Whether a range of the room holds an unseen struct. */
-function anyUnseen(room: Y.Doc, range: IdRange, view: ReturnType<typeof copyView>): boolean {
-  let found = false;
-  structsIn(room.store, range, (s) => {
-    if (!found && view.unseen(s)) found = true;
-  });
-  return found;
-}
-
 function structAt(doc: Y.Doc, id: Y.ID): Y.Item | Y.GC | null {
   let found: Y.Item | Y.GC | null = null;
   structsIn(doc.store, { client: id.client, clock: id.clock, len: 1 }, (s) => (found = s));
   return found;
-}
-
-function itemAt(doc: Y.Doc, block: BlockId): Y.Item | null {
-  const s = structAt(doc, Y.createID(block.client, block.clock));
-  return s instanceof Y.Item ? s : null;
 }
