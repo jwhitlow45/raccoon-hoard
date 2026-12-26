@@ -168,12 +168,13 @@ describe("an update's delete set", () => {
 });
 
 describe("a snapshot", () => {
-  test("counts its delete set's ranges and no structs, as Y.decodeSnapshot reads them", () => {
+  test("counts its delete set's ranges and its state vector's entries, as Y.decodeSnapshot reads them, and no structs (LIVE-ASTRA-03)", () => {
     const { doc } = changedBody(false);
     const bytes = Y.encodeSnapshot(Y.snapshot(doc));
-    let ranges = 0;
-    for (const items of Y.decodeSnapshot(bytes).ds.clients.values()) ranges += items.length;
-    assert.ok(ranges > 0);
+    const snapshot = Y.decodeSnapshot(bytes);
+    let ranges = snapshot.sv.size;
+    for (const items of snapshot.ds.clients.values()) ranges += items.length;
+    assert.ok(ranges > snapshot.sv.size && snapshot.sv.size > 0);
     assert.deepEqual(countSnapshot(bytes, Infinity), { ok: true, structs: 0, ranges });
     assert.deepEqual(countSnapshot(bytes, ranges), { ok: true, structs: 0, ranges });
     assert.deepEqual(countSnapshot(bytes, ranges - 1), PAST);
@@ -308,8 +309,13 @@ describe("bytes that do not parse", () => {
     assert.deepEqual(countUpdate(run(2 ** 32 - 2, 2), Infinity), { ok: true, structs: 1, ranges: 0 });
     assert.deepEqual(countUpdate(run(2 ** 32 - 2, 3), Infinity), INVALID);
     // A state vector's clock may stand one past the last ID.
-    assert.deepEqual(countSnapshot(Uint8Array.from([0, 1, 5, ...varuint(2 ** 32)]), Infinity), { ok: true, structs: 0, ranges: 0 });
+    assert.deepEqual(countSnapshot(Uint8Array.from([0, 1, 5, ...varuint(2 ** 32)]), Infinity), { ok: true, structs: 0, ranges: 1 });
     assert.deepEqual(countSnapshot(Uint8Array.from([0, 1, 5, ...varuint(2 ** 32 + 1)]), Infinity), INVALID);
+  });
+
+  test("a client's group of no structs or no ranges counts as a range, as Yjs makes an entry for each (LIVE-ASTRA-03)", () => {
+    assert.deepEqual(countUpdate(Uint8Array.from([2, 0, 7, 0, 0, 8, 0, 1, 9, 0]), Infinity), { ok: true, structs: 0, ranges: 3 });
+    assert.deepEqual(countUpdate(Uint8Array.from([2, 0, 7, 0, 0, 8, 0, 1, 9, 0]), 2), { ok: false, why: "past" });
   });
 
   test("a length past the bytes left is invalid, small or huge, and a count of values past them too", () => {

@@ -73,7 +73,12 @@ function apply(doc: Y.Doc, c: Change): void {
   else text.format(at, Math.min(c[3], text.length - at), MARKS[c[4]]!);
 }
 
-/** The preflight's answer for `bytes` agrees with Yjs: it never throws, its counts are Yjs's, and a limit only turns counts past it into "past". */
+/**
+ * The preflight's answer for `bytes` agrees with Yjs: it never throws, its
+ * structs are Yjs's, its ranges at least Yjs's, since a client's group of
+ * no structs or no ranges counts as a range too (LIVE-ASTRA-03), and a
+ * limit only turns counts past it into "past".
+ */
 function agrees(bytes: Uint8Array, limit: number): void {
   const got = countUpdate(bytes, Infinity);
   const limited = countUpdate(bytes, limit);
@@ -85,7 +90,9 @@ function agrees(bytes: Uint8Array, limit: number): void {
     } catch {
       return;
     }
-    assert.deepEqual(got, want);
+    assert.ok(want.ok);
+    assert.equal(got.structs, want.structs);
+    assert.ok(got.ranges >= want.ranges, `${got.ranges} ranges against Yjs's ${want.ranges}`);
   } else {
     assert.deepEqual(got, { ok: false, why: "invalid" });
     assert.ok(!limited.ok);
@@ -250,11 +257,14 @@ const written = fc
     const bytes = varuint(clients.length);
     let allowed = true;
     let structs = 0;
+    // A client's group of no structs, or of no ranges, counts as a range (LIVE-ASTRA-03), which Yjs's decoding never shows.
+    let empty = 0;
     for (const [client, clock, parts] of clients) {
       bytes.push(...varuint(parts.length), ...varuint(client), ...varuint(clock));
       for (const part of parts) bytes.push(...part.bytes);
       allowed &&= parts.every((part) => part.allowed);
       structs += parts.length;
+      if (parts.length === 0) empty++;
     }
     bytes.push(...varuint(deletes.length));
     let ranges = 0;
@@ -262,17 +272,18 @@ const written = fc
       bytes.push(...varuint(client), ...varuint(pairs.length));
       for (const [clock, length] of pairs) bytes.push(...varuint(clock), ...varuint(length));
       ranges += pairs.length;
+      if (pairs.length === 0) empty++;
     }
-    return { update: Uint8Array.from(bytes), allowed, structs, ranges };
+    return { update: Uint8Array.from(bytes), allowed, structs, ranges, empty };
   });
 
 test("for updates written as yjs's encoder lays them out, the counts are Y.decodeUpdate's when every struct is allowed, and invalid when one is not", () => {
   holds(
-    fc.property(written, ({ update, allowed, structs, ranges }) => {
+    fc.property(written, ({ update, allowed, structs, ranges, empty }) => {
       const got = countUpdate(update, Infinity);
       if (allowed) {
-        assert.deepEqual(got, { ok: true, structs, ranges });
-        assert.deepEqual(got, decoded(update));
+        assert.deepEqual(got, { ok: true, structs, ranges: ranges + empty });
+        assert.deepEqual(decoded(update), { ok: true, structs, ranges });
       } else {
         assert.deepEqual(got, { ok: false, why: "invalid" });
       }
@@ -300,7 +311,7 @@ test("for random changes to a real update the preflight never throws, and any co
   );
 });
 
-test("for random changes to a real snapshot the preflight never throws, and any count it gives is Y.decodeSnapshot's", () => {
+test("for random changes to a real snapshot the preflight never throws, and any count it gives is at least Y.decodeSnapshot's ranges and state vector entries, and exactly that unchanged", () => {
   holds(
     fc.property(documents, fc.array(change, { minLength: 1, maxLength: 6 }), fc.array(mutation, { maxLength: 3 }), (json, changes, mutations) => {
       const doc = built(json);
@@ -312,11 +323,15 @@ test("for random changes to a real snapshot the preflight never throws, and any 
       if (!got.ok) return;
       let ranges = 0;
       try {
-        for (const items of Y.decodeSnapshot(bytes).ds.clients.values()) ranges += items.length;
+        const snapshot = Y.decodeSnapshot(bytes);
+        for (const items of snapshot.ds.clients.values()) ranges += items.length;
+        ranges += snapshot.sv.size;
       } catch {
         return;
       }
-      assert.deepEqual(got, { ok: true, structs: 0, ranges });
+      assert.equal(got.structs, 0);
+      if (mutations.length === 0) assert.equal(got.ranges, ranges);
+      else assert.ok(got.ranges >= ranges);
     }),
     RUNS,
   );

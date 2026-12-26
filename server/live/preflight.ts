@@ -17,7 +17,9 @@
  * hostile bytes can neither hang the reader nor make it allocate. A
  * client, a clock or a range's end past 32 bits answers `invalid`, since
  * Yjs draws 32-bit clients and the guard packs IDs in 32-bit words
- * (LIVE-ASTRA-02).
+ * (LIVE-ASTRA-02). A state vector's entries, and a client's group of no
+ * structs, count as ranges do, since Yjs makes an entry for each
+ * (LIVE-ASTRA-03).
  */
 
 /** The largest client or clock an ID may hold, and one past it the furthest a range or a client's structs may end. */
@@ -77,7 +79,7 @@ export function countUpdate(update: Uint8Array, limit: number): Counted {
 export function countSnapshot(snapshot: Uint8Array, limit: number): Counted {
   return count(snapshot, limit, (r, tally) => {
     readDeleteSet(r, tally);
-    readStateVector(r);
+    readStateVector(r, tally);
   });
 }
 
@@ -206,6 +208,7 @@ function readStructs(r: Reader, tally: Tally): void {
   const clients = r.uint();
   for (let c = 0; c < clients; c++) {
     const structs = r.uint();
+    if (structs === 0) tally.range();
     readId(r);
     let end = readId(r);
     for (let s = 0; s < structs; s++) {
@@ -338,6 +341,7 @@ function readDeleteSet(r: Reader, tally: Tally): void {
   for (let c = 0; c < clients; c++) {
     readId(r);
     const ranges = r.uint();
+    if (ranges === 0) tally.range();
     for (let i = 0; i < ranges; i++) {
       tally.range();
       if (readId(r) + r.uint() > ID_MAX + 1) throw INVALID;
@@ -345,10 +349,11 @@ function readDeleteSet(r: Reader, tally: Tally): void {
   }
 }
 
-/** A state vector: its client count, then each client and its clock (readStateVector in yjs's utils/encoding.js). It counts nothing. */
-function readStateVector(r: Reader): void {
+/** A state vector: its client count, then each client and its clock (readStateVector in yjs's utils/encoding.js), each entry counted as a range. */
+function readStateVector(r: Reader, tally: Tally): void {
   const clients = r.uint();
   for (let c = 0; c < clients; c++) {
+    tally.range();
     readId(r);
     if (r.uint() > ID_MAX + 1) throw INVALID;
   }
