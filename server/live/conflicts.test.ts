@@ -422,6 +422,17 @@ describe("the clock inside the apply", () => {
     assert.equal(clock.used, 20, "the two applies' own 20 ms");
   });
 
+  test("lets 20 parts share one clock whose updates fit it, though each part's state costs more than the whole clock (EDIT-OPUS-31)", async () => {
+    // Each state 20 letters, 10 ms, applied on its own clock, and each update one letter, 0.5 ms, on the edit's.
+    const parts = Array.from({ length: 20 }, () => letterRuns(20, 1));
+    const clock = new ApplyClock(20);
+    const made = await onOwnReadings(() => costlyLetters(() => parts.map(([state, update]) => makeScratch(state!, update!, 99, { clock }))));
+    assert.deepEqual(made.map((m) => m.ok), parts.map(() => true));
+    for (const m of made) if (m.ok) m.scratch.ydoc.destroy();
+    assert.ok(!clock.running);
+    assert.equal(clock.used, 10, "the updates' own 10 ms");
+  });
+
   test("stops a clock while another runs inside it, null included, and adds up its own spans to its limit (LIVE-ASTRA-17)", async () => {
     const [first, second, third] = letterRuns(20, 20, 40);
     const outer = new ApplyClock(30);

@@ -208,8 +208,21 @@ export type CheckedAnchor = { anchor: Uint8Array; at: number };
  * for its client is `"ahead"`, which the room answers as it does structs
  * waiting on others: an edit it answered `busy` can hold that item, and
  * the tab sends both again as copies' edits, the body first.
+ *
+ * It runs on the edit's `clock`, which it looks at once the anchor is
+ * resolved. Yjs's resolve walks the fragment's top-level items, where the
+ * clock never looks, so one anchor's walk passes it unseen.
  */
-export function checkAnchor(body: Y.Doc, bytes: Uint8Array): CheckedAnchor | "ahead" | null {
+export function checkAnchor(body: Y.Doc, bytes: Uint8Array, clock: ApplyClock | number | null): CheckedAnchor | "ahead" | null {
+  return clocked(clock, () => {
+    const checked = anchorIn(body, bytes);
+    // Outside the resolve's own catch, which would take the clock's throw for a bad anchor.
+    lookAtClock();
+    return checked;
+  });
+}
+
+function anchorIn(body: Y.Doc, bytes: Uint8Array): CheckedAnchor | "ahead" | null {
   const fragment = body.getXmlFragment(BODY_FRAGMENT);
   try {
     // A copy of its own, so the decoder never reads the pooled buffer a base64 anchor is a view of, whatever the lib0

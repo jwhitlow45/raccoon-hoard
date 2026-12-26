@@ -2,7 +2,7 @@ import { bodyHandles, linkBlocks } from "#shared/editor/handles.ts";
 import { DETACHED_MAX } from "#shared/pages.ts";
 import { HttpError } from "../auth/http.ts";
 import type { Queryable } from "../auth/tx.ts";
-import { newLabel } from "./labels.ts";
+import { newLabel, type LabelTarget } from "./labels.ts";
 import { labelTargets } from "./project.ts";
 import { bodySentences, marksText, utf8Bytes, type BodyLink, type Mark, type Sentence } from "./sentences.ts";
 
@@ -149,19 +149,33 @@ export async function linkRowsOf(tx: Queryable, campaignId: string, pageId: stri
  * label its old row had, which it takes as a row's (LIVE-ASTRA-10).
  */
 export async function planLabels(tx: Queryable, campaignId: string, rows: readonly Row[], sources: readonly LinkSource[], newLinks: Readonly<Record<string, string>>, kept: ReadonlySet<string>, renewed: ReadonlyMap<string, string | null> = new Map()): Promise<{ labels: Map<string, string>; refused: string[] }> {
+  const reading = readLabels(rows, sources, newLinks, kept, renewed);
+  return labelsRead(reading, await labelTargets(tx, campaignId, readingTargets(reading)));
+}
+
+/**
+ * What `planLabels()` reads before the targets: the labels and refusals
+ * the rows decide, and each new handle's target and, for a mention, the
+ * text the save sent with it, at its first place. A new page link's target
+ * is read too, so one refusal names every handle the save cannot link.
+ */
+export type LabelReading = { labels: Map<string, string>; refused: Set<string>; fresh: Map<string, { target: string; sent: string | null }> };
+
+/**
+ * `planLabels()` up to its read of the targets, in parts of its own so a
+ * room's corrections run it on an edit's clock, which never runs across
+ * an `await` (LIVE-ASTRA-17). `look` is called at each block and link.
+ */
+export function readLabels(rows: readonly Row[], sources: readonly LinkSource[], newLinks: Readonly<Record<string, string>>, kept: ReadonlySet<string>, renewed: ReadonlyMap<string, string | null>, look?: () => void): LabelReading {
   const byHandle = new Map(rows.map((r) => [r.id, r]));
   const labels = new Map<string, string>();
   const refused = new Set<string>();
-  /**
-   * Each new handle's target and, for a mention, the text the save sent
-   * with it, at its first place. A new page link's target is read here
-   * too, so one refusal names every handle the save cannot link.
-   */
   const fresh = new Map<string, { target: string; sent: string | null }>();
   for (const source of sources) {
     if (source.secret !== null && kept.has(source.secret)) continue;
-    for (const block of linkBlocks(source.doc)) {
+    for (const block of linkBlocks(source.doc, look)) {
       for (const link of block.links) {
+        look?.();
         if (labels.has(link.handle) || refused.has(link.handle)) continue;
         const known = fresh.get(link.handle);
         const row = byHandle.get(link.handle);
@@ -192,8 +206,19 @@ export async function planLabels(tx: Queryable, campaignId: string, rows: readon
       }
     }
   }
-  const targets = await labelTargets(tx, campaignId, [...new Set([...fresh.values()].map((f) => f.target))]);
-  for (const [handle, { target, sent }] of fresh) {
+  return { labels, refused, fresh };
+}
+
+/** The pages a reading's new handles name, each once, which `labelTargets()` reads. */
+export function readingTargets(reading: LabelReading): string[] {
+  return [...new Set([...reading.fresh.values()].map((f) => f.target))];
+}
+
+/** `planLabels()`'s answer from its reading and the targets read, taking the reading's sets as its own. */
+export function labelsRead(reading: LabelReading, targets: ReadonlyMap<string, LabelTarget>, look?: () => void): { labels: Map<string, string>; refused: string[] } {
+  const { labels, refused } = reading;
+  for (const [handle, { target, sent }] of reading.fresh) {
+    look?.();
     const read = targets.get(target);
     if (read === undefined) refused.add(handle);
     else if (sent !== null) labels.set(handle, newLabel(sent, read));

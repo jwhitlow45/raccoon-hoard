@@ -46,12 +46,13 @@ export type SecretAction = { takes: Map<string, Y.Item[]>; deletes: string[] };
  * `deleted` are the IDs the edit's `secrets.add` and `secrets.delete` name
  * that its document set does not already settle: a resent add of a secret
  * the page holds adds nothing, and a delete of one already deleted
- * deletes nothing.
+ * deletes nothing. `look` is called at each block and range it reads, as
+ * the server looks at an edit's clock (ruling 77).
  */
-export function secretAction(parts: readonly ActionPart[], added: readonly string[], deleted: readonly string[]): SecretAction | null {
+export function secretAction(parts: readonly ActionPart[], added: readonly string[], deleted: readonly string[], look?: () => void): SecretAction | null {
   const takes = new Map<string, Y.Item[]>();
   for (const part of parts) {
-    const taken = topLevelIn(part.fragment, part.deletions);
+    const taken = topLevelIn(part.fragment, part.deletions, look);
     if (taken.length > 0) takes.set(part.doc, taken);
   }
   const moves = [...takes.keys()].some((doc) => added.length > 0 || parts.some((p) => p.doc !== doc && p.gains));
@@ -66,12 +67,13 @@ export function secretAction(parts: readonly ActionPart[], added: readonly strin
  * client's ranges by a binary search, so a long history of blocks and a
  * delete set of many ranges read in time.
  */
-function topLevelIn(fragment: Y.XmlFragment, deletions: DeleteSet): Y.Item[] {
+function topLevelIn(fragment: Y.XmlFragment, deletions: DeleteSet, look: (() => void) | undefined): Y.Item[] {
   const taken: Y.Item[] = [];
   if (deletions.clients.size === 0) return taken;
   const byClient = new Map<number, { starts: number[]; ends: number[] }>();
-  for (const [client, ranges] of deletions.clients) byClient.set(client, joined(ranges));
+  for (const [client, ranges] of deletions.clients) byClient.set(client, joined(ranges, look));
   for (let item = fragment._start; item !== null; item = item.right) {
+    look?.();
     const ranges = byClient.get(item.id.client);
     if (ranges === undefined) continue;
     const start = item.id.clock;
@@ -90,11 +92,12 @@ function topLevelIn(fragment: Y.XmlFragment, deletions: DeleteSet): Y.Item[] {
 }
 
 /** A client's ranges in clock order, those that overlap or touch joined, whatever order the update gave them in. */
-function joined(ranges: ReadonlyArray<{ clock: number; len: number }>): { starts: number[]; ends: number[] } {
+function joined(ranges: ReadonlyArray<{ clock: number; len: number }>, look: (() => void) | undefined): { starts: number[]; ends: number[] } {
   const sorted = ranges.filter((r) => r.len > 0).sort((a, b) => a.clock - b.clock);
   const starts: number[] = [];
   const ends: number[] = [];
   for (const r of sorted) {
+    look?.();
     const last = ends.length - 1;
     if (last >= 0 && r.clock <= ends[last]!) ends[last] = Math.max(ends[last]!, r.clock + r.len);
     else {

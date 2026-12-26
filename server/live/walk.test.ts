@@ -7,7 +7,7 @@ import { LINK_MAX } from "#shared/editor/links.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { RICH_BODY } from "../fixtures/richBody.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
-import { ApplyClock, ApplyPastClock } from "./conflicts.ts";
+import { ApplyClock, ApplyPastClock, clocked } from "./conflicts.ts";
 import { collect, heldStructs, makeScratch, sameAsRoom, type Scratch } from "./scratch.ts";
 import { ATTR_VALUES, checkAnchor, walkPasses } from "./walk.ts";
 
@@ -268,7 +268,7 @@ describe("an anchor", () => {
     const fragment = room.getXmlFragment(BODY_FRAGMENT);
     for (const at of [0, 1, 4, fragment.length]) {
       const bytes = Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(fragment, at, -1));
-      const checked = checkAnchor(room, Uint8Array.from([...bytes, 7, 7]));
+      const checked = checkAnchor(room, Uint8Array.from([...bytes, 7, 7]), null);
       assert.deepEqual(checked, { anchor: bytes, at }, `at ${at}, a trailing byte dropped`);
     }
   });
@@ -283,7 +283,7 @@ describe("an anchor", () => {
       Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(new Y.Doc().getXmlFragment("other"), 0, -1)),
       Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: { client: 99, clock: 0 }, assoc: -1 })),
     ];
-    for (const bytes of cases) assert.equal(checkAnchor(room, bytes), null, `${Buffer.from(bytes).toString("hex")}`);
+    for (const bytes of cases) assert.equal(checkAnchor(room, bytes, null), null, `${Buffer.from(bytes).toString("hex")}`);
     assert.deepEqual([...room.share.keys()], [BODY_FRAGMENT]);
   });
 
@@ -295,22 +295,38 @@ describe("an anchor", () => {
     tab.getXmlFragment(BODY_FRAGMENT).insert(1, [new Y.XmlElement("paragraph")]);
     const split = Y.encodeStateAsUpdate(tab, Y.encodeStateVector(room));
     const anchor = Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(tab.getXmlFragment(BODY_FRAGMENT), 2, -1));
-    assert.equal(checkAnchor(room, anchor), "ahead");
+    assert.equal(checkAnchor(room, anchor, null), "ahead");
     Y.applyUpdate(room, split);
-    assert.deepEqual(checkAnchor(room, anchor), { anchor, at: 2 }, "once the room holds the block");
+    assert.deepEqual(checkAnchor(room, anchor, null), { anchor, at: 2 }, "once the room holds the block");
     const client = room.clientID;
-    assert.equal(checkAnchor(room, Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ item: { client: 99, clock: 0 }, assoc: -1 }))), "ahead", "a client the body has not met");
+    assert.equal(checkAnchor(room, Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ item: { client: 99, clock: 0 }, assoc: -1 })), null), "ahead", "a client the body has not met");
     text.insert(0, "ab");
     const inside = Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 1, -1));
-    assert.equal(checkAnchor(room, inside), null, "a place inside a block's text");
-    assert.equal(checkAnchor(room, Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ item: { client, clock: Y.getState(room.store, client) - 1 }, assoc: -1 }))), null, "beside a letter the body holds");
+    assert.equal(checkAnchor(room, inside, null), null, "a place inside a block's text");
+    assert.equal(checkAnchor(room, Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ item: { client, clock: Y.getState(room.store, client) - 1 }, assoc: -1 })), null), null, "beside a letter the body holds");
   });
 
   test("refuses a root's name whose bytes stand past its own, in the buffer it is a view of (EDIT-FABLE-14, which lib0 0.2.120 refuses too)", () => {
     const room = roomDoc();
     const buffer = Buffer.from([1, BODY_FRAGMENT.length, ...Buffer.from(BODY_FRAGMENT)]);
-    assert.ok(checkAnchor(room, buffer) !== null, "the whole name resolves");
-    assert.equal(checkAnchor(room, buffer.subarray(0, 2)), null, "its first two bytes alone do not");
+    assert.ok(checkAnchor(room, buffer, null) !== null, "the whole name resolves");
+    assert.equal(checkAnchor(room, buffer.subarray(0, 2), null), null, "its first two bytes alone do not");
+  });
+
+  test("looks at the edit's clock once an anchor resolves, and never answers a spent clock as a bad anchor (ruling 81)", () => {
+    const room = roomDoc();
+    const anchor = Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(room.getXmlFragment(BODY_FRAGMENT), 1, -1));
+    // Spent before it looks, so one look throws whatever the grain of the thread's CPU time.
+    const spent = () => {
+      const clock = new ApplyClock(1);
+      clocked(clock, () => {
+        while (clock.used < 2);
+      });
+      return clock;
+    };
+    assert.throws(() => checkAnchor(room, anchor, spent()), ApplyPastClock);
+    assert.throws(() => checkAnchor(room, Uint8Array.from([9, 9, 9]), spent()), ApplyPastClock, "a bad anchor too");
+    assert.deepEqual(checkAnchor(room, anchor, new ApplyClock(5_000)), { anchor, at: 1 });
   });
 });
 

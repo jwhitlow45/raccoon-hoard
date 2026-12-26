@@ -113,7 +113,7 @@ test("write each plan's corrections as the way before did, to the same JSON, pas
       });
       const [ours, theirs] = scratches as [Scratch, Scratch];
       const converted = convertPart(ours)!;
-      const corrected = correctJson(converted.json, planOf(converted.json, choices, labeled));
+      const corrected = correctJson(converted.json, planOf(converted.json, choices, labeled), null);
       const vectors = scratches.map((s) => Y.encodeStateVector(s.ydoc));
       writeCorrected(ours, converted.json, corrected, null);
       writtenBefore(theirs, corrected.json);
