@@ -162,9 +162,11 @@
    link in cream, its name struck through for Dead or Destroyed, with the
    Status icon after it and the mark in words for a screen reader. Both
    break between lines like any other words, so a long name starts where
-   its sentence is (D-261223-622), and the line stands under the words
-   alone. A link the reader cannot follow is plain text, with no class of
-   its own. */
+   its sentence is (D-261223-622). The line stands under a mention's words
+   alone. A page link's words are the writer's, so where they break, the
+   line goes on under the space there: ending it with the words would take
+   a white space that also swallows the spaces typed in them. A link the
+   reader cannot follow is plain text, with no class of its own. */
 :is(.hoard-editor, .hoard-body) :is(.hoard-mention-link, .hoard-page-link) {
   color: #ffe8a3;
   text-decoration: none;
