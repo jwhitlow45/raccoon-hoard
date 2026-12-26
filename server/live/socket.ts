@@ -297,7 +297,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   app.addHook("onClose", async () => {
     stopSessions();
     checks.stop();
-    rooms.stop();
+    await rooms.stop();
     await settler.close();
   });
 
