@@ -313,7 +313,7 @@ describe("links, mentions and stubs", () => {
     }
   });
 
-  test("what is typed beside a name or a line break in a link belongs to it, in a page link and an outside one, with the link's row and Remove there, and typing at its two ends stays outside", async () => {
+  test("what is typed beside a name or a line break in a link belongs to it, in a page link and an outside one, with the link's row and Remove link there, and typing at its two ends stays outside", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const mira = await newPage(dm, campaign.id, "person", "Mira Vell");
@@ -333,7 +333,7 @@ describe("links, mentions and stubs", () => {
     const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${notes.id}`, dm);
     const words = () => editorOf(page).locator(`a.hoard-page-link[data-hoard-page="${mira.id}"]`).allTextContents();
     const outer = () => editorOf(page).locator('a[href="https://example.com/gate"]').allTextContents();
-    const row = page.getByRole("toolbar", { name: "Formatting" }).getByRole("button", { name: "Remove", exact: true });
+    const row = page.getByRole("toolbar", { name: "Formatting" }).getByRole("button", { name: "Remove link", exact: true });
     /** The cursor set to a place in a paragraph, a name and a line break counting as one. Not by a click and keys, which the editor hears of only after a moment. */
     const cursor = (paragraph: 0 | 1, place: number) =>
       editorOf(page).evaluate(
@@ -375,7 +375,7 @@ describe("links, mentions and stubs", () => {
       await editorOf(page).getByText("x, at dusk").waitFor();
       assert.deepEqual(await words(), ["the old a ", "b ", "c gate"], "nothing typed at the link's two ends joined it");
       await saved(page);
-      // From right beside the name, Remove takes the whole link.
+      // From right beside the name, Remove link takes the whole link.
       await cursor(0, 15);
       await row.click();
       await waitFor("the page link's words to be plain text", async () => (await words()).length === 0);
@@ -386,7 +386,7 @@ describe("links, mentions and stubs", () => {
     }
   });
 
-  test("a page link over a name and a line break is one link: its Status mark stands once, a paste of its copy is one more, and Edit and Remove from its first words take all of it, as an outside link's do", async () => {
+  test("a page link over a name and a line break is one link: its Status mark stands once, a paste of its copy is one more, and Edit and Remove link from its first words take all of it, as an outside link's do", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const mira = await newPage(dm, campaign.id, "person", "Mira Vell");
@@ -435,7 +435,7 @@ describe("links, mentions and stubs", () => {
       assert.deepEqual(await texts(port.id).allTextContents(), ["the old ", " gate", "by the sea"]);
       assert.equal(await texts(mira.id).count(), 3, "the pasted link stays");
       await texts(port.id).first().click();
-      await bar.getByRole("button", { name: "Remove", exact: true }).click();
+      await bar.getByRole("button", { name: "Remove link", exact: true }).click();
       await waitFor("every word of the link to be plain text", async () => (await texts(port.id).count()) === 0);
       assert.equal(await editorOf(page).locator("a.hoard-mention-link", { hasText: "Port Ash" }).count(), 2, "the names stay");
       // An outside link over a name and a line break.
@@ -447,7 +447,7 @@ describe("links, mentions and stubs", () => {
       await waitFor("every word of the link to lead to the address", async () => (await outside.count()) === 3);
       assert.equal(await texts(mira.id).count(), 0);
       await outside.first().click();
-      await bar.getByRole("button", { name: "Remove", exact: true }).click();
+      await bar.getByRole("button", { name: "Remove link", exact: true }).click();
       await waitFor("every word of the outside link to be plain text", async () => (await outside.count()) === 0);
       await saved(page);
       assert.doesNotMatch(await storedBody(notes.id), /"type":"(?:pageLink|link)"/);

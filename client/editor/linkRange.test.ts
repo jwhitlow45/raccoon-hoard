@@ -10,7 +10,7 @@ import { APART, joinLinks, linkRange, linkWords, selectLink, typedInLink } from 
 /*
  * A link reads as one over a name or a line break in it, which hold no
  * mark (D-261225-27): from the cursor in any of its words or beside such a
- * name, for **Remove** and a new address, in a paste of its copy, and for
+ * name, for **Remove link** and a new address, in a paste of its copy, and for
  * what is typed there.
  */
 

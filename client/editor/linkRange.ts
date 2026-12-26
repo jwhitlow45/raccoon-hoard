@@ -5,7 +5,7 @@ import { Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/s
  * A link at the cursor as one, from its first words to its last. A mention
  * or a line break in a link holds no mark (D-261225-27), so the link's
  * words are texts of their own on either side, and TipTap's own range of a
- * mark ends at the first of them: **Remove** and a new address would then
+ * mark ends at the first of them: **Remove link** and a new address would then
  * reach half of the link. A copy holds each of those texts as a link of
  * its own too, which a paste joins again.
  */
