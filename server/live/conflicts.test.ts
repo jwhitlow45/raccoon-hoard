@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as Y from "yjs";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
-import { ApplyPastClock, boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
+import { ApplyClock, ApplyPastClock, boundedApply, clocked, CONFLICT_STEPS, ConflictsPastBound, CpuMeter } from "./conflicts.ts";
 import { collect, makeScratch, type ScratchMade } from "./scratch.ts";
 
 /**
@@ -331,5 +331,108 @@ describe("the clock inside the apply", () => {
     collect(whole, null);
     const spent = process.threadCpuUsage(before);
     assert.ok((spent.user + spent.system) / 1000 > 10, "the collect alone spends well past that clock");
+  });
+
+  function threadMs(): number {
+    const used = process.threadCpuUsage();
+    return (used.user + used.system) / 1000;
+  }
+
+  /** Spends `ms` of the thread's CPU time. */
+  function burn(ms: number): void {
+    const end = threadMs() + ms;
+    while (threadMs() < end);
+  }
+
+  /** Runs `work` with each letter costing half a millisecond of the thread's CPU as it integrates. */
+  async function costlyLetters<T>(work: () => Promise<T> | T): Promise<T> {
+    const contentIntegrate = Y.ContentString.prototype.integrate;
+    Y.ContentString.prototype.integrate = function (this: Y.ContentString, transaction: Y.Transaction, item: Y.Item): void {
+      burn(0.5);
+      contentIntegrate.call(this, transaction, item);
+    };
+    try {
+      return await work();
+    } finally {
+      Y.ContentString.prototype.integrate = contentIntegrate;
+    }
+  }
+
+  /** Updates of `counts` letters each, one after another, each letter an item of its own. */
+  function letterRuns(...counts: number[]): Uint8Array[] {
+    const tab = new Y.Doc();
+    const text = tab.getText("t");
+    const runs: Uint8Array[] = [];
+    for (const count of counts) {
+      const sv = Y.encodeStateVector(tab);
+      for (let i = 0; i < count; i++) {
+        tab.clientID = 1 + (text.length % 2);
+        text.insert(text.length, "a");
+      }
+      runs.push(Y.encodeStateAsUpdate(tab, sv));
+    }
+    return runs;
+  }
+
+  test("charges a clock two applies share with their own work alone, never a state applied on its own clock, work on none, or another task's during a wait (LIVE-ASTRA-17)", async () => {
+    const [first, second] = letterRuns(20, 20);
+    const [costly] = letterRuns(120);
+    const clock = new ApplyClock(30);
+    const doc = new Y.Doc({ gc: false });
+    await costlyLetters(async () => {
+      boundedApply(doc, first!, CONFLICT_STEPS, clock);
+      // 60 ms on a clock of its own, as a room's state applies in the edit's scratch.
+      boundedApply(new Y.Doc({ gc: false }), costly!, CONFLICT_STEPS, 5_000);
+      burn(40);
+      await new Promise<void>((resolve) =>
+        setTimeout(() => {
+          burn(60);
+          resolve();
+        }, 1),
+      );
+      boundedApply(doc, second!, CONFLICT_STEPS, clock);
+    });
+    assert.equal(doc.getText("t").length, 40);
+    assert.ok(!clock.running);
+    assert.ok(clock.used >= 20 && clock.used < 30, `the two applies' own 20 ms, read ${clock.used}`);
+  });
+
+  test("stops a clock while another runs inside it, null included, and adds up its own spans to its limit (LIVE-ASTRA-17)", async () => {
+    const [first, second, third] = letterRuns(20, 20, 40);
+    const outer = new ApplyClock(30);
+    const doc = new Y.Doc({ gc: false });
+    await costlyLetters(() => {
+      clocked(outer, () => {
+        boundedApply(doc, first!, CONFLICT_STEPS, outer);
+        clocked(5_000, () => burn(60));
+        // No clock, as a state fresh from its JSON, which uses up nothing (ruling 72).
+        clocked(null, () => burn(60));
+        boundedApply(doc, second!, CONFLICT_STEPS, outer);
+      });
+      assert.ok(outer.used >= 20 && outer.used < 30, `its own 20 ms, read ${outer.used}`);
+      assert.throws(() => boundedApply(doc, third!, CONFLICT_STEPS, outer), ApplyPastClock, "its spans add up past 30 ms");
+    });
+  });
+
+  test("a meter adds up the thread's CPU time of its spans alone, and of an async span only the stretch before its first await (LIVE-ASTRA-17)", async () => {
+    const meter = new CpuMeter();
+    meter.run(() => burn(20));
+    await new Promise<void>((resolve) =>
+      setTimeout(() => {
+        burn(40);
+        resolve();
+      }, 1),
+    );
+    await meter.run(async () => {
+      burn(20);
+      await new Promise<void>((resolve) =>
+        setTimeout(() => {
+          burn(40);
+          resolve();
+        }, 1),
+      );
+    });
+    assert.ok(!meter.running);
+    assert.ok(meter.used >= 40 && meter.used < 60, `its spans' 40 ms, read ${meter.used}`);
   });
 });
