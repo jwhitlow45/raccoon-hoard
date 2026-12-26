@@ -420,6 +420,12 @@ describe("saving a body", () => {
     const huge = { ...newSave(0, { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "x".repeat(800 * 1024) }] }] }) };
     const over = await save(dm, campaign, page.id, huge);
     assert.deepEqual([over.statusCode, over.json()], [413, { error: "bad_request" }]);
+    // A live edit's JSON can hold one link's attributes for 400 texts while its update holds them once (EDIT-OPUS-27).
+    // Here a body comes written out, each text's copy of the link in the request, so the request's limit holds its JSON.
+    const href = `https://example.com/${"a".repeat(1_980)}`;
+    const amplified = { type: "doc", content: [{ type: "paragraph", content: Array.from({ length: 400 }, (_, i) => ({ type: "text", text: "a", marks: [...(i % 2 === 0 ? [{ type: "bold" }] : []), { type: "link", attrs: { href } }] })) }] };
+    const shape = await save(dm, campaign, page.id, newSave(0, amplified));
+    assert.deepEqual([shape.statusCode, shape.json()], [413, { error: "bad_request" }], "past the request's limit");
     for (const doc of [
       { type: "doc", content: [{ type: "paragraph", attrs: { style: "color:red" } }] },
       { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "x", marks: [{ type: "link", attrs: { href: "javascript:alert(1)" } }] }] }] },

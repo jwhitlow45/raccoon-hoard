@@ -20,8 +20,12 @@ import { splitDocument } from "./secrets.ts";
  * 1. An iterative walk, so no recursion meets a deep document, bounds its
  *    depth, its nodes, its link handles and its images, and passes every
  *    string, keys included, through core's `storable()`. It runs before the size,
- *    since measuring the size writes the JSON out, which recurses.
- * 2. The document's JSON is at most 256 KiB.
+ *    since measuring the size recurses.
+ * 2. The document's JSON is at most 256 KiB, counted by `jsonBytes()`
+ *    without writing it out. A document can hold one object in many
+ *    places, as ProseMirror's JSON holds a mark's attributes for every
+ *    text under it, so its JSON can be far longer than the object, and
+ *    writing out 475 MB of it ran out of heap or threw (EDIT-OPUS-27).
  * 3. Each node and mark passes a strict zod schema of its own: a closed
  *    list of types, each attribute bounded, and nothing Appendix C does
  *    not list.
@@ -126,7 +130,7 @@ export const SHARED_SECRET_HANDLE = "two secrets hold one handle";
  * (docs/design/m4-audiences.md, section 5.9). Handles and images count
  * across the whole document (docs/design/m4b-images.md, section 11).
  */
-function walk(doc: unknown, secrets: boolean): Walked {
+function walk(doc: unknown, secrets: boolean, look: (() => void) | undefined): Walked {
   if (!isPlain(doc)) return { ok: false, why: "the body is no object" };
   const nodes: Plain[] = [];
   const marks: Plain[] = [];
@@ -143,6 +147,7 @@ function walk(doc: unknown, secrets: boolean): Walked {
   // 0 for the public body, or a number of each secret's own, the count of secrets met when the walk met it.
   const stack: Array<[unknown, number, number, number]> = [[doc, 0, 0, 0]];
   while (stack.length > 0) {
+    look?.();
     const [value, jsonDepth, nodeDepth, part] = stack.pop()!;
     if (jsonDepth > jsonMax) return { ok: false, why: "the body nests too deep" };
     if (typeof value === "string") {
@@ -406,20 +411,22 @@ const MARKS: Readonly<Record<string, z.ZodType>> = {
 };
 
 /** Steps 1 to 3 on one form of the body: the walk, the size against `max`, then each node's and mark's schema. */
-function shallowChecks(doc: unknown, max: number, secrets: boolean): BodyCheck & { secrets?: unknown[] } {
-  const walked = walk(doc, secrets);
+function shallowChecks(doc: unknown, max: number, secrets: boolean, look: (() => void) | undefined): BodyCheck & { secrets?: unknown[] } {
+  const walked = walk(doc, secrets, look);
   if (!walked.ok) return { ok: false, problem: "invalid", why: walked.why };
-  const bytes = byteLength(JSON.stringify(doc));
+  const bytes = jsonBytes(doc, Infinity, look);
   // A DM's document past its size says whether it held a secret, so one that holds none is refused as its body.
   if (bytes > max) return secrets ? { ok: false, problem: "too_big", bytes, secrets: walked.secrets } : { ok: false, problem: "too_big", bytes };
   if ((doc as Plain).type !== "doc") return { ok: false, problem: "invalid", why: "the body is no document" };
   const schemas = secrets ? DOCUMENT_NODES : NODES;
   for (const node of walked.nodes) {
+    look?.();
     const schema = typeof node.type === "string" && Object.hasOwn(schemas, node.type) ? schemas[node.type] : undefined;
     if (!schema?.safeParse(node).success) return { ok: false, problem: "invalid", why: "a node outside the schema" };
   }
   if (new Set(walked.secrets).size !== walked.secrets.length) return { ok: false, problem: "invalid", why: "a secret's ID twice" };
   for (const mark of walked.marks) {
+    look?.();
     const schema = typeof mark.type === "string" && Object.hasOwn(MARKS, mark.type) ? MARKS[mark.type] : undefined;
     if (!schema?.safeParse(mark).success) return { ok: false, problem: "invalid", why: "a mark outside the schema" };
   }
@@ -431,6 +438,103 @@ const encoder = new TextEncoder();
 /** UTF-8 bytes of text. */
 export function byteLength(text: string): number {
   return encoder.encode(text).length;
+}
+
+/** A string JSON writes as it is, each unit one byte: printable ASCII but a quotation mark and a backslash. */
+const PLAIN_ASCII = /^[\x20\x21\x23-\x5b\x5d-\x7e]*$/;
+
+/**
+ * The UTF-8 bytes of a string as `JSON.stringify()` writes it, quotation
+ * marks included: two for a quotation mark, a backslash and the five
+ * control characters with short escapes, six for any other control
+ * character and for half a surrogate pair, four for a whole pair, else
+ * one to three by the character's UTF-8.
+ */
+function stringBytes(text: string): number {
+  if (PLAIN_ASCII.test(text)) return text.length + 2;
+  let n = 2;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x20) n += c === 0x08 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d ? 2 : 6;
+    else if (c === 0x22 || c === 0x5c) n += 2;
+    else if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c < 0xd800 || c > 0xdfff) n += 3;
+    else if (c < 0xdc00 && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      n += 4;
+      i++;
+    } else n += 6;
+  }
+  return n;
+}
+
+/** Whether `JSON.stringify()` leaves a value out of an object, and writes `null` for it in an array. */
+function isSkipped(value: unknown): boolean {
+  return value === undefined || typeof value === "function" || typeof value === "symbol";
+}
+
+/**
+ * The UTF-8 bytes of a value's JSON as `JSON.stringify()` writes it, with
+ * no string made, so a value that holds one object in many places is
+ * counted without its JSON ever existing. Once the count passes `limit`
+ * it stops and answers what it reached, more than `limit` and at most the
+ * whole. Each string costs its length once for each place it stands, and
+ * a string longer than what is left stops the count before it is read,
+ * since its JSON is at least its length and its two quotation marks, so a
+ * count with a limit costs about the limit at most. `look` runs once for
+ * each object and array, for the caller's clock (ruling 77). A cycle or a
+ * BigInt throws, as `JSON.stringify()` does, which no JSON that was
+ * parsed or that ProseMirror wrote holds, and a value deeper than the
+ * stack throws too, so the caller bounds its depth first.
+ */
+export function jsonBytes(value: unknown, limit = Infinity, look?: () => void): number {
+  let total = 0;
+  const seen = new Set<object>();
+  // Counts a value whose `toJSON()` already ran, and answers false once the count passes the limit, so each level stops at once.
+  const add = (v: unknown, inArray: boolean): boolean => {
+    if (typeof v === "string") {
+      if (v.length + 2 > limit - total) {
+        total += v.length + 2;
+        return false;
+      }
+      total += stringBytes(v);
+    } else if (typeof v === "number") total += Number.isFinite(v) ? String(v).length : 4;
+    else if (typeof v === "boolean") total += v ? 4 : 5;
+    else if (v === null) total += 4;
+    else if (typeof v === "bigint") throw new TypeError("a BigInt has no JSON");
+    else if (isSkipped(v)) total += inArray ? 4 : 0;
+    else {
+      const object = v as object;
+      if (seen.has(object)) throw new TypeError("a value holds itself");
+      seen.add(object);
+      look?.();
+      if (Array.isArray(object)) {
+        total += object.length === 0 ? 2 : object.length + 1;
+        for (let i = 0; i < object.length; i++) if (total > limit || !add(resolved(object[i], String(i)), true)) return false;
+      } else {
+        total += 2;
+        let first = true;
+        for (const key of Object.keys(object)) {
+          const item = resolved((object as Record<string, unknown>)[key], key);
+          if (isSkipped(item)) continue;
+          total += (first ? 0 : 1) + stringBytes(key) + 1;
+          first = false;
+          if (total > limit || !add(item, false)) return false;
+        }
+      }
+      seen.delete(object);
+    }
+    return total <= limit;
+  };
+  add(resolved(value, ""), false);
+  return total;
+}
+
+/** A value as `JSON.stringify()` writes it in place of the value itself: what its `toJSON()` answers, if it has one. */
+function resolved(value: unknown, key: string): unknown {
+  if ((typeof value !== "object" || value === null) && typeof value !== "bigint") return value;
+  const toJSON = (value as { toJSON?: unknown }).toJSON;
+  return typeof toJSON === "function" ? toJSON.call(value, key) : value;
 }
 
 /** The inline nodes whose marks the canonical form leaves out: the shared document keeps marks on text alone (D-261225-27). */
@@ -445,8 +549,8 @@ function withoutMarklessMarks(node: unknown): unknown {
 }
 
 /** Steps 4 and 5: ProseMirror's own rules, then steps 1 to 3 again on the canonical form. */
-function deepChecks(doc: unknown, max: number, secrets: boolean): BodyCheck & { secrets?: unknown[] } {
-  const sent = shallowChecks(doc, max, secrets);
+function deepChecks(doc: unknown, max: number, secrets: boolean, look?: () => void): BodyCheck & { secrets?: unknown[] } {
+  const sent = shallowChecks(doc, max, secrets, look);
   if (!sent.ok) return sent;
   let canonical: unknown;
   try {
@@ -457,7 +561,7 @@ function deepChecks(doc: unknown, max: number, secrets: boolean): BodyCheck & { 
     // ProseMirror's words can quote the body, so none of them are kept.
     return { ok: false, problem: "invalid", why: "the schema's content rules refused it" };
   }
-  return shallowChecks(canonical, max, secrets);
+  return shallowChecks(canonical, max, secrets, look);
 }
 
 /**
@@ -467,10 +571,13 @@ function deepChecks(doc: unknown, max: number, secrets: boolean): BodyCheck & { 
  * body over 256 KiB, or `maxBytes` for a secret's own body, answers
  * `too_big` with its size, so the page can say it, and anything else
  * outside the schema `invalid`, a secret among them, since only a DM's
- * whole document holds one (`checkDocument()`). It never throws.
+ * whole document holds one (`checkDocument()`). It never throws. `look`
+ * runs at each turn of the check's own loops, the walk's, the size's and
+ * the schemas', for an edit's clock on the server (ruling 77), and may
+ * throw to stop the check.
  */
-export function checkBody(doc: unknown, opts: { maxBytes?: number } = {}): BodyCheck {
-  const checked = deepChecks(doc, opts.maxBytes ?? BODY_MAX_BYTES, false);
+export function checkBody(doc: unknown, opts: { maxBytes?: number; look?: () => void } = {}): BodyCheck {
+  const checked = deepChecks(doc, opts.maxBytes ?? BODY_MAX_BYTES, false, opts.look);
   return checked.ok ? { ok: true, doc: checked.doc, bytes: checked.bytes } : checked;
 }
 

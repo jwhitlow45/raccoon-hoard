@@ -226,6 +226,18 @@ export function clocked<T>(clock: ApplyClock | number | null, work: () => T): T 
   }
 }
 
+/**
+ * Looks at the running clock, as Yjs's writes do, and throws
+ * `ApplyPastClock` once it is spent. Every loop of the server's own over
+ * an edit's content calls it at each turn (ruling 77), since the clock
+ * otherwise looks only where Yjs integrates, deletes or joins a struct,
+ * and work between two such writes would pass it. Outside `clocked()` it
+ * does nothing.
+ */
+export function lookAtClock(): void {
+  if (watch !== null) look(watch);
+}
+
 function threadMs(): number {
   const used = process.threadCpuUsage();
   return (used.user + used.system) / 1000;

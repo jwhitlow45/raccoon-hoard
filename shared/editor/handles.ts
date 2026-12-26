@@ -79,14 +79,16 @@ function readBlock(inline: readonly Json[]): LinkBlock {
 
 /**
  * Every block of a body that holds a link, in document order. The walk
- * keeps its own stack, so a deep body never recurses.
+ * keeps its own stack, so a deep body never recurses. `look` runs at each
+ * node, for an edit's clock on the server (ruling 77).
  */
-export function linkBlocks(doc: unknown): LinkBlock[] {
+export function linkBlocks(doc: unknown, look?: () => void): LinkBlock[] {
   const root = asNode(doc);
   if (root === null) return [];
   const blocks: LinkBlock[] = [];
   const stack: Json[] = [root];
   while (stack.length > 0) {
+    look?.();
     const node = stack.pop()!;
     if (node.type === "paragraph" || node.type === "heading") {
       const block = readBlock(children(node));

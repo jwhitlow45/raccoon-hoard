@@ -66,8 +66,8 @@ describe("a part's corrections", () => {
     const corrected = correctJson(nested, drop);
     const filled = (type: string) => ({ ...cell(type), content: [{ type: "paragraph" }] });
     assert.deepEqual(corrected.json, { type: "doc", content: [{ type: "blockquote", content: [{ type: "paragraph" }] }, { type: "table", content: [{ type: "tableRow", content: [filled("tableHeader"), filled("tableCell")] }] }] });
-    assert.ok(checkPart(corrected.json, false).ok, "the bounds take it");
-    assert.ok(!checkPart({ type: "doc", content: [{ type: "blockquote", content: [] }] }, false).ok, "and refuse the quote left empty");
+    assert.ok(checkPart(corrected.json, false, null, null).ok, "the bounds take it");
+    assert.ok(!checkPart({ type: "doc", content: [{ type: "blockquote", content: [] }] }, false, null, null).ok, "and refuse the quote left empty");
   });
 
   test("written into the scratch as the room's own, change only what they correct, pass the walk, and convert to the corrected JSON", () => {
@@ -81,9 +81,9 @@ describe("a part's corrections", () => {
     const difference = Y.decodeUpdate(Y.encodeStateAsUpdate(scratch.ydoc, before));
     assert.ok(difference.structs.length > 0 && difference.structs.every((s) => s.id.client === ROOM_CLIENT), "the room's client wrote every struct");
     assert.ok(difference.structs.length < 12, `${difference.structs.length} structs, not the whole body again`);
-    assert.ok(walkPasses(scratch.ydoc));
-    const again = checkPart(convertPart(scratch)?.json, true);
-    const expected = checkPart(corrected.json, true);
+    assert.ok(walkPasses(scratch.ydoc, null));
+    const again = checkPart(convertPart(scratch)?.json, true, null, null);
+    const expected = checkPart(corrected.json, true, null, null);
     assert.ok(again.ok && expected.ok);
     assert.deepEqual(again.json, expected.json);
   });
@@ -109,12 +109,12 @@ describe("a part's corrections", () => {
     assert.ok(made.ok);
     const scratch = made.scratch;
     const converted = convertPart(scratch)!;
-    assert.equal(checkPart(converted.json, true).ok, false, "merged, the bounds refuse it");
+    assert.equal(checkPart(converted.json, true, null, null).ok, false, "merged, the bounds refuse it");
     const corrected = correctJson(converted.json, {});
     assert.equal(corrected.changed, true);
     writeCorrected(scratch, converted.meta, corrected.json);
-    assert.ok(walkPasses(scratch.ydoc));
-    const again = checkPart(convertPart(scratch)?.json, true);
+    assert.ok(walkPasses(scratch.ydoc, null));
+    const again = checkPart(convertPart(scratch)?.json, true, null, null);
     assert.ok(again.ok, "written, the bounds take it");
     assert.deepEqual(JSON.parse(JSON.stringify(again.json.content)), [
       p(text("the ", [{ type: "link", attrs: { href: "https://example.com/" } }]), text("sunken temple", [linkMark(PAGE_LINK)])),

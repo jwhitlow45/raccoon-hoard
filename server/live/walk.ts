@@ -1,7 +1,11 @@
 import * as Y from "yjs";
 import { BODY_MAX_DEPTH } from "#shared/editor/check.ts";
+import { MENTION_TEXT_MAX, TABLE_MAX_COLUMNS } from "#shared/editor/extensions.ts";
+import { LINK_MAX } from "#shared/editor/links.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
+import { IMAGE_ALT_MAX } from "#shared/pages.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
+import { type ApplyClock, clocked, lookAtClock } from "./conflicts.ts";
 
 /*
  * The structure walk of an edit's scratch (docs/design/m5-coediting.md,
@@ -23,6 +27,16 @@ import { BODY_FRAGMENT } from "../pages/secrets.ts";
  * `checkBody()` anyway, and y-prosemirror converts, and Yjs deletes and
  * collects, a type's children by recursion, so a deeper chain would reach
  * them first.
+ *
+ * Each attribute's and mark's value is held to what the schema itself
+ * holds there, its kind and its length, before the conversion reads it
+ * (EDIT-OPUS-27, ruling 78). The conversion copies a mark's value into
+ * every text under it, so one long value written once in an edit grew,
+ * in the JSON after it, by the number of texts: an href of 250,000
+ * letters over 3,600 texts, 326 KB of update, made JSON past the heap. A
+ * value outside the schema's own bound fails `checkBody()` anyway, and no
+ * honest tab writes one, since each value it writes comes from a node of
+ * its own editor that its own check passed.
  */
 
 /** Any shared type. Yjs types each by its event, so only `any` holds the fragment and the types under it in one map. */
@@ -43,46 +57,83 @@ const ELEMENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
  */
 const MARKS: ReadonlyMap<string, ReadonlySet<string>> = new Map(Object.entries(editorSchema.marks).map(([name, type]) => [name, new Set(Object.keys(type.spec.attrs ?? {}))]));
 
-/** A plain value an attribute holds: null, a string, a finite number or a boolean. JSON holds no other number. */
-function isScalar(value: unknown): boolean {
-  return value === null || typeof value === "string" || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value));
+/**
+ * What each attribute of the schema's nodes and marks may hold, by its
+ * key, which no two of them use for values of different kinds: a string
+ * of at most so many UTF-16 units, a number, a boolean, or a cell's
+ * column widths. A bound the schema counts in code points is doubled
+ * here, since a code point takes two units at most. A handle is a UUID of
+ * 36 characters. Null passes for every key. A key the map lacks holds
+ * nothing, and a test holds the map to every attribute of the schema.
+ */
+export const ATTR_VALUES: ReadonlyMap<string, number | "number" | "boolean" | "widths"> = new Map<string, number | "number" | "boolean" | "widths">([
+  ["href", LINK_MAX],
+  ["link", 36],
+  ["asset", 36],
+  ["text", 2 * MENTION_TEXT_MAX],
+  ["alt", 2 * IMAGE_ALT_MAX],
+  ["level", "number"],
+  ["start", "number"],
+  ["checked", "boolean"],
+  ["colspan", "number"],
+  ["rowspan", "number"],
+  ["colwidth", "widths"],
+]);
+
+function isNumber(value: unknown): boolean {
+  return typeof value === "number" && Number.isFinite(value);
 }
 
-/** An attribute's value: a scalar or an array of them, as a column's widths are. */
-function isPlainValue(value: unknown): boolean {
-  return isScalar(value) || (Array.isArray(value) && value.every(isScalar));
+/**
+ * Whether a value fits its attribute's key in `ATTR_VALUES`: null, or a
+ * scalar of the key's kind and length. The one list is a cell's column
+ * widths, at most a table's columns, each a number. JSON holds no other
+ * number than a finite one.
+ */
+function isAttrValue(key: string, value: unknown): boolean {
+  if (value === null) return true;
+  const kind = ATTR_VALUES.get(key);
+  if (typeof kind === "number") return typeof value === "string" && value.length <= kind;
+  if (kind === "number") return isNumber(value);
+  if (kind === "boolean") return typeof value === "boolean";
+  return kind === "widths" && Array.isArray(value) && value.length <= TABLE_MAX_COLUMNS && value.every(isNumber);
 }
 
-/** A format's value: null, which ends the mark, or an object of the mark's attributes with plain values. */
+/** A format's value: null, which ends the mark, or a plain object of the mark's attributes, each value fitting its key. */
 function isMarkValue(mark: ReadonlySet<string>, value: unknown): boolean {
   if (value === null) return true;
   if (typeof value !== "object" || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) return false;
-  return Object.entries(value).every(([key, attr]) => mark.has(key) && isPlainValue(attr));
+  return Object.entries(value).every(([key, attr]) => mark.has(key) && isAttrValue(key, attr));
 }
 
 /**
  * Whether every struct of a document passes the walk: the root holds the
  * fragment alone, the fragment and each element a list of elements and
  * texts, an element map entries keyed by its schema node's attributes
- * with plain values, a text strings and formats of the schema's marks,
- * and each element names a schema node other than the document, text and
- * a secret. A `GC` struct passes anywhere. A `Skip`, which no store
- * should hold, does not.
+ * with values that fit them, a text strings and formats of the schema's
+ * marks, and each element names a schema node other than the document,
+ * text and a secret. A `GC` struct passes anywhere. A `Skip`, which no
+ * store should hold, does not. It runs on `clock`, as an apply does, and
+ * looks at it for each struct (ruling 77), so it throws `ApplyPastClock`
+ * once the clock is spent.
  */
-export function walkPasses(ydoc: Y.Doc): boolean {
+export function walkPasses(ydoc: Y.Doc, clock: ApplyClock | number | null): boolean {
   if (ydoc.share.size !== 1) return false;
   const fragment = ydoc.share.get(BODY_FRAGMENT);
   if (!(fragment instanceof Y.XmlFragment) || fragment.constructor !== Y.XmlFragment) return false;
   const depths = new Map<AnyType, number>([[fragment, 0]]);
-  for (const structs of ydoc.store.clients.values()) {
-    for (const struct of structs) {
-      if (struct instanceof Y.GC) continue;
-      if (!(struct instanceof Y.Item) || !itemPasses(struct, fragment, depths) || !inOwnList(ydoc, struct, struct.origin) || !inOwnList(ydoc, struct, struct.rightOrigin)) return false;
+  return clocked(clock, () => {
+    for (const structs of ydoc.store.clients.values()) {
+      for (const struct of structs) {
+        lookAtClock();
+        if (struct instanceof Y.GC) continue;
+        if (!(struct instanceof Y.Item) || !itemPasses(struct, fragment, depths) || !inOwnList(ydoc, struct, struct.origin) || !inOwnList(ydoc, struct, struct.rightOrigin)) return false;
+      }
     }
-  }
-  return true;
+    return true;
+  });
 }
 
 /**
@@ -105,7 +156,8 @@ function itemPasses(item: Y.Item, fragment: Y.XmlFragment, depths: Map<AnyType, 
     if (ELEMENTS.get((parent as Y.XmlElement).nodeName)?.has(item.parentSub) !== true) return false;
     if (content instanceof Y.ContentDeleted) return true;
     // An attribute's values set one after another merge into one item once deleted, as a scratch keeps them, and only a live one is read.
-    return content instanceof Y.ContentAny && (item.deleted || content.arr.length === 1) && content.arr.every(isPlainValue);
+    const key = item.parentSub;
+    return content instanceof Y.ContentAny && (item.deleted || content.arr.length === 1) && content.arr.every((value) => isAttrValue(key, value));
   }
   if (parent.constructor === Y.XmlText) {
     if (content instanceof Y.ContentDeleted || content instanceof Y.ContentString) return true;
