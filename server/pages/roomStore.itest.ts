@@ -105,6 +105,8 @@ type Store = {
   disk?: FreeDisk;
   /** New mention handles the documents hold, each with its target. */
   newLinks?: Record<string, string>;
+  /** Handles the room's corrections renewed, each with its old row's target and label. */
+  renewed?: RoomWrite["renewed"];
 };
 
 /** Stores the room's documents `writes` names, as the room's store gives them to `storeRoomPage()`. */
@@ -130,7 +132,7 @@ async function store(w: World, s: Store): Promise<number> {
     return { id, at: places.get(id)!.at, place: places.get(id)!.place, body: json, bytes: Buffer.byteLength(JSON.stringify(json)) };
   });
   const at = new Date(Math.max(...[...s.writes.values()].map((d) => d.getTime()))).toISOString();
-  const room: RoomWrite = { states, times, histories: new Map([...fresh].map(([id, f]) => [id, f.history])), at, places, took: s.took ?? new Set() };
+  const room: RoomWrite = { states, times, histories: new Map([...fresh].map(([id, f]) => [id, f.history])), at, places, took: s.took ?? new Set(), renewed: s.renewed ?? new Map() };
   const baseRev = s.baseRev ?? (await storedBody(w.page)).body_rev;
   return withScope(pool, { account: w.dm, campaign: w.campaign }, (tx) =>
     storeRoomPage(tx, deps(s.disk ?? freeDisk), { account: w.dm, campaign: w.campaign }, w.page, async () => ({
@@ -203,6 +205,35 @@ describe("a room's store takes what the room accepted (LIVE-ASTRA-09)", () => {
     assert.deepEqual((stored.content?.[0] as { content: unknown[] }).content[1], { type: "pageMention", attrs: { link: handle, text: longer } }, "the rename's label");
     const row = await owner.query<{ label: string; target: string }>("select label, target_page_id::text as target from page_links where source_page_id = $1 and id = $2", [page, handle]);
     assert.deepEqual(row.rows, [{ label: longer, target: mira }]);
+  });
+});
+
+describe("a room's store takes the handles its corrections renewed (LIVE-ASTRA-10)", () => {
+  test("stores a renewed mention of a page gone for good with its label and no target, and a renewed page link with its target", async () => {
+    const dm = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+    const lantern = await insertPage(owner, { campaign, title: "Lantern" });
+    // The room renewed both handles before the store, so no row holds them and no save could name the mention's target.
+    const mention = randomUUID();
+    const link = randomUUID();
+    const body = doc(paragraph(text("Ask "), { type: "pageMention", attrs: { link: mention, text: "Mira" } }, text(" by "), { type: "text", text: "the lantern", marks: [{ type: "pageLink", attrs: { link } }] }));
+    const page = await insertPage(owner, { campaign, body });
+    const loaded = await loadRoom(pool, { warn: () => undefined, error: () => undefined })(campaign, dm, page);
+    assert.ok("room" in loaded);
+    const w: World = { campaign, dm, page, room: loaded.room, secrets: [] };
+    await assert.rejects(store(w, { writes: new Map([["body", new Date()]]) }), (err: Error & { code?: string }) => err.code === "link_refused", "with no renewals the mention has no label");
+    const renewed = new Map([
+      [mention, { target: null, label: "Mira" }],
+      [link, { target: lantern, label: null }],
+    ]);
+    await store(w, { writes: new Map([["body", new Date()]]), renewed });
+    const rows = await owner.query<{ id: string; label: string | null; target: string | null }>("select id::text as id, label, target_page_id::text as target from page_links where source_page_id = $1 order by label nulls last", [page]);
+    assert.deepEqual(rows.rows, [
+      { id: mention, label: "Mira", target: null },
+      { id: link, label: null, target: lantern },
+    ]);
+    const stored = (await storedBody(page)).body;
+    assert.deepEqual((stored.content?.[0] as { content: unknown[] }).content[1], { type: "pageMention", attrs: { link: mention, text: "Mira" } });
   });
 });
 

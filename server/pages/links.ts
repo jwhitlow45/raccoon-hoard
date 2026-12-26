@@ -144,9 +144,11 @@ export async function linkRowsOf(tx: Queryable, campaignId: string, pageId: stri
  * A kept secret's mentions are its stored body's, which no save sends, so
  * none of them is refused here. A new page link whose target the writer
  * cannot read is refused here too, so one answer names every handle the
- * save cannot take, as milestone 3's did.
+ * save cannot take, as milestone 3's did. A room's store passes the
+ * handles its corrections renewed as `renewed`, each mention's with the
+ * label its old row had, which it takes as a row's (LIVE-ASTRA-10).
  */
-export async function planLabels(tx: Queryable, campaignId: string, rows: readonly Row[], sources: readonly LinkSource[], newLinks: Readonly<Record<string, string>>, kept: ReadonlySet<string>): Promise<{ labels: Map<string, string>; refused: string[] }> {
+export async function planLabels(tx: Queryable, campaignId: string, rows: readonly Row[], sources: readonly LinkSource[], newLinks: Readonly<Record<string, string>>, kept: ReadonlySet<string>, renewed: ReadonlyMap<string, string | null> = new Map()): Promise<{ labels: Map<string, string>; refused: string[] }> {
   const byHandle = new Map(rows.map((r) => [r.id, r]));
   const labels = new Map<string, string>();
   const refused = new Set<string>();
@@ -174,6 +176,12 @@ export async function planLabels(tx: Queryable, campaignId: string, rows: readon
         if (row !== undefined) {
           if (row.label === null) refused.add(link.handle);
           else labels.set(link.handle, row.label);
+          continue;
+        }
+        const label = renewed.get(link.handle);
+        if (label !== undefined) {
+          if (label === null) refused.add(link.handle);
+          else labels.set(link.handle, label);
           continue;
         }
         // A mention met again keeps the text of its first place. No handle is a page link's too (`MIXED_HANDLE`).
