@@ -184,3 +184,81 @@ test("with reloads, a word made secret stands in public only where a reload forg
     400,
   );
 });
+
+/**
+ * Two tabs that only type, make blocks secret, send, take what the room
+ * sends and reload: nobody deletes a word, so a word that stands nowhere
+ * at the end went silently, unless its tab was refused and met the
+ * conflict words (EDIT-OPUS-32, EDIT-FABLE-34). Several relays can take a
+ * tab's waiting words before it reloads, and half the runs play ruling
+ * 89's order, so they reach that often.
+ */
+const SILENT = { ...Object.fromEntries(KINDS.map(([k]) => [k, 0])), type: 30, makeSecret: 8, send: 17, process: 20, deliver: 20, reloadTab: 5 };
+
+/**
+ * Ruling 89's order with random ops between its steps: tab 1 types into a
+ * block tab 0 then makes secret, takes that relay, types into another
+ * block, and takes the relay of tab 0's second action before it reloads.
+ * Random lists of the kinds above reach a second relay over a kept copy
+ * almost never, since a tab sends its words long before two actions pass.
+ * Where only actions take words, the copy's first word is refused whether
+ * or not the copy was renewed, so what the renewal saves shows only after
+ * a plain removal, which the model's fixed test of ruling 89 plays.
+ */
+function renewalOrders(): fc.Arbitrary<Op[]> {
+  const n = fc.nat();
+  const noise = fc.array(fc.tuple(fc.nat({ max: 12 }), ops(SILENT).map((l) => l[0]!)), { maxLength: 10 });
+  return fc.tuple(n, n, n, n, fc.nat({ max: 2 }), fc.nat({ max: 2 }), fc.boolean(), noise).map(([i, x, j, y, early, late, sendFirst, extra]) => {
+    const at = (kind: Kind, tab: number, b = 0, c = 0): Op => ({ kind, tab, a: 0, b, c, d: 0 });
+    const steps: Op[][] = [
+      [at("type", 1, i, x)],
+      sendFirst ? [at("send", 1)] : [],
+      [at("makeSecret", 0, i), at("send", 0), at("process", 0)],
+      Array.from({ length: early + 1 }, () => at("deliver", 1)),
+      [at("type", 1, j, y)],
+      Array.from({ length: early + 1 }, () => at("deliver", 0)),
+      [at("makeSecret", 0, j), at("send", 0), at("process", 0)],
+      Array.from({ length: late + 1 }, () => at("deliver", 1)),
+      [at("reloadTab", 1)],
+    ];
+    const out: Op[] = [];
+    steps.forEach((group, k) => {
+      for (const [where, op] of extra) if (where === k) out.push(op);
+      out.push(...group);
+    });
+    return out;
+  });
+}
+
+test("tabs that only type, make secrets and reload never lose a word with nobody told", () => {
+  let renewed = 0;
+  let runs = 0;
+  holds(
+    fc.property(fc.oneof(ops(SILENT), renewalOrders()), (list) => {
+      const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh", "ij"] });
+      const typedBy = new Map<string, number>();
+      let next = 0x5000;
+      for (const op of list) {
+        const t = op.tab % 2;
+        if (op.kind === "type") {
+          const word = String.fromCharCode(next++);
+          const docs = w.docsOf(t);
+          if (w.type(t, docs[op.a % docs.length]!, op.b % 4, op.c % 4, word)) typedBy.set(word, t);
+        } else if (op.kind === "makeSecret") w.makeSecret(t, op.b % 4, 0, null);
+        else step(w, { ...op, tab: t });
+      }
+      assert.ok(w.drain(), "the room settles");
+      const told = [0, 1].map((t) => w.log.some((line) => new RegExp(`^tab ${t} answered (stale|waiting .*copy)`).test(line)));
+      const text = w.docs.map((d) => w.text(d)).join("");
+      assert.deepEqual(
+        [...typedBy].filter(([word, t]) => !text.includes(word) && !told[t]),
+        [],
+        w.log.join("\n"),
+      );
+      runs++;
+      if (w.reloadsRenewed > 0) renewed++;
+    }),
+    600,
+  );
+  assert.ok(renewed > runs / 100, `${renewed} of ${runs} runs reloaded a copy a second relay renewed`);
+});

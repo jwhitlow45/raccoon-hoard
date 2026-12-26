@@ -360,6 +360,14 @@ export type CopyPart = {
   base: Y.Snapshot;
   /** The IDs the copy's changes since `base` deleted, a deleted block standing for what it held. */
   own: DeleteSet;
+  /**
+   * The clients the copy names as its own in `own`'s state vector, those
+   * its waiting changes wrote. A struct of `update` counts as the copy's
+   * own, and so never as unseen, only under one of them: a reloaded copy
+   * can carry structs of others it took from relays, and the guard never
+   * takes the sender's word for whose they are (EDIT-OPUS-32).
+   */
+  mine: ReadonlySet<number>;
   /** The `body_rev` of the store whose secret action last took blocks from this document. */
   secretRev: number;
   /** The document's mark, or null. */
@@ -387,7 +395,8 @@ export type DocMark = { sv: ReadonlyMap<number, number>; relay: ReadonlyMap<numb
  * D-261222-166), for each document its secret action takes from or draws
  * from, or whose `secret_rev` is above the copy's `rev`. Its own deletions
  * O, its new structs N, what the room deleted and `base` does not hold R,
- * and the room's structs beyond `base` it did not make U answer `stale`:
+ * and the room's structs beyond `base` it did not make under a client it
+ * names as its own U answer `stale`:
  *
  * - when O and R share an ID: two moves of the same words, or a deletion
  *   of a block an action took, share their deletion, whatever block the
@@ -534,7 +543,7 @@ function movesMark(edit: { gains: boolean; sawMark: boolean; typed: boolean; bas
 }
 
 function meetsDeleted(room: Y.Doc, deletions: DeleteSet, copy: { update: Uint8Array; base: Y.Snapshot } | null): boolean {
-  if (copy !== null) return new CopyView({ doc: "", room, update: copy.update, base: copy.base, own: deletions, secretRev: 0, mark: null, gains: false, typed: false }).ownMeetsUnseen();
+  if (copy !== null) return new CopyView({ doc: "", room, update: copy.update, base: copy.base, own: deletions, mine: new Set(), secretRev: 0, mark: null, gains: false, typed: false }).ownMeetsUnseen();
   for (const range of rangesOf(deletions)) {
     lookAtClock();
     let met = false;
@@ -571,7 +580,7 @@ class CopyView {
     const made: IdRange[] = [];
     for (const s of this.#decoded.structs) {
       lookAtClock();
-      if (!(s instanceof Y.Skip)) made.push({ client: s.id.client, clock: s.id.clock, len: s.length });
+      if (!(s instanceof Y.Skip) && part.mine.has(s.id.client)) made.push({ client: s.id.client, clock: s.id.clock, len: s.length });
     }
     this.#made = new RangeIndex(made);
     this.#own = new RangeIndex(rangesOf(part.own));
@@ -634,7 +643,7 @@ class CopyView {
     return found;
   }
 
-  /** Each struct of the room past `base`'s state vector that the copy did not make, with the first clock of its unseen part. */
+  /** Each struct of the room past `base`'s state vector that the copy did not make under a client of its own, with the first clock of its unseen part. */
   #eachUnseen(visit: (s: Y.Item | Y.GC, from: number) => void): void {
     for (const [client, structs] of this.#part.room.store.clients) {
       const known = this.#part.base.sv.get(client) ?? 0;
