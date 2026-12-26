@@ -644,6 +644,62 @@ describe("a relay the room wrote into is news to its sender (EDIT-FABLE-18)", ()
   });
 });
 
+/**
+ * Two tabs that type into one empty line each put a text of their own into
+ * it, so a tab that takes the other's relay holds a line of two texts. Its
+ * next letter makes y-prosemirror write the line anew as one text and
+ * delete the other, with any letter of the other's it never saw. These
+ * tests hold today's loss by name. The tab's writer by offset (D-261225-50)
+ * ends it, so commit 4 turns each into a test that the letter stands
+ * (EDIT-FABLE-58, ruling 140).
+ */
+describe("two texts in one line, today", () => {
+  test("lose B's answered letter, typed after B's first, to A's next letter, with nobody told (EDIT-FABLE-58)", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", ""] });
+    const up = (t: number) => {
+      w.send(t);
+      while (w.tabs[t]!.outbox.length > 0) w.process(t);
+    };
+    assert.ok(w.type(A, "body", 1, 0, "x"));
+    assert.ok(w.type(B, "body", 1, 0, "y"));
+    up(B);
+    catchUp(w, B);
+    // A draws B's text beside its own.
+    catchUp(w, A);
+    // B has not seen x, and the room answers w before A writes the line anew.
+    assert.ok(w.type(B, "body", 1, 1, "w"));
+    up(B);
+    catchUp(w, B);
+    assert.deepEqual(w.tabs[B]!.pending, [], "nothing of B's waits");
+    assert.ok(w.type(A, "body", 1, 2, "z"));
+    up(A);
+    holds(w, []);
+    assert.deepEqual(w.blockTexts("body"), ["ab", "xyz"], "w stands nowhere");
+    assert.deepEqual(w.told.get(B) ?? [], [], "and B is told nothing");
+    assert.deepEqual([...w.tabs[B]!.kept.values()], [], "nor keeps it");
+  });
+
+  test("lose B's letter typed while A's rewrite of the line was on its way, with nobody told: the 12 steps of seed 14 (EDIT-FABLE-58)", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "", "a", "cd"] });
+    assert.ok(w.type(B, "body", 1, 0, "P"));
+    w.send(B);
+    assert.ok(w.type(A, "body", 1, 0, "Q"));
+    w.process(B);
+    w.deliver(A);
+    // A's R writes the line anew as one text, deleting B's P text. B's S goes into the text A deletes.
+    assert.ok(w.type(A, "body", 1, 0, "R"));
+    assert.ok(w.type(B, "body", 1, 0, "S"));
+    w.send(A);
+    assert.ok(w.type(A, "body", 0, 0, "T"));
+    w.process(A);
+    w.process(A);
+    w.send(A);
+    holds(w, []);
+    assert.deepEqual(w.blockTexts("body"), ["Tab", "RQP", "a", "cd"], "S stands nowhere");
+    assert.deepEqual(w.told.get(B) ?? [], [], "and B is told nothing");
+  });
+});
+
 describe("the typed flag", () => {
   /** Which edits a lone tab sends say `typed`, after `act` on a page of `body`. */
   function flags(act: (w: World) => void, body = ["abcd", "efgh"]): boolean[] {

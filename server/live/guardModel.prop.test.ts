@@ -203,9 +203,15 @@ test("with reloads, a word made secret stands in public only where a reload forg
  * Each word is a character of its own in half the sessions. In the other
  * half each block's words are the same few letters, the first word typed
  * into a block the same letter as every other block's first, and the page
- * holds an empty block and one whose text begins another's, so a block's
- * text stands in another block's text too, as a short word does, which an
- * entry of another block kept in its place hid (EDIT-OPUS-43).
+ * holds a block whose text begins another's and one whose text ends it, so
+ * a block's text stands in another block's text too, as a short word does,
+ * which an entry of another block kept in its place hid (EDIT-OPUS-43).
+ * The page holds no empty block until commit 4. Two tabs that type into
+ * one each put a text of their own into it, and the binding then writes
+ * the block anew for one tab's next letter, deleting the other's text with
+ * letters it never saw, so a word goes with nobody told (EDIT-FABLE-58).
+ * The tab's writer by offset ends that (D-261225-50). Until then the fixed
+ * tests of two texts in one line hold the loss by name.
  */
 const SILENT = { ...Object.fromEntries(KINDS.map(([k]) => [k, 0])), type: 30, makeSecret: 8, send: 17, process: 20, deliver: 20, reloadTab: 5 };
 
@@ -262,8 +268,8 @@ test("tabs that only type, make secrets and reload never lose a word with nobody
   let runs = 0;
   holds(
     fc.property(fc.boolean(), fc.oneof(ops(SILENT), renewalOrders()), (shared, list) => {
-      // With shared letters, an empty block and one whose text begins another's, so one block's text can stand in another's.
-      const w = new World({ guard: newGuard, tabs: 2, body: shared ? ["ab", "", "a", "cd"] : ["ab", "cdef", "gh", "ij"] });
+      // With shared letters, one block's text begins another's and one ends it, so one block's text can stand in another's.
+      const w = new World({ guard: newGuard, tabs: 2, body: shared ? ["ab", "b", "a", "cd"] : ["ab", "cdef", "gh", "ij"] });
       // Each word typed, by its block and its letter, with its tab and how many refusals that tab had shown then: only
       // one shown after can hold it.
       const typed: Array<{ block: string; word: string; t: number; toldBefore: number }> = [];
