@@ -9,6 +9,7 @@ import { LiveId } from "#shared/live/messages.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { bodyImages, usableImages } from "../pages/images.ts";
 import { linkRowsOf, planLabels, type LinkRow } from "../pages/links.ts";
+import { type ApplyClock, clocked, lookAtClock } from "./conflicts.ts";
 import { ROOM_ORIGIN, type Scratch } from "./scratch.ts";
 
 /*
@@ -197,7 +198,7 @@ export async function planCorrections(tx: Queryable, campaignId: string, pageId:
     new Set(),
   );
   const usable = await usableImages(tx, campaignId, pageId, ownerId, images);
-  const renew = renewals(page.order.map((doc) => ({ doc, kinds: changedKinds.get(doc) ?? page.unchanged.get(doc) ?? new Map() })));
+  const renew = renewals(page.order.map((doc) => ({ doc, kinds: changedKinds.get(doc) ?? page.unchanged.get(doc) ?? new Map() })), null);
   const refusedSet = new Set(refused);
   const out = new Map<string, CorrectionPlan>();
   for (const part of parts) {
@@ -241,9 +242,14 @@ export type RenewalSource = { doc: string; kinds: HandleKinds };
  * holds it. A part holding one handle as both kinds keeps it, and the
  * whole document's bounds refuse it as `invalid`, as a save does. A
  * renewed handle has no row of its own: its target and its label are its
- * old handle's.
+ * old handle's. It runs on `clock`, which the plan looks at at each step
+ * (ruling 77).
  */
-export function renewals(sources: readonly RenewalSource[]): Map<string, Map<string, string>> {
+export function renewals(sources: readonly RenewalSource[], clock: ApplyClock | number | null): Map<string, Map<string, string>> {
+  return clocked(clock, () => renewalsOf(sources));
+}
+
+function renewalsOf(sources: readonly RenewalSource[]): Map<string, Map<string, string>> {
   const bodyKinds: HandleKinds = sources.find((s) => s.doc === "body")?.kinds ?? new Map();
   const secrets = sources
     .filter((s) => s.doc !== "body")
@@ -251,7 +257,7 @@ export function renewals(sources: readonly RenewalSource[]): Map<string, Map<str
       const other = [...s.kinds].filter(([h, k]) => [...(bodyKinds.get(h) ?? [])].some((b) => !k.has(b))).map(([h]) => h);
       return { id: s.doc, handles: new Set(s.kinds.keys()), other: new Set(other) };
     });
-  return renewalPlan(secrets);
+  return renewalPlan(secrets, lookAtClock);
 }
 
 /** The kinds, `"mention"` or `"pageLink"`, each handle of a part names, all a renewal reads of it. */
