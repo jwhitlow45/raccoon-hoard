@@ -187,12 +187,16 @@ export function MenuLink({ sign, style, children, ...rest }: AnchorHTMLAttribute
   );
 }
 
-/** A list that waits: it takes no choice, and no key but those that leave it. */
+/** Whether a key pressed on a list is none of the list's own: it leaves the list, or is a shortcut of the browser's. F4 opens the list, and so does Alt with an arrow down. */
+const passesList = (e: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey">): boolean =>
+  e.key === "Tab" || e.key === "Escape" || e.metaKey || e.ctrlKey || (/^F\d+$/.test(e.key) && e.key !== "F4") || (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight"));
+
+/** A list that waits: it takes no choice and no key of its own. */
 const WAITS = {
   "aria-disabled": true,
   onChange: () => {},
   onKeyDown: (e) => {
-    if (e.key !== "Tab" && e.key !== "Escape") e.preventDefault();
+    if (!passesList(e)) e.preventDefault();
   },
 } satisfies SelectHTMLAttributes<HTMLSelectElement>;
 
