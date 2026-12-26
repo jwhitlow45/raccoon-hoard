@@ -28,8 +28,9 @@ type Formatted = Y.AbstractType<unknown> & { _hasFormatting?: boolean };
 
 /**
  * A new document whose marks are cleaned after a remote change with each
- * run of deleted items walked once. Every document that applies another
- * client's changes is made with it: a scratch, a room's and a tab's.
+ * run of deleted items walked once. A scratch and a room's documents are
+ * made with it, and the tab's take it with the editor's binding
+ * (docs/design/m5-coediting.md, section 13, item 5, LIVE-ASTRA-14).
  */
 export function liveDoc(opts: { gc?: boolean } = {}): Y.Doc {
   const ydoc = new Y.Doc(opts);
