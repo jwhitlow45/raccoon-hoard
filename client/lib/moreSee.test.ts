@@ -1134,6 +1134,32 @@ test("a text the device held as the page opened is asked about like any other on
   }
 });
 
+test("a name the device held, which a title typed meanwhile goes over, is another DM's to one typed after that title was discarded, stored or refused (NL-07)", async () => {
+  for (const ends of ["discarded", "stored", "refused"]) {
+    const net = { online: true, lost: false };
+    const s = await opened(new Server(), { kept: { title: "alive" }, online: () => net.online, lost: () => net.lost });
+    s.type("title", "missing");
+    s.server.wrote("title", "alive");
+    s.read();
+    await settled();
+    if (ends === "discarded") s.drop("title");
+    else {
+      Object.assign(net, ends === "stored" ? { lost: true } : { online: false });
+      s.save("title");
+      await settled();
+      Object.assign(net, { online: true, lost: false });
+    }
+    s.server.wrote("title", ends === "stored" ? "missing" : "retired");
+    s.read();
+    await settled();
+    s.type("title", "gone");
+    s.server.wrote("title", "alive");
+    s.save("title");
+    await settled();
+    assert.deepEqual([s.server.stored.title, s.asks("title")?.stored, s.text("title")], ["alive", "alive", "gone"], ends);
+  }
+});
+
 test("a DM alone on one screen is never asked, however fast they type and whatever becomes of the answers, and their last text is stored", async () => {
   const step = fc.record({ part: fc.constantFrom<Part>(...PARTS), do: fc.constantFrom("type", "type", "save", "save", "answer", "answer", "offline", "lost", "online", "read") });
   await fc.assert(

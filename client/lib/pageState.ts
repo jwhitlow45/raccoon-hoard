@@ -327,8 +327,8 @@ export type PageState = {
   ended: boolean;
 };
 
-/** A title this screen sent, by its edit. */
-export type TitleSent = { title: string; edit: Edit | undefined; unheard: boolean };
+/** A title this screen sent, by its edit, or with `along` one of the device's that the title typed meanwhile goes over (`devicesUntold()`), and no title typed after that one (NL-07). */
+export type TitleSent = { title: string; edit: Edit | undefined; unheard: boolean; along?: true };
 
 /** Why the Other names wait, and the list they show meanwhile (`PageState.namesWait`). */
 export type NamesWait = { list: readonly string[]; until: "copy" } | { list: readonly string[]; until: "read"; after: number; error: string | null };
@@ -1078,7 +1078,7 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       const { base, ...seen } = event.seen ?? seenNow(state, event.key);
       const draft: Draft = { value: event.value, version: next, state: "typing", error: null, edit, ...seen, ...(event.key === TITLE || base === undefined ? {} : { base }), ...waited };
       // One edit goes over the title the screen showed when its typing began.
-      const over = event.key !== TITLE ? {} : base !== undefined ? titlesOver(base) : !begun(state, TITLE) && state.server !== null ? { titleOver: serverText(state.server, TITLE) } : {};
+      const over = event.key !== TITLE ? {} : base !== undefined ? titlesOver(base) : !begun(state, TITLE) && state.server !== null ? { titleOver: serverText(state.server, TITLE), titlesSent: state.titlesSent.filter((sent) => sent.along !== true) } : {};
       return { ...state, ...over, next, typed: latestOf(state.typed, { [event.key]: edit }), drafts: { ...state.drafts, [event.key]: draft } };
     }
     case "submit":
@@ -1523,7 +1523,7 @@ function devicesUntold(state: PageState, page: Page): Pick<PageState, "deviceTex
   const left = Object.fromEntries(Object.entries(deviceTexts).filter(untold));
   const title = deviceTexts[TITLE];
   const typedOver = title !== undefined && left[TITLE] === undefined && begun(state, TITLE);
-  return { deviceTexts: left, titlesSent: typedOver ? [...titlesSent, { title, edit: undefined, unheard: true }] : titlesSent };
+  return { deviceTexts: left, titlesSent: typedOver ? [...titlesSent, { title, edit: undefined, unheard: true, along: true }] : titlesSent };
 }
 
 /**
