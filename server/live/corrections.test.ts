@@ -9,7 +9,8 @@ import { RICH_BODY } from "../fixtures/richBody.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
 import { checkPart, convertPart } from "./bounds.ts";
 import { renewedHandle } from "#shared/editor/renewal.ts";
-import { correctJson, handleKinds, planCorrections, renewals, writeCorrected, type PageHandles } from "./corrections.ts";
+import { ApplyClock, ApplyPastClock } from "./conflicts.ts";
+import { correctJson, handleKinds, planCorrections, renewals, ScratchMismatch, writeCorrected, type PageHandles } from "./corrections.ts";
 import { makeScratch, type Scratch } from "./scratch.ts";
 import { walkPasses } from "./walk.ts";
 
@@ -44,7 +45,7 @@ describe("a part's corrections", () => {
     const all = correctJson(json, { dropMentions: new Set([MENTION]), unlink: new Set([PAGE_LINK]), dropImages: new Set([IMAGE]), renew: new Map([[kept, fresh]]), labels: new Map([[kept, "Kept's row"]]) });
     assert.deepEqual(all.json, { type: "doc", content: [p(text("Ask "), text(" or "), mention(fresh, "Kept's row")), p(text("the inn", [{ type: "bold" }])), p(text("the docks", [linkMark(fresh)]))] });
     assert.deepEqual(all.removed, { handles: [MENTION, PAGE_LINK], images: [IMAGE] });
-    assert.deepEqual(correctJson(json, {}), { json, changed: false, removed: { handles: [], images: [] } }, "nothing to correct, the same JSON");
+    assert.deepEqual(correctJson(json, {}), { json, changed: false, removed: { handles: [], images: [] }, dropped: new Set() }, "nothing to correct, the same JSON");
   });
 
   test("take away a mention the plan's labels do not name, so no client's text stands for it, and keep one where the plan gives no labels (EDIT-FABLE-7)", () => {
@@ -60,7 +61,7 @@ describe("a part's corrections", () => {
     const drop = { dropImages: new Set([IMAGE]) };
     const only = { type: "doc", content: [img] } as BodyJson;
     assert.deepEqual(correctJson(only, drop).json, { type: "doc", content: [{ type: "paragraph" }] }, "a body or a secret's top level");
-    assert.deepEqual(correctJson({ type: "doc" }, {}), { json: { type: "doc", content: [{ type: "paragraph" }] }, changed: true, removed: { handles: [], images: [] } });
+    assert.deepEqual(correctJson({ type: "doc" }, {}), { json: { type: "doc", content: [{ type: "paragraph" }] }, changed: true, removed: { handles: [], images: [] }, dropped: new Set() });
     const cell = (type: string) => ({ type, attrs: { colspan: 1, rowspan: 1, colwidth: null }, content: [img] });
     const nested = { type: "doc", content: [{ type: "blockquote", content: [img] }, { type: "table", content: [{ type: "tableRow", content: [cell("tableHeader"), cell("tableCell")] }] }] } as BodyJson;
     const corrected = correctJson(nested, drop);
@@ -77,10 +78,10 @@ describe("a part's corrections", () => {
     const fresh = randomUUID();
     const corrected = correctJson(converted.json, { labels: new Map([[MENTION, "Mira Vell"]]), renew: new Map([[PAGE_LINK, fresh]]), dropImages: new Set([IMAGE]) });
     const before = Y.encodeStateVector(scratch.ydoc);
-    writeCorrected(scratch, converted.meta, corrected.json);
+    writeCorrected(scratch, converted.json, corrected, null);
     const difference = Y.decodeUpdate(Y.encodeStateAsUpdate(scratch.ydoc, before));
     assert.ok(difference.structs.length > 0 && difference.structs.every((s) => s.id.client === ROOM_CLIENT), "the room's client wrote every struct");
-    assert.ok(difference.structs.length < 12, `${difference.structs.length} structs, not the whole body again`);
+    assert.ok(difference.structs.length < 8, `${difference.structs.length} structs, not the whole body again`);
     assert.ok(walkPasses(scratch.ydoc, null));
     const again = checkPart(convertPart(scratch)?.json, true, null, null);
     const expected = checkPart(corrected.json, true, null, null);
@@ -112,7 +113,7 @@ describe("a part's corrections", () => {
     assert.equal(checkPart(converted.json, true, null, null).ok, false, "merged, the bounds refuse it");
     const corrected = correctJson(converted.json, {});
     assert.equal(corrected.changed, true);
-    writeCorrected(scratch, converted.meta, corrected.json);
+    writeCorrected(scratch, converted.json, corrected, null);
     assert.ok(walkPasses(scratch.ydoc, null));
     const again = checkPart(convertPart(scratch)?.json, true, null, null);
     assert.ok(again.ok, "written, the bounds take it");
@@ -125,9 +126,103 @@ describe("a part's corrections", () => {
     const scratch = scratchOf({ type: "doc", content: [p(text("gone"))] });
     scratch.fragment.delete(0, 1);
     const converted = convertPart(scratch)!;
-    writeCorrected(scratch, converted.meta, correctJson(converted.json, {}).json);
+    writeCorrected(scratch, converted.json, correctJson(converted.json, {}), null);
     assert.equal(scratch.fragment.length, 1);
     assert.deepEqual(convertPart(scratch)?.json, { type: "doc", content: [{ type: "paragraph" }] });
+  });
+});
+
+describe("the corrections' writer (EDIT-FABLE-30, EDIT-FABLE-32, ruling 86)", () => {
+  const empty = { type: "paragraph" };
+  const quote = (...content: unknown[]) => ({ type: "blockquote", content });
+
+  /** Converts a scratch, corrects it by `plan`, writes it, and answers the nodes compared, with the scratch converted again. */
+  function corrected(scratch: Scratch, plan: Parameters<typeof correctJson>[1], clock: Parameters<typeof writeCorrected>[3] = null) {
+    const converted = convertPart(scratch)!;
+    const fixed = correctJson(converted.json, plan);
+    const compared = writeCorrected(scratch, converted.json, fixed, clock);
+    return { compared, json: fixed.json, again: convertPart(scratch)!.json };
+  }
+
+  test("compare each block once between two corrected mentions, 2,000 empty paragraphs and a quote in a quote of 2,000, where y-prosemirror compared blocks times blocks", () => {
+    const [m, n] = [2_000, 2_000];
+    const inner = quote(...Array.from({ length: n - 1 }, () => p(text("line"))), p(text("ask "), mention(MENTION, "Mira typed")));
+    const scratch = scratchOf({ type: "doc", content: [p(mention(MENTION, "Mira typed")), ...Array.from({ length: m }, () => empty), quote(inner)] });
+    const out = corrected(scratch, { labels: new Map([[MENTION, "Mira Vell"]]) });
+    // The top level's blocks, the quote's one, the inner quote's and each changed paragraph's inline nodes.
+    assert.ok(out.compared <= m + n + 10, `${out.compared} nodes compared`);
+    assert.deepEqual(out.again, out.json);
+  });
+
+  test("delete each image a plan drops as that very item, so a word another tab typed unseen into the paragraph between stays in \"word1000\"", () => {
+    const image = { type: "image", attrs: { asset: IMAGE, alt: "" } };
+    const room = new Y.Doc();
+    room.clientID = 41;
+    prosemirrorJSONToYXmlFragment(editorSchema, { type: "doc", content: Array.from({ length: 2_000 }, (_, i) => p(text(`word${i}`))) }, room.getXmlFragment(BODY_FRAGMENT));
+    // The edit adds an image at each end, which the page's budget cannot hold.
+    const tab = new Y.Doc();
+    tab.clientID = 42;
+    Y.applyUpdate(tab, Y.encodeStateAsUpdate(room));
+    const fragment = tab.getXmlFragment(BODY_FRAGMENT);
+    const element = () => {
+      const el = new Y.XmlElement("image");
+      el.setAttribute("asset", IMAGE);
+      el.setAttribute("alt", "");
+      return el;
+    };
+    tab.transact(() => {
+      fragment.insert(0, [element()]);
+      fragment.insert(fragment.length, [element()]);
+    });
+    // Another tab types X at the end of "word1000" before it sees the correction.
+    const other = new Y.Doc();
+    other.clientID = 43;
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(room));
+    ((other.getXmlFragment(BODY_FRAGMENT).get(1000) as Y.XmlElement).get(0) as Y.XmlText).insert(8, "X");
+    const made = makeScratch(Y.encodeStateAsUpdate(room), Y.encodeStateAsUpdate(tab, Y.encodeStateVector(room)), ROOM_CLIENT);
+    assert.ok(made.ok);
+    const out = corrected(made.scratch, { dropImages: new Set([IMAGE]) });
+    assert.deepEqual(out.again, out.json);
+    const roomVector = Y.encodeStateVector(room);
+    const difference = Y.encodeStateAsUpdate(made.scratch.ydoc, roomVector);
+    assert.equal(Y.decodeUpdate(difference).structs.filter((s) => s.id.client === ROOM_CLIENT).length, 0, "the room wrote no struct, only the two deletions");
+    Y.applyUpdate(room, difference);
+    Y.applyUpdate(room, Y.encodeStateAsUpdate(other, roomVector));
+    const words = room.getXmlFragment(BODY_FRAGMENT).toArray().map((el) => ((el as Y.XmlElement).get(0) as Y.XmlText).toString());
+    assert.equal(words[1000], "word1000X");
+    assert.equal(words.length, 2_000);
+  });
+
+  test("join the texts a removed mention leaves side by side into the longest, writing the shorter one's words anew and no others", () => {
+    const scratch = scratchOf({ type: "doc", content: [p(text("ab", [{ type: "bold" }]), mention(MENTION, "Mira"), text("a longer sentence here"), mention(PAGE_LINK, "Inn"), text("c"))] });
+    const before = Y.encodeStateVector(scratch.ydoc);
+    const out = corrected(scratch, { dropMentions: new Set([MENTION, PAGE_LINK]) });
+    assert.deepEqual(out.again, { type: "doc", content: [p(text("ab", [{ type: "bold" }]), text("a longer sentence herec"))] });
+    const paragraph = scratch.fragment.get(0) as Y.XmlElement;
+    assert.equal(paragraph.length, 1, "one text left in the paragraph");
+    const written = Y.decodeUpdate(Y.encodeStateAsUpdate(scratch.ydoc, before)).structs.filter((s) => s instanceof Y.Item && s.content instanceof Y.ContentString);
+    assert.deepEqual(written.map((s) => ((s as Y.Item).content as Y.ContentString).str).sort(), ["ab", "c"]);
+  });
+
+  test("compare a text block of 10,000 inline nodes once each, its first and last mentions relabeled", () => {
+    const inline = Array.from({ length: 5_000 }, (_, i) => [text(`t${i} `), mention(PAGE_LINK, "Inn")]).flat();
+    const scratch = scratchOf({ type: "doc", content: [p(mention(MENTION, "Mira typed"), ...inline, mention(MENTION, "Mira typed"))] });
+    const out = corrected(scratch, { labels: new Map([[MENTION, "Mira Vell"], [PAGE_LINK, "Inn"]]) });
+    assert.ok(out.compared <= 10_010, `${out.compared} nodes compared`);
+    assert.deepEqual(out.again, out.json);
+  });
+
+  test("look at the clock it runs on for each node, so a spent clock stops a write of one label among many blocks (ruling 77)", () => {
+    const json = { type: "doc", content: [...Array.from({ length: 500 }, () => empty), p(mention(MENTION, "Mira typed"))] };
+    assert.throws(() => corrected(scratchOf(json), { labels: new Map([[MENTION, "Mira Vell"]]) }, new ApplyClock(0)), ApplyPastClock);
+    assert.ok(corrected(scratchOf(json), { labels: new Map([[MENTION, "Mira Vell"]]) }, 5_000).compared > 500);
+  });
+
+  test("refuse a scratch whose types do not stand where its JSON says, which no honest edit meets", () => {
+    const scratch = scratchOf({ type: "doc", content: [p(mention(MENTION, "Mira typed"))] });
+    const converted = convertPart(scratch)!;
+    scratch.fragment.insert(0, [new Y.XmlElement("paragraph")]);
+    assert.throws(() => writeCorrected(scratch, converted.json, correctJson(converted.json, { labels: new Map([[MENTION, "Mira Vell"]]) }), null), ScratchMismatch);
   });
 });
 

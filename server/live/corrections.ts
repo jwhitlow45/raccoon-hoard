@@ -1,5 +1,5 @@
 import { Fragment, type NodeType } from "@tiptap/pm/model";
-import { updateYFragment } from "y-prosemirror";
+import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { linkBlocks, type BlockLink } from "#shared/editor/handles.ts";
 import { renewalPlan } from "#shared/editor/renewal.ts";
@@ -18,11 +18,11 @@ import { ROOM_ORIGIN, type Scratch } from "./scratch.ts";
  * mention no row or target labels removed, a refused page link turned to
  * its typed words, an image the page's budget cannot use removed, and a
  * handle another part holds renewed. Each is decided on the part's JSON,
- * as a save decides it, and written into the scratch as the room's own,
- * through y-prosemirror's `updateYFragment()` as the binding writes a
- * change, so the difference the room takes carries it to every device and
- * the structure walk holds over it. No client's text ever stands for a
- * mention: a refused one goes whole, never as its words (D-261206-46).
+ * as a save decides it, and written into the scratch as the room's own by
+ * `writeCorrected()`, so the difference the room takes carries it to every
+ * device and the structure walk holds over it. No client's text ever
+ * stands for a mention: a refused one goes whole, never as its words
+ * (D-261206-46).
  */
 
 /** What the corrections change in one part, each a set decided by the caller under the editor's scope. */
@@ -43,8 +43,14 @@ export type CorrectionPlan = {
   renew?: ReadonlyMap<string, string>;
 };
 
-/** A part corrected: its JSON, whether anything changed, and the handles and image IDs it removed, which the sender's `update` names. */
-export type Corrected = { json: BodyJson; changed: boolean; removed: { handles: string[]; images: string[] } };
+/**
+ * A part corrected: its JSON, whether anything changed, the handles and
+ * image IDs it removed, which the sender's `update` names, and the nodes
+ * of the JSON before it that it removed, by identity, which
+ * `writeCorrected()` reads. Every node it left as it was is the same
+ * object in both.
+ */
+export type Corrected = { json: BodyJson; changed: boolean; removed: { handles: string[]; images: string[] }; dropped: ReadonlySet<object> };
 
 type Node = { type?: unknown; attrs?: Record<string, unknown>; marks?: Array<{ type?: unknown; attrs?: Record<string, unknown> }>; content?: Node[]; text?: unknown };
 
@@ -67,6 +73,7 @@ function needsBlock(type: unknown): boolean {
  * the walk, so it is at most 20 levels deep and the rewrite recurses.
  */
 export function correctJson(json: BodyJson, plan: CorrectionPlan): Corrected {
+  const dropped = new Set<object>();
   const removedHandles = new Set<string>();
   const removedImages = new Set<string>();
   let changed = false;
@@ -89,6 +96,7 @@ export function correctJson(json: BodyJson, plan: CorrectionPlan): Corrected {
       if (plan.dropMentions?.has(handle)) {
         changed = true;
         removedHandles.add(handle);
+        dropped.add(node);
         return null;
       }
       // A renewed mention keeps the label of the row its new one copies.
@@ -97,6 +105,7 @@ export function correctJson(json: BodyJson, plan: CorrectionPlan): Corrected {
       if (plan.labels !== undefined && label === undefined) {
         changed = true;
         removedHandles.add(handle);
+        dropped.add(node);
         return null;
       }
       if (fresh === undefined && (label === undefined || label === node.attrs.text)) return node;
@@ -106,6 +115,7 @@ export function correctJson(json: BodyJson, plan: CorrectionPlan): Corrected {
     if (node.type === "image" && typeof node.attrs?.asset === "string" && plan.dropImages?.has(node.attrs.asset)) {
       changed = true;
       removedImages.add(node.attrs.asset);
+      dropped.add(node);
       return null;
     }
     let out = node;
@@ -129,7 +139,7 @@ export function correctJson(json: BodyJson, plan: CorrectionPlan): Corrected {
     return out;
   };
   const out = rewrite(json as Node) as BodyJson;
-  return { json: out, changed, removed: { handles: [...removedHandles], images: [...removedImages] } };
+  return { json: out, changed, removed: { handles: [...removedHandles], images: [...removedImages] }, dropped };
 }
 
 /** A part an edit changed, as the corrections read it: `"body"` or a secret's ID, and its converted JSON. */
@@ -221,14 +231,248 @@ export async function planCorrections(tx: Queryable, campaignId: string, pageId:
   return out;
 }
 
+/** Thrown when a scratch's types do not stand where the JSON it converted to says, which no honest edit meets, and the edit answers `invalid`. */
+export class ScratchMismatch extends Error {
+  constructor() {
+    super("the scratch does not hold the JSON it converted to");
+  }
+}
+
+/** Each mark's format key, none set, so a text moved into another takes only its own marks. */
+const NO_MARKS: Readonly<Record<string, null>> = Object.fromEntries(Object.keys(editorSchema.marks).map((name) => [name, null]));
+
 /**
- * Writes a corrected part into its scratch as the room's own change, with
- * `meta`, y-prosemirror's map of the scratch's types to the nodes its
- * conversion made, so only what differs is written.
+ * Writes a part's corrections into its scratch as the room's own change,
+ * on `clock`, and answers how many nodes it compared (EDIT-FABLE-30,
+ * EDIT-FABLE-32, ruling 86). It walks the scratch's fragment beside the
+ * JSON the scratch converted to and the corrected JSON, child by child,
+ * into changed nodes only, since `correctJson()` leaves every unchanged
+ * node the same object, and writes each change itself: a label or a
+ * renewed handle as the element's attribute, a mark as a format over its
+ * text's range, a removed node as the deletion of that very item, last
+ * first, and the empty paragraph as a new block. A text block's mentions
+ * and texts are found by their offsets, since the conversion joins two
+ * neighboring texts with the same marks into one. Where a removed mention
+ * leaves texts side by side, the shorter ones go into the longest, so no
+ * more words are written anew than y-prosemirror wrote, which joined them
+ * into the first, and no tab's binding joins them later on its own, where
+ * two tabs would write the same words twice.
+ *
+ * y-prosemirror's `updateYFragment()` over the whole fragment compared the
+ * last changed block again for every unchanged block between two changes,
+ * blocks times blocks, with no write in between for the clock to look at:
+ * two wrong labels around 6,000 empty paragraphs cost 5.5 seconds. And two
+ * removed blocks made it write every block between anew, each block's
+ * text into the element before it, so a word another tab typed there
+ * unseen landed in the next paragraph. The walk looks at the clock for
+ * each node. A type that does not stand where the JSON says throws
+ * `ScratchMismatch`.
  */
-export function writeCorrected(scratch: Scratch, meta: Parameters<typeof updateYFragment>[3], json: BodyJson): void {
-  const node = editorSchema.nodeFromJSON(json);
-  scratch.ydoc.transact(() => updateYFragment(scratch.ydoc, scratch.fragment, node, meta), ROOM_ORIGIN);
+export function writeCorrected(scratch: Scratch, before: BodyJson, corrected: Corrected, clock: ApplyClock | number | null): number {
+  if (corrected.json === before) return 0;
+  return clocked(clock, () => {
+    let compared = 0;
+    scratch.ydoc.transact((transaction) => {
+      const writer = new CorrectionWriter(transaction, corrected.dropped);
+      writer.node(scratch.fragment, before as Node, corrected.json as Node);
+      compared = writer.compared;
+    }, ROOM_ORIGIN);
+    return compared;
+  });
+}
+
+/** An inline node's length in a text block: a text's UTF-16 units, as Yjs counts a text's, and 1 for any other. */
+function inlineLength(node: Node): number {
+  return node.type === "text" ? (typeof node.text === "string" ? node.text.length : 0) : 1;
+}
+
+/** A child's length in a text block, as `inlineLength()` counts the node it converted to. */
+function childLength(child: Y.XmlElement | Y.XmlText): number {
+  return child instanceof Y.XmlText ? child.length : 1;
+}
+
+/** The formats that turn a text's marks before into its marks after, null for a mark that goes, or null when they are the same. */
+function markChanges(was: Node["marks"] = [], now: Node["marks"] = []): Record<string, unknown> | null {
+  const out: Record<string, unknown> = {};
+  let any = false;
+  const after = new Map(now.map((mark) => [String(mark.type), mark.attrs ?? {}]));
+  const before = new Map(was.map((mark) => [String(mark.type), mark.attrs ?? {}]));
+  for (const type of before.keys()) {
+    if (!after.has(type)) {
+      out[type] = null;
+      any = true;
+    }
+  }
+  for (const [type, attrs] of after) {
+    const old = before.get(type);
+    if (old === undefined || Object.keys({ ...old, ...attrs }).some((key) => old[key] !== attrs[key])) {
+      out[type] = attrs;
+      any = true;
+    }
+  }
+  return any ? out : null;
+}
+
+/** One write of a part's corrections, in one transaction of the room's: the walk of `writeCorrected()`. */
+class CorrectionWriter {
+  compared = 0;
+  readonly #transaction: Y.Transaction;
+  readonly #dropped: ReadonlySet<object>;
+
+  constructor(transaction: Y.Transaction, dropped: ReadonlySet<object>) {
+    this.#transaction = transaction;
+    this.#dropped = dropped;
+  }
+
+  /** A node the corrections changed, with the type the scratch holds it in. */
+  node(type: Y.XmlFragment | Y.XmlElement, before: Node, after: Node): void {
+    if (type instanceof Y.XmlElement) this.#attrs(type, before, after);
+    const schemaType = typeof before.type === "string" ? editorSchema.nodes[before.type] : undefined;
+    if (schemaType === undefined) throw new ScratchMismatch();
+    if (before.content === after.content) return;
+    if (schemaType.inlineContent && type instanceof Y.XmlElement) this.#inline(type, before.content ?? [], after.content ?? []);
+    else this.#blocks(type, before.content ?? [], after.content ?? []);
+  }
+
+  #look(): void {
+    this.compared++;
+    lookAtClock();
+  }
+
+  /** Each attribute that differs, set on the element, or removed for null, as y-prosemirror keeps a null attribute. */
+  #attrs(element: Y.XmlElement, before: Node, after: Node): void {
+    if (before.attrs === after.attrs) return;
+    const was = before.attrs ?? {};
+    const now = after.attrs ?? {};
+    for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
+      const value = now[key] ?? null;
+      if (value === (was[key] ?? null)) continue;
+      if (value === null) element.removeAttribute(key);
+      else element.setAttribute(key, value as string);
+    }
+  }
+
+  /** A container's blocks, each one element of the scratch: the changed ones walked, the removed ones deleted, and the empty paragraph added. */
+  #blocks(parent: Y.XmlFragment | Y.XmlElement, was: readonly Node[], now: readonly Node[]): void {
+    const children = parent.toArray();
+    if (children.length !== was.length) throw new ScratchMismatch();
+    const gone: Y.XmlElement[] = [];
+    let next = 0;
+    for (let i = 0; i < was.length; i++) {
+      this.#look();
+      const node = was[i]!;
+      const child = children[i];
+      if (!(child instanceof Y.XmlElement) || child.nodeName !== node.type) throw new ScratchMismatch();
+      if (this.#dropped.has(node)) {
+        gone.push(child);
+        continue;
+      }
+      const counterpart = now[next++];
+      if (counterpart?.type !== node.type) throw new ScratchMismatch();
+      if (counterpart !== node) this.node(child, node, counterpart);
+    }
+    for (let i = gone.length - 1; i >= 0; i--) gone[i]!._item!.delete(this.#transaction);
+    for (; next < now.length; next++) {
+      if (now[next] !== EMPTY_BLOCK) throw new ScratchMismatch();
+      parent.insert(parent.length, [new Y.XmlElement("paragraph")]);
+    }
+  }
+
+  /**
+   * A text block's inline nodes against its children, texts and inline
+   * elements, matched by offset: each changed text's marks formatted over
+   * its range, each changed mention's attributes set, each removed mention
+   * deleted, and the texts a removal leaves side by side joined.
+   */
+  #inline(element: Y.XmlElement, was: readonly Node[], now: readonly Node[]): void {
+    const children = element.toArray() as Array<Y.XmlElement | Y.XmlText>;
+    const starts: number[] = [];
+    let total = 0;
+    for (const child of children) {
+      starts.push(total);
+      total += childLength(child);
+    }
+    let length = 0;
+    for (const node of was) length += inlineLength(node);
+    if (length !== total) throw new ScratchMismatch();
+    const gone = new Set<number>();
+    let offset = 0;
+    let next = 0;
+    let at = 0;
+    for (const node of was) {
+      this.#look();
+      const size = inlineLength(node);
+      if (node.type === "text") {
+        const counterpart = now[next++];
+        if (counterpart?.type !== "text" || counterpart.text !== node.text || this.#dropped.has(node)) throw new ScratchMismatch();
+        const formats = counterpart === node ? null : markChanges(node.marks, counterpart.marks);
+        // Each text child the range covers, a child that ends at its start passed over, an empty one among them.
+        while (at < children.length && starts[at]! + childLength(children[at]!) <= offset && size > 0) at++;
+        for (let k = at; k < children.length && starts[k]! < offset + size; k++) {
+          const child = children[k]!;
+          if (!(child instanceof Y.XmlText)) throw new ScratchMismatch();
+          const from = Math.max(offset, starts[k]!);
+          const to = Math.min(offset + size, starts[k]! + child.length);
+          if (formats !== null && to > from) child.format(from - starts[k]!, to - from, formats);
+          at = k;
+        }
+      } else {
+        while (at < children.length && (starts[at]! < offset || (children[at] instanceof Y.XmlText && starts[at] === offset))) at++;
+        const child = children[at];
+        if (!(child instanceof Y.XmlElement) || starts[at] !== offset || child.nodeName !== node.type || node.content !== undefined) throw new ScratchMismatch();
+        if (this.#dropped.has(node)) gone.add(at);
+        else {
+          const counterpart = now[next++];
+          if (counterpart?.type !== node.type) throw new ScratchMismatch();
+          if (counterpart !== node) this.#attrs(child, node, counterpart);
+        }
+      }
+      offset += size;
+    }
+    if (next !== now.length) throw new ScratchMismatch();
+    if (gone.size === 0) return;
+    for (const k of [...gone].sort((a, b) => b - a)) children[k]!._item!.delete(this.#transaction);
+    // Runs of texts that a removal left side by side, each joined into its longest.
+    let run: Y.XmlText[] = [];
+    let split = false;
+    let gap = false;
+    const flush = () => {
+      if (run.length > 1 && split) this.#join(run);
+      run = [];
+      split = false;
+      gap = false;
+    };
+    for (let k = 0; k < children.length; k++) {
+      const child = children[k]!;
+      if (gone.has(k)) {
+        if (run.length > 0) gap = true;
+      } else if (child instanceof Y.XmlText) {
+        if (gap) split = true;
+        gap = false;
+        run.push(child);
+      } else flush();
+    }
+    flush();
+  }
+
+  /** Texts side by side joined into the longest, the others' words and marks written into it in order and the others deleted. */
+  #join(run: readonly Y.XmlText[]): void {
+    let keepAt = 0;
+    for (let i = 1; i < run.length; i++) if (run[i]!.length > run[keepAt]!.length) keepAt = i;
+    const keep = run[keepAt]!;
+    for (let i = keepAt - 1; i >= 0; i--) this.#move(run[i]!, keep, 0);
+    for (let i = keepAt + 1; i < run.length; i++) this.#move(run[i]!, keep, keep.length);
+  }
+
+  #move(from: Y.XmlText, to: Y.XmlText, at: number): void {
+    let index = at;
+    for (const op of from.toDelta() as Array<{ insert: string; attributes?: Record<string, unknown> }>) {
+      this.#look();
+      to.insert(index, op.insert, { ...NO_MARKS, ...op.attributes });
+      index += op.insert.length;
+    }
+    from._item!.delete(this.#transaction);
+  }
 }
 
 /** A part as the renewal reads it, in page order: `"body"` or a secret's ID, and the kinds its handles name. */
