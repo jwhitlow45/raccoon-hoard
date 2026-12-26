@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, detailsOf, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, openLine, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -262,7 +262,7 @@ describe("unsaved edits kept on the device", () => {
       }
     });
 
-  test("while the server can't be reached, a page, a list, Your campaigns and the app as it starts are read again by themselves after 5, 15 and 45 seconds and then each minute, and keep their words and the focus meanwhile (WORDS-OPUS-4)", async () => {
+  test("while the server can't be reached, a page, a list, Your campaigns and the app as it starts are read again by themselves after 5, 15 and 45 seconds and then each minute, and keep their words and the focus meanwhile, and a press as it all comes up does nothing (WORDS-OPUS-4 and 9)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const made = await newPage(dm, campaign.id, "lore", "The Tide");
@@ -302,8 +302,21 @@ describe("unsaved edits kept on the device", () => {
         }
         away = false;
         await page.clock.runFor(60_000);
-        await shows(page).first().waitFor();
+        const shown = shows(page).first();
+        await shown.waitFor();
         assert.equal(await again.count(), 0);
+        await hurried(page);
+        const where = () => page.evaluate(() => {
+          const { location, document } = globalThis as unknown as { location: { pathname: string }; document: { activeElement: { tagName: string } | null } };
+          return [location.pathname, document.activeElement?.tagName];
+        });
+        const was = await where();
+        await shown.click();
+        await sleep(200);
+        assert.deepEqual(await where(), was, `${read}: a finger on its way to something else`);
+        await pastDoubleTap(page);
+        await shown.click();
+        await waitFor(`${read}: a press that counts`, async () => String(await where()) !== String(was) || null);
         await page.close();
       }
     } finally {

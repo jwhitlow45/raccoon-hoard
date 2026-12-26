@@ -255,7 +255,8 @@ something that can't be taken back. So:
   before its click, so it hands over its place (WORDS-OPUS-8).
   The guards of a list whose rows move by themselves, of a sheet and of what
   stood behind it hold back every press in them, since the finger may have
-  been on its way to any of it.
+  been on its way to any of it. So does the page where a read that nobody
+  pressed for takes **Try again** away (WORDS-OPUS-9).
 - A press leaves the field that had the focus as it goes down, and what the
   field does then can move the rows under it, as a new name does that goes on
   its list. The press would come up beside the button it went down on, and do

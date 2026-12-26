@@ -1,7 +1,8 @@
-import { useEffect, useRef, type Ref } from "react";
+import { useEffect, useLayoutEffect, useRef, type Ref } from "react";
 import { passes, readsAgain } from "../lib/readsAgain.ts";
 import { Button } from "./Button.tsx";
 import { guardDoubleTap } from "./doubleTap.ts";
+import { guardPage } from "./rowsInPlace.ts";
 
 /**
  * **Try again**, under why something couldn't be read. Where that passes,
@@ -17,7 +18,9 @@ import { guardDoubleTap } from "./doubleTap.ts";
  *
  * What a press brings takes the button's place, so for a moment after it a
  * second one there does nothing: a list's row may stand there, or a page's
- * title.
+ * title. What a read by itself brings comes under a finger that may be on
+ * its way to any place, so for that moment no press counts
+ * (WORDS-OPUS-9).
  */
 export function TryAgain({ error = null, again, kind, ref }: { error?: unknown; again: (byItself: boolean) => void; kind?: "main"; ref?: Ref<HTMLButtonElement> }) {
   const latest = useRef(again);
@@ -25,13 +28,29 @@ export function TryAgain({ error = null, again, kind, ref }: { error?: unknown; 
     latest.current = again;
   });
   const tries = useRef(0);
+  // The screen that a read by itself is out on. A press that opens another takes the button away too, and brought that change itself.
+  const readsOn = useRef<string | null>(null);
   // Each failure is a new error, so each sets the next wait.
-  useEffect(() => (passes(error) ? readsAgain(error, tries, () => latest.current(true)) : undefined), [error]);
+  useEffect(() => {
+    readsOn.current = null;
+    if (!passes(error)) return;
+    return readsAgain(error, tries, () => {
+      readsOn.current = location.pathname;
+      latest.current(true);
+    });
+  }, [error]);
+  useLayoutEffect(
+    () => () => {
+      if (readsOn.current === location.pathname) guardPage();
+    },
+    [],
+  );
   return (
     <Button
       ref={ref}
       {...(kind === undefined ? { style: { alignSelf: "flex-start" } } : { kind })}
       onClick={() => {
+        readsOn.current = null;
         guardDoubleTap();
         again(false);
       }}
