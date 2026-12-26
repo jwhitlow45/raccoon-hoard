@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
@@ -40,7 +40,6 @@ before(async () => {
   // A DM here makes a campaign at each width, past the default 5 a day.
   server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: { NEW_CAMPAIGNS_PER_DAY: "50" } });
   db = new pg.Pool({ connectionString: DATABASE_URL });
-  await clearLoopbackLimits();
   browser = await launchChrome();
 });
 
@@ -49,6 +48,9 @@ after(async () => {
   await db?.end();
   await server?.stop();
 });
+
+// The file signs up about as many accounts as one address may in an hour.
+beforeEach(clearLoopbackLimits);
 
 /**
  * A page in a fresh context, signed in as `account` when given. Its init

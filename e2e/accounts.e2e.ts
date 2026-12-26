@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page } from "playwright-core";
-import { admin, clearLoopbackLimits, makeInvite, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, type TestAccount } from "./accounts.ts";
+import { admin, clearLoopbackLimits, makeInvite, newAddress, PASSWORD, signedUpAccount, signInCookie, stillSignedIn, useSession, visitorIp, type TestAccount } from "./accounts.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, launchChrome, SHOT_DIR, Shots, startServer, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 
@@ -34,9 +34,11 @@ let existing: TestAccount;
 const consoles: ConsoleWatch[] = [];
 
 before(async () => {
-  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL });
+  server = await startServer({ port: E2E_PORT, databaseUrl: DATABASE_URL, env: { TRUST_CF_CONNECTING_IP: "1" } });
   db = new pg.Pool({ connectionString: DATABASE_URL });
   await clearLoopbackLimits();
+  // The visitors' addresses come round again in each run, so their hours start empty too.
+  await db.query("delete from rate_events where key like '%:198.19.%'");
   existing = await signedUpAccount(server, { email: newAddress("a".repeat(55)), displayName: "Corin Ashgrove of the Long Name Guild" });
   browser = await launchChrome();
 });
@@ -50,10 +52,12 @@ after(async () => {
 /**
  * A page in a fresh context. Its init script records the address each time
  * the app draws into the page, so a test can tell what the address bar held
- * at the first render.
+ * at the first render. Each has a client address of its own, `ip`, so the
+ * pages of all tests never share the 120 requests a minute that one has.
  */
-async function open(size: Size, path: string, opts: { account?: TestAccount } = {}): Promise<{ context: BrowserContext; page: Page }> {
-  const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
+async function open(size: Size, path: string, opts: { account?: TestAccount } = {}): Promise<{ context: BrowserContext; page: Page; ip: string }> {
+  const ip = visitorIp();
+  const context = await browser.newContext({ extraHTTPHeaders: { "cf-connecting-ip": ip }, viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
   if (opts.account) await useSession(context, server, opts.account);
   const page = await context.newPage();
   await page.addInitScript(() => {
@@ -74,7 +78,7 @@ async function open(size: Size, path: string, opts: { account?: TestAccount } = 
   await page.goto(server.origin + path);
   await page.locator("section, header").first().waitFor();
   await page.evaluate(() => (globalThis as unknown as { document: { fonts: { ready: Promise<unknown> } } }).document.fonts.ready);
-  return { context, page };
+  return { context, page, ip };
 }
 
 /** The address bar at the app's first render. */
@@ -299,7 +303,7 @@ describe("the owner's invite to a signed-in account", () => {
         { pressed: false, onIt: false },
       ]) {
         const page = await context.newPage();
-        // Every API read is answered here, as in the test of a limit and a failure below, for the same 120 requests a minute.
+        // Every API read is answered here, as in the test of a limit and a failure below, so these loads need no address of their own either.
         await page.route("**/api/config", (route) => route.fulfill({ json: { signup: "invite", email: false, turnstileSiteKey: null, passwordLogin: true, sso: null } }));
         await page.route("**/api/account", (route) => route.fulfill({ status: 401, json: { error: "no_session" } }));
         let away = true;
@@ -325,7 +329,7 @@ describe("the owner's invite to a signed-in account", () => {
 for (const size of WIDTHS) {
   describe(`Sign in and Sign up at ${size.width} px`, () => {
     test("Sign in: empty, wrong, slowed and offline", async () => {
-      const { context, page } = await open(size, "/signin");
+      const { context, page, ip } = await open(size, "/signin");
       try {
         await layoutOk(page, size, "sign-in");
         await fill(page, { Email: existing.email, Password: "not-the-password-at-all" });
@@ -334,13 +338,13 @@ for (const size of WIDTHS) {
         await layoutOk(page, size, "sign-in-wrong");
 
         // 28 failures or more in the last 15 minutes: each retry waits minutes.
-        await db.query("insert into rate_events (key, at) select 'signin:ip:127.0.0.1', now() from generate_series(1, 28)");
+        await db.query("insert into rate_events (key, at) select $1, now() from generate_series(1, 28)", [`signin:ip:${ip}`]);
         try {
           await page.getByRole("button", { name: "Sign in" }).click();
           await page.getByText(/^Too many tries from your network\. Try again in \d+ minutes\.$/).waitFor();
           await layoutOk(page, size, "sign-in-slowed");
         } finally {
-          await db.query("delete from rate_events where key = 'signin:ip:127.0.0.1'");
+          await db.query("delete from rate_events where key = $1", [`signin:ip:${ip}`]);
         }
 
         await context.setOffline(true);
@@ -431,18 +435,18 @@ for (const size of WIDTHS) {
 
     test("Sign up: slowed and busy, and a server that answers with a limit or a failure rather than not at all", async () => {
       const path = (await makeInvite(server)).slice(server.origin.length);
-      const { context, page } = await open(size, path);
+      const { context, page, ip } = await open(size, path);
       try {
         await page.getByRole("button", { name: "Create account" }).waitFor();
         await fill(page, { Email: newAddress("slowed"), "Display name": "Bree", Password: PASSWORD });
         // 28 failures or more in the last 15 minutes: each retry waits minutes.
-        await db.query("insert into rate_events (key, at) select 'signin:ip:127.0.0.1', now() from generate_series(1, 28)");
+        await db.query("insert into rate_events (key, at) select $1, now() from generate_series(1, 28)", [`signin:ip:${ip}`]);
         try {
           await page.getByRole("button", { name: "Create account" }).click();
           await page.getByText(/^Too many tries from your network\. Try again in \d+ minutes\.$/).waitFor();
           await layoutOk(page, size, "sign-up-slowed");
         } finally {
-          await db.query("delete from rate_events where key = 'signin:ip:127.0.0.1'");
+          await db.query("delete from rate_events where key = $1", [`signin:ip:${ip}`]);
         }
 
         // A full hashing queue cannot be made on demand, so its answer is.
@@ -466,7 +470,7 @@ for (const size of WIDTHS) {
           const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, deviceScaleFactor: 2, isMobile: size.phone, hasTouch: size.phone });
           try {
             const page = await context.newPage();
-            // Every API read is answered here, so these loads spend none of the address's 120 requests a minute that the other tests share.
+            // Every API read is answered here, so these loads need no address of their own for the 120 requests a minute that one may make.
             await page.route("**/api/config", (route) => route.fulfill({ json: { signup: "invite", email: false, turnstileSiteKey: null } }));
             await page.route("**/api/account", (route) => route.fulfill({ status: 401, json: { error: "no_session" } }));
             await page.route(url, (route) => route.fulfill(answer));
