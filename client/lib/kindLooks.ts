@@ -4,17 +4,16 @@
  * kind by what the tap does, never by how important the control is, and
  * takes the whole look with it.
  *
- * Plain style objects with no class names and no CSS text, so an app spreads
- * them into its own components. The colors come in by role and the sizes by
- * name, so two apps with other palettes and other room share one table. No
- * icons are in here: each entry's comment names the sign its kind wears, and
- * each app draws its own.
+ * Plain style objects with no class names and no CSS text, so a component
+ * spreads them. The colors come in by role and the sizes by name, so the
+ * table can be tested in more than one palette (kindLooks.test.ts), and
+ * kinds.ts gives it this app's. RaccoonVTT has a table of its own with the
+ * same kinds and signs. No icons are in here: each entry's comment names the
+ * sign its kind wears, and the components draw it.
  *
  * `hover` is for a mouse only, under `@media (hover: hover)`, or a touch
- * screen keeps it on after a tap. An app wires that itself, and `pressed`
- * and `focus` too, since a plain style object holds no selector.
- *
- * This file imports nothing, so it can move between apps word for word.
+ * screen keeps it on after a tap. globals.css wires that, and `pressed` and
+ * `focus` too, since a plain style object holds no selector.
  */
 
 /** The colors a look is made of, by the part they play. Any CSS color, custom properties included. */
