@@ -3,10 +3,10 @@ import { describe, test } from "node:test";
 import * as Y from "yjs";
 import { secretAction, type DeleteSet } from "#shared/live/secretAction.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
-import { actionBlocks, actionRecord, checkCopy, GuardRecords, mergeRanges, namesOf, NAME_BYTES, RANGE_BYTES, readersKept, RECORD_BYTES, RECORD_MS, RECORDS_MAX_BYTES, touchedBlocks, type RelayRecord } from "./guard.ts";
+import { actionDocs, checkCopy, GuardRecords, markAfter, mergeRanges, NAME_BYTES, readersKept, RECORD_BYTES, RECORD_MS, RECORDS_MAX_BYTES, type CopyPart, type DocMark, type RelayRecord } from "./guard.ts";
 import { makeScratch, type Scratch } from "./scratch.ts";
 
-/** The merge-loss guard (docs/design/m5-coediting.md, section 5.5 and Appendix L step 6). */
+/** The merge-loss guard (docs/design/m5-coediting.md, section 5.5 and Appendix L step 6, D-261225-33). */
 
 const ROOM_CLIENT = 2 ** 30;
 const SECRET = "33333333-3333-4333-8333-333333333333";
@@ -51,43 +51,23 @@ function scratchOf(room: Y.Doc, update: Uint8Array): Scratch {
   return made.scratch;
 }
 
-/** **Make secret** of the body's block `i` in a tab: the body deletes it and the secret gains a copy. */
-function makeSecret(body: Y.Doc, secret: Y.Doc, i: number): { body: Uint8Array; secret: Uint8Array } {
-  const text = textOf(body, i).toString();
-  return { body: change(body, () => fragmentOf(body).delete(i, 1)), secret: change(secret, () => fragmentOf(secret).insert(fragmentOf(secret).length, [para(text)])) };
-}
-
-/** The action an edit of the body and a secret is, read on its scratches as the executor reads it. */
-function actionOf(rooms: { body: Y.Doc; secret: Y.Doc }, updates: { body: Uint8Array; secret: Uint8Array }) {
-  const body = scratchOf(rooms.body, updates.body);
-  const secret = scratchOf(rooms.secret, updates.secret);
-  const action = secretAction(
-    [
-      { doc: "body", fragment: body.fragment, deletions: Y.decodeUpdate(updates.body).ds, gains: Y.decodeUpdate(updates.body).structs.length > 0 },
-      { doc: SECRET, fragment: secret.fragment, deletions: Y.decodeUpdate(updates.secret).ds, gains: Y.decodeUpdate(updates.secret).structs.length > 0 },
-    ],
-    [],
-    [],
-  );
-  assert.ok(action !== null);
-  return { action, body, secret };
-}
+const svOf = (doc: Y.Doc) => Y.decodeStateVector(Y.encodeStateVector(doc));
 
 describe("the records", () => {
-  test("are charged 64 bytes a record, 8 a number, document, block or secret, and 16 a range", () => {
+  test("are charged 64 bytes a record and 8 a number or document", () => {
     const records = new GuardRecords(() => 0);
-    records.record({ from: A, numbers: [[A, 1], [B, 1]], blocks: new Map([["body", [{ client: 1, clock: 0 }, { client: 1, clock: 5 }]]]) });
-    assert.equal(records.bytes, RECORD_BYTES + NAME_BYTES * 2 + NAME_BYTES * 3);
-    records.record({ from: A, numbers: [[A, 2]], blocks: new Map(), action: { took: new Map([["body", [{ client: 1, clock: 0, len: 3 }, { client: 1, clock: 3, len: 2 }, { client: 9, clock: 0, len: 1 }]]]), secrets: [SECRET] } });
-    assert.equal(records.bytes, RECORD_BYTES + NAME_BYTES * 5 + RECORD_BYTES + NAME_BYTES + RANGE_BYTES * 2 + NAME_BYTES, "adjacent ranges join");
+    records.record({ from: A, numbers: [[A, 1], [B, 1]], changed: ["body"], took: [] });
+    assert.equal(records.bytes, RECORD_BYTES + NAME_BYTES * 3);
+    records.record({ from: A, numbers: [[A, 2]], changed: ["body", SECRET, "body"], took: ["body"] });
+    assert.equal(records.bytes, RECORD_BYTES + NAME_BYTES * 3 + RECORD_BYTES + NAME_BYTES * 4, "a document named twice in one list counts once");
   });
 
   test("live 2 minutes, after which an edit that had not seen them waits, and a quiet page refuses nothing", () => {
     let now = 0;
     const records = new GuardRecords(() => now);
     records.meet(B, 0);
-    records.record({ from: A, numbers: [[B, 1]], blocks: new Map() });
-    const edit = { sub: B, seen: 0, last: 1, from: B, names: new Map(), action: null };
+    records.record({ from: A, numbers: [[B, 1]], changed: ["body"], took: [] });
+    const edit = { sub: B, seen: 0, last: 1, from: B, docs: ["body"], took: [] };
     assert.equal(records.checkLive(edit), "pass");
     now = RECORD_MS + 1;
     assert.equal(records.bytes, 0);
@@ -101,34 +81,31 @@ describe("the records", () => {
   test("hold at most 128 KiB a room, the oldest going first, and a record past it alone is lost at once", () => {
     const records = new GuardRecords(() => 0);
     records.meet(B, 0);
-    const blocks = Array.from({ length: 100 }, (_, i) => ({ client: 1, clock: i }));
-    const each = RECORD_BYTES + NAME_BYTES + NAME_BYTES * 101;
+    const docs = Array.from({ length: 100 }, (_, i) => `22222222-2222-4222-8222-${String(i).padStart(12, "0")}`);
+    const each = RECORD_BYTES + NAME_BYTES * 101;
     let n = 0;
-    while ((n + 1) * each <= RECORDS_MAX_BYTES) records.record({ from: A, numbers: [[B, ++n]], blocks: new Map([["body", blocks]]) });
+    while ((n + 1) * each <= RECORDS_MAX_BYTES) records.record({ from: A, numbers: [[B, ++n]], changed: docs, took: [] });
     assert.equal(records.bytes, n * each);
-    const edit = { sub: B, seen: 0, last: n, from: B, names: new Map(), action: null };
+    const edit = { sub: B, seen: 0, last: n, from: B, docs: ["body"], took: [] };
     assert.equal(records.checkLive(edit), "pass");
-    records.record({ from: A, numbers: [[B, ++n]], blocks: new Map([["body", blocks]]) });
+    records.record({ from: A, numbers: [[B, ++n]], changed: docs, took: [] });
     assert.ok(records.bytes <= RECORDS_MAX_BYTES);
     assert.equal(records.checkLive({ ...edit, last: n }), "waiting", "the first relay's record went");
     assert.equal(records.checkLive({ ...edit, seen: 1, last: n }), "pass");
-    const huge: RelayRecord = { from: A, numbers: [[B, ++n]], blocks: new Map(), action: { took: new Map([["body", Array.from({ length: RECORDS_MAX_BYTES / RANGE_BYTES }, (_, i) => ({ client: 1, clock: 2 * i, len: 1 }))]]), secrets: [] } };
+    const many = Array.from({ length: RECORDS_MAX_BYTES / NAME_BYTES }, (_, i) => `doc-${i}`);
     const before = records.bytes;
-    records.record(huge);
+    records.record({ from: A, numbers: [[B, ++n]], changed: many, took: [] });
     assert.equal(records.bytes, before, "the other records stay");
+    assert.equal(records.names, 100, "and the lost record keeps none of its names");
     assert.equal(records.checkLive({ ...edit, seen: n - 1, last: n }), "waiting");
   });
 });
 
 test("a record holding a value past 32 bits is lost, never wrapped into another, and its relays wait (LIVE-ASTRA-02)", () => {
-  const records = new GuardRecords(() => 0);
-  records.meet(B, 0);
-  const edit = { sub: B, seen: 0, last: 1, from: B, names: new Map(), action: null };
+  const edit = { sub: B, seen: 0, last: 1, from: B, docs: ["body"], took: [] };
   const wraps: RelayRecord[] = [
-    { from: A, numbers: [[B, 1]], blocks: new Map([["body", [{ client: 2 ** 32 + 1, clock: 0 }]]]) },
-    { from: A, numbers: [[B, 1]], blocks: new Map([["body", [{ client: 1, clock: 2 ** 32 }]]]) },
-    { from: 2 ** 32 + B, numbers: [[B, 1]], blocks: new Map() },
-    { from: A, numbers: [[B, 1]], blocks: new Map(), action: { took: new Map([["body", [{ client: 1, clock: 0, len: 2 ** 32 }]]]), secrets: [] } },
+    { from: 2 ** 32 + B, numbers: [[B, 1]], changed: ["body"], took: [] },
+    { from: A, numbers: [[B, 1], [2 ** 32 + B, 1]], changed: [], took: [] },
   ];
   for (const relay of wraps) {
     const fresh = new GuardRecords(() => 0);
@@ -138,7 +115,9 @@ test("a record holding a value past 32 bits is lost, never wrapped into another,
     assert.equal(fresh.checkLive(edit), "waiting");
     assert.equal(fresh.checkLive({ ...edit, seen: 1 }), "pass");
   }
-  records.record({ from: A, numbers: [[B, 2 ** 32 + 1]], blocks: new Map() });
+  const records = new GuardRecords(() => 0);
+  records.meet(B, 0);
+  records.record({ from: A, numbers: [[B, 2 ** 32 + 1]], changed: [], took: [] });
   assert.equal(records.bytes, 0);
   assert.equal(records.checkLive({ ...edit, seen: 1, last: 2 ** 32 + 1 }), "waiting", "a number past 32 bits is not read as 1");
 });
@@ -148,100 +127,53 @@ test("a document's name goes with the last record naming it, and its index then 
   const records = new GuardRecords(() => now);
   records.meet(B, 0);
   const [s1, s2, s3] = ["22222222-2222-4222-8222-222222222221", "22222222-2222-4222-8222-222222222222", "22222222-2222-4222-8222-222222222223"];
-  const block = { client: 1, clock: 0 };
-  records.record({ from: A, numbers: [[B, 1]], blocks: new Map([["body", [block]], [s1, [block]]]), action: { took: new Map([["body", [{ client: 1, clock: 0, len: 2 }, { client: 1, clock: 5, len: 1 }]], [s3, []]]), secrets: [s1] } });
-  assert.equal(records.names, 2, "a document the action took no range from is not named");
+  records.record({ from: A, numbers: [[B, 1]], changed: ["body", s1], took: ["body", s1] });
+  assert.equal(records.names, 2);
   now = 1000;
-  records.record({ from: A, numbers: [[B, 2]], blocks: new Map([["body", [block]]]) });
+  records.record({ from: A, numbers: [[B, 2]], changed: ["body"], took: [] });
   assert.equal(records.names, 2);
   now = RECORD_MS + 500;
   assert.equal(records.names, 1, "the first record went, and with it the secret only it named");
-  const huge: RelayRecord = { from: A, numbers: [[B, 3]], blocks: new Map([[s3, [block]]]), action: { took: new Map([[s3, Array.from({ length: RECORDS_MAX_BYTES / RANGE_BYTES }, (_, i) => ({ client: 1, clock: 2 * i, len: 1 }))]]), secrets: [] } };
-  records.record(huge);
-  records.record({ from: A, numbers: [[B, 4]], blocks: new Map([[s3, [{ client: 2 ** 32, clock: 0 }]]]) });
+  records.record({ from: A, numbers: [[B, 3]], changed: [s3, ...Array.from({ length: RECORDS_MAX_BYTES / NAME_BYTES }, (_, i) => `doc-${i}`)], took: [] });
+  records.record({ from: 2 ** 32, numbers: [[B, 4]], changed: [s3], took: [] });
   assert.equal(records.names, 1, "a lost record keeps no name");
-  records.record({ from: A, numbers: [[B, 5]], blocks: new Map([[s2, [block]]]) });
+  records.record({ from: A, numbers: [[B, 5]], changed: [s2], took: [s2] });
   assert.equal(records.names, 2);
-  const edit = { sub: B, seen: 4, last: 5, from: B, names: new Map(), action: { taken: new Map(), blocks: new Map(), secrets: [s1] } };
+  const edit = { sub: B, seen: 4, last: 5, from: B, docs: [s1], took: [s1] };
   assert.equal(records.checkLive(edit), "pass", "the freed index now names s2, not s1");
-  assert.equal(records.checkLive({ ...edit, action: { ...edit.action, secrets: [s2] } }), "stale");
+  assert.equal(records.checkLive({ ...edit, docs: [s2], took: [s2] }), "waiting");
   assert.equal(records.slots, 2, "each freed index named the next new document");
   now = 2 * RECORD_MS + 2000;
   assert.equal(records.names, 0);
 });
 
 describe("a live edit", () => {
-  function page() {
-    const rooms = { body: seeded("one", "two", "three", "four", "five"), secret: seeded() };
-    const a = { body: tabOf(rooms.body, 11), secret: tabOf(rooms.secret, 12) };
-    const b = { body: tabOf(rooms.body, 21) };
-    const records = new GuardRecords(() => 0);
-    records.meet(A, 0);
-    records.meet(B, 0);
-    return { rooms, a, b, records };
+  function records() {
+    const r = new GuardRecords(() => 0);
+    r.meet(A, 0);
+    r.meet(B, 0);
+    return r;
   }
 
-  /** A's **Make secret** of "two", recorded as the room relays it to both subscriptions. */
-  function recordAction(p: ReturnType<typeof page>) {
-    const updates = makeSecret(p.a.body, p.a.secret, 1);
-    const { action, body, secret } = actionOf(p.rooms, updates);
-    p.records.record({ from: A, numbers: [[A, 1], [B, 1]], blocks: new Map([["body", touchedBlocks(body, updates.body)], [SECRET, touchedBlocks(secret, updates.secret)]]), action: actionRecord(action) });
-    return { updates, action, body };
-  }
-
-  test("is stale when it names a block a secret action it had not seen took, by typing, a split or a join, and passes elsewhere or once seen", () => {
-    const p = page();
-    recordAction(p);
-    // Each change from a fresh copy of B's tab, as the room held the page before the action.
-    const fromB = (fn: (doc: Y.Doc) => void) => {
-      const doc = tabOf(p.rooms.body, 21);
-      return change(doc, () => fn(doc));
-    };
-    const facts = (update: Uint8Array, seen = 0) => ({ sub: B, seen, last: 1, from: B, names: namesOf([{ doc: "body", update }]), action: null });
-    const typing = fromB((doc) => textOf(doc, 1).insert(1, "X"));
-    assert.equal(p.records.checkLive(facts(typing)), "stale");
-    assert.equal(p.records.checkLive(facts(typing, 1)), "pass", "seen");
-    const join = fromB((doc) => {
-      const text = textOf(doc, 1).toString();
-      fragmentOf(doc).delete(1, 1);
-      textOf(doc, 0).insert(textOf(doc, 0).length, text);
-    });
-    assert.equal(p.records.checkLive(facts(join)), "stale");
-    const split = fromB((doc) => {
-      textOf(doc, 1).delete(1, 2);
-      fragmentOf(doc).insert(2, [para("wo")]);
-    });
-    assert.equal(p.records.checkLive(facts(split)), "stale");
-    const elsewhere = fromB((doc) => textOf(doc, 3).insert(1, "X"));
-    assert.equal(p.records.checkLive(facts(elsewhere)), "pass");
-    assert.equal(p.records.checkLive({ ...facts(typing), from: A, sub: A }), "pass", "a tab's own action is never news to it");
+  test("waits when a relay it had not seen was a secret action taking from a document it names, and passes past it", () => {
+    const r = records();
+    r.record({ from: A, numbers: [[A, 1], [B, 1]], changed: ["body", SECRET], took: ["body"] });
+    const edit = { sub: B, seen: 0, last: 1, from: B, docs: ["body"], took: [] };
+    assert.equal(r.checkLive(edit), "waiting");
+    assert.equal(r.checkLive({ ...edit, seen: 1 }), "pass", "seen");
+    assert.equal(r.checkLive({ ...edit, docs: [SECRET] }), "pass", "the action took nothing from the secret it filled");
+    assert.equal(r.checkLive({ ...edit, sub: A, from: A }), "pass", "a tab's own action is never news to it");
   });
 
-  test("that is a secret action is stale when a relay it had not seen touched a block it takes or one beside it, and passes past them", () => {
-    for (const [at, expected] of [
-      [1, "stale"],
-      [0, "stale"],
-      [2, "stale"],
-      [4, "pass"],
-    ] as const) {
-      const p = page();
-      const typing = change(p.b.body, () => textOf(p.b.body, at).insert(1, "X"));
-      const scratch = scratchOf(p.rooms.body, typing);
-      p.records.record({ from: B, numbers: [[A, 1], [B, 1]], blocks: new Map([["body", touchedBlocks(scratch, typing)]]) });
-      Y.applyUpdate(p.rooms.body, typing);
-      const updates = makeSecret(p.a.body, p.a.secret, 1);
-      const { action } = actionOf(p.rooms, updates);
-      const answer = p.records.checkLive({ sub: A, seen: 0, last: 1, from: A, names: namesOf([{ doc: "body", update: updates.body }]), action: actionBlocks(action) });
-      assert.equal(answer, expected, `typing in block ${at}`);
-    }
-  });
-
-  test("that is a secret action is stale when a relay it had not seen touched a secret it draws from", () => {
-    const p = page();
-    p.records.record({ from: B, numbers: [[A, 1]], blocks: new Map([[SECRET, [{ client: 99, clock: 0 }]]]) });
-    const action = { taken: new Map(), blocks: new Map(), secrets: [SECRET] };
-    assert.equal(p.records.checkLive({ sub: A, seen: 0, last: 1, from: A, names: new Map(), action }), "stale");
-    assert.equal(p.records.checkLive({ sub: A, seen: 0, last: 1, from: A, names: new Map(), action: { ...action, secrets: [] } }), "pass");
+  test("that is a secret action waits when a relay it had not seen changed a document it takes from or deletes, and passes elsewhere", () => {
+    const r = records();
+    r.record({ from: B, numbers: [[A, 1], [B, 1]], changed: ["body"], took: [] });
+    const action = { sub: A, seen: 0, last: 1, from: A, docs: ["body", SECRET], took: ["body"] };
+    assert.equal(r.checkLive(action), "waiting");
+    assert.equal(r.checkLive({ ...action, docs: [SECRET], took: [SECRET] }), "pass", "the relay changed only the body");
+    assert.equal(r.checkLive({ ...action, took: [] }), "pass", "an edit that takes nothing waits for no typing");
+    r.record({ from: 0, numbers: [[A, 2], [B, 2]], changed: [SECRET], took: [] });
+    assert.equal(r.checkLive({ ...action, seen: 1, last: 2, docs: [SECRET], took: [SECRET] }), "waiting", "the room's own relay counts as another tab's");
   });
 });
 
@@ -257,37 +189,52 @@ describe("the readers of a move", () => {
   });
 });
 
-describe("a copy's edit", () => {
-  /** A room of five blocks, B's offline copy of it with its base, and the deletions B's own changes make. */
-  function offline() {
-    const room = seeded("one", "two", "three", "four", "five");
-    const copy = tabOf(room, 21);
-    const base = Y.snapshot(copy);
-    const own: DeleteSet[] = [];
-    copy.on("afterTransaction", (tr: Y.Transaction) => own.push(tr.deleteSet));
-    const a = tabOf(room, 11);
-    return { room, copy, base, own: () => Y.mergeDeleteSets(own), a };
-  }
-  const sendCopy = (o: ReturnType<typeof offline>) => Y.encodeStateAsUpdate(o.copy, Y.encodeStateVector(o.room));
+/** A room of five blocks, B's offline copy of it with its base, the deletions B's own changes make, and another tab A. */
+function offline() {
+  const room = seeded("one", "two", "three", "four", "five");
+  const copy = tabOf(room, 21);
+  const base = Y.snapshot(copy);
+  const own: DeleteSet[] = [];
+  copy.on("afterTransaction", (tr: Y.Transaction) => own.push(tr.deleteSet));
+  const a = tabOf(room, 11);
+  return { room, copy, base, own: () => Y.mergeDeleteSets(own), a };
+}
+type Offline = ReturnType<typeof offline>;
+const sendCopy = (o: Offline) => Y.encodeStateAsUpdate(o.copy, Y.encodeStateVector(o.room));
 
+function partOf(o: Offline, more: Partial<CopyPart> = {}): CopyPart {
+  const update = sendCopy(o);
+  return { doc: "body", room: o.room, update, base: o.base, own: o.own(), secretRev: 0, mark: null, from: B, gains: Y.decodeUpdate(update).structs.length > 0, ...more };
+}
+
+/** The copy's **Make secret** of its block `i`, read as the executor reads it. */
+function takeBlock(o: Offline, i: number) {
+  fragmentOf(o.copy).delete(i, 1);
+  const update = sendCopy(o);
+  const scratch = scratchOf(o.room, update);
+  const action = secretAction([{ doc: "body", fragment: scratch.fragment, deletions: o.own(), gains: false }], [SECRET], []);
+  assert.ok(action !== null);
+  return actionDocs(action);
+}
+
+describe("a copy's edit", () => {
   test("in a document a secret action took from since its rev is stale when it types into a block deleted unseen, and passes elsewhere or before the action", () => {
     const o = offline();
     Y.applyUpdate(o.room, change(o.a, () => fragmentOf(o.a).delete(1, 1)));
     textOf(o.copy, 1).insert(1, "X");
-    const part = (secretRev: number) => ({ doc: "body", room: o.room, update: sendCopy(o), base: o.base, own: o.own(), secretRev });
-    assert.equal(checkCopy([part(5)], 4, null), "stale");
-    assert.equal(checkCopy([part(4)], 4, null), "pass", "no action since its rev");
+    assert.equal(checkCopy([partOf(o, { secretRev: 5 })], 4, null), "stale");
+    assert.equal(checkCopy([partOf(o, { secretRev: 4 })], 4, null), "pass", "no action since its rev");
     const p = offline();
     Y.applyUpdate(p.room, change(p.a, () => fragmentOf(p.a).delete(1, 1)));
     textOf(p.copy, 2).insert(1, "X");
-    assert.equal(checkCopy([{ doc: "body", room: p.room, update: sendCopy(p), base: p.base, own: p.own(), secretRev: 5 }], 4, null), "pass");
+    assert.equal(checkCopy([partOf(p, { secretRev: 5 })], 4, null), "pass");
   });
 
   test("is stale when its own deletion meets an item the room deleted since, as a join of a taken block does", () => {
     const o = offline();
     Y.applyUpdate(o.room, change(o.a, () => fragmentOf(o.a).delete(1, 1)));
     fragmentOf(o.copy).delete(1, 1);
-    assert.equal(checkCopy([{ doc: "body", room: o.room, update: sendCopy(o), base: o.base, own: o.own(), secretRev: 5 }], 4, null), "stale");
+    assert.equal(checkCopy([partOf(o, { secretRev: 5 })], 4, null), "stale");
   });
 
   test("is stale when its own deletion meets an item the room deleted since, though its base holds an earlier deletion of that client", () => {
@@ -303,24 +250,29 @@ describe("a copy's edit", () => {
     Y.applyUpdate(room, change(a, () => fragmentOf(a).delete(0, 1)));
     fragmentOf(copy).delete(0, 1);
     const update = Y.encodeStateAsUpdate(copy, Y.encodeStateVector(room));
-    assert.equal(checkCopy([{ doc: "body", room, update, base, own: Y.mergeDeleteSets(own), secretRev: 5 }], 4, null), "stale");
+    assert.equal(checkCopy([{ doc: "body", room, update, base, own: Y.mergeDeleteSets(own), secretRev: 5, mark: null, from: B, gains: false }], 4, null), "stale");
   });
 
-  test("holding a secret action is stale when a block it takes or one beside it holds an item it had not seen, and passes past them", () => {
+  test("holding a secret action is stale when another tab typed inside the block it takes, and passes for typing in a block beside it", () => {
     for (const [at, expected] of [
       [2, "stale"],
-      [1, "stale"],
-      [3, "stale"],
+      [1, "pass"],
+      [3, "pass"],
       [0, "pass"],
     ] as const) {
       const o = offline();
       Y.applyUpdate(o.room, change(o.a, () => textOf(o.a, at).insert(1, "X")));
-      fragmentOf(o.copy).delete(2, 1);
-      const update = sendCopy(o);
-      const scratch = scratchOf(o.room, update);
-      const action = secretAction([{ doc: "body", fragment: scratch.fragment, deletions: o.own(), gains: false }], [SECRET], []);
-      assert.ok(action !== null);
-      assert.equal(checkCopy([{ doc: "body", room: o.room, update, base: o.base, own: o.own(), secretRev: 0 }], 4, actionBlocks(action)), expected, `typing in block ${at}`);
+      const action = takeBlock(o, 2);
+      assert.equal(checkCopy([partOf(o)], 4, action), expected, `typing in block ${at}`);
+    }
+  });
+
+  test("holding a secret action passes when another tab added a block beside the one it takes, which holds new words alone", () => {
+    for (const at of [2, 3]) {
+      const o = offline();
+      Y.applyUpdate(o.room, change(o.a, () => fragmentOf(o.a).insert(at, [para("new")])));
+      const action = takeBlock(o, 2);
+      assert.equal(checkCopy([partOf(o)], 4, action), "pass", `a block added at ${at}`);
     }
   });
 
@@ -359,7 +311,43 @@ describe("a copy's edit", () => {
     Y.applyUpdate(merged, Y.encodeStateAsUpdate(o.room));
     Y.applyUpdate(merged, update);
     assert.ok(fragmentOf(merged).toString().includes(words));
-    assert.equal(checkCopy([{ doc: "body", room: o.room, update, base: o.base, own: o.own(), secretRev: 0 }], 4, actionBlocks(action)), "stale");
+    assert.equal(checkCopy([partOf(o)], 4, actionDocs(action)), "stale");
+  });
+
+  test("holding a secret action is stale when a secret it draws from holds an item it had not seen", () => {
+    const o = offline();
+    Y.applyUpdate(o.room, change(o.a, () => textOf(o.a, 4).insert(1, "X")));
+    const part = partOf(o, { doc: SECRET });
+    assert.equal(checkCopy([part], 4, { takes: [], secrets: [SECRET] }), "stale");
+    assert.equal(checkCopy([part], 4, { takes: [], secrets: [] }), "pass");
+  });
+
+  test("holding a secret action is stale when the document's mark is past its base, and passes once its base holds it", () => {
+    const o = offline();
+    Y.applyUpdate(o.room, change(o.a, () => textOf(o.a, 0).insert(1, "X")));
+    const mark: DocMark = { sv: svOf(o.room), relay: 3, holders: new Set([A]) };
+    const action = takeBlock(o, 2);
+    assert.equal(checkCopy([partOf(o, { mark })], 4, action), "stale");
+    const p = offline();
+    const held: DocMark = { sv: svOf(p.room), relay: 3, holders: new Set([A]) };
+    assert.equal(checkCopy([partOf(p, { mark: held })], 4, takeBlock(p, 2)), "pass");
+    const q = offline();
+    Y.applyUpdate(q.room, change(q.a, () => textOf(q.a, 0).insert(1, "X")));
+    textOf(q.copy, 4).insert(1, "Y");
+    assert.equal(checkCopy([partOf(q, { mark: { sv: svOf(q.room), relay: 3, holders: new Set() } })], 4, null), "pass", "an edit that takes nothing never reads the mark");
+  });
+
+  test("that would move the mark is stale in a document a secret action took from since its rev: the second copy of words moved twice, after the action took the first", () => {
+    const o = offline();
+    textOf(o.copy, 4).insert(1, "pasted");
+    const mark: DocMark = { sv: svOf(o.room), relay: 3, holders: new Set([B]) };
+    assert.equal(checkCopy([partOf(o, { mark, secretRev: 5 })], 4, null), "stale", "from a holder");
+    assert.equal(checkCopy([partOf(o, { mark, secretRev: 4 })], 4, null), "pass", "no action since its rev");
+    assert.equal(checkCopy([partOf(o, { mark: { ...mark, holders: new Set([A]) }, secretRev: 5 })], 4, null), "pass", "its base holds the mark, and its tab holds no words");
+    const p = offline();
+    Y.applyUpdate(p.room, change(p.a, () => textOf(p.a, 0).insert(1, "X")));
+    textOf(p.copy, 4).insert(1, "pasted");
+    assert.equal(checkCopy([partOf(p, { mark: { sv: svOf(p.room), relay: 3, holders: new Set() }, secretRev: 5 })], 4, null), "stale", "its base had not seen the mark");
   });
 
   test("reads a large history in time, each range found by a binary search (LIVE-ASTRA-04)", () => {
@@ -383,34 +371,74 @@ describe("a copy's edit", () => {
     assert.ok(action !== null);
     assert.ok(rangeCount(base.ds) >= 10_000 && rangeCount(Y.mergeDeleteSets(own)) >= 10_000);
     const started = performance.now();
-    assert.equal(checkCopy([{ doc: "body", room, update, base, own: Y.mergeDeleteSets(own), secretRev: 5 }], 4, actionBlocks(action)), "pass");
+    assert.equal(checkCopy([{ doc: "body", room, update, base, own: Y.mergeDeleteSets(own), secretRev: 5, mark: null, from: B, gains: false }], 4, actionDocs(action)), "pass");
     const took = performance.now() - started;
     assert.ok(took < 2_000, `${Math.round(took)} ms for 20,000 structs and 10,000 ranges a side`);
   });
-
-  test("holding a secret action is stale when a secret it draws from holds an item it had not seen", () => {
-    const o = offline();
-    Y.applyUpdate(o.room, change(o.a, () => textOf(o.a, 4).insert(1, "X")));
-    const part = { doc: SECRET, room: o.room, update: sendCopy(o), base: o.base, own: o.own(), secretRev: 0 };
-    assert.equal(checkCopy([part], 4, { taken: new Map(), blocks: new Map(), secrets: [SECRET] }), "stale");
-    assert.equal(checkCopy([part], 4, { taken: new Map(), blocks: new Map(), secrets: [] }), "pass");
-  });
 });
 
-describe("the blocks an edit touched", () => {
-  test("are those it types in, inserts beside and deletes", () => {
-    const room = seeded("one", "two", "three", "four");
-    const tab = tabOf(room, 21);
-    const ids = () => fragmentOf(room).toArray().map((b) => (b as Y.XmlElement)._item!.id);
-    const [one, two, three, four] = ids();
-    const touched = (update: Uint8Array) => new Set(touchedBlocks(scratchOf(room, update), update).map((b) => `${b.client}:${b.clock}`));
-    const key = (id: Y.ID) => `${id.client}:${id.clock}`;
-    assert.deepEqual(touched(change(tab, () => textOf(tab, 1).insert(1, "X"))), new Set([key(two!)]));
-    const deleting = tabOf(room, 23);
-    assert.deepEqual(touched(change(deleting, () => fragmentOf(deleting).delete(2, 1))), new Set([key(three!)]));
-    const inserting = tabOf(room, 24);
-    const inserted = touched(change(inserting, () => fragmentOf(inserting).insert(3, [para("new")])));
-    assert.ok(inserted.has(key(three!)) && inserted.has(key(four!)) && !inserted.has(key(one!)) && inserted.size === 3, "the new block and the two it sits between");
+describe("the mark", () => {
+  const facts = (room: Y.Doc, update: Uint8Array, more: { from?: number; seen?: number; mark?: DocMark | null } = {}) => ({
+    room,
+    deletions: Y.decodeUpdate(update).ds,
+    gains: Y.decodeUpdate(update).structs.length > 0,
+    from: more.from ?? B,
+    seen: more.seen ?? 0,
+    update,
+    base: null,
+    mark: more.mark ?? null,
+  });
+
+  test("is set by a live deletion of an item the room holds deleted already, a second cut of the same words, and by nothing else", () => {
+    const room = seeded("one", "two", "three");
+    const a = tabOf(room, 11);
+    const b = tabOf(room, 21);
+    Y.applyUpdate(room, change(a, () => fragmentOf(a).delete(1, 1)));
+    const again = change(b, () => fragmentOf(b).delete(1, 1));
+    assert.equal(markAfter(facts(room, again)), "set");
+    const c = tabOf(room, 31);
+    assert.equal(markAfter(facts(room, change(c, () => fragmentOf(c).delete(0, 1)))), null, "a deletion of what stands");
+    const d = tabOf(room, 41);
+    assert.equal(markAfter(facts(room, change(d, () => textOf(d, 0).insert(1, "X")))), null, "typing, with no mark");
+  });
+
+  test("moves for structs added by a tab that had not seen the mark, and for words a holder adds", () => {
+    const room = seeded("one", "two");
+    const mark: DocMark = { sv: svOf(room), relay: 4, holders: new Set([A]) };
+    const tab = (client: number) => tabOf(room, client);
+    const typed = (text: string) => {
+      const t = tab(21);
+      return change(t, () => textOf(t, 0).insert(1, text));
+    };
+    assert.equal(markAfter(facts(room, typed("X"), { seen: 3, mark })), "move", "a tab behind the mark");
+    assert.equal(markAfter(facts(room, typed("X"), { seen: 4, mark })), null, "a tab that had seen it");
+    assert.equal(markAfter(facts(room, typed("XY"), { from: A, seen: 9, mark })), null, "a holder's typing batch of two letters");
+    assert.equal(markAfter(facts(room, typed("XYZ"), { from: A, seen: 9, mark })), "move", "three letters, which may be a paste");
+    assert.equal(markAfter(facts(room, typed("X"), { from: A, seen: 3, mark })), "move", "a holder's letter, when it had not seen the mark");
+    const mention = tab(22);
+    const withMention = change(mention, () => (fragmentOf(mention).get(0) as Y.XmlElement).insert(1, [new Y.XmlElement("pageMention")]));
+    assert.equal(markAfter(facts(room, withMention, { from: A, seen: 9, mark })), "move", "a mention");
+    const enter = tab(23);
+    assert.equal(markAfter(facts(room, change(enter, () => fragmentOf(enter).insert(1, [new Y.XmlElement("paragraph")])), { from: A, seen: 9, mark })), null, "an empty paragraph brings no words");
+    const deleting = tab(24);
+    assert.equal(markAfter(facts(room, change(deleting, () => fragmentOf(deleting).delete(0, 1)), { from: A, mark })), null, "a deletion adds nothing");
+  });
+
+  test("reads a copy by its base: its own deletions the base had not seen, and its added structs against the mark's state", () => {
+    const o = offline();
+    Y.applyUpdate(o.room, change(o.a, () => fragmentOf(o.a).delete(1, 1)));
+    fragmentOf(o.copy).delete(1, 1);
+    const copyFacts = (p: Offline, mark: DocMark | null) => {
+      const update = sendCopy(p);
+      return { room: p.room, deletions: p.own(), gains: Y.decodeUpdate(update).structs.length > 0, from: B, seen: 0, update, base: p.base, mark };
+    };
+    assert.equal(markAfter(copyFacts(o, null)), "set");
+    const p = offline();
+    Y.applyUpdate(p.room, change(p.a, () => textOf(p.a, 0).insert(1, "X")));
+    textOf(p.copy, 3).insert(1, "Y");
+    assert.equal(markAfter(copyFacts(p, { sv: svOf(p.room), relay: 2, holders: new Set() })), "move", "its base had not seen the mark");
+    assert.equal(markAfter(copyFacts(p, { sv: p.base.sv, relay: 1, holders: new Set() })), null, "its base holds the mark");
+    assert.equal(markAfter(copyFacts(p, { sv: p.base.sv, relay: 1, holders: new Set([B]) })), "move", "a holder's copy, whatever it adds");
   });
 });
 
@@ -445,20 +473,14 @@ function deleteSetOf(ranges: Array<{ client: number; clock: number; len: number 
   return Y.decodeSnapshot(Uint8Array.from(bytes)).ds;
 }
 
-test("a copy's own deletion of a block stands for what the block held, where the room keeps its items", () => {
-  // A room that collects keeps no link from a deleted block's children to it, so only a room that keeps them reads this.
-  const room = new Y.Doc({ gc: false });
-  room.clientID = 7;
-  fragmentOf(room).insert(0, ["one", "two", "three"].map(para));
-  const copy = tabOf(room, 21);
-  const base = Y.snapshot(copy);
-  const block = (fragmentOf(copy).get(1) as Y.XmlElement)._item!.id;
-  // The copy's deletion reached the room once, but its answer did not reach the tab, which sends it again.
-  Y.applyUpdate(room, change(copy, () => fragmentOf(copy).delete(1, 1)));
-  const part = (own: DeleteSet) => ({ doc: SECRET, room, update: Y.encodeStateAsUpdate(copy, Y.encodeStateVector(room)), base, own, secretRev: 0 });
-  const drawn = { taken: new Map(), blocks: new Map(), secrets: [SECRET] };
-  assert.equal(checkCopy([part(deleteSetOf([{ client: block.client, clock: block.clock, len: 1 }]))], 4, drawn), "pass");
-  assert.equal(checkCopy([part(deleteSetOf([]))], 4, drawn), "stale", "a deletion it never named");
+test("a copy's own deletion of a block stands for what the block held, and meets what another tab deleted inside it", () => {
+  const o = offline();
+  Y.applyUpdate(o.room, change(o.a, () => textOf(o.a, 1).delete(0, 1)));
+  const block = (fragmentOf(o.copy).get(1) as Y.XmlElement)._item!.id;
+  fragmentOf(o.copy).delete(1, 1);
+  const own = (ranges: Array<{ client: number; clock: number; len: number }>) => partOf(o, { own: deleteSetOf(ranges), secretRev: 5 });
+  assert.equal(checkCopy([own([{ client: block.client, clock: block.clock, len: 1 }])], 4, null), "stale", "its block's deletion names the letter deleted inside it");
+  assert.equal(checkCopy([own([])], 4, null), "pass");
 });
 
 test("ranges join when they overlap or touch, by client", () => {
