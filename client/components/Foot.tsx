@@ -30,7 +30,9 @@ import { useNarrow } from "../lib/useNarrow.ts";
  * meanwhile. `oneLine` is for a main step whose words change as people
  * choose, so that none of them sends it to a line of its own or moves the
  * way out, which stands at the line's other end. It is a `Button` that
- * `cuts` them instead, and fills a narrow column on a laptop too.
+ * `cuts` them instead. On a laptop it is as wide as they are, and cuts them
+ * before it comes within `ENDS_APART` of the way out, so nobody on the way
+ * back presses it.
  *
  * Nothing can measure a sheet before it opens, so it shows by a guess
  * first: that it spans the window, `edge` px in from its sides, or, with
@@ -45,6 +47,9 @@ export function Foot({ small = false, edge = space(4), ...parts }: FootParts & {
 
 type FootParts = { over?: boolean; oneLine?: boolean; leave?: ReactNode; said?: { word: string; shown: boolean }; far?: ReactNode; children?: ReactNode };
 
+/** The least room between a way out and a main step at the two ends of a line. */
+const ENDS_APART = 100;
+
 /** Whether a part has something to draw, since callers leave one out with a condition. */
 const shows = (part: ReactNode): boolean => part !== undefined && part !== null && part !== false;
 
@@ -52,7 +57,7 @@ const shows = (part: ReactNode): boolean => part !== undefined && part !== null 
 export function FootOn({ phone, column, line, over = false, oneLine = false, leave, said, far, children }: FootParts & { phone: boolean; column: boolean; line?: Ref<HTMLDivElement> }) {
   const alone = !shows(children);
   const right = over || (column && shows(leave));
-  const fills = column && (!over || phone || oneLine);
+  const fills = column && (!over || phone);
   // The ends of the way out that can stand on the content's edge. At the left it is the right one once the line is full, and
   // the left one where a narrow line sends it under the main step, whose edge its letters then keep.
   const beside = !right && !alone;
@@ -80,7 +85,7 @@ export function FootOn({ phone, column, line, over = false, oneLine = false, lea
     </span>
   );
   return (
-    <div ref={line} style={{ display: "flex", flexWrap: lifts ? "wrap-reverse" : "wrap", alignItems: "center", columnGap: gap.within + (lifts ? HANG : 0), rowGap: gap.within, alignSelf: "stretch", minWidth: 0, justifyContent: right ? "flex-end" : "flex-start" }}>
+    <div ref={line} style={{ display: "flex", flexWrap: lifts ? "wrap-reverse" : "wrap", alignItems: "center", columnGap: oneLine && !fills ? ENDS_APART : gap.within + (lifts ? HANG : 0), rowGap: gap.within, alignSelf: "stretch", minWidth: 0, justifyContent: right ? "flex-end" : "flex-start" }}>
       {beside && out ? (
         // The gap makes up for the left end, which hangs also while both stand on one line.
         <span style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: gap.within + HANG, rowGap: gap.within, minWidth: 0 }}>

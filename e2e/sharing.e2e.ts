@@ -179,13 +179,14 @@ async function openPicker(page: Page, size: Size, words: string, title: string):
   return dialog;
 }
 
-/** Where each control of the picker stands in the window, by its name, to a hundredth of a pixel. */
-async function places(picker: Locator): Promise<Record<string, string>> {
+/** Where each control of the picker stands in the window, by its name, to a hundredth of a pixel. A phone's button that shares fills its line, and a laptop's is as wide as its words, which change with the choice, so there its right end counts. */
+async function places(picker: Locator, size: Size): Promise<Record<string, string>> {
   const at: Record<string, string> = {};
   for (const control of await picker.locator("input, button").all()) {
     const name = await control.evaluate((el: { tagName: string; labels: ArrayLike<{ textContent: string }> | null; textContent: string }) => (el.tagName === "BUTTON" ? (el.textContent === "Cancel" ? "Cancel" : "The button that shares") : el.labels![0]!.textContent));
     const box = (await control.boundingBox())!;
-    at[name] = [box.x, box.y, box.width, box.height].map((n) => n.toFixed(2)).join(" ");
+    const across = name === "The button that shares" && !size.phone ? [box.x + box.width] : [box.x, box.width];
+    at[name] = [...across, box.y, box.height].map((n) => n.toFixed(2)).join(" ");
   }
   return at;
 }
@@ -535,7 +536,7 @@ describe("the audience picker holds still", () => {
           await page.reload();
           const picker = await openPicker(page, size, words, title);
           const box = (name: string) => picker.getByRole("checkbox", { name, exact: true });
-          const at = await places(picker);
+          const at = await places(picker, size);
           // A change of it would stop the next tap for a moment, as a move does.
           const height = () => picker.evaluate((el: { firstElementChild: { offsetHeight: number } }) => el.firstElementChild.offsetHeight);
           const tall = await height();
@@ -551,7 +552,7 @@ describe("the audience picker holds still", () => {
             await press(size, control);
             // The list scrolls on a small phone, so each place is read from its top.
             await picker.evaluate((el: { scrollTop: number }) => (el.scrollTop = 0));
-            assert.deepEqual(await places(picker), at, `from ${words}, after ${name}`);
+            assert.deepEqual(await places(picker, size), at, `from ${words}, after ${name}`);
             assert.equal(await height(), tall, `the content's height, from ${words}, after ${name}`);
           }
           assert.equal(Object.keys(at).length, 3 + PLAYER_NAMES.length + 2, "every Player shows from the start");

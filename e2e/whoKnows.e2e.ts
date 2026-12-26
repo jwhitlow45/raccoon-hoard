@@ -531,7 +531,7 @@ describe("Share again asks first (D-261223-41)", () => {
     }
   });
 
-  test("no choice among ten Players moves a row or a button of its picker, though the widest names have the fewest letters", async () => {
+  test("no choice among ten Players moves a row of its picker, Cancel or the right end of the button that shares, though the widest names have the fewest letters", async () => {
     await clearLoopbackLimits();
     const dm = await signedUpAccount(server, { displayName: "Ash" });
     const { id } = await newCampaign(server, dm, longCampaignName());
@@ -547,7 +547,12 @@ describe("Share again asks first (D-261223-41)", () => {
         // The list may scroll, so each place is read from its top.
         await picker.evaluate((el: { scrollTop: number }) => (el.scrollTop = 0));
         const at: string[] = [];
-        for (const control of await picker.locator("input, button").all()) at.push(Object.values((await control.boundingBox())!).map((n) => n.toFixed(2)).join(" "));
+        for (const control of await picker.locator("input, button").all()) {
+          const { x, y, width, height } = (await control.boundingBox())!;
+          // On a laptop the button that shares is as wide as its words, which change with the choice.
+          const across = /^Share with/.test((await control.textContent()) ?? "") ? [x + width] : [x, width];
+          at.push([...across, y, height].map((n) => n.toFixed(2)).join(" "));
+        }
         return at;
       };
       const before = await boxes();

@@ -501,7 +501,10 @@ one somebody came for.
   column Main fills what Cancel leaves, and a second step that doesn't fit
   beside Main fills the line it goes to. Where Main's words change with what
   is chosen, as in the sharing sheet, Cancel stands at the line's left end at
-  every width, so no words of Main move it. In a layout under 320 px that Main
+  every width, so no words of Main move it. On a laptop that Main is as wide
+  as its words and stays 100 px away from Cancel, where nobody on the way
+  back presses it, and a name too long for that is cut in the button and
+  stands in full in the line above it. In a layout under 320 px that Main
   holds the room of two lines, since one is too short to say whom it shares
   with. Only a form of a page with more room ends at the left, Main and then
   Cancel, under its fields. Where the two don't fit one line, Cancel stands
