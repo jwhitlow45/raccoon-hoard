@@ -4,7 +4,7 @@ import { prosemirrorJSONToYDoc } from "y-prosemirror";
 import * as Y from "yjs";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { RICH_BODY as BODY } from "../fixtures/richBody.ts";
-import { countSnapshot, countUpdate, type Counted, deleteSetOf } from "./preflight.ts";
+import { countSnapshot, countUpdate, type Counted, deleteSetOf, STRUCT_CLIENTS_MAX } from "./preflight.ts";
 
 /*
  * The preflight's counts and refusals (docs/design/m5-coediting.md,
@@ -421,7 +421,7 @@ describe("bytes that do not parse", () => {
     assert.deepEqual(countUpdate(Uint8Array.from([2, 0, 8, 0, 0, 7, 0, 1, 9, 0]), 2), { ok: false, why: "past" });
   });
 
-  test("an update of 1,000,000 clients with no struct and a snapshot of 1,000,000 state vector entries stop at the limit (EDIT-OPUS-7)", () => {
+  test("an update of 1,000,000 clients with no struct is invalid at its first read, and a snapshot of 1,000,000 state vector entries stops at the limit (EDIT-OPUS-7, EDIT-OPUS-28)", () => {
     const clients = 1_000_000;
     const groups: number[] = [...varuint(clients)];
     const entries: number[] = [0, ...varuint(clients)];
@@ -434,10 +434,31 @@ describe("bytes that do not parse", () => {
     const snapshot = Uint8Array.from(entries);
     assert.ok(update.length > 5_000_000 && snapshot.length > 4_000_000);
     const started = performance.now();
-    assert.deepEqual(countUpdate(update, 100_000), { ok: false, why: "past" });
+    assert.deepEqual(countUpdate(update, 100_000), INVALID);
+    assert.deepEqual(countUpdate(update, Infinity), INVALID, "past 1,000 clients whatever the limit");
     assert.deepEqual(countSnapshot(snapshot, 100_000), { ok: false, why: "past" });
     assert.ok(performance.now() - started < 1_000, "stopped where the limit passed");
-    assert.deepEqual(countUpdate(update, Infinity), { ok: true, structs: 0, ranges: clients });
+  });
+
+  test("an update whose struct groups name more than 1,000 clients is invalid, and its delete set may name any number (EDIT-OPUS-28)", () => {
+    // Each client writes one letter in one transaction of the tab's, as many clients' structs that wait on a missing one would stand.
+    const written = (clients: number) => {
+      const tab = new Y.Doc();
+      const text = tab.getText("t");
+      tab.transact(() => {
+        for (let i = 0; i < clients; i++) {
+          tab.clientID = 1_000_000 + i;
+          text.insert(0, "a");
+        }
+      });
+      return Y.encodeStateAsUpdate(tab);
+    };
+    assert.deepEqual(countUpdate(written(STRUCT_CLIENTS_MAX), Infinity), { ok: true, structs: STRUCT_CLIENTS_MAX, ranges: 0 });
+    assert.deepEqual(countUpdate(written(STRUCT_CLIENTS_MAX + 1), Infinity), INVALID);
+    // No struct, and one range for each of 5,000 clients, the highest first.
+    const ranges: number[] = [0, ...varuint(5_000)];
+    for (let i = 0; i < 5_000; i++) ranges.push(...varuint(2 ** 20 + 5_000 - i), 1, 0, 1);
+    assert.deepEqual(countUpdate(Uint8Array.from(ranges), Infinity), { ok: true, structs: 0, ranges: 5_000 });
   });
 
   test("a length past the bytes left is invalid, small or huge, and a count of values past them too", () => {
