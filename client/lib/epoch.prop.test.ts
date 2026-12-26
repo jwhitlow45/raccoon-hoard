@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import fc from "fast-check";
-import { DeviceStore, parseEpoch, type Ticket } from "./deviceStore.ts";
+import { DeviceStore, isFirstMark, parseEpoch, type Ticket } from "./deviceStore.ts";
 import { holdsAsync, MemoryStorage, QueueLock, testMark } from "./deviceTesting.ts";
 import { EpochKeeper, type Lost } from "./epoch.ts";
 
@@ -196,7 +196,7 @@ class World {
     const after = this.stored();
     const ended = ends(before, after);
     if (after !== before || ended) this.history.push({ value: after, ended });
-    if (unmarked && this.storage.items.has("hoard.ended")) this.#hidden();
+    if (unmarked && isFirstMark(this.storage.items.get("hoard.ended") ?? null)) this.#hidden();
   }
 
   /**
@@ -612,6 +612,13 @@ const SIGNED_IN_AND_CLEARED: Step[] = [
   { kind: "signOut", tab: 0, refused: false, cleared: "untold" },
 ];
 
+/** A sign-out by a tab whose binding failed, on a device that holds no mark yet, so it writes the first one there is, while tab 1 holds an invite. */
+const SIGNED_OUT_WITHOUT_A_MARK: Step[] = [
+  { kind: "invite", tab: 1 },
+  { kind: "signInUnbound", tab: 0, account: 0 },
+  { kind: "signOut", tab: 0, refused: false, cleared: "no" },
+];
+
 test("a tab hears its epoch, or the stored one it last read, go only for a true loss, once, and drops a held name for it, whatever the signals do and however long a tab sleeps (M4-HELD-CROSS-TAB, OPUS-1, SOL-01, SOL-02, OPUS-4)", async () => {
   await holdsAsync(
     fc.asyncProperty(fc.array(STEP, { minLength: 5, maxLength: 60 }), async (list) => {
@@ -629,4 +636,8 @@ test("the model holds on a sign-out heard after a sign-in again, and on a refuse
 test("the model holds on a sign-out whose message is handled after `Clear-Site-Data` emptied storage, by a tab that read its sign-in and by one that read nothing", async () => {
   await run(CLEARED_BEFORE_ITS_MESSAGE);
   await run(SIGNED_IN_AND_CLEARED);
+});
+
+test("the model holds on a sign-out that writes the device's first mark, which is no sign-in's own", async () => {
+  await run(SIGNED_OUT_WITHOUT_A_MARK);
 });

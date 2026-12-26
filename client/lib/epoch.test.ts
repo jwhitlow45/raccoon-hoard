@@ -554,6 +554,25 @@ test("a message that comes before storage shows its change ends nothing at the d
   }
 });
 
+test("only a tab that has read neither a mark nor an epoch waits for a first sign-in's mark, and to any other an empty storage is a sign-out", async () => {
+  for (const [had, ends] of [["nothing", 0], ["a mark", 1], ["an epoch without a mark", 1], ["the epoch it holds, without a mark", 1]] as const) {
+    const storage = new MemoryStorage();
+    const store = new DeviceStore({ storage: () => storage, lock: new QueueLock().lock, mark: testMark });
+    const other = new EpochKeeper({ store, post: () => undefined });
+    if (had !== "nothing") await other.adopt(other.ticket(), BREE, S1);
+    if (had === "a mark") await other.retire();
+    else storage.items.delete("hoard.ended");
+    const tab = new EpochKeeper({ store, post: () => undefined });
+    if (had === "the epoch it holds, without a mark") assert.equal(await tab.adopt(tab.ticket(), BREE, S1), "adopted");
+    assert.equal(store.endedRaw() === null, had !== "a mark", had);
+    let heard = 0;
+    tab.onEnded(() => heard++);
+    storage.items.clear();
+    tab.heard(true);
+    assert.equal(heard, ends, had);
+  }
+});
+
 test("a sign-out whose message is handled only after `Clear-Site-Data` emptied storage is still heard, whatever the tab had read", async () => {
   for (const had of ["the epoch it adopted", "the epoch it met", "the sign-in alone", "nothing"]) {
     const storage = new MemoryStorage();
