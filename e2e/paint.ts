@@ -42,14 +42,15 @@ export type Painted = {
   kind: string;
   /** Where its top edge stands on the page. */
   top: number;
-  /** The middle of its box, of all its words together, and of each set of them, in px on the screen. */
+  /** The middle of its box, of all its words together, and of the first line of each set of them, in px on the screen. */
   box: number;
   words: number | null;
   each: number[];
   /** The room over the words and under them, to the box. */
   over: number;
   under: number;
-  signs: { name: string; middle: number }[];
+  /** Its signs, each with the middle of the last line of the words it stands in, as a mark after a name does. */
+  signs: { name: string; middle: number; ends: number | null }[];
   /** What it holds that no ink was found for, so it was not measured. */
   unread: string[];
   /** What it shows outside its words (client/components/Words.tsx): the further lines of a row, or, where nothing is in words, text that no rule can stand on the line. */
@@ -64,7 +65,8 @@ const ON_ONE_LINE = 0.5;
 const SAME_ROOM = 1;
 
 type Rect = { x: number; y: number; width: number; height: number };
-type Part = { control: number; what: "words" | "sign"; name: string; rect: Rect };
+/** A sign, or one line of the `set`th of its control's words. A sign in words has their number. */
+type Part = { control: number; what: "words" | "sign"; name: string; rect: Rect; set: number | null };
 type Spelled = { name: string; loose: string }[];
 type Found = { controls: { kind: string; rect: Rect }[]; parts: Part[]; height: number; width: number; pixels: number };
 
@@ -92,7 +94,7 @@ type Dom = {
   scrollY: number;
   innerWidth: number;
   devicePixelRatio: number;
-  document: { documentElement: { scrollHeight: number }; querySelectorAll(selector: string): Iterable<El>; createTreeWalker(root: El, show: number): { nextNode(): El | null } };
+  document: { documentElement: { scrollHeight: number }; querySelectorAll(selector: string): Iterable<El>; createTreeWalker(root: El, show: number): { nextNode(): El | null }; createRange(): { selectNodeContents(node: El): void; getClientRects(): Iterable<Rect> } };
   getComputedStyle(el: El): { position: string };
 };
 
@@ -142,6 +144,27 @@ function find([FIELD, EDGE, inPlace]: [string, number, boolean]): Found {
     return { x, y: y + dom.scrollY, width, height };
   };
   const seen = (el: El) => el.checkVisibility({ visibilityProperty: true });
+  /** Each line of a set of words, by its letters alone: a mark after a name is a sign, and stands in the same box. */
+  const linesOf = (words: El): Rect[] => {
+    const box = rectOf(words);
+    const lines: { left: number; right: number; top: number; bottom: number }[] = [];
+    const texts = dom.document.createTreeWalker(words, 4);
+    for (let t = texts.nextNode(); t; t = texts.nextNode()) {
+      if (t.parentElement === null || !seen(t.parentElement) || t.parentElement.getBoundingClientRect().width <= 1) continue;
+      const range = dom.document.createRange();
+      range.selectNodeContents(t);
+      for (const { x, y, width, height } of range.getClientRects()) {
+        // What the box cuts off is painted nowhere.
+        const [left, right, top, bottom] = [Math.max(x, box.x), Math.min(x + width, box.x + box.width), y + dom.scrollY, y + dom.scrollY + height];
+        const middle = (top + bottom) / 2;
+        if (right - left < 1 || middle < box.y || middle > box.y + box.height) continue;
+        const line = lines.find((l) => middle > l.top && middle < l.bottom);
+        if (line) Object.assign(line, { left: Math.min(line.left, left), right: Math.max(line.right, right), top: Math.min(line.top, top), bottom: Math.max(line.bottom, bottom) });
+        else lines.push({ left, right, top, bottom });
+      }
+    }
+    return lines.length === 0 ? [box] : lines.sort((a, b) => a.top - b.top).map(({ left, right, top, bottom }) => ({ x: left, y: top, width: right - left, height: bottom - top }));
+  };
   const all = [...dom.document.querySelectorAll("[data-painted]")].sort((a, b) => Number(a.dataset.painted) - Number(b.dataset.painted));
   for (const el of inPlace ? [] : all) {
     if (!["static", "relative"].includes(dom.getComputedStyle(el).position)) continue;
@@ -152,13 +175,17 @@ function find([FIELD, EDGE, inPlace]: [string, number, boolean]): Found {
   }
   const parts: Part[] = [];
   all.forEach((el, control) => {
-    for (const words of el.querySelectorAll("[data-words]")) if (seen(words)) parts.push({ control, what: "words", name: "words", rect: rectOf(words) });
+    const sets = [...el.querySelectorAll("[data-words]")].filter(seen);
+    sets.forEach((words, set) => parts.push(...linesOf(words).map((rect) => ({ control, what: "words" as const, name: "words", rect, set }))));
     if (el.matches(FIELD)) {
       // Inside its edge, which is ink too, and past its round corners.
       const { x, y, width, height } = rectOf(el);
-      parts.push({ control, what: "words", name: "words", rect: { x: x + 2 * EDGE, y: y + EDGE, width: width - 4 * EDGE, height: height - 2 * EDGE } });
+      parts.push({ control, what: "words", name: "words", set: sets.length, rect: { x: x + 2 * EDGE, y: y + EDGE, width: width - 4 * EDGE, height: height - 2 * EDGE } });
     }
-    for (const sign of el.querySelectorAll("svg")) if (seen(sign)) parts.push({ control, what: "sign", name: sign.closest("[data-hoard-spinner]") ? "spinner" : "sign", rect: rectOf(sign) });
+    for (const sign of el.querySelectorAll("svg")) {
+      const set = sets.findIndex((words) => words === sign.closest("[data-words]"));
+      if (seen(sign)) parts.push({ control, what: "sign", name: sign.closest("[data-hoard-spinner]") ? "spinner" : "sign", rect: rectOf(sign), set: set === -1 ? null : set });
+    }
   });
   return { controls: all.map((el) => ({ kind: el.dataset.kind ?? (el.tagName === "LABEL" ? "checkbox" : el.tagName === "INPUT" ? "type" : "words beside a sign"), rect: rectOf(el) })), parts, height: dom.document.documentElement.scrollHeight, width: dom.innerWidth, pixels: dom.devicePixelRatio };
 }
@@ -225,7 +252,9 @@ export async function readPainted(page: Page, root = "body", { also = null, inPl
   return controls.map(({ kind, rect }, i) => {
     const { name, loose } = spelled[i]!;
     const mine = parts.filter((p) => p.control === i && ink.has(p));
-    const words = mine.filter((p) => p.what === "words").map((p) => ink.get(p)!);
+    const middle = (part: Part) => (ink.get(part)!.top + ink.get(part)!.bottom) / 2;
+    const lines = mine.filter((p) => p.what === "words");
+    const words = lines.map((p) => ink.get(p)!);
     const top = Math.min(...words.map((w) => w.top));
     const bottom = Math.max(...words.map((w) => w.bottom));
     return {
@@ -234,10 +263,15 @@ export async function readPainted(page: Page, root = "body", { also = null, inPl
       top: rect.y,
       box: rect.y + rect.height / 2,
       words: words.length ? (top + bottom) / 2 : null,
-      each: words.map((w) => (w.top + w.bottom) / 2),
+      each: lines.filter((line) => line === lines.find((first) => first.set === line.set)).map(middle),
       over: top - rect.y,
       under: rect.y + rect.height - bottom,
-      signs: mine.filter((p) => p.what === "sign").map((p) => ({ name: p.name, middle: (ink.get(p)!.top + ink.get(p)!.bottom) / 2 })),
+      signs: mine
+        .filter((p) => p.what === "sign")
+        .map((p) => {
+          const last = p.set === null ? undefined : lines.findLast((line) => line.set === p.set);
+          return { name: p.name, middle: middle(p), ends: last ? middle(last) : null };
+        }),
       unread: parts.filter((p) => p.control === i && !ink.has(p)).map((p) => p.name),
       loose,
     };
@@ -248,18 +282,20 @@ export async function readPainted(page: Page, root = "body", { also = null, inPl
  * What stands off the middle line, in words. A sign alone is held to its
  * box. In a row of several lines each sign belongs to one of them, as a
  * mark to the name, or to the row as a whole, as the arrow at its end does.
+ * Over several lines a name has its type's icon beside the first, and the
+ * mark that follows its last word on the last.
  */
 export function offTheLine(painted: readonly Painted[], where: string): string[] {
   return painted.flatMap(({ name, kind, box, words, each, over, under, signs, unread, loose }) => {
     const row = loose !== "" && words !== null;
     const lines = row ? [...each, box] : [words ?? box];
-    const off = (middle: number) => Math.min(...lines.map((line) => Math.abs(middle - line)));
+    const off = ({ middle, ends }: Painted["signs"][number]) => Math.min(...(ends === null ? lines : [ends]).map((line) => Math.abs(middle - line)));
     const at = `${where}: ${kind} "${name}"`;
     return [
       ...(unread.length === 0 ? [] : [`${at}: no ink found for its ${unread.join(" and ")}`]),
       ...(loose === "" || row ? [] : [`${at} shows "${loose}" outside its words`]),
       ...(words !== null && !row && Math.abs(over - under) > SAME_ROOM ? [`${at} has ${over.toFixed(2)} px over its words and ${under.toFixed(2)} under`] : []),
-      ...signs.filter((sign) => off(sign.middle) > ON_ONE_LINE).map((sign) => `${at}: its ${sign.name} stands ${off(sign.middle).toFixed(2)} px off the middle of its ${words === null ? "box" : "words"}`),
+      ...signs.filter((sign) => off(sign) > ON_ONE_LINE).map((sign) => `${at}: its ${sign.name} stands ${off(sign).toFixed(2)} px off the middle of its ${words === null ? "box" : "words"}`),
     ];
   });
 }
