@@ -9,8 +9,10 @@ import { liveDoc } from "./liveDoc.ts";
  * `liveDoc()`'s cleanup of marks against Yjs's own (D-261225-38): three
  * tabs type, delete, format and add or remove blocks, and now and then one
  * sends what it holds to two documents, one made by `liveDoc()` and one a
- * plain `Y.Doc`, which must then hold the same items alive and deleted.
- * An update of Yjs that changes its cleanup fails here.
+ * plain `Y.Doc`, which must then hold the same items alive and deleted,
+ * and the same state byte for byte, so the sorted joins of EDIT-FABLE-31
+ * leave the structs as Yjs's own leave them. An update of Yjs that changes
+ * its cleanup fails here.
  */
 
 const KEYS = ["bold", "italic", "link"] as const;
@@ -83,6 +85,7 @@ function session(gc: boolean, steps: readonly Step[]): number {
     Y.applyUpdate(live, update);
     assert.ok(Y.equalSnapshots(Y.snapshot(plain), Y.snapshot(live)), "the two documents hold other items");
     assert.equal(live.getXmlFragment("f").toString(), plain.getXmlFragment("f").toString());
+    assert.deepEqual(Y.encodeStateAsUpdate(live), Y.encodeStateAsUpdate(plain), "the two states differ");
     if (s.back !== null) Y.applyUpdate(tabs[s.back]!, Y.encodeStateAsUpdate(plain));
   }
   return cleaned;

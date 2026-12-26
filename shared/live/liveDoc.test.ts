@@ -62,3 +62,64 @@ test("walks a run of deleted letters once, where Yjs's own cleanup walks it agai
   assert.ok(ours * 10 < yjs, `ours ${ours.toFixed(1)} ms, Yjs's ${yjs.toFixed(1)} ms`);
   assert.ok(Y.equalSnapshots(Y.snapshot(plain), Y.snapshot(live)));
 });
+
+/** Counts the splices of arrays of 1,000 entries or more while `run` runs, as Yjs's joins splice a client's struct array. */
+function bigSplices(run: () => void): number {
+  const splice = Array.prototype.splice;
+  let count = 0;
+  Array.prototype.splice = function (this: unknown[], ...args: unknown[]) {
+    if (this.length >= 1_000) count++;
+    return (splice as (...a: unknown[]) => unknown[]).apply(this, args);
+  } as typeof Array.prototype.splice;
+  try {
+    run();
+  } finally {
+    Array.prototype.splice = splice;
+  }
+  return count;
+}
+
+/**
+ * A paragraph of `n` letters, each typed before the one before it, so no
+ * two join, then all deleted, as a tab sends it to a room that collects,
+ * and the 6-byte edit that deletes the paragraph (EDIT-FABLE-31).
+ */
+function gone(n: number): { history: Uint8Array[]; edit: Uint8Array } {
+  const tab = new Y.Doc();
+  tab.clientID = 77;
+  const history: Uint8Array[] = [];
+  tab.on("update", (update: Uint8Array) => history.push(update));
+  const fragment = tab.getXmlFragment("f");
+  const paragraph = new Y.XmlElement("p");
+  fragment.insert(0, [new Y.XmlElement("p"), paragraph]);
+  const text = new Y.XmlText();
+  paragraph.insert(0, [text]);
+  tab.transact(() => {
+    for (let i = 0; i < n; i++) text.insert(0, "a");
+  });
+  text.delete(0, text.length);
+  const cut = new Y.Doc();
+  cut.clientID = 99;
+  for (const update of history) Y.applyUpdate(cut, update);
+  let edit = new Uint8Array();
+  cut.on("update", (update: Uint8Array) => (edit = update));
+  cut.getXmlFragment("f").delete(1, 1);
+  return { history, edit };
+}
+
+test("joins the deleted letters of a deleted paragraph in one splice a run, where Yjs joins one a splice, and leaves Yjs's own state byte for byte (EDIT-FABLE-31)", () => {
+  const { history, edit } = gone(20_000);
+  const live = liveDoc({ gc: true });
+  const plain = new Y.Doc({ gc: true });
+  live.clientID = plain.clientID = 6;
+  for (const update of history) {
+    Y.applyUpdate(live, update);
+    Y.applyUpdate(plain, update);
+  }
+  const yjs = bigSplices(() => Y.applyUpdate(plain, edit));
+  const ours = bigSplices(() => Y.applyUpdate(live, edit));
+  assert.ok(edit.length <= 8, `an edit of ${edit.length} bytes`);
+  assert.ok(yjs > 10_000, `Yjs's own ${yjs} splices`);
+  assert.ok(ours <= 4, `ours ${ours} splices`);
+  assert.deepEqual(Y.encodeStateAsUpdate(live), Y.encodeStateAsUpdate(plain));
+});
