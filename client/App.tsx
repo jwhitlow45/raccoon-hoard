@@ -216,7 +216,9 @@ function OpenLast() {
     const since = sessionGeneration();
     const asking = campaignAsk();
     getCampaign(id).then(
-      () => {
+      ({ role }) => {
+        // A request begun before this one may still answer once the campaign's own screen has asked, and is older (NL-12).
+        campaignTold(id, role, asking);
         if (live) navigate(`/c/${id}`, { replace: true });
       },
       (err: unknown) => {

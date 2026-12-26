@@ -1653,6 +1653,42 @@ describe("unsaved edits kept on the device", () => {
     });
   }
 
+  test("a demotion answered after / read the campaign as its DM's takes no copy of its pages, before the campaign's own read answers (NL-12)", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const made = await newPage(dm, campaign.id, "character", "Corin Ash");
+    const context = await newContext(LAPTOP, dm);
+    const [older, own] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    try {
+      const page = await openPage(context, `/c/${campaign.id}`);
+      await adopted(page);
+      // Shown, it is the campaign / opens.
+      await page.getByRole("navigation").getByRole("link", { name: "Characters" }).first().waitFor();
+      await seedCopy(page, made.id, campaign.id, { props: { title: "Kept apart" }, stuck: "conflict", dm: true });
+      let asked = 0;
+      await page.route(`**/api/campaigns/${campaign.id}`, async (route) => {
+        const n = ++asked;
+        const response = await route.fetch();
+        if (n > 2) await own.promise;
+        if (n !== 1) return route.fulfill({ response });
+        await older.promise;
+        await route.fulfill({ response, json: { ...((await response.json()) as object), role: "player" } });
+      });
+      await shownAgain(page);
+      await waitFor("the older request", () => asked === 1);
+      await goWithin(page, "/");
+      await waitFor("the campaign's own request", () => asked === 3);
+      const late = page.waitForResponse((res) => new URL(res.url()).pathname === `/api/campaigns/${campaign.id}`);
+      older.resolve();
+      await (await late).finished();
+      await sleep(500);
+      assert.equal(await copyHolds(page, "Kept apart"), true);
+    } finally {
+      own.resolve();
+      await context.close();
+    }
+  });
+
   test("copies that wait on the person, on a conflict or a refusal, load no sending code (M3D-R2-OPUS-3)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");

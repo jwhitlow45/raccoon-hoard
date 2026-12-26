@@ -1427,7 +1427,8 @@ test("answers about a campaign change what this tab keeps in the order their req
   assert.equal(typedUnsaved(), true);
   // Another campaign's answers have an order of their own.
   campaignTold("c8", null, fourth);
-  campaignTold("c9", "player", third);
+  // An address may write the campaign's ID in capitals (NEVER-OPUS-10).
+  campaignTold("C9", "player", third);
   assert.equal(typedUnsaved(), false);
   campaignTold("c9", "dm", second);
   keep();

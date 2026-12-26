@@ -132,9 +132,11 @@ export function campaignAsk(): CampaignAsk {
  * gone too, since the sender of kept copies passes over one that waits on
  * the person (`waitsOnPerson()`), so nothing else might take it (NL-11).
  * Answers come in any order, so one changes nothing once a request begun
- * later was answered (NL-09).
+ * later was answered (NL-09). `id` may be in capitals, as an address can
+ * write it, and the pages kept name their campaign as the server does.
  */
-export function campaignTold(campaign: string, role: Role | null, { fence, n }: CampaignAsk): void {
+export function campaignTold(id: string, role: Role | null, { fence, n }: CampaignAsk): void {
+  const campaign = id.toLowerCase();
   if (!stands(fence) || n < (told.get(campaign) ?? 0)) return;
   told.set(campaign, n);
   typedAs(campaign, role);
