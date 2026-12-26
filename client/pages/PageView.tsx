@@ -812,8 +812,11 @@ function PageActions({
   history: readonly HistoryChange[] | null;
 }) {
   const [picked, setPicked] = useState<PageType | null>(null);
+  // The change sent from here. Its step waits as it stood until the menu closes, though the page has its new type a
+  // moment before, so the menu goes by the person's own press (`useGuardAsTaken()`).
+  const [sent, setSent] = useState<{ to: PageType; words: string } | null>(null);
   // The page can come to have the type picked here, from a change that went out before.
-  const to = picked === page.type ? null : picked;
+  const to = sent?.to ?? (picked === page.type ? null : picked);
   // A menu still open closes with the focus in it or on its button, since it goes as the focus goes anywhere else.
   const shown = useRef(true);
   useEffect(() => {
@@ -823,7 +826,7 @@ function PageActions({
     };
   }, []);
   const [coverOffline, setCoverOffline] = useState(false);
-  const busy = typeChanging(state);
+  const busy = sent !== null || typeChanging(state);
   const error = state.typeError;
   // A DM's `fields` hold each value only some read, so a dropped key drops that value, and its reveal history goes with it (B4-FABLE-4).
   const stepWords = (type: PageType): string => {
@@ -834,9 +837,11 @@ function PageActions({
   };
   const change = async (type: PageType) => {
     if (busy) return;
-    if (!(await store.changeType(type)) || !shown.current) return;
-    setPicked(null);
-    changed();
+    setSent({ to: type, words: stepWords(type) });
+    const done = await store.changeType(type);
+    if (!shown.current) return;
+    if (done) changed();
+    else setSent(null);
   };
 
   return (
@@ -873,7 +878,7 @@ function PageActions({
       />
       {to !== null && (
         // Only once another type is picked.
-        <TypeStep key={to} words={stepWords(to)} room={PAGE_TYPE_KEYS.filter((t) => t !== page.type).map(stepWords)}>
+        <TypeStep key={to} words={sent?.words ?? stepWords(to)} room={PAGE_TYPE_KEYS.filter((t) => t !== page.type).map(stepWords)}>
           <Button kind="main" disabled={copying} aria-describedby="type-step" aria-busy={busy || undefined} doing="Changing the type" onClick={() => void change(to)}>
             Change type
           </Button>

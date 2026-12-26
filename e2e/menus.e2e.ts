@@ -185,6 +185,43 @@ describe("the page's menu", () => {
       }
     });
 
+  for (const answer of ["changed", "refused"] as const)
+    test(`a tap where the menu stood counts right after Change type closed it, and a type that was ${answer} leaves ${answer === "changed" ? "no menu" : "its step to press again"}`, async () => {
+      const { context, page, menu, actions } = await openPage(PHONE, `Moss Finch ${answer}`);
+      try {
+        let answered = (): void => undefined;
+        const held = new Promise<void>((resolve) => (answered = resolve));
+        await page.route("**/type", async (one) => {
+          await held;
+          if (answer === "changed") await one.continue();
+          else await one.fulfill({ status: 507, contentType: "application/json", body: JSON.stringify({ error: "storage_full" }) });
+        });
+        await holdClock(page);
+        await actions.tap();
+        await menu.getByLabel("Change type", { exact: true }).selectOption("place");
+        await pastDoubleTap(page);
+        const change = menu.getByRole("button", { name: "Change type", exact: true });
+        const sent = page.waitForRequest("**/type");
+        await change.tap();
+        await sent;
+        assert.equal(await change.getAttribute("aria-busy"), "true");
+        const at = await under(page, menu);
+        // The answer comes later than the press, whose own moment the page counts by a timer.
+        await pastDoubleTap(page);
+        answered();
+        if (answer === "changed") {
+          await menu.waitFor({ state: "detached" });
+          await page.touchscreen.tap(at.x, at.y);
+          await page.getByRole("dialog").waitFor();
+        } else {
+          await menu.getByRole("status").waitFor();
+          assert.equal(await change.getAttribute("aria-busy"), null);
+        }
+      } finally {
+        await context.close();
+      }
+    });
+
   test("Preview as opens its rows right under itself, all alike, and Change type its step only once another type is picked", async () => {
     const { context, page, menu, actions } = await openPage(PHONE, "Old Pym");
     try {
