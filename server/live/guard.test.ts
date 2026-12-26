@@ -4,8 +4,9 @@ import * as Y from "yjs";
 import { secretAction, type DeleteSet } from "#shared/live/secretAction.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
 import { ApplyClock, ApplyPastClock, clocked } from "./conflicts.ts";
-import { actionDocs, checkCopy, GuardRecords, markAfter, readMark, mergeRanges, NAME_BYTES, readersKept, RECORD_BYTES, RECORD_MS, RECORDS_MAX_BYTES, roomTook, type CopyPart, type DocMark, type RelayRecord } from "./guard.ts";
+import { actionDocs, checkCopy, GuardRecords, markAfter, readMark, mergeRanges, NAME_BYTES, readersKept, RECORD_BYTES, RECORD_MS, RECORDS_MAX_BYTES, type CopyPart, type DocMark, type RelayRecord } from "./guard.ts";
 import { makeScratch, type Scratch } from "./scratch.ts";
+import { takeEdit } from "./take.ts";
 
 /** The merge-loss guard (docs/design/m5-coediting.md, section 5.5 and Appendix L step 6, D-261225-33). */
 
@@ -535,8 +536,7 @@ describe("the mark", () => {
     const typing = change(t, () => textOf(t, 0).insert(1, "X"));
     const mark: DocMark = { sv: svOf(room), relay: new Map([[B, 4]]) };
     assert.equal(markAfter(facts(room, typing, { seen: 4, mark })), "move", "before the apply");
-    Y.applyUpdate(room, typing);
-    roomTook(room, typing);
+    takeEdit([{ doc: "body", room, scratch: scratchOf(room, typing), update: typing }]);
     assert.throws(() => facts(room, typing, { seen: 4, mark }), /after the room took the edit/);
     const d = tabOf(room, 31);
     const cut = change(d, () => fragmentOf(d).delete(1, 1));
@@ -548,8 +548,7 @@ describe("the mark", () => {
     const t = tabOf(room, 21);
     const typing = change(t, () => textOf(t, 0).insert(1, "X"));
     const mark: DocMark = { sv: svOf(room), relay: new Map([[B, 4]]) };
-    Y.applyUpdate(room, typing);
-    roomTook(room, typing);
+    takeEdit([{ doc: "body", room, scratch: scratchOf(room, typing), update: typing }]);
     // The same bytes sent again by a changed client: another array, as a second frame's is.
     const replayed = typing.slice();
     const reading = facts(room, replayed, { seen: 4, mark });
@@ -557,8 +556,7 @@ describe("the mark", () => {
     assert.equal(markAfter(reading), null, "typing that adds nothing moves no mark");
     const d = tabOf(room, 31);
     const cut = change(d, () => fragmentOf(d).delete(1, 1));
-    Y.applyUpdate(room, cut);
-    roomTook(room, cut);
+    takeEdit([{ doc: "body", room, scratch: scratchOf(room, cut), update: cut }]);
     assert.equal(markAfter(facts(room, cut.slice(), { seen: 4, mark })), "set", "a deletion sent again meets the room's, the safe side");
   });
 
