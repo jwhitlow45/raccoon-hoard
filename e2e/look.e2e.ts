@@ -1601,6 +1601,12 @@ describe("the controls at every interface size", () => {
         await bar.locator("[data-bar-status]").waitFor({ state: "detached" });
         assert.equal(await page.getByRole("status").filter({ hasText: "Select some text first." }).count(), 1);
         // Offline the bar says where the text is, and an answer to a press comes before that.
+        let drop = () => {};
+        const dropped = new Promise<void>((go) => (drop = go));
+        await page.route("**/body", async (route) => {
+          await dropped;
+          await route.abort("internetdisconnected");
+        });
         await context.setOffline(true);
         await page.keyboard.press("ArrowRight");
         await page.keyboard.type(" x");
@@ -1609,6 +1615,13 @@ describe("the controls at every interface size", () => {
         const save = await says.textContent();
         await press(bar.getByRole("button", { name: "Image", exact: true }), true);
         await waitFor(`${size.width} px: why Image is off`, async () => (await says.textContent()) === "You can add images once you're back online." || null);
+        // The save's first try fails after the words said that there is no connection, so it is no news.
+        const lost = page.waitForEvent("requestfailed", (request) => request.url().endsWith("/body"));
+        drop();
+        await lost;
+        await sleep(300);
+        assert.equal(await says.textContent(), "You can add images once you're back online.", `${size.width} px: after a try that failed offline`);
+        await page.unroute("**/body");
         await page.keyboard.press("ArrowLeft");
         await waitFor(`${size.width} px: the words of the save again`, async () => (await says.textContent()) === save || null);
         await press(bar.getByRole("button", { name: "Image", exact: true }), true);
@@ -1631,7 +1644,7 @@ describe("the controls at every interface size", () => {
             await answered;
             if (status === 200) return route.continue();
             if (status === 400) refusedHere.push(route.request().url());
-            await route.fulfill({ status, json: { error: status === 503 ? "busy" : "bad_request" } });
+            await route.fulfill({ status, json: { error: status === 503 ? "busy" : status === 507 ? "storage" : "bad_request" } });
           });
           const next = (seconds: number) => page.getByText(new RegExp(`Trying again in ${seconds} seconds?`)).first().waitFor({ state: "attached" });
           const why = "Select some text first.";
@@ -1651,8 +1664,13 @@ describe("the controls at every interface size", () => {
           assert.equal(await says.textContent(), why, "after it failed the same way");
           await next(2);
           assert.equal(await says.textContent(), why, "two seconds later");
-          // After a save that went through the same failure is news again.
+          // Another reason is news.
+          status = 507;
+          await waitFor("the save that fails for another reason", async () => (await says.textContent()) === "Saving… The server is short of space, so your changes wait on this device." || null);
+          // After a save that went through the same failure is news again. The connection's return sends that save at once, where the retry can be 30 seconds away.
           status = 200;
+          await context.setOffline(true);
+          await context.setOffline(false);
           await waitFor("saved", async () => (await page.locator("main").getByText("Saved", { exact: true }).count()) > 0 || null);
           status = 503;
           hold();
@@ -1663,6 +1681,12 @@ describe("the controls at every interface size", () => {
           status = 400;
           const failed = "Not saved. The reason is at the top of the page.";
           await waitFor("the save that failed for good", async () => (await says.textContent()) === failed || null);
+          // An edit sends it once more, and the same refusal is news again.
+          hold();
+          await page.keyboard.type("q");
+          await pressedOff("before the refused text goes again");
+          answer();
+          await waitFor("the save that failed for good once more", async () => (await says.textContent()) === failed || null);
           // The connection's return ends the reason also where the words of the save are the same as before.
           await context.setOffline(true);
           await press(bar.getByRole("button", { name: "Image", exact: true }), true);
@@ -1969,8 +1993,8 @@ describe("without a sign-in provider", () => {
 });
 
 test("no page logged an error of its own, a refusal by its policy included", () => {
-  // Signed out, the account's route answers 401, another account's sign-in 409, a cancelled trip to the provider 400, and two tests 503. The test provider, at an address of its own, has no icon. One test takes the network away, which each browser says in its own words.
-  const asked = /Failed to load resource: (the server responded with a status of (401|409|503|400 \(Bad Request\) \(\S+\/api\/sso\/finish|404 \(Not Found\) \(http:\/\/127\.0\.0\.1:\d+\/favicon\.ico)|net::ERR_INTERNET_DISCONNECTED|WebKit encountered an internal error)/;
+  // Signed out, the account's route answers 401, another account's sign-in 409, a cancelled trip to the provider 400, and two tests 503, one of them 507 as well. The test provider, at an address of its own, has no icon. One test takes the network away, which each browser says in its own words.
+  const asked = /Failed to load resource: (the server responded with a status of (401|409|503|507|400 \(Bad Request\) \(\S+\/api\/sso\/finish|404 \(Not Found\) \(http:\/\/127\.0\.0\.1:\d+\/favicon\.ico)|net::ERR_INTERNET_DISCONNECTED|WebKit encountered an internal error)/;
   // One test holds the editor's file back for good, and where it lasts, WebKit names that file and what came with it.
   // WebKit counts these seconds from the window's load, so it can name an editor asked for just before they are over too.
   // So its run lets this through for any file under /assets/. Chrome's still names a file preloaded for nothing.

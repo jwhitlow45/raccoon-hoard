@@ -80,7 +80,7 @@ export const EDITOR_WORDS = {
 } as const;
 
 /** What the row under the page's title shows at its end: the save status and, after a temporary failure, what waits. */
-export type StatusLine = { words: string; detail: string | null; tone: "quiet" | "warning"; /** A line over the page's text holds one that wasn't saved, as after a reload one whose field is gone. */ keeps?: boolean };
+export type StatusLine = { words: string; detail: string | null; tone: "quiet" | "warning"; /** The count of what went wrong with the text's saves (`Autosave.news()`), since two of them can read the same. */ news?: number; /** A line over the page's text holds one that wasn't saved, as after a reload one whose field is gone. */ keeps?: boolean };
 
 /**
  * That status for the whole page, whose reader takes the editor's "Saved" for

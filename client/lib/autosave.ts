@@ -42,6 +42,9 @@ export type ClosingSave = { req: SaveRequest; after: SaveRequest | null };
 /** Why a save waits to be sent again: no answer or a network error, a server error or an answer that is not JSON, a busy server (429), or a server short of space (507). */
 export type Temporary = "network" | "server" | "busy" | "storage";
 
+/** Whether two failures read the same to a person: a server error and a busy server both say only when the next try goes. */
+const readAlike = (a: Temporary | null, b: Temporary): boolean => a === b || (a !== null && [a, b].every((why) => why === "server" || why === "busy"));
+
 /** What the server's answer to a save meant. */
 export type SaveOutcome =
   | { kind: "saved"; bodyRev: number }
@@ -162,7 +165,9 @@ export class Autosave<D> {
   /** When a pending save goes out again, after a temporary failure. */
   private retryAt: number | null = null;
   private failures = 0;
+  /** Why the last try failed, or null once a save went through. */
   private lastTemporary: Temporary | null = null;
+  private newsCount = 0;
   /** When the first and the last edit not yet in a save happened. */
   private firstEdit: number | null = null;
   private lastEdit: number | null = null;
@@ -241,7 +246,7 @@ export class Autosave<D> {
     }
     const prepared = this.opts.prepare(this.editorDoc);
     if (!prepared.ok) {
-      this.halt = haltOf(prepared);
+      this.stop(haltOf(prepared));
       return null;
     }
     this.pending = request(this.ackRev, this.opts.newId(), prepared);
@@ -275,21 +280,22 @@ export class Autosave<D> {
         return;
       case "temporary": {
         this.failures += 1;
+        if (this.online && !readAlike(this.lastTemporary, outcome.why)) this.newsCount += 1;
         this.lastTemporary = outcome.why;
         const step = RETRY_STEPS_MS[this.failures - 1] ?? RETRY_LATER_MS;
         this.retryAt = now + (outcome.retryAfter !== null ? Math.max(step, outcome.retryAfter * 1_000) : step); // The longer, so a busy server's short Retry-After never undoes the steps (WAITING-OPUS-4).
         return;
       }
       case "conflict":
-        this.halt = { kind: "conflict", bodyRev: outcome.bodyRev };
+        this.stop({ kind: "conflict", bodyRev: outcome.bodyRev });
         this.dropPending();
         return;
       case "refused":
-        this.halt = { kind: "refused", code: outcome.code, detail: outcome.detail };
+        this.stop({ kind: "refused", code: outcome.code, detail: outcome.detail });
         this.dropPending();
         return;
       case "signed_out":
-        this.halt = { kind: "signed_out" };
+        this.stop({ kind: "signed_out" });
         this.dropPending();
         return;
     }
@@ -384,6 +390,11 @@ export class Autosave<D> {
     if (this.pending && !this.inFlight && this.retryAt !== null) this.retryAt = Math.min(this.retryAt, now);
   }
 
+  private stop(halt: Halt): void {
+    this.halt = halt;
+    this.newsCount += 1;
+  }
+
   private dropPending(): void {
     this.pending = null;
     this.pendingDoc = null;
@@ -417,6 +428,18 @@ export class Autosave<D> {
   /** Why the pending save waits, when it waits after a temporary failure, and when it goes again. */
   waiting(): { why: Temporary; at: number } | null {
     return this.pending && !this.inFlight && this.retryAt !== null && this.lastTemporary !== null ? { why: this.lastTemporary, at: this.retryAt } : null;
+  }
+
+  /**
+   * How many times saving has failed in a way the person has not been told:
+   * for another reason than the last try, for the first time since a save
+   * that went through, or for good, each time it stops. The status can read
+   * the same before and after. A try under way, the seconds to the next and
+   * the same failure again are no news, nor is a try that fails offline,
+   * where the status says so from the start.
+   */
+  news(): number {
+    return this.newsCount;
   }
 
   /** The revision the server acknowledged last, the base of the next new save. */

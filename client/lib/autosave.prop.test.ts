@@ -463,6 +463,58 @@ describe("autosave", () => {
     assert.ok(save.take(2_000 + SAVE_PAUSE_MS));
   });
 
+  test("another reason, a failure after a save that went through and each stop are news, and a try under way, its seconds and the same failure again are none", () => {
+    const save = newAutosave(0, "");
+    let now = 0;
+    /** Sends what is due next and answers it, telling how much news came of the sending and of the answer. */
+    const goes = (outcome: SaveOutcome | null): number => {
+      const before = save.news();
+      now = save.dueAt()!;
+      save.take(now);
+      if (outcome !== null) save.answered(outcome, now);
+      return save.news() - before;
+    };
+    const fails = (why: "network" | "server" | "busy" | "storage"): number => goes({ kind: "temporary", why, retryAfter: null });
+    const types = (text: string): number => {
+      const before = save.news();
+      save.edited(text, now);
+      return save.news() - before;
+    };
+    assert.equal(types("a"), 0);
+    assert.equal(fails("server"), 1, "the first failure");
+    assert.equal(fails("server"), 0, "the same again");
+    assert.equal(fails("busy"), 0, "a busy server, which reads the same");
+    assert.equal(fails("storage"), 1, "a server short of space");
+    assert.equal(fails("network"), 1, "no answer");
+    assert.equal(fails("server"), 1, "the first reason after others");
+    save.connection(false, now);
+    assert.equal(fails("network"), 0, "a try while offline, which the status says already");
+    save.connection(true, now);
+
+    const before = save.news();
+    now = save.dueAt()!;
+    save.take(now);
+    assert.equal(save.news(), before, "a try under way");
+    save.edited("ab", now);
+    save.answered({ kind: "saved", bodyRev: 1 }, now);
+    assert.deepEqual([save.status(), save.news()], ["saving", before], "stored, while newer text waits");
+    assert.equal(fails("server"), 1, "the same failure after a save that went through");
+
+    const refused: SaveOutcome = { kind: "refused", code: "invalid_body", detail: {} };
+    assert.equal(goes(refused), 1, "a refusal");
+    assert.equal(types("abc"), 0, "an edit that clears it");
+    assert.equal(goes(refused), 1, "the same refusal of the new text");
+    assert.equal(types("BIG"), 0);
+    assert.equal(goes(null), 1, "a page too large to send");
+    types("abc");
+    types("BIG");
+    assert.equal(goes(null), 1, "and too large once more after an edit");
+    types("abc");
+    assert.equal(goes({ kind: "conflict", bodyRev: 9, secrets: [] }), 1, "a conflict");
+    save.keepMine(now);
+    assert.equal(goes({ kind: "conflict", bodyRev: 10, secrets: [] }), 1, "and another after Keep my version");
+  });
+
   test("Edit here during a save: the holder's flush sends what is left once the save in flight is answered, then the page is settled", () => {
     const server = new ModelServer();
     const save = newAutosave(0, "");

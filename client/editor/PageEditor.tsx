@@ -888,7 +888,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     const detail = status === "saving" && view.waiting ? waitingWords(view.waiting.why, view.waiting.at, now, copyKept) : null;
     // With no copy on the device and no way to the server, closing the tab loses the text, so the status warns as Not saved does.
     const warns = status === "not_saved" || ((status === "offline" || status === "unreached") && !copyKept);
-    onStatus({ words: statusWords(status, copyKept), detail, tone: warns ? "warning" : "quiet", keeps: kept.length > 0 });
+    onStatus({ words: statusWords(status, copyKept), detail, tone: warns ? "warning" : "quiet", news: view.news, keeps: kept.length > 0 });
   }, [mode, view, now, stopped, propsHeld, propsUnkept, browserOffline, kept, unanswered]);
   useEffect(() => () => onStatus(null), []);
 

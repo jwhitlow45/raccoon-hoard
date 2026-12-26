@@ -160,7 +160,8 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const waits = state !== null && (textWaits(state) || saveStatus?.keeps === true);
   const autosave = state === null ? null : pageStatusLine(saveStatus, { writes: writing(state), waits });
   const barWords = barSays(autosave);
-  // A failure after a save that went through is news, though it may read as the one before it.
+  // A failure after a save that went through is news, though it may read as the one before it. The editor counts that for
+  // the page's text (`news`), so this count is for the title and the fields, whose changes go in no save of the text.
   const saved = autosave?.words === EDITOR_WORDS.saved;
   const [saves, setSaves] = useState(0);
   useEffect(() => {
@@ -634,7 +635,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
               saveBody={(req, signal, after) => store.saveBody(req, signal, after)}
               beforeClose={(run) => store.beforeClose(run)}
               onStatus={setSaveStatus}
-              barStatus={autosave === null || barWords === null || statusSeen ? null : { words: barWords, warns: autosave.tone === "warning", kind: `${autosave.words} ${saves}` }}
+              barStatus={autosave === null || barWords === null || statusSeen ? null : { words: barWords, warns: autosave.tone === "warning", kind: `${autosave.words} ${autosave.news ?? 0} ${saves}` }}
               campaignMoved={retry}
               keepKey={keepKey}
               copies={!preview}

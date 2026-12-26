@@ -18,7 +18,7 @@ import { renewSharedInJson, type HandleTargets } from "./sharedHandles.ts";
 /** How long a handoff waits for the holder's saves before the holder keeps the page. */
 const FLUSH_MS = 10_000;
 
-export type SessionView = { status: SaveStatus; halt: Halt | null; waiting: { why: Temporary; at: number } | null; bytes: number | null; copy: CopyState };
+export type SessionView = { status: SaveStatus; halt: Halt | null; waiting: { why: Temporary; at: number } | null; /** `Autosave.news()`. */ news: number; bytes: number | null; copy: CopyState };
 
 export type SessionOptions = {
   rev: number;
@@ -133,13 +133,13 @@ export class PageSession {
   };
 
   /** What the page shows of the session now. A new object only when something changed, as useSyncExternalStore asks. */
-  private snapshot: SessionView = { status: "saved", halt: null, waiting: null, bytes: null, copy: "none" };
+  private snapshot: SessionView = { status: "saved", halt: null, waiting: null, news: 0, bytes: null, copy: "none" };
   readonly view = (): SessionView => this.snapshot;
 
   private emit(): void {
     const copy = this.opts.copy?.state() ?? "unkept";
-    const next: SessionView = { status: this.auto.status(), halt: this.auto.halted(), waiting: this.auto.waiting(), bytes: this.bytes, copy };
-    const same = next.status === this.snapshot.status && next.halt === this.snapshot.halt && next.waiting?.at === this.snapshot.waiting?.at && next.waiting?.why === this.snapshot.waiting?.why && next.bytes === this.snapshot.bytes && next.copy === this.snapshot.copy;
+    const next: SessionView = { status: this.auto.status(), halt: this.auto.halted(), waiting: this.auto.waiting(), news: this.auto.news(), bytes: this.bytes, copy };
+    const same = next.status === this.snapshot.status && next.halt === this.snapshot.halt && next.waiting?.at === this.snapshot.waiting?.at && next.waiting?.why === this.snapshot.waiting?.why && next.news === this.snapshot.news && next.bytes === this.snapshot.bytes && next.copy === this.snapshot.copy;
     if (!same) this.snapshot = next;
     for (const listener of this.listeners) listener();
   }
