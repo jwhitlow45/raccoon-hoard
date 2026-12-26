@@ -5,6 +5,7 @@ import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
+import type { Queryable } from "../auth/tx.ts";
 import { RICH_BODY } from "../fixtures/richBody.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
 import { checkPart, convertPart } from "./bounds.ts";
@@ -39,32 +40,32 @@ describe("a part's corrections", () => {
   test("set a mention's label, take away a mention and an image, turn a page link to its words and renew handles, naming what they removed", () => {
     const [kept, fresh] = [randomUUID(), randomUUID()];
     const json: BodyJson = { type: "doc", content: [p(text("Ask "), mention(MENTION, "Mira typed"), text(" or "), mention(kept, "Kept")), p(text("the inn", [linkMark(PAGE_LINK), { type: "bold" }])), p(text("the docks", [linkMark(kept)])), { type: "image", attrs: { asset: IMAGE, alt: "" } }] };
-    const labels = correctJson(json, { labels: new Map([[MENTION, "Mira Vell"], [kept, "Kept"]]) });
+    const labels = correctJson(json, { labels: new Map([[MENTION, "Mira Vell"], [kept, "Kept"]]) }, null);
     assert.ok(labels.changed);
     assert.deepEqual((labels.json.content![0] as { content: Array<{ attrs?: { text: string } }> }).content[1]!.attrs!.text, "Mira Vell");
-    const all = correctJson(json, { dropMentions: new Set([MENTION]), unlink: new Set([PAGE_LINK]), dropImages: new Set([IMAGE]), renew: new Map([[kept, fresh]]), labels: new Map([[kept, "Kept's row"]]) });
+    const all = correctJson(json, { dropMentions: new Set([MENTION]), unlink: new Set([PAGE_LINK]), dropImages: new Set([IMAGE]), renew: new Map([[kept, fresh]]), labels: new Map([[kept, "Kept's row"]]) }, null);
     assert.deepEqual(all.json, { type: "doc", content: [p(text("Ask "), text(" or "), mention(fresh, "Kept's row")), p(text("the inn", [{ type: "bold" }])), p(text("the docks", [linkMark(fresh)]))] });
     assert.deepEqual(all.removed, { handles: [MENTION, PAGE_LINK], images: [IMAGE] });
-    assert.deepEqual(correctJson(json, {}), { json, changed: false, removed: { handles: [], images: [] }, dropped: new Set() }, "nothing to correct, the same JSON");
+    assert.deepEqual(correctJson(json, {}, null), { json, changed: false, removed: { handles: [], images: [] }, dropped: new Set() }, "nothing to correct, the same JSON");
   });
 
   test("take away a mention the plan's labels do not name, so no client's text stands for it, and keep one where the plan gives no labels (EDIT-FABLE-7)", () => {
     const json: BodyJson = { type: "doc", content: [p(mention(MENTION, "Mira typed"), mention(PAGE_LINK, "Typed by the client"))] };
-    const out = correctJson(json, { labels: new Map([[MENTION, "Mira Vell"]]) });
+    const out = correctJson(json, { labels: new Map([[MENTION, "Mira Vell"]]) }, null);
     assert.deepEqual(out.json, { type: "doc", content: [p(mention(MENTION, "Mira Vell"))] });
     assert.deepEqual(out.removed.handles, [PAGE_LINK]);
-    assert.equal(correctJson(json, { dropImages: new Set([IMAGE]) }).changed, false);
+    assert.equal(correctJson(json, { dropImages: new Set([IMAGE]) }, null).changed, false);
   });
 
   test("give a body, a secret, a quote, a table cell and a table header left with no block the empty paragraph (EDIT-FABLE-6)", () => {
     const img = { type: "image", attrs: { asset: IMAGE, alt: "" } };
     const drop = { dropImages: new Set([IMAGE]) };
     const only = { type: "doc", content: [img] } as BodyJson;
-    assert.deepEqual(correctJson(only, drop).json, { type: "doc", content: [{ type: "paragraph" }] }, "a body or a secret's top level");
-    assert.deepEqual(correctJson({ type: "doc" }, {}), { json: { type: "doc", content: [{ type: "paragraph" }] }, changed: true, removed: { handles: [], images: [] }, dropped: new Set() });
+    assert.deepEqual(correctJson(only, drop, null).json, { type: "doc", content: [{ type: "paragraph" }] }, "a body or a secret's top level");
+    assert.deepEqual(correctJson({ type: "doc" }, {}, null), { json: { type: "doc", content: [{ type: "paragraph" }] }, changed: true, removed: { handles: [], images: [] }, dropped: new Set() });
     const cell = (type: string) => ({ type, attrs: { colspan: 1, rowspan: 1, colwidth: null }, content: [img] });
     const nested = { type: "doc", content: [{ type: "blockquote", content: [img] }, { type: "table", content: [{ type: "tableRow", content: [cell("tableHeader"), cell("tableCell")] }] }] } as BodyJson;
-    const corrected = correctJson(nested, drop);
+    const corrected = correctJson(nested, drop, null);
     const filled = (type: string) => ({ ...cell(type), content: [{ type: "paragraph" }] });
     assert.deepEqual(corrected.json, { type: "doc", content: [{ type: "blockquote", content: [{ type: "paragraph" }] }, { type: "table", content: [{ type: "tableRow", content: [filled("tableHeader"), filled("tableCell")] }] }] });
     assert.ok(checkPart(corrected.json, false, null, null).ok, "the bounds take it");
@@ -76,7 +77,7 @@ describe("a part's corrections", () => {
     const converted = convertPart(scratch);
     assert.ok(converted !== null);
     const fresh = randomUUID();
-    const corrected = correctJson(converted.json, { labels: new Map([[MENTION, "Mira Vell"]]), renew: new Map([[PAGE_LINK, fresh]]), dropImages: new Set([IMAGE]) });
+    const corrected = correctJson(converted.json, { labels: new Map([[MENTION, "Mira Vell"]]), renew: new Map([[PAGE_LINK, fresh]]), dropImages: new Set([IMAGE]) }, null);
     const before = Y.encodeStateVector(scratch.ydoc);
     writeCorrected(scratch, converted.json, corrected, null);
     const difference = Y.decodeUpdate(Y.encodeStateAsUpdate(scratch.ydoc, before));
@@ -111,7 +112,7 @@ describe("a part's corrections", () => {
     const scratch = made.scratch;
     const converted = convertPart(scratch)!;
     assert.equal(checkPart(converted.json, true, null, null).ok, false, "merged, the bounds refuse it");
-    const corrected = correctJson(converted.json, {});
+    const corrected = correctJson(converted.json, {}, null);
     assert.equal(corrected.changed, true);
     writeCorrected(scratch, converted.json, corrected, null);
     assert.ok(walkPasses(scratch.ydoc, null));
@@ -126,7 +127,7 @@ describe("a part's corrections", () => {
     const scratch = scratchOf({ type: "doc", content: [p(text("gone"))] });
     scratch.fragment.delete(0, 1);
     const converted = convertPart(scratch)!;
-    writeCorrected(scratch, converted.json, correctJson(converted.json, {}), null);
+    writeCorrected(scratch, converted.json, correctJson(converted.json, {}, null), null);
     assert.equal(scratch.fragment.length, 1);
     assert.deepEqual(convertPart(scratch)?.json, { type: "doc", content: [{ type: "paragraph" }] });
   });
@@ -139,7 +140,7 @@ describe("the corrections' writer (EDIT-FABLE-30, EDIT-FABLE-32, ruling 86)", ()
   /** Converts a scratch, corrects it by `plan`, writes it, and answers the nodes compared, with the scratch converted again. */
   function corrected(scratch: Scratch, plan: Parameters<typeof correctJson>[1], clock: Parameters<typeof writeCorrected>[3] = null) {
     const converted = convertPart(scratch)!;
-    const fixed = correctJson(converted.json, plan);
+    const fixed = correctJson(converted.json, plan, null);
     const compared = writeCorrected(scratch, converted.json, fixed, clock);
     return { compared, json: fixed.json, again: convertPart(scratch)!.json };
   }
@@ -222,7 +223,7 @@ describe("the corrections' writer (EDIT-FABLE-30, EDIT-FABLE-32, ruling 86)", ()
     const scratch = scratchOf({ type: "doc", content: [p(mention(MENTION, "Mira typed"))] });
     const converted = convertPart(scratch)!;
     scratch.fragment.insert(0, [new Y.XmlElement("paragraph")]);
-    assert.throws(() => writeCorrected(scratch, converted.json, correctJson(converted.json, { labels: new Map([[MENTION, "Mira Vell"]]) }), null), ScratchMismatch);
+    assert.throws(() => writeCorrected(scratch, converted.json, correctJson(converted.json, { labels: new Map([[MENTION, "Mira Vell"]]) }, null), null), ScratchMismatch);
   });
 });
 
@@ -233,9 +234,9 @@ test("an image ID that is not a v4 UUID answers invalid before any query, which 
   const image = (asset: string): BodyJson => ({ type: "doc", content: [{ type: "image", attrs: { asset } }] });
   for (const asset of ["not-a-uuid", "22222222-2222-1222-8222-222222222222", "22222222-2222-4222-8222-22222222222A", ""]) {
     const secret = randomUUID();
-    assert.equal(await planCorrections(untouched, randomUUID(), randomUUID(), null, [{ doc: "body", json: image("22222222-2222-4222-8222-222222222222") }, { doc: secret, json: image(asset) }], {}, noHandles(["body", secret])), "invalid", asset);
+    assert.equal(await planCorrections(untouched, randomUUID(), randomUUID(), null, [{ doc: "body", json: image("22222222-2222-4222-8222-222222222222") }, { doc: secret, json: image(asset) }], {}, noHandles(["body", secret]), null), "invalid", asset);
   }
-  await assert.rejects(planCorrections(untouched, randomUUID(), randomUUID(), null, [{ doc: "body", json: image("22222222-2222-4222-8222-222222222222") }], {}, noHandles(["body"])), /queried/, "a UUID goes on to the query");
+  await assert.rejects(planCorrections(untouched, randomUUID(), randomUUID(), null, [{ doc: "body", json: image("22222222-2222-4222-8222-222222222222") }], {}, noHandles(["body"]), null), /queried/, "a UUID goes on to the query");
 });
 
 test("an edit whose parts hold one handle as a mention and a page link answers invalid before any query, in either order (EDIT-FABLE-8)", async () => {
@@ -245,8 +246,49 @@ test("an edit whose parts hold one handle as a mention and a page link answers i
   const asLink: BodyJson = { type: "doc", content: [p(text("the inn", [linkMark(MENTION)]))] };
   const both: BodyJson = { type: "doc", content: [p(mention(MENTION, "Mira"), text("the inn", [linkMark(MENTION)]))] };
   for (const parts of [[{ doc: "body", json: asMention }, { doc: secret, json: asLink }], [{ doc: "body", json: asLink }, { doc: secret, json: asMention }], [{ doc: "body", json: both }]]) {
-    assert.equal(await planCorrections(untouched, randomUUID(), randomUUID(), null, parts, {}, noHandles(["body", secret])), "invalid");
+    assert.equal(await planCorrections(untouched, randomUUID(), randomUUID(), null, parts, {}, noHandles(["body", secret]), null), "invalid");
   }
+});
+
+test("the plan runs on the edit's clock in its own spans alone, looking at it for each node, never across its reads of the database, and takes it without a default (EDIT-OPUS-30)", async () => {
+  const threadMs = () => {
+    const used = process.threadCpuUsage();
+    return (used.user + used.system) / 1000;
+  };
+  const burn = (ms: number) => {
+    const end = threadMs() + ms;
+    while (threadMs() < end);
+  };
+  // Each read waits on a timer in which another task spends 40 ms, as other rooms run while the database answers.
+  const busy = {
+    query: () =>
+      new Promise((resolve) =>
+        setTimeout(() => {
+          burn(40);
+          resolve({ rows: [] });
+        }, 1),
+      ),
+  } as unknown as Queryable;
+  const fresh = randomUUID();
+  const json: BodyJson = { type: "doc", content: Array.from({ length: 2_000 }, (_, i) => p(text(`line ${i}`), mention(fresh, "Mira"))) };
+  const plan = (clock: ApplyClock) => planCorrections(busy, randomUUID(), randomUUID(), null, [{ doc: "body", json }], { [fresh]: randomUUID() }, noHandles(["body"]), clock);
+  const clock = new ApplyClock(30);
+  const plans = await plan(clock);
+  assert.ok(plans !== "invalid");
+  assert.deepEqual([...plans.get("body")!.dropMentions!], [fresh], "a target nobody reads drops the mention");
+  assert.ok(!clock.running);
+  assert.ok(clock.used > 0 && clock.used < 30, `its own spans alone, read ${clock.used}`);
+  await assert.rejects(plan(new ApplyClock(0)), ApplyPastClock);
+  assert.deepEqual([planCorrections.length, correctJson.length, writeCorrected.length], [8, 3, 4], "no clock has a default");
+});
+
+test("the corrections' JSON runs on the edit's clock and looks at it for each node (ruling 81)", () => {
+  const json: BodyJson = { type: "doc", content: Array.from({ length: 2_000 }, () => p(mention(MENTION, "Mira"))) };
+  const plan = { labels: new Map([[MENTION, "Mira Vell"]]) };
+  assert.throws(() => correctJson(json, plan, new ApplyClock(0)), ApplyPastClock);
+  const clock = new ApplyClock(5_000);
+  assert.equal(correctJson(json, plan, clock).changed, true);
+  assert.ok(!clock.running && clock.used > 0);
 });
 
 describe("the renewals after a merge", () => {

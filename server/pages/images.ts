@@ -75,12 +75,14 @@ function isPlain(value: unknown): value is Record<string, unknown> {
 /**
  * The distinct image IDs a body holds, in document order. The body passed
  * `checkBody()`, so each is a UUID version 4 in lower case, and the walk
- * keeps its own stack, so no depth reaches the call stack.
+ * keeps its own stack, so no depth reaches the call stack. `look` is
+ * called at each node, as a room's corrections look at an edit's clock.
  */
-export function bodyImages(doc: unknown): string[] {
+export function bodyImages(doc: unknown, look?: () => void): string[] {
   const ids = new Set<string>();
   const stack: unknown[] = [doc];
   while (stack.length > 0) {
+    look?.();
     const node = stack.pop();
     if (!isPlain(node)) continue;
     if (node.type === "image" && isPlain(node.attrs) && typeof node.attrs.asset === "string") ids.add(node.attrs.asset);

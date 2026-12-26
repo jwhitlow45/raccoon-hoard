@@ -1,6 +1,7 @@
 import * as Y from "yjs";
 import type { DeleteSet, IdRange, SecretAction } from "#shared/live/secretAction.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
+import { type ApplyClock, clocked, lookAtClock } from "./conflicts.ts";
 
 /*
  * The merge-loss guard (docs/design/m5-coediting.md, section 5.5 and
@@ -405,8 +406,15 @@ export type DocMark = { sv: ReadonlyMap<number, number>; relay: ReadonlyMap<numb
  *   after the action took the first.
  *
  * Words copied and not cut stay public by their writer's own choice.
+ *
+ * It runs on the edit's `clock`, which it looks at for each struct and
+ * range it reads (ruling 77).
  */
-export function checkCopy(parts: readonly CopyPart[], rev: number, action: ActionDocs | null): "pass" | "stale" {
+export function checkCopy(parts: readonly CopyPart[], rev: number, action: ActionDocs | null, clock: ApplyClock | number | null): "pass" | "stale" {
+  return clocked(clock, () => copyAnswer(parts, rev, action));
+}
+
+function copyAnswer(parts: readonly CopyPart[], rev: number, action: ActionDocs | null): "pass" | "stale" {
   for (const part of parts) {
     const takes = action?.takes.includes(part.doc) ?? false;
     const drawn = action?.secrets.includes(part.doc) ?? false;
@@ -493,9 +501,14 @@ export function roomTook(room: Y.Doc, update: Uint8Array): void {
  * already, as a changed client can send it, and it then adds nothing
  * (EDIT-FABLE-29). A copy may come again with structs the room holds, and
  * a deletion carries no struct to tell by, so the room reads both before
- * it applies anything (Appendix L step 6).
+ * it applies anything (Appendix L step 6). It runs on the edit's `clock`,
+ * which it looks at for each struct and range it reads (ruling 77).
  */
-export function readMark(edit: MarkFacts): MarkReading {
+export function readMark(edit: MarkFacts, clock: ApplyClock | number | null): MarkReading {
+  return clocked(clock, () => markReading(edit));
+}
+
+function markReading(edit: MarkFacts): MarkReading {
   if (taken.get(edit.room)?.has(edit.update) === true) throw new Error("the mark is read after the room took the edit");
   const held = Y.decodeStateVector(Y.encodeStateVector(edit.room));
   const gains = [...Y.parseUpdateMeta(edit.update).to].some(([client, clock]) => clock > (held.get(client) ?? 0));
@@ -536,6 +549,7 @@ function movesMark(edit: { gains: boolean; sawMark: boolean; typed: boolean; bas
 function meetsDeleted(room: Y.Doc, deletions: DeleteSet, copy: { update: Uint8Array; base: Y.Snapshot } | null): boolean {
   if (copy !== null) return new CopyView({ doc: "", room, update: copy.update, base: copy.base, own: deletions, secretRev: 0, mark: null, gains: false, typed: false }).ownMeetsUnseen();
   for (const range of rangesOf(deletions)) {
+    lookAtClock();
     let met = false;
     structsIn(room.store, range, (s) => {
       if (isGone(s)) met = true;
@@ -547,7 +561,10 @@ function meetsDeleted(room: Y.Doc, deletions: DeleteSet, copy: { update: Uint8Ar
 
 /** Whether a state vector holds every struct another names. */
 function holds(sv: ReadonlyMap<number, number>, other: ReadonlyMap<number, number>): boolean {
-  for (const [client, clock] of other) if ((sv.get(client) ?? 0) < clock) return false;
+  for (const [client, clock] of other) {
+    lookAtClock();
+    if ((sv.get(client) ?? 0) < clock) return false;
+  }
   return true;
 }
 
@@ -565,7 +582,10 @@ class CopyView {
     this.#part = part;
     this.#decoded = Y.decodeUpdate(part.update);
     const made: IdRange[] = [];
-    for (const s of this.#decoded.structs) if (!(s instanceof Y.Skip)) made.push({ client: s.id.client, clock: s.id.clock, len: s.length });
+    for (const s of this.#decoded.structs) {
+      lookAtClock();
+      if (!(s instanceof Y.Skip)) made.push({ client: s.id.client, clock: s.id.clock, len: s.length });
+    }
     this.#made = new RangeIndex(made);
     this.#own = new RangeIndex(rangesOf(part.own));
     this.#unseenDeleted = subtract(mergeRanges(rangesOf(Y.createDeleteSetFromStructStore(part.room.store))), new RangeIndex(rangesOf(part.base.ds)));
@@ -575,6 +595,7 @@ class CopyView {
   /** O and R share an ID: a struct the room deleted unseen that the copy deleted too, itself or through a block it went with. */
   ownMeetsUnseen(): boolean {
     for (const range of this.#unseenDeleted) {
+      lookAtClock();
       let met = false;
       structsIn(this.#part.room.store, range, (s) => {
         if (met) return;
@@ -591,6 +612,7 @@ class CopyView {
   newNamesUnseen(): boolean {
     const held = Y.decodeStateVector(Y.encodeStateVector(this.#part.room));
     for (const s of this.#decoded.structs) {
+      lookAtClock();
       if (!(s instanceof Y.Item) || s.id.clock + s.length <= (held.get(s.id.client) ?? 0)) continue;
       for (const id of [s.origin, s.rightOrigin, s.parent instanceof Y.ID ? s.parent : null]) {
         if (id !== null && this.#unseenIndex.overlaps(id.client, id.clock, 1)) return true;
@@ -632,6 +654,7 @@ class CopyView {
       const last = structs.at(-1);
       if (last === undefined || last.id.clock + last.length <= known) continue;
       for (let i = known <= structs[0]!.id.clock ? 0 : Y.findIndexSS(structs, known); i < structs.length; i++) {
+        lookAtClock();
         const s = structs[i] as Y.Item | Y.GC;
         const from = Math.max(known, s.id.clock);
         const end = s.id.clock + s.length;
@@ -643,6 +666,7 @@ class CopyView {
   /** Whether a block a struct sits in, at any depth, is one the copy deleted. */
   #ownAncestor(s: Y.Item | Y.GC): boolean {
     for (let at = s instanceof Y.Item && s.parent instanceof Y.AbstractType ? s.parent._item : null; at !== null; at = at.parent instanceof Y.AbstractType ? at.parent._item : null) {
+      lookAtClock();
       if (this.#own.overlaps(at.id.client, at.id.clock, at.length)) return true;
     }
     return false;
@@ -689,6 +713,7 @@ class RangeIndex {
     const end = range.clock + range.len;
     let clock = range.clock;
     for (let i = Math.max(0, lastAtOrBefore(at.starts, clock)); i < at.starts.length && at.starts[i]! < end && clock < end; i++) {
+      lookAtClock();
       if (at.ends[i]! <= clock) continue;
       if (at.starts[i]! > clock) out.push({ client: range.client, clock, len: at.starts[i]! - clock });
       clock = Math.max(clock, at.ends[i]!);
@@ -722,6 +747,7 @@ export function mergeRanges(ranges: readonly IdRange[]): IdRange[] {
   const sorted = [...ranges].sort((a, b) => a.client - b.client || a.clock - b.clock);
   const out: IdRange[] = [];
   for (const r of sorted) {
+    lookAtClock();
     const last = out.at(-1);
     if (last !== undefined && last.client === r.client && r.clock <= last.clock + last.len) last.len = Math.max(last.len, r.clock + r.len - last.clock);
     else out.push({ ...r });
@@ -735,13 +761,21 @@ function structsIn(store: Y.Doc["store"], range: IdRange, visit: (struct: Y.Item
   if (structs === undefined || structs.length === 0) return;
   const last = structs.at(-1)!;
   if (range.clock >= last.id.clock + last.length) return;
-  for (let i = Y.findIndexSS(structs, Math.max(range.clock, structs[0]!.id.clock)); i < structs.length && structs[i]!.id.clock < range.clock + range.len; i++) visit(structs[i] as Y.Item | Y.GC);
+  for (let i = Y.findIndexSS(structs, Math.max(range.clock, structs[0]!.id.clock)); i < structs.length && structs[i]!.id.clock < range.clock + range.len; i++) {
+    lookAtClock();
+    visit(structs[i] as Y.Item | Y.GC);
+  }
 }
 
 /** A delete set's ranges as a list. */
 function rangesOf(ds: DeleteSet): IdRange[] {
   const out: IdRange[] = [];
-  for (const [client, items] of ds.clients) for (const r of items) out.push({ client, clock: r.clock, len: r.len });
+  for (const [client, items] of ds.clients) {
+    for (const r of items) {
+      lookAtClock();
+      out.push({ client, clock: r.clock, len: r.len });
+    }
+  }
   return out;
 }
 

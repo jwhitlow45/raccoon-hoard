@@ -8,8 +8,9 @@ import { foldMarks } from "#shared/live/marks.ts";
 import { LiveId } from "#shared/live/messages.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { bodyImages, usableImages } from "../pages/images.ts";
-import { linkRowsOf, planLabels, type LinkRow } from "../pages/links.ts";
-import { type ApplyClock, clocked, lookAtClock } from "./conflicts.ts";
+import { labelsRead, linkRowsOf, readingTargets, readLabels, type LinkRow } from "../pages/links.ts";
+import { labelTargets } from "../pages/project.ts";
+import { ApplyClock, clocked, lookAtClock } from "./conflicts.ts";
 import { ROOM_ORIGIN, type Scratch } from "./scratch.ts";
 
 /*
@@ -70,9 +71,14 @@ function needsBlock(type: unknown): boolean {
  * with no block where it needs one, the empty paragraph, since removing
  * the only image of a quote, a table cell or a secret's top level would
  * otherwise leave JSON the bounds refuse (EDIT-FABLE-6). The JSON passed
- * the walk, so it is at most 20 levels deep and the rewrite recurses.
+ * the walk, so it is at most 20 levels deep and the rewrite recurses. It
+ * runs on `clock`, which it looks at for each node (ruling 77).
  */
-export function correctJson(json: BodyJson, plan: CorrectionPlan): Corrected {
+export function correctJson(json: BodyJson, plan: CorrectionPlan, clock: ApplyClock | number | null): Corrected {
+  return clocked(clock, () => correctionsOf(json, plan));
+}
+
+function correctionsOf(json: BodyJson, plan: CorrectionPlan): Corrected {
   const dropped = new Set<object>();
   const removedHandles = new Set<string>();
   const removedImages = new Set<string>();
@@ -91,6 +97,7 @@ export function correctJson(json: BodyJson, plan: CorrectionPlan): Corrected {
     return { ...mark, attrs: { ...mark.attrs, link: fresh } };
   };
   const rewrite = (node: Node): Node | null => {
+    lookAtClock();
     if (node.type === "pageMention" && typeof node.attrs?.link === "string") {
       const handle = node.attrs.link;
       if (plan.dropMentions?.has(handle)) {
@@ -185,50 +192,68 @@ export type PageHandles = {
  * edit whose parts hold one handle as a mention and a page link answers
  * `invalid` before anything is planned, since the labels and the
  * refusals would then depend on which came first (EDIT-FABLE-8).
+ *
+ * It runs its own work on `clock`, which it looks at for each node,
+ * handle and link it reads, in three spans between its reads of the
+ * database, which never run on it (EDIT-OPUS-30, LIVE-ASTRA-17).
  */
-export async function planCorrections(tx: Queryable, campaignId: string, pageId: string, ownerId: string | null, parts: readonly ChangedPart[], links: Readonly<Record<string, string>>, page: PageHandles): Promise<Map<string, CorrectionPlan> | "invalid"> {
-  const images = [...new Set(parts.flatMap((part) => bodyImages(part.json)))];
-  if (!images.every((id) => LiveId.safeParse(id).success)) return "invalid";
-  const changedKinds = new Map(parts.map((part) => [part.doc, handleKinds(part.json)]));
-  const editKinds = new Map<string, Set<string>>();
-  for (const kinds of changedKinds.values()) for (const [handle, kind] of kinds) for (const k of kind) editKinds.set(handle, (editKinds.get(handle) ?? new Set()).add(k));
-  if ([...editKinds.values()].some((kind) => kind.size > 1)) return "invalid";
-  const stored = await linkRowsOf(tx, campaignId, pageId);
-  const storedHandles = new Set(stored.map((r) => r.id));
-  const rows: LinkRow[] = [...stored];
-  for (const [id, handle] of page.unstored) {
-    if (!storedHandles.has(id)) rows.push({ id, part: "body", secret: handle.secret, value: null, detachedAt: null, sentenceBytes: 0, label: handle.label, labelBytes: 0, marksBytes: 0 });
-  }
-  const { labels, refused } = await planLabels(
-    tx,
-    campaignId,
-    rows,
-    parts.map((part) => ({ secret: part.doc === "body" ? null : part.doc, doc: part.json })),
-    links,
-    new Set(),
-  );
-  const usable = await usableImages(tx, campaignId, pageId, ownerId, images);
-  const renew = renewals(page.order.map((doc) => ({ doc, kinds: changedKinds.get(doc) ?? page.unchanged.get(doc) ?? new Map() })), null);
-  const refusedSet = new Set(refused);
-  const out = new Map<string, CorrectionPlan>();
-  for (const part of parts) {
-    const dropMentions = new Set<string>();
-    const unlink = new Set<string>();
-    for (const block of linkBlocks(part.json)) for (const link of block.links) if (refusedSet.has(link.handle)) (link.kind === "mention" ? dropMentions : unlink).add(link.handle);
-    const dropImages = new Set(bodyImages(part.json).filter((id) => !usable.has(id)));
-    out.set(part.doc, { labels, dropMentions, unlink, dropImages, ...(renew.has(part.doc) ? { renew: renew.get(part.doc)! } : {}) });
-  }
-  const byHandle = new Map(rows.map((r) => [r.id, r]));
-  for (const [doc, renewed] of renew) {
-    if (out.has(doc)) continue;
-    const partLabels = new Map<string, string>();
-    for (const [handle, kind] of page.unchanged.get(doc) ?? []) {
-      const label = byHandle.get(handle)?.label;
-      if (kind.has("mention") && typeof label === "string") partLabels.set(handle, label);
+export async function planCorrections(tx: Queryable, campaignId: string, pageId: string, ownerId: string | null, parts: readonly ChangedPart[], links: Readonly<Record<string, string>>, page: PageHandles, clock: ApplyClock | number | null): Promise<Map<string, CorrectionPlan> | "invalid"> {
+  // Made once, so the three spans spend from one clock where a number would give each a clock of its own.
+  const mine = typeof clock === "number" ? new ApplyClock(clock) : clock;
+  const read = clocked(mine, () => {
+    const images = [...new Set(parts.flatMap((part) => bodyImages(part.json, lookAtClock)))];
+    if (!images.every((id) => LiveId.safeParse(id).success)) return null;
+    const changedKinds = new Map(parts.map((part) => [part.doc, handleKinds(part.json)]));
+    const editKinds = new Map<string, Set<string>>();
+    for (const kinds of changedKinds.values()) {
+      for (const [handle, kind] of kinds) {
+        lookAtClock();
+        for (const k of kind) editKinds.set(handle, (editKinds.get(handle) ?? new Set()).add(k));
+      }
     }
-    out.set(doc, { labels: partLabels, renew: renewed });
-  }
-  return out;
+    if ([...editKinds.values()].some((kind) => kind.size > 1)) return null;
+    return { images, changedKinds };
+  });
+  if (read === null) return "invalid";
+  const { images, changedKinds } = read;
+  const stored = await linkRowsOf(tx, campaignId, pageId);
+  const { rows, reading } = clocked(mine, () => {
+    const storedHandles = new Set(stored.map((r) => r.id));
+    const rows: LinkRow[] = [...stored];
+    for (const [id, handle] of page.unstored) {
+      lookAtClock();
+      if (!storedHandles.has(id)) rows.push({ id, part: "body", secret: handle.secret, value: null, detachedAt: null, sentenceBytes: 0, label: handle.label, labelBytes: 0, marksBytes: 0 });
+    }
+    const sources = parts.map((part) => ({ secret: part.doc === "body" ? null : part.doc, doc: part.json }));
+    return { rows, reading: readLabels(rows, sources, links, new Set(), new Map(), lookAtClock) };
+  });
+  const targets = await labelTargets(tx, campaignId, readingTargets(reading));
+  const usable = await usableImages(tx, campaignId, pageId, ownerId, images);
+  return clocked(mine, () => {
+    const { labels, refused } = labelsRead(reading, targets, lookAtClock);
+    const renew = renewals(page.order.map((doc) => ({ doc, kinds: changedKinds.get(doc) ?? page.unchanged.get(doc) ?? new Map() })), mine);
+    const refusedSet = new Set(refused);
+    const out = new Map<string, CorrectionPlan>();
+    for (const part of parts) {
+      const dropMentions = new Set<string>();
+      const unlink = new Set<string>();
+      for (const block of linkBlocks(part.json, lookAtClock)) for (const link of block.links) if (refusedSet.has(link.handle)) (link.kind === "mention" ? dropMentions : unlink).add(link.handle);
+      const dropImages = new Set(bodyImages(part.json, lookAtClock).filter((id) => !usable.has(id)));
+      out.set(part.doc, { labels, dropMentions, unlink, dropImages, ...(renew.has(part.doc) ? { renew: renew.get(part.doc)! } : {}) });
+    }
+    const byHandle = new Map(rows.map((r) => [r.id, r]));
+    for (const [doc, renewed] of renew) {
+      if (out.has(doc)) continue;
+      const partLabels = new Map<string, string>();
+      for (const [handle, kind] of page.unchanged.get(doc) ?? []) {
+        lookAtClock();
+        const label = byHandle.get(handle)?.label;
+        if (kind.has("mention") && typeof label === "string") partLabels.set(handle, label);
+      }
+      out.set(doc, { labels: partLabels, renew: renewed });
+    }
+    return out;
+  });
 }
 
 /** Thrown when a scratch's types do not stand where the JSON it converted to says, which no honest edit meets, and the edit answers `invalid`. */
@@ -507,6 +532,6 @@ function renewalsOf(sources: readonly RenewalSource[]): Map<string, Map<string, 
 /** The kinds, `"mention"` or `"pageLink"`, each handle of a part names, all a renewal reads of it. */
 export function handleKinds(json: unknown): Map<string, Set<BlockLink["kind"]>> {
   const kinds = new Map<string, Set<BlockLink["kind"]>>();
-  for (const block of linkBlocks(json)) for (const link of block.links) kinds.set(link.handle, (kinds.get(link.handle) ?? new Set()).add(link.kind));
+  for (const block of linkBlocks(json, lookAtClock)) for (const link of block.links) kinds.set(link.handle, (kinds.get(link.handle) ?? new Set()).add(link.kind));
   return kinds;
 }

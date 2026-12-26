@@ -87,7 +87,7 @@ export const newGuard: GuardFactory = (now) => {
     meet: (sub, last) => records.meet(sub, last),
     leave: (sub) => records.leave(sub),
     marks: (p, from, seen, sub) =>
-      markAfter(readMark({ room: p.room!, deletions: p.deletions, sawMark: p.mark === null || records.saw(sub, from, seen, p.mark.relay.get(sub) ?? 0), update: p.update, base: p.base, mark: p.mark, typed: p.typed })),
+      markAfter(readMark({ room: p.room!, deletions: p.deletions, sawMark: p.mark === null || records.saw(sub, from, seen, p.mark.relay.get(sub) ?? 0), update: p.update, base: p.base, mark: p.mark, typed: p.typed }, null)),
     check(input) {
       const took = tookDocs(input.action);
       const changed = input.parts.filter((p) => p.room !== null && !sameAsRoom(p.room, p.scratch)).map((p) => p.doc);
@@ -96,6 +96,7 @@ export const newGuard: GuardFactory = (now) => {
             input.parts.filter((p) => p.room !== null).map((p) => ({ doc: p.doc, room: p.room!, update: p.update, base: p.base!, own: p.own!, secretRev: p.secretRev, mark: p.mark, gains: p.gains, typed: p.typed })),
             input.rev,
             input.action === null ? null : actionDocs(input.action),
+            null,
           )
         : records.checkLive({ sub: input.sub, seen: input.seen, last: input.last, from: input.from, docs: input.parts.map((p) => p.doc), took });
       return { answer, commit: (numbers, roomWrote) => records.record({ from: roomWrote ? 0 : input.from, numbers, changed, took }) };
