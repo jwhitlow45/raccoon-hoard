@@ -81,8 +81,10 @@ describe("the structure walk", () => {
     assert.ok(walkPasses(scratch.ydoc), "collected");
   });
 
-  test("passes y-prosemirror's key for a mark that may overlap itself", () => {
-    assert.ok(passes((f) => firstText(f).insert(0, "x", { "bold--a1B2+/=9": {} })));
+  test("refuses y-prosemirror's hashed key for a mark that may overlap itself, which no mark of the schema does", () => {
+    for (const type of Object.values(editorSchema.marks)) assert.ok(type.excludes(type), `${type.name} excludes itself, so no writer hashes its key`);
+    assert.ok(!passes((f) => firstText(f).insert(0, "x", { "bold--a1B2+/=9": {} })));
+    assert.ok(passes((f) => firstText(f).insert(0, "x", { bold: {} })));
   });
 
   const refused: Array<[string, (fragment: Y.XmlFragment, tab: Y.Doc) => void]> = [
