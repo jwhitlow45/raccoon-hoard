@@ -171,6 +171,28 @@ describe("the middle line of a control", () => {
     });
   }
 
+  test("an arrow level with the first of a row's lines is off it, since it says what the whole row does", async () => {
+    const page = await browser.newPage({ viewport: null });
+    try {
+      await paintedPage(page, { width: 1280, height: 900 });
+      await page.goto(origin);
+      const rows = page.locator('main :is(a, button):has(> [data-arrow])').filter({ hasText: "One line under it" });
+      assert.equal(await rows.count(), 2, "one that goes and one that opens");
+      for (const row of await rows.all()) {
+        await row.evaluate((el) => {
+          type El = { style: { position: string; top: string }; getBoundingClientRect(): { y: number; height: number }; querySelector(selector: string): El };
+          const [words, arrow] = ["[data-words]", ":scope > [data-arrow]"].map((part) => (el as unknown as El).querySelector(part)) as [El, El];
+          const middle = (part: El) => part.getBoundingClientRect().y + part.getBoundingClientRect().height / 2;
+          Object.assign(arrow.style, { position: "relative", top: `${middle(words) - middle(arrow)}px` });
+        });
+      }
+      const wrong = await offTheLineIn(page, "main", "the parts", 1, 30);
+      assert.deepEqual(wrong.map((line) => /: (\w+) ".*": its (\w+) stands .* px off the middle of its (\w+)$/.exec(line)?.slice(1)), [["goRow", "arrow", "row"], ["openLine", "arrow", "row"]], wrong.join("\n"));
+    } finally {
+      await page.close();
+    }
+  });
+
   for (const width of [1440, 390]) {
     test(`and so they do on the app's screens, ${width} px wide`, async () => {
       const context = await browser.newContext({ viewport: null });

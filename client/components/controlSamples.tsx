@@ -5,6 +5,7 @@ import { Add } from "./Add.tsx";
 import { AudienceBox, AudienceOpen, AudienceWord } from "./Audience.tsx";
 import { Button, ButtonLink } from "./Button.tsx";
 import { Choose } from "./Choose.tsx";
+import { Fold } from "./Folds.tsx";
 import { Checkbox, TextField } from "./Form.tsx";
 import { GoArrow, GoRow, goRow } from "./GoRow.tsx";
 import { IconButton } from "./IconButton.tsx";
@@ -62,6 +63,9 @@ const SAMPLES: ReactNode[] = [
     <PageEntry campaignId="c" pageId="p" type="person" cover={null} size={40} title="A name in a list" mark="dead" lines={lines} go="row" covers={false} />
   )),
   <PageEntry campaignId="c" pageId="p" type="person" cover={null} size={40} title="Marrow, who keeps the ferry" lines={null} covers={false} />,
+  <Fold id="part" title="A part that opens" under="One line under its title" open={false} toggle={nothing}>
+    {null}
+  </Fold>,
   <MarkedName title="Old Marrow" mark="missing" />,
   <Choose label="Choose" value="one" choices={[{ value: "one", label: "Picked" }, { value: "two", label: "Not picked" }]} onPick={nothing} />,
   ...(["only", "party", "chosen"] as const).flatMap((kind) => [

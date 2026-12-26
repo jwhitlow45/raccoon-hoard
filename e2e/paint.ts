@@ -49,8 +49,8 @@ export type Painted = {
   /** The room over the words and under them, to the box. */
   over: number;
   under: number;
-  /** Its signs, each with the middle of the last line of the words it stands in, as a mark after a name does. */
-  signs: { name: string; middle: number; ends: number | null }[];
+  /** Its signs, each with the middle of the last line of the words it stands in, as a mark after a name does. The arrow at a row's end says what the row as a whole does. */
+  signs: { name: string; middle: number; ends: number | null; whole: boolean }[];
   /** What it holds that no ink was found for, so it was not measured. */
   unread: string[];
   /** What it shows outside its words (client/components/Words.tsx): the further lines of a row, or, where nothing is in words, text that no rule can stand on the line. */
@@ -65,8 +65,8 @@ const ON_ONE_LINE = 0.5;
 const SAME_ROOM = 1;
 
 type Rect = { x: number; y: number; width: number; height: number };
-/** A sign, or one line of the `set`th of its control's words. A sign in words has their number. */
-type Part = { control: number; what: "words" | "sign"; name: string; rect: Rect; set: number | null };
+/** A sign, or one line of the `set`th of its control's words. A sign in words has their number, and `whole` is the control's own arrow. */
+type Part = { control: number; what: "words" | "sign"; name: string; rect: Rect; set: number | null; whole?: boolean };
 type Spelled = { name: string; loose: string }[];
 type Found = { controls: { kind: string; rect: Rect }[]; parts: Part[]; height: number; width: number; pixels: number };
 
@@ -184,7 +184,8 @@ function find([FIELD, EDGE, inPlace]: [string, number, boolean]): Found {
     }
     for (const sign of el.querySelectorAll("svg")) {
       const set = sets.findIndex((words) => words === sign.closest("[data-words]"));
-      if (seen(sign)) parts.push({ control, what: "sign", name: sign.closest("[data-hoard-spinner]") ? "spinner" : "sign", rect: rectOf(sign), set: set === -1 ? null : set });
+      const whole = sign.closest("[data-arrow]")?.parentElement === el;
+      if (seen(sign)) parts.push({ control, what: "sign", name: whole ? "arrow" : sign.closest("[data-hoard-spinner]") ? "spinner" : "sign", rect: rectOf(sign), set: set === -1 ? null : set, whole });
     }
   });
   return { controls: all.map((el) => ({ kind: el.dataset.kind ?? (el.tagName === "LABEL" ? "checkbox" : el.tagName === "INPUT" ? "type" : "words beside a sign"), rect: rectOf(el) })), parts, height: dom.document.documentElement.scrollHeight, width: dom.innerWidth, pixels: dom.devicePixelRatio };
@@ -270,7 +271,7 @@ export async function readPainted(page: Page, root = "body", { also = null, inPl
         .filter((p) => p.what === "sign")
         .map((p) => {
           const last = p.set === null ? undefined : lines.findLast((line) => line.set === p.set);
-          return { name: p.name, middle: middle(p), ends: last ? middle(last) : null };
+          return { name: p.name, middle: middle(p), ends: last ? middle(last) : null, whole: p.whole === true };
         }),
       unread: parts.filter((p) => p.control === i && !ink.has(p)).map((p) => p.name),
       loose,
@@ -281,21 +282,21 @@ export async function readPainted(page: Page, root = "body", { also = null, inPl
 /**
  * What stands off the middle line, in words. A sign alone is held to its
  * box. In a row of several lines each sign belongs to one of them, as a
- * mark to the name, or to the row as a whole, as the arrow at its end does.
- * Over several lines a name has its type's icon beside the first, and the
- * mark that follows its last word on the last.
+ * mark to the name, or to the row as a whole, and the arrow at its end to
+ * the row alone. Over several lines a name has its type's icon beside the
+ * first, and the mark that follows its last word on the last.
  */
 export function offTheLine(painted: readonly Painted[], where: string): string[] {
   return painted.flatMap(({ name, kind, box, words, each, over, under, signs, unread, loose }) => {
     const row = loose !== "" && words !== null;
     const lines = row ? [...each, box] : [words ?? box];
-    const off = ({ middle, ends }: Painted["signs"][number]) => Math.min(...(ends === null ? lines : [ends]).map((line) => Math.abs(middle - line)));
+    const off = ({ middle, ends, whole }: Painted["signs"][number]) => Math.min(...(ends !== null ? [ends] : row && whole ? [box] : lines).map((line) => Math.abs(middle - line)));
     const at = `${where}: ${kind} "${name}"`;
     return [
       ...(unread.length === 0 ? [] : [`${at}: no ink found for its ${unread.join(" and ")}`]),
       ...(loose === "" || row ? [] : [`${at} shows "${loose}" outside its words`]),
       ...(words !== null && !row && Math.abs(over - under) > SAME_ROOM ? [`${at} has ${over.toFixed(2)} px over its words and ${under.toFixed(2)} under`] : []),
-      ...signs.filter((sign) => off(sign) > ON_ONE_LINE).map((sign) => `${at}: its ${sign.name} stands ${off(sign).toFixed(2)} px off the middle of its ${words === null ? "box" : "words"}`),
+      ...signs.filter((sign) => off(sign) > ON_ONE_LINE).map((sign) => `${at}: its ${sign.name} stands ${off(sign).toFixed(2)} px off the middle of its ${words === null ? "box" : row && sign.whole ? "row" : "words"}`),
     ];
   });
 }
