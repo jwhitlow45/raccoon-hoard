@@ -76,6 +76,23 @@ function look(target: Locator, pseudo?: string): Promise<Look> {
   }, pseudo);
 }
 
+/** What a control is drawn with at rest, under a mouse and under a press, which ends beside it and so does nothing. */
+async function underPointer(page: Page, target: Locator): Promise<Record<"rest" | "hover" | "pressed", Pick<Look, "color" | "backgroundColor" | "borderTopColor">>> {
+  const drawn = async () => {
+    const { color, backgroundColor, borderTopColor } = await look(target);
+    return { color, backgroundColor, borderTopColor };
+  };
+  await page.mouse.move(0, 0);
+  const rest = await drawn();
+  await target.hover();
+  const hover = await drawn();
+  await page.mouse.down();
+  const pressed = await drawn();
+  await page.mouse.move(0, 0);
+  await page.mouse.up();
+  return { rest, hover, pressed };
+}
+
 /** Every control's place and size, by its words. */
 function places(page: Page): Promise<string[]> {
   return page.locator("[data-kind], select, input").evaluateAll((all) =>
@@ -111,6 +128,8 @@ describe("forced colors", () => {
         const main = await look(page.getByRole("button", { name: "Make invite", exact: true }));
         const act = await look(page.getByRole("button", { name: "Invite people", exact: true }));
         assert.deepEqual([main.backgroundColor, main.color], [act.color, act.backgroundColor], "the main button is an act's colors the other way around");
+        const { rest, hover, pressed } = await underPointer(page, page.getByRole("button", { name: "Make invite", exact: true }));
+        assert.deepEqual({ hover, pressed }, { hover: rest, pressed: rest }, "a pointer leaves the main button's words on the system's fill");
         assert.notEqual((await look(join.getByRole("radio", { checked: true }))).boxShadow, "none");
         assert.equal((await look(join.getByRole("radio", { checked: false }).first())).boxShadow, "none");
         const index = page.getByRole("navigation", { name: "Campaign" });
@@ -149,6 +168,9 @@ describe("forced colors", () => {
         assert.equal((await look(boxes.nth(0), "::before")).backgroundColor, italic.color, "a done item's check");
         assert.equal((await look(boxes.nth(1), "::before")).content, "none");
         assert.equal((await look(page.getByRole("button", { name: "Add a name", exact: true }))).borderTopColor, "rgba(0, 0, 0, 0)");
+        const { rest, hover, pressed } = await underPointer(page, page.getByRole("button", { name: "Add text", exact: true }));
+        assert.equal(rest.backgroundColor, "rgba(0, 0, 0, 0)");
+        assert.deepEqual({ hover, pressed }, { hover: rest, pressed: rest }, "a pointer puts no fill and no edge behind an Add's words");
       });
     } finally {
       await context.close();

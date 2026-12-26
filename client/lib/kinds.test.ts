@@ -105,7 +105,8 @@ describe("a look as an inline style", () => {
     const at = css.indexOf("[data-at-rest]:hover");
     assert.ok(at > 0 && css.lastIndexOf("@media (hover: hover) and (pointer: fine) {", at) > css.lastIndexOf("\n}\n", at));
     assert.equal(css.indexOf("[data-at-rest]:hover", at + 1), -1);
-    for (const under of ["hover", "active"]) assert.ok(css.includes(`[data-at-rest]:${under}:not(:disabled) {`), `a disabled field shows nothing under ${under}`);
+    // Inside `:where()` it adds no weight, with which these rules would come before the ones for forced colors.
+    for (const under of ["hover", "active"]) assert.ok(css.includes(`[data-at-rest]:${under}:where(:not(:disabled)) {`), `a disabled field shows nothing under ${under}`);
   });
 
   test("a control says its kind, and that it is picked or off, for forced colors, which take away the look that says so", () => {
