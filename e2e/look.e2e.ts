@@ -1220,6 +1220,84 @@ describe("the controls at every interface size", () => {
     assert.deepEqual([found.get("320 px at 100%")?.scrolls, found.get("360 px at 100%"), found.get("390 px at 100%")], [true, { rows: [6, 8], icon: 44, scrolls: false }, { rows: [7, 7], icon: 44, scrolls: false }]);
   });
 
+  /** Each control of the text's bar, and of the rows that came into it, that is under 44 by 44 px of the layout. */
+  const smallInBar = (page: Page, scale: number) =>
+    page.getByRole("toolbar", { name: "Formatting" }).evaluate((bar, by) => {
+      type El = { ariaLabel: string | null; textContent: string; querySelectorAll(s: string): ArrayLike<El>; getBoundingClientRect(): { width: number; height: number } };
+      return Array.from((bar as unknown as El).querySelectorAll("button, select, input, a[href]")).flatMap((one) => {
+        const { width, height } = one.getBoundingClientRect();
+        const [wide, tall] = [width, height].map((px) => Math.round((px / by) * 10) / 10);
+        return width === 0 || (wide! >= 44 && tall! >= 44) ? [] : [`${one.ariaLabel ?? one.textContent.trim()} is ${wide} by ${tall} px`];
+      });
+    }, scale / 100);
+
+  for (const finger of [true, false])
+    test(`every button of the text's bar is 44 by 44 px or more on a phone${finger ? "" : " whose browser says that it has no finger"}, with a link, a table or words of the save in the bar or without`, async () => {
+      const wrong: string[] = [];
+      const { context, page } = await openContext({ width: 390, height: 844, phone: finger });
+      const bar = page.getByRole("toolbar", { name: "Formatting" });
+      const press = (name: string) => bar.getByRole("button", { name, exact: true }).click();
+      const measured = async (state: string) => {
+        for (const scale of [100, 130] as const) {
+          await lookFromAnotherTab(page, { scale, easyFont: false });
+          for (const [width, height] of [[320, 640], [360, 740], [390, 844], [768, 1024]] as const) {
+            // Beside a mouse alone the icons of the bar at the page's top may be less wide.
+            if (!finger && width / (scale / 100) >= 640) continue;
+            await page.setViewportSize({ width, height });
+            await settledLook(page);
+            for (const problem of await smallInBar(page, scale)) wrong.push(`${width} px at ${scale}%, ${state}: ${problem}`);
+          }
+        }
+        await lookFromAnotherTab(page, DEFAULT_LOOK);
+        await page.setViewportSize({ width: 390, height: 844 });
+      };
+      try {
+        await opened(page, "page-plain", 100);
+        await newLine(page);
+        await measured("alone");
+        await press("Link");
+        await measured("with the link field");
+        await bar.getByRole("combobox", { name: "Address or page" }).fill("https://example.com/tide");
+        await press("Save link");
+        await page.locator('.hoard-editor a[href="https://example.com/tide"]').click();
+        await bar.getByRole("button", { name: "Remove", exact: true }).waitFor();
+        await measured("with a link");
+        await newLine(page);
+        await press("Table");
+        await bar.getByRole("group", { name: "Table" }).waitFor();
+        await measured("with a table");
+        await page.route("**/body", async (route) => {
+          refusedHere.push(route.request().url());
+          await route.fulfill({ status: 400, json: { error: "bad_request" } });
+        });
+        await page.keyboard.type("Low tide.");
+        await bar.locator("[data-bar-status]").waitFor();
+        await measured("with a table and words of the save");
+        await newLine(page);
+        await bar.getByRole("group", { name: "Table" }).waitFor({ state: "detached" });
+        await measured("with words of the save");
+      } finally {
+        await context.close();
+        await plainAgain();
+      }
+      assert.deepEqual(wrong, []);
+    });
+
+  test("the text bar's icons grow to a finger's 44 px as soon as the browser has a finger beside the mouse", { skip: process.env.E2E_WEBKIT_PATH !== undefined && "Playwright's WebKit takes no finger while a page is open" }, async () => {
+    const { context, page } = await openContext({ width: 1024, height: 768, phone: false });
+    try {
+      await opened(page, "page-plain", 100);
+      await page.getByRole("textbox", { name: "Page text" }).locator("p").last().click();
+      assert.notDeepEqual(await smallInBar(page, 100), [], "a mouse's icons");
+      const devtools = await context.newCDPSession(page);
+      await devtools.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+      await settledLook(page);
+      assert.deepEqual(await smallInBar(page, 100), []);
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const name of ["Text style", "Divider"])
     test(`the text bar keeps its buttons, and the focus on ${name} in sight, as a phone is turned on its side and back and its letters grow`, async () => {
       type El = { focus(): void; parentElement: El; children: ArrayLike<El>; hasAttribute(name: string): boolean; getBoundingClientRect(): { left: number; right: number } };

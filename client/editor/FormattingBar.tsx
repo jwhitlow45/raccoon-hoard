@@ -388,6 +388,8 @@ function useIcons(bar: RefObject<HTMLElement | null>, textStyles: RefObject<HTML
   useLayoutEffect(() => {
     const el = bar.current;
     if (el === null) return;
+    // A finger that is one pointer of more, as on a laptop with a touch screen, needs its target too, and can come later.
+    const finger = matchMedia("(any-pointer: coarse)");
     const lay = () => {
       const select = textStyles.current;
       const row = select?.parentElement;
@@ -395,8 +397,8 @@ function useIcons(bar: RefObject<HTMLElement | null>, textStyles: RefObject<HTML
       const controls = Array.from(row.children);
       const buttons = (of: Element[]) => of.filter((one) => one.tagName === "BUTTON").length;
       const { marginLeft, marginRight } = getComputedStyle(select);
-      // A finger that is one pointer of more, as on a laptop with a touch screen, needs its target too.
-      const icon = leastIcon(matchMedia("(any-pointer: coarse)").matches);
+      // A phone's bar keeps whole targets whatever the browser says of its pointers, which can be that there is no finger.
+      const icon = leastIcon(narrow || finger.matches);
       setLeast(icon);
       setWay(
         barRows(layoutBox(el.getBoundingClientRect()).width - 2 * sides(narrow), {
@@ -408,7 +410,12 @@ function useIcons(bar: RefObject<HTMLElement | null>, textStyles: RefObject<HTML
       );
     };
     lay();
-    return watchSize(el, () => flushSync(lay));
+    finger.addEventListener("change", lay);
+    const unwatch = watchSize(el, () => flushSync(lay));
+    return () => {
+      finger.removeEventListener("change", lay);
+      unwatch();
+    };
   }, [narrow, ...by]);
   return { way, least };
 }
