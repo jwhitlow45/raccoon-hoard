@@ -3,9 +3,9 @@ import { describe, test } from "node:test";
 import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { StoredDocument } from "../pages/project.ts";
-import { buildDocument } from "../pages/secrets.ts";
+import { anchorsIn, buildDocument } from "../pages/secrets.ts";
 import { Executors, SYSTEM } from "./executor.ts";
-import { roomState, Rooms, storedState, type Loaded, type Room, type RoomTold, type StoreAsk, type StoreOutcome } from "./rooms.ts";
+import { roomState, Rooms, storedState, type Loaded, type Room, type RoomSecret, type RoomTold, type StoreAsk, type StoreOutcome } from "./rooms.ts";
 
 /**
  * The rooms' timers and registry (docs/design/m5-coediting.md, sections
@@ -21,11 +21,11 @@ const BODY: BodyJson = { type: "doc", content: [{ type: "paragraph", content: [{
 
 function room(page = PAGE, secrets: readonly string[] = []): Room {
   const ydoc = buildDocument(BODY, 42);
-  const docs = secrets.map((id): [string, Room["body"]] => {
+  const docs = secrets.map((id, place): [string, RoomSecret] => {
     const secret = buildDocument(BODY, 43);
-    return [id, { ydoc: secret, history: `h-${id}`, storedSv: Y.encodeStateVector(secret) }];
+    return [id, { ydoc: secret, history: `h-${id}`, storedSv: Y.encodeStateVector(secret), anchor: anchorsIn(ydoc, [{ id, at: 1 }]).get(id)!, place }];
   });
-  return { campaign: CAMPAIGN, page, loader: "a1", body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map(docs) };
+  return { campaign: CAMPAIGN, page, loader: "a1", client: 2 ** 28, owner: null, body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map(docs), handles: new Map() };
 }
 
 function rooms(opts: { leftMs?: number; idleMs?: number } = {}) {

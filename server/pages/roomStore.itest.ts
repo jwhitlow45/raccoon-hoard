@@ -132,7 +132,7 @@ async function store(w: World, s: Store): Promise<number> {
     return { id, at: places.get(id)!.at, place: places.get(id)!.place, body: json, bytes: Buffer.byteLength(JSON.stringify(json)) };
   });
   const at = new Date(Math.max(...[...s.writes.values()].map((d) => d.getTime()))).toISOString();
-  const room: RoomWrite = { states, times, histories: new Map([...fresh].map(([id, f]) => [id, f.history])), at, places, took: s.took ?? new Set(), renewed: s.renewed ?? new Map() };
+  const room: RoomWrite = { states, times, histories: new Map([...fresh].map(([id, f]) => [id, f.history])), at, places, took: s.took ?? new Set(), renewed: s.renewed ?? new Map(), labels: new Map() };
   const baseRev = s.baseRev ?? (await storedBody(w.page)).body_rev;
   return withScope(pool, { account: w.dm, campaign: w.campaign }, (tx) =>
     storeRoomPage(tx, deps(s.disk ?? freeDisk), { account: w.dm, campaign: w.campaign }, w.page, async () => ({
@@ -144,6 +144,34 @@ async function store(w: World, s: Store): Promise<number> {
 
 /** A paragraph of `bytes` letters, about that many bytes of JSON. */
 const filler = (bytes: number) => paragraph(text("x".repeat(bytes)));
+
+describe("a room's load", () => {
+  test("holds each secret's anchor and place as stored, a built body's anchors as its build stored them, and a client of its own drawn at each load", async () => {
+    const w = await world(2);
+    const stored = await owner.query<{ id: string; anchor: Buffer; place: number }>("select id::text as id, anchor, place from page_secrets where page_id = $1 order by place", [w.page]);
+    assert.deepEqual(
+      stored.rows.map((r) => r.id),
+      w.secrets,
+    );
+    for (const r of stored.rows) {
+      const held = w.room.secrets.get(r.id)!;
+      assert.deepEqual(Buffer.from(held.anchor), r.anchor, "the built body's anchor, as its build stored it");
+      assert.equal(anchorIndex(Y.encodeStateAsUpdate(w.room.body.ydoc), held.anchor), 1);
+      assert.equal(held.place, r.place);
+    }
+    const again = await loadRoom(pool, { warn: () => undefined, error: () => undefined })(w.campaign, w.dm, w.page);
+    assert.ok("room" in again);
+    for (const r of stored.rows) {
+      assert.deepEqual(Buffer.from(again.room.secrets.get(r.id)!.anchor), r.anchor, "a stored body's anchor as stored");
+      assert.equal(again.room.secrets.get(r.id)!.place, r.place);
+    }
+    assert.ok(w.room.client >= 2 ** 28 && again.room.client >= 2 ** 28);
+    assert.notEqual(again.room.client, w.room.client);
+    for (const room of [w.room, again.room]) {
+      assert.ok(![...Y.decodeStateVector(Y.encodeStateVector(room.body.ydoc)).keys()].includes(room.client), "no one has written as the room's client yet");
+    }
+  });
+});
 
 describe("a room's store takes what the room accepted (LIVE-ASTRA-09)", () => {
   async function pastBound(secret = false): Promise<World> {

@@ -1,0 +1,275 @@
+import { randomUUID } from "node:crypto";
+import type pg from "pg";
+import * as Y from "yjs";
+import type { BodyJson, CheckedSecret } from "#shared/editor/check.ts";
+import { liveDoc } from "#shared/live/liveDoc.ts";
+import type { UnstoredWhy } from "#shared/live/messages.ts";
+import { HttpError } from "../auth/http.ts";
+import { asOneRequest, type Queryable } from "../auth/tx.ts";
+import { withScope } from "../campaigns/scope.ts";
+import { storeRoomPage, type BodySave, type RoomWrite } from "../pages/body.ts";
+import type { PageDeps } from "../pages/pages.ts";
+import { projectDocuments } from "../pages/project.ts";
+import { BODY_FRAGMENT, indexIn } from "../pages/secrets.ts";
+import { structCount } from "../pages/structs.ts";
+import { convertPart } from "./bounds.ts";
+import { correctJson, handleKinds, planCorrections, writeCorrected, type UnstoredHandle } from "./corrections.ts";
+import type { Room, RoomDoc, RoomStore, StoreAsk, StoreOutcome } from "./rooms.ts";
+
+/*
+ * A room's store (docs/design/m5-coediting.md, sections 2, 5.7 and 5.8):
+ * the documents a room's timer, its unload or its shutdown names, written
+ * through `storeRoomPage()` in the save's order under the account the
+ * store runs as.
+ *
+ * Who it runs as (section 2): the newest author of an accepted edit in it
+ * who still writes the page, then each writer with a subscription in edit
+ * mode, then the account whose open loaded the room, each checked again
+ * under the campaign's lock in shared mode as a save is. With none left, a
+ * DM page's last store runs as any current DM of the campaign, and an
+ * owner page's as its owner, whom the list already holds, since only the
+ * owner writes it (D-261222-19, M5D-OPUS-38).
+ *
+ * Under the page's lock, the store runs the corrections again on each
+ * document it writes and writes each change into the room's document as
+ * the room's own, under the room's client, before it encodes the states,
+ * so a target trashed, an image swept or a label changed between an edit
+ * and its store is corrected rather than refused (section 5.7). Each such
+ * change goes to `corrected`, for the room's readers. A handle no store
+ * wrote keeps the label the room holds for it, so who stores never
+ * decides whether a mention stays.
+ */
+
+export type StoresDeps = {
+  pool: pg.Pool;
+  pages: PageDeps;
+  /** The accounts with a subscription in edit mode on the page. */
+  editors(campaign: string, page: string): readonly string[];
+  /** The accounts with a socket on the campaign, each a member, whose scope can read who its DMs are when no writer of the page is left. */
+  members(campaign: string): readonly string[];
+  /** A correction the store wrote into one of the room's documents, for its readers. */
+  corrected?(room: Room, doc: string, update: Uint8Array): void;
+};
+
+/** A try refused because its account may not write the page, after which the next account tries. */
+const NOT_WRITER = Symbol("not a writer");
+
+/** The room's store, through `storeRoomPage()`. */
+export function roomStore(deps: StoresDeps): RoomStore {
+  return async (ask) => {
+    const { campaign, page } = ask.room;
+    const tried = new Set<string>();
+    const tryEach = async (accounts: readonly string[]): Promise<StoreOutcome | null> => {
+      for (const account of accounts) {
+        if (tried.has(account)) continue;
+        tried.add(account);
+        const outcome = await tryAs(deps, ask, account);
+        if (outcome !== NOT_WRITER) return outcome;
+      }
+      return null;
+    };
+    const first = await tryEach([...ask.authors, ...deps.editors(campaign, page), ask.room.loader]);
+    if (first !== null) return first;
+    if (ask.room.owner !== null) return { ended: "no_writer" };
+    const last = await tryEach(await currentDms(deps.pool, campaign, [...tried, ...deps.members(campaign)]));
+    if (last === null) return { ended: "no_writer" };
+    // The last try as a DM: a refusal unloads the room with what it holds, the one loss D-261222-19 names.
+    return "refused" in last ? { ended: "no_writer", why: last.refused } : last;
+  };
+}
+
+/** One try as `account`: its outcome, or NOT_WRITER when the account may not write the page now. */
+async function tryAs(deps: StoresDeps, ask: StoreAsk, account: string): Promise<StoreOutcome | typeof NOT_WRITER> {
+  const { campaign, page } = ask.room;
+  let svs = new Map<string, Uint8Array>();
+  let written = new Set<string>();
+  try {
+    // In a request's context of its own, as a load is, since the store's task runs in whatever request's context
+    // started the executor's turn (ROOMS-OPUS-16).
+    const rev = await asOneRequest(() =>
+      withScope(deps.pool, { account, campaign }, (tx) =>
+        storeRoomPage(tx, deps.pages, { account, campaign }, page, async (held) => {
+          const prepared = await prepare(tx, deps, ask, held.ownerId);
+          svs = prepared.svs;
+          written = prepared.handles;
+          return prepared;
+        }),
+      ),
+    );
+    for (const handle of written) ask.room.handles.delete(handle);
+    return { stored: rev, svs };
+  } catch (err) {
+    const outcome = outcomeOf(err);
+    if (outcome === null) throw err;
+    return outcome;
+  }
+}
+
+/** What a refusal of `storeRoomPage()` means for the room, or null for an error the room retries. */
+function outcomeOf(err: unknown): StoreOutcome | typeof NOT_WRITER | null {
+  if (!(err instanceof HttpError)) return null;
+  if (err.status === 403 || err.status === 404) return NOT_WRITER;
+  switch (err.code) {
+    case "campaign_archived":
+    case "page_in_trash":
+      return { ended: err.code };
+    case "page_changed":
+      return { changed: true };
+    case "page_space":
+    case "storage_full":
+      return { refused: err.code satisfies UnstoredWhy };
+    default:
+      return null;
+  }
+}
+
+/**
+ * The campaign's DMs, read under the scope of the first of `readers` that
+ * is still a member, since only a member reads a campaign's members, or
+ * none when no reader is one.
+ */
+async function currentDms(pool: pg.Pool, campaign: string, readers: readonly string[]): Promise<string[]> {
+  for (const account of new Set(readers)) {
+    const dms = await asOneRequest(() =>
+      withScope(
+        pool,
+        { account, campaign },
+        async (tx) => (await tx.query<{ id: string }>("select m.account_id::text as id from campaign_members m where m.campaign_id = $1 and m.role = 'dm' order by m.account_id", [campaign])).rows.map((r) => r.id),
+        { readsOnly: true },
+      ),
+    );
+    if (dms.length > 0) return dms;
+  }
+  return [];
+}
+
+/** A document the store writes, corrected, with its state and count. */
+type Part = { doc: string; json: BodyJson; state: Uint8Array; structs: number };
+
+/**
+ * The save and the room's write for `storeRoomPage()`, under the page's
+ * lock: each document `ask.docs` names corrected into the room, encoded
+ * and converted, a body it does not write as stored, every secret's place
+ * as the room holds it with its index into the body the store leaves, and
+ * the room's unstored handles. Also each written document's state vector
+ * and the handles the written documents hold, which their rows now take.
+ */
+async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: string | null): Promise<{ save: BodySave; room: RoomWrite; svs: Map<string, Uint8Array>; handles: Set<string> }> {
+  const { room } = ask;
+  const docs = [...ask.docs].filter((doc) => doc === "body" || room.secrets.has(doc));
+  const parts = await correct(tx, deps, room, ownerId, docs);
+  const body = parts.get("body");
+  let bodyJson: BodyJson;
+  let indexOf: (anchor: Uint8Array) => number | null;
+  let destroy = () => undefined as void;
+  if (body !== undefined) {
+    bodyJson = body.json;
+    indexOf = (anchor) => indexIn(room.body.ydoc, anchor);
+  } else {
+    // A store set off by a secret writes no body change the body's own timer has not reached: the body stays as
+    // stored, and each secret's index is read in the stored body's state.
+    const stored = await projectDocuments(tx, room.campaign, room.page, { json: true, secrets: [], lock: false });
+    if (stored === null || stored.body.json === null || stored.body.state === null) throw new Error("a room's store read no stored body");
+    bodyJson = stored.body.json;
+    const storedBody = liveDoc();
+    Y.applyUpdate(storedBody, stored.body.state);
+    indexOf = (anchor) => indexIn(storedBody, anchor);
+    destroy = () => storedBody.destroy();
+  }
+  const places = new Map<string, { anchor: Uint8Array; at: number; place: number }>();
+  try {
+    for (const [id, s] of room.secrets) {
+      const at = indexOf(s.anchor);
+      // A secret placed beside a block no store holds yet waits for the body's store (M5-ANCHOR-UNSTORED).
+      if (at === null) throw new Error("a secret's anchor resolves nowhere in the body the store leaves");
+      places.set(id, { anchor: s.anchor, at, place: s.place });
+    }
+  } finally {
+    destroy();
+  }
+  const secrets: CheckedSecret[] = [...parts.values()]
+    .filter((p) => p.doc !== "body")
+    .map((p) => ({ id: p.doc, at: places.get(p.doc)!.at, place: places.get(p.doc)!.place, body: p.json, bytes: Buffer.byteLength(JSON.stringify(p.json)) }));
+  const newLinks: Record<string, string> = {};
+  const renewed = new Map<string, { target: string | null; label: string | null }>();
+  const labels = new Map<string, string>();
+  for (const [handle, h] of room.handles) {
+    if (h.renewed) {
+      renewed.set(handle, { target: h.target, label: h.label });
+      continue;
+    }
+    if (h.target !== null) newLinks[handle] = h.target;
+    if (h.label !== null) labels.set(handle, h.label);
+  }
+  const times = new Map([...ask.times].filter(([doc]) => parts.has(doc)));
+  // The newest by the database, since each time is `clock_timestamp()` as text with microseconds a JavaScript date drops.
+  const newest = await tx.query<{ at: string | null }>("select max(t)::text as at from unnest($1::timestamptz[]) as t", [[...times.values()]]);
+  const at = newest.rows[0]?.at;
+  if (at === null || at === undefined) throw new Error("a room's store has no change time");
+  const write: RoomWrite = {
+    states: new Map([...parts].map(([doc, p]) => [doc, { state: p.state, structs: p.structs }])),
+    times,
+    histories: new Map(),
+    at,
+    places,
+    took: new Set(),
+    renewed,
+    labels,
+  };
+  const handles = new Set<string>();
+  for (const p of parts.values()) for (const handle of handleKinds(p.json).keys()) if (room.handles.has(handle)) handles.add(handle);
+  return {
+    save: { baseRev: ask.rev, saveId: randomUUID(), body: bodyJson, secrets, newLinks, deleted: [] },
+    room: write,
+    svs: new Map([...parts].map(([doc, p]) => [doc, Y.encodeStateVector(docOf(room, doc).ydoc)])),
+    handles,
+  };
+}
+
+function docOf(room: Room, doc: string): RoomDoc {
+  return doc === "body" ? room.body : room.secrets.get(doc)!;
+}
+
+/**
+ * Each document the store writes, after the corrections run again under
+ * the page's lock and as the store's account (section 5.7): a label set
+ * from its row, or from the room's own for a handle no store wrote, a
+ * mention no row labels removed, a page link whose target the page may no
+ * longer name unlinked, and an image the page's budget no longer holds
+ * removed. Each change is written into the room's document as the room's
+ * own, under its client, and handed to `corrected`. No clock stops it,
+ * since the room's document must never stand half written: the page's
+ * bounds hold its cost (Appendix M's timed store).
+ */
+async function correct(tx: Queryable, deps: StoresDeps, room: Room, ownerId: string | null, docs: readonly string[]): Promise<Map<string, Part>> {
+  const converted = docs.map((doc) => {
+    const d = docOf(room, doc);
+    const c = convertPart({ ydoc: d.ydoc, fragment: d.ydoc.getXmlFragment(BODY_FRAGMENT) }, null);
+    if (c === null) throw new Error("a room's document did not convert");
+    return { doc, ydoc: d.ydoc, ...c };
+  });
+  const unstored = new Map<string, UnstoredHandle>([...room.handles].map(([handle, h]) => [handle, { label: h.label, secret: h.secret }]));
+  const plans = await planCorrections(tx, room.campaign, room.page, ownerId, converted.map((c) => ({ doc: c.doc, json: c.json })), {}, { order: docs, unchanged: new Map(), unstored }, null);
+  if (plans === "invalid") throw new Error("a room's document holds an image ID that is not a UUID");
+  const parts = new Map<string, Part>();
+  for (const c of converted) {
+    const plan = plans.get(c.doc);
+    const fixed = plan === undefined ? null : correctJson(c.json, plan, null);
+    if (fixed?.changed === true) {
+      const updates: Uint8Array[] = [];
+      const take = (update: Uint8Array) => updates.push(update);
+      // Yjs gives a document a new client when a change from elsewhere writes as its own, so the room's is set at each write.
+      c.ydoc.clientID = room.client;
+      c.ydoc.on("update", take);
+      try {
+        writeCorrected({ ydoc: c.ydoc, fragment: c.ydoc.getXmlFragment(BODY_FRAGMENT) }, c.json, fixed, null);
+      } finally {
+        c.ydoc.off("update", take);
+      }
+      if (updates.length > 0) deps.corrected?.(room, c.doc, updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates));
+    }
+    const state = Y.encodeStateAsUpdate(c.ydoc);
+    parts.set(c.doc, { doc: c.doc, json: fixed?.json ?? c.json, state, structs: structCount(state) });
+  }
+  return parts;
+}

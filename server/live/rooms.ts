@@ -9,6 +9,7 @@ import { projectDocuments, type StoredDocument } from "../pages/project.ts";
 import { anchorsIn, buildDocument, documentHolds } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { APPLY_CPU_MS, ApplyPastClock, boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
+import type { UnstoredHandle } from "./corrections.ts";
 import { SYSTEM, type Executors } from "./executor.ts";
 
 /**
@@ -57,14 +58,34 @@ import { SYSTEM, type Executors } from "./executor.ts";
 /** A room's document: its decoded state, its history and the state vector of what is stored. */
 export type RoomDoc = { ydoc: Y.Doc; history: string; storedSv: Uint8Array };
 
+/** A secret's document, with its anchor into the body and its place among the secrets at the anchor's index, as the room holds them. */
+export type RoomSecret = RoomDoc & { anchor: Uint8Array; place: number };
+
+/** A handle an accepted edit added or a correction renewed that no store has written, as a room keeps it (section 5.7). */
+export type RoomHandle = UnstoredHandle & {
+  /** Its target, null for a renewed handle whose old row's page is gone. */
+  target: string | null;
+  /** Whether a correction renewed it, so its store passes it in `renewed` and not as a new link. */
+  renewed: boolean;
+};
+
 export type Room = {
   readonly campaign: string;
   readonly page: string;
   /** The account whose open loaded it, under whose scope a recheck reads its histories when no one edits it. */
   readonly loader: string;
+  /**
+   * The client the room writes its own corrections as, drawn anew at each
+   * load, so two loads never write one client's clocks twice (section 5.7).
+   */
+  readonly client: number;
+  /** The page's owner, null for a DM page, which decides who its last store may run as (section 2). */
+  readonly owner: string | null;
   readonly body: RoomDoc;
   /** Every secret of the page, by ID, in page order. */
-  readonly secrets: Map<string, RoomDoc>;
+  readonly secrets: Map<string, RoomSecret>;
+  /** Handles accepted edits added or corrections renewed that no store has written, until one does or the room unloads (section 5.7). */
+  readonly handles: Map<string, RoomHandle>;
 };
 
 /**
@@ -92,13 +113,15 @@ export type StoreAsk = { room: Room; rev: number; docs: ReadonlySet<string>; tim
  * How a store ended: stored at a revision, with each document's state
  * vector as written. Refused by a bound while its writers may still write,
  * which keeps the edits and tries again. Ended by an archive, a trash or
- * no writer left, after which the room unloads. Or another revision found,
- * after which the room unloads and its page loads again.
+ * no writer left, with the refusal of the last try as a DM where one was
+ * made (D-261222-19), after which the room unloads. Or another revision
+ * found, after which the room unloads and its page loads again.
  */
 export type StoreOutcome =
   | { stored: number; svs: ReadonlyMap<string, Uint8Array> }
   | { refused: UnstoredWhy }
-  | { ended: "campaign_archived" | "page_in_trash" | "no_writer" }
+  | { ended: "campaign_archived" | "page_in_trash" }
+  | { ended: "no_writer"; why?: UnstoredWhy }
   | { changed: true };
 
 export type RoomStore = (ask: StoreAsk) => Promise<StoreOutcome>;
@@ -682,8 +705,9 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
               : await tx.query("update page_secrets set ydoc = $4, ydoc_id = $5, ydoc_structs = $6, ydoc_build_structs = $6 where campaign_id = $1 and page_id = $2 and id = $3", [campaign, page, doc, state, t.history, t.structs]);
           if (done.rowCount !== 1) throw new StoreRefused();
         }
+        const built = new Map<string, Uint8Array>();
         if (body.built && stored.secrets.size > 0) {
-          const built = anchorsIn(body.ydoc, [...stored.secrets].map(([id, s]) => ({ id, at: s.at })));
+          for (const [id, anchor] of anchorsIn(body.ydoc, [...stored.secrets].map(([id, s]) => ({ id, at: s.at })))) built.set(id, anchor);
           const ids = [...built.keys()];
           await tx.query("update page_secrets s set anchor = v.a from unnest($3::uuid[], $4::bytea[]) as v (id, a) where s.campaign_id = $1 and s.page_id = $2 and s.id = v.id", [
             campaign,
@@ -695,7 +719,11 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
         }
         if (wrote) await tx.query("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1 and id = $2", [campaign, page]);
         const docOf = (t: Taken): RoomDoc => ({ ydoc: t.ydoc, history: t.history, storedSv: Y.encodeStateVector(t.ydoc) });
-        const room: Room = { campaign, page, loader: account, body: docOf(body), secrets: new Map(taken.slice(1).map(([id, t]) => [id, docOf(t)])) };
+        const secretOf = (id: string, t: Taken): RoomSecret => {
+          const s = stored.secrets.get(id)!;
+          return { ...docOf(t), anchor: built.get(id) ?? new Uint8Array(s.anchor), place: s.place };
+        };
+        const room: Room = { campaign, page, loader: account, client: draw(), owner: stored.ownerId, body: docOf(body), secrets: new Map(taken.slice(1).map(([id, t]) => [id, secretOf(id, t)])), handles: new Map() };
         return { room, changed, anchors, rev: stored.rev };
       }));
     } catch (err) {

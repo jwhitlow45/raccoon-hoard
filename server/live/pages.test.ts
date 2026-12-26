@@ -430,7 +430,7 @@ describe("a recheck of a room", () => {
     const rooms = new Rooms({
       load: async (campaign, account, page): Promise<Loaded> => {
         const ydoc = new Y.Doc();
-        return { room: { campaign, page, loader: account, body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map() }, changed: new Set(), anchors: new Map(), rev: 1 };
+        return { room: { campaign, page, loader: account, client: 2 ** 28, owner: null, body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map(), handles: new Map() }, changed: new Set(), anchors: new Map(), rev: 1 };
       },
       executors: new Executors(),
       log: { warn: () => undefined, error: () => undefined },
@@ -479,7 +479,7 @@ describe("a load's resets", () => {
     // What is stored once the load committed: the body under the history it built.
     const histories: LiveAccess["histories"] = { body: "h1", secrets: new Map() };
     const rooms = new Rooms({
-      load: async (campaign, account, page): Promise<Loaded> => ({ room: { campaign, page, loader: account, body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map() }, changed: new Set(["body"]), anchors: new Map(), rev: 1 }),
+      load: async (campaign, account, page): Promise<Loaded> => ({ room: { campaign, page, loader: account, client: 2 ** 28, owner: null, body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map(), handles: new Map() }, changed: new Set(["body"]), anchors: new Map(), rev: 1 }),
       executors: new Executors(),
       log: { warn: () => undefined, error: () => undefined },
     });
@@ -518,7 +518,7 @@ describe("a recheck of anchors", () => {
     const histories: LiveAccess["histories"] = { body: "h1", secrets: new Map() };
     let access: LiveAccess = { edit: false, why: "role", rev: null, secrets: [{ id: "s1", anchor: "AAE=" }, { id: "s2", anchor: "AAI=" }], histories };
     // The body's stored state, an empty update, or none.
-    let stored: StoredDocuments | null = { rev: 1, body: { state: Buffer.from([0, 0]), history: "h1", structs: 0, json: null }, secrets: new Map() };
+    let stored: StoredDocuments | null = { rev: 1, ownerId: null, body: { state: Buffer.from([0, 0]), history: "h1", structs: 0, json: null }, secrets: new Map() };
     const facts: LiveFacts = { links: {}, images: [] };
     const pages = new LivePages({
       read: async (_campaign, _viewer, ids, factsFor) => {
@@ -550,7 +550,7 @@ describe("a recheck of anchors", () => {
     await new Promise((resolve) => setImmediate(resolve));
     const unanchored = bare.ws.sent.at(-1) as unknown as { secrets: Array<Record<string, unknown>> };
     assert.deepEqual(unanchored.secrets.map((x) => [x.id, "anchor" in x]), [["s1", false], ["s2", false]]);
-    stored = { rev: 1, body: { state: Buffer.from([0, 0]), history: "h1", structs: 0, json: null }, secrets: new Map() };
+    stored = { rev: 1, ownerId: null, body: { state: Buffer.from([0, 0]), history: "h1", structs: 0, json: null }, secrets: new Map() };
     access = { ...access, histories };
 
     // A save moved the first secret within the same order: its new anchor goes alone, and not to the socket whose body

@@ -387,7 +387,7 @@ export function anchorIndex(state: Uint8Array, anchor: Uint8Array): number | nul
 }
 
 /** The top-level index an anchor resolves to in a body's document, or null when it resolves nowhere or does not decode. */
-function indexIn(body: Y.Doc, anchor: Uint8Array): number | null {
+export function indexIn(body: Y.Doc, anchor: Uint8Array): number | null {
   // Defined before the position resolves, so a fragment applied from bytes has its own type, not a placeholder.
   const fragment = body.getXmlFragment(BODY_FRAGMENT);
   try {

@@ -69,6 +69,13 @@ export type RoomWrite = RoomSecrets & {
    * so the store's own renewal finds nothing to do.
    */
   renewed: ReadonlyMap<string, { target: string | null; label: string | null }>;
+  /**
+   * The label the room keeps for each new mention handle no store has
+   * written, which the mention takes as from a row: the room labeled it
+   * under the scope of the editor whose edit added it, so who stores never
+   * decides whether a mention stays (section 5.7).
+   */
+  labels: ReadonlyMap<string, string>;
 };
 
 /**
@@ -189,18 +196,19 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
  * the save's order: the write right, the campaign's lock in shared mode
  * and the role read again under it, the page under the policies with O,
  * the archive and the trash, then the page's row locked, under which
- * `prepare` runs the store's corrections and gives the save and the room's
+ * `prepare` runs the store's corrections, given the page's owner, whose
+ * budget decides which images stay, and gives the save and the room's
  * write, and then `storePage()`. Returns the revision the page now has.
  * A save sent again never comes here: each store is the room's own.
  */
-export async function storeRoomPage(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, prepare: () => Promise<{ save: BodySave; room: RoomWrite }>): Promise<number> {
+export async function storeRoomPage(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, prepare: (page: { ownerId: string | null }) => Promise<{ save: BodySave; room: RoomWrite }>): Promise<number> {
   await writerRole(tx, actor);
   const { archived } = await lockWriterRole(tx, actor);
   const page = await writablePage(tx, actor.campaign, pageId);
   if (archived) throw new HttpError(409, "campaign_archived");
   if (page.trashed) throw new HttpError(409, "page_in_trash");
   await tx.query("select 1 from pages p where p.campaign_id = $1 and p.id = $2 for no key update", [actor.campaign, pageId]);
-  const { save, room } = await prepare();
+  const { save, room } = await prepare({ ownerId: page.ownerId });
   return storePage(tx, deps, actor.campaign, pageId, page, save, room);
 }
 
@@ -240,7 +248,8 @@ export async function storePage(tx: Queryable, deps: PageDeps, campaignId: strin
   // again, since a label can be longer than the text sent (M4-SEC-15, D-261206-47).
   const rows = await linkRowsOf(tx, campaignId, pageId);
   const roomRenewed = [...(room?.renewed ?? [])];
-  const named = await planLabels(tx, campaignId, rows, documentSources(secrets.body, secrets.secrets), save.newLinks, held.kept, new Map(roomRenewed.map(([handle, r]) => [handle, r.label])));
+  const roomLabels = new Map<string, string | null>([...(room?.labels ?? []), ...roomRenewed.map(([handle, r]) => [handle, r.label] as const)]);
+  const named = await planLabels(tx, campaignId, rows, documentSources(secrets.body, secrets.secrets), save.newLinks, held.kept, roomLabels);
   if (named.refused.length > 0) throw linksRefused(named.refused);
   setLabels(secrets, named.labels);
   // A room's store takes what the room accepted: a part past its bound that no edit raised (D-261225-28), or that a
