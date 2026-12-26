@@ -97,6 +97,13 @@ async function fill(page: Page, fields: Record<string, string>): Promise<void> {
   for (const [label, value] of Object.entries(fields)) await page.getByLabel(label, { exact: true }).fill(value);
 }
 
+/** Waits for `words`, and names what the page shows in their place where they never come. */
+async function says(page: Page, words: string): Promise<void> {
+  await page.getByText(words).waitFor().catch(async (cause: unknown) => {
+    throw new Error(`"${words}" never came. The page shows: ${await page.locator("body").innerText()}`, { cause });
+  });
+}
+
 describe("the owner's invite to a signed-in account", () => {
   test("sign up from the invite with a suggested password, sign out, a wrong password, then sign in", async () => {
     const link = await makeInvite(server);
@@ -284,8 +291,6 @@ describe("the owner's invite to a signed-in account", () => {
   });
 
   test("an invite whose check failed puts the focus in the form's first field once it is read again, at a press on Try again and by itself while that has the focus, and else leaves it alone", async () => {
-    const path = (await makeInvite(server)).slice(server.origin.length);
-    const check = "**/api/sign-up-invites/check";
     const context = await browser.newContext({ viewport: { width: PHONE.width, height: PHONE.height } });
     try {
       for (const { pressed, onIt } of [
@@ -294,12 +299,16 @@ describe("the owner's invite to a signed-in account", () => {
         { pressed: false, onIt: false },
       ]) {
         const page = await context.newPage();
-        await page.route(check, (route) => route.abort());
-        await page.goto(server.origin + path);
+        // Every API read is answered here, as in the test of a limit and a failure below, for the same 120 requests a minute.
+        await page.route("**/api/config", (route) => route.fulfill({ json: { signup: "invite", email: false, turnstileSiteKey: null, passwordLogin: true, sso: null } }));
+        await page.route("**/api/account", (route) => route.fulfill({ status: 401, json: { error: "no_session" } }));
+        let away = true;
+        await page.route("**/api/sign-up-invites/check", (route) => (away ? route.abort() : route.fulfill({ status: 204 })));
+        await page.goto(`${server.origin}/signup#invite=${"A".repeat(43)}`);
         const again = page.getByRole("button", { name: "Try again", exact: true });
         await again.waitFor();
         if (onIt) await again.focus();
-        await page.unroute(check);
+        away = false;
         if (pressed) await again.press("Enter");
         else await page.evaluate(() => (globalThis as unknown as { dispatchEvent(e: Event): void }).dispatchEvent(new Event("online")));
         await page.getByLabel("Email", { exact: true }).waitFor();
@@ -392,7 +401,7 @@ for (const size of WIDTHS) {
 
       const gone = await open(size, `/signup#invite=${"A".repeat(43)}`);
       try {
-        await gone.page.getByText("This invite no longer works. Ask the person who sent it for a new one.").waitFor();
+        await says(gone.page, "This invite no longer works. Ask the person who sent it for a new one.");
         assert.equal(new URL((await firstRender(gone.page)) ?? "").hash, "");
         await layoutOk(gone.page, size, "sign-up-invite-gone");
       } finally {
