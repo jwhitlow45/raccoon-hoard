@@ -92,9 +92,16 @@ export class GuardRecords {
   #end = 0;
   #bytes = 0;
   readonly #now: () => number;
-  /** Each document's index in the records, and the reverse. A room names only its page's documents over its life. */
+  /**
+   * Each document's index in the records, the reverse, and how often the
+   * kept records name it. A name goes with the last record naming it and
+   * its index is used again, so a long-lived room whose secrets come and
+   * go keeps no name past its records (LIVE-ASTRA-07).
+   */
   readonly #docs = new Map<string, number>();
-  readonly #docNames: string[] = [];
+  readonly #docNames: (string | undefined)[] = [];
+  readonly #docRefs: number[] = [];
+  readonly #freeDocs: number[] = [];
   /** Each subscription's highest number whose record is gone, or that came before the room met it. */
   readonly #lost = new Map<number, number>();
 
@@ -106,6 +113,12 @@ export class GuardRecords {
   get bytes(): number {
     this.#age();
     return this.#bytes;
+  }
+
+  /** How many documents the kept records name. */
+  get names(): number {
+    this.#age();
+    return this.#docs.size;
   }
 
   /**
@@ -130,10 +143,12 @@ export class GuardRecords {
    */
   record(relay: RelayRecord): void {
     this.#age();
-    const words = this.#pack(relay);
+    const named: number[] = [];
+    const words = this.#pack(relay, named);
     const charge = words?.[CHARGE] ?? Number.POSITIVE_INFINITY;
     if (words === null || charge > RECORDS_MAX_BYTES) {
       for (const [sub, n] of relay.numbers) this.#lose(sub, n);
+      for (const doc of named) if (this.#docRefs[doc] === 0) this.#freeDoc(doc);
       return;
     }
     while (this.#start < this.#end && this.#bytes + charge > RECORDS_MAX_BYTES) this.#drop();
@@ -141,6 +156,7 @@ export class GuardRecords {
     this.#words.set(words, this.#end);
     this.#end += words.length;
     this.#bytes += charge;
+    for (const doc of named) this.#docRefs[doc]!++;
   }
 
   /** The guard on a live edit, in Appendix L's order: a lost record, then a secret action first, then the edit first. */
@@ -178,6 +194,9 @@ export class GuardRecords {
     const at = this.#start;
     const w = this.#words;
     for (let i = 0; i < w[at + NUMBERS]!; i++) this.#lose(w[at + HEAD + 2 * i]!, w[at + HEAD + 2 * i + 1]!);
+    this.#eachDoc(at, (doc) => {
+      if (--this.#docRefs[doc]! === 0) this.#freeDoc(doc);
+    });
     this.#bytes -= w[at + CHARGE]!;
     this.#start += w[at + LEN]!;
     if (this.#start === this.#end) this.#start = this.#end = 0;
@@ -206,16 +225,38 @@ export class GuardRecords {
     this.#words = words;
   }
 
-  #docIndex(doc: string): number {
+  /** A document's index, a free one for a name no kept record holds, noted in `named` for each place the record names it. */
+  #docIndex(doc: string, named: number[]): number {
     let i = this.#docs.get(doc);
     if (i === undefined) {
-      i = this.#docNames.push(doc) - 1;
+      i = this.#freeDocs.pop() ?? this.#docNames.length;
+      this.#docNames[i] = doc;
+      this.#docRefs[i] = 0;
       this.#docs.set(doc, i);
     }
+    named.push(i);
     return i;
   }
 
-  #pack(relay: RelayRecord): Uint32Array | null {
+  #freeDoc(doc: number): void {
+    this.#docs.delete(this.#docNames[doc]!);
+    this.#docNames[doc] = undefined;
+    this.#freeDocs.push(doc);
+  }
+
+  /** Each place a record names a document: its document runs, its ranges and its secrets. */
+  #eachDoc(at: number, visit: (doc: number) => void): void {
+    const w = this.#words;
+    let i = this.#docsAt(at);
+    for (let d = 0; d < w[at + DOCS]!; d++) {
+      visit(w[i]!);
+      i += 2 + 2 * w[i + 1]!;
+    }
+    for (let r = 0; r < w[at + RANGES]!; r++, i += 4) visit(w[i]!);
+    for (let n = 0; n < w[at + SECRETS]!; n++, i++) visit(w[i]!);
+  }
+
+  #pack(relay: RelayRecord, named: number[]): Uint32Array | null {
     const out: number[] = new Array(HEAD).fill(0);
     let charge = RECORD_BYTES;
     const time = this.#now();
@@ -227,7 +268,7 @@ export class GuardRecords {
     charge += NAME_BYTES * relay.numbers.length;
     for (const [doc, blocks] of relay.blocks) {
       if (blocks.length === 0) continue;
-      out.push(this.#docIndex(doc), blocks.length);
+      out.push(this.#docIndex(doc, named), blocks.length);
       for (const b of blocks) out.push(b.client, b.clock);
       out[DOCS]!++;
       charge += NAME_BYTES * (1 + blocks.length);
@@ -235,13 +276,12 @@ export class GuardRecords {
     if (relay.action !== undefined) {
       out[ACTION] = 1;
       for (const [doc, ranges] of relay.action.took) {
-        const index = this.#docIndex(doc);
         for (const r of mergeRanges(ranges)) {
-          out.push(index, r.client, r.clock, r.len);
+          out.push(this.#docIndex(doc, named), r.client, r.clock, r.len);
           out[RANGES]!++;
         }
       }
-      for (const doc of relay.action.secrets) out.push(this.#docIndex(doc));
+      for (const doc of relay.action.secrets) out.push(this.#docIndex(doc, named));
       out[SECRETS] = relay.action.secrets.length;
       charge += RANGE_BYTES * out[RANGES]! + NAME_BYTES * out[SECRETS]!;
     }

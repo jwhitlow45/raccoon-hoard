@@ -143,6 +143,32 @@ test("a record holding a value past 32 bits is lost, never wrapped into another,
   assert.equal(records.checkLive({ ...edit, seen: 1, last: 2 ** 32 + 1 }), "waiting", "a number past 32 bits is not read as 1");
 });
 
+test("a document's name goes with the last record naming it, and its index then names another (LIVE-ASTRA-07)", () => {
+  let now = 0;
+  const records = new GuardRecords(() => now);
+  records.meet(B, 0);
+  const [s1, s2, s3] = ["22222222-2222-4222-8222-222222222221", "22222222-2222-4222-8222-222222222222", "22222222-2222-4222-8222-222222222223"];
+  const block = { client: 1, clock: 0 };
+  records.record({ from: A, numbers: [[B, 1]], blocks: new Map([["body", [block]], [s1, [block]]]), action: { took: new Map([["body", [{ client: 1, clock: 0, len: 2 }, { client: 1, clock: 5, len: 1 }]], [s3, []]]), secrets: [s1] } });
+  assert.equal(records.names, 2, "a document the action took no range from is not named");
+  now = 1000;
+  records.record({ from: A, numbers: [[B, 2]], blocks: new Map([["body", [block]]]) });
+  assert.equal(records.names, 2);
+  now = RECORD_MS + 500;
+  assert.equal(records.names, 1, "the first record went, and with it the secret only it named");
+  const huge: RelayRecord = { from: A, numbers: [[B, 3]], blocks: new Map([[s3, [block]]]), action: { took: new Map([[s3, Array.from({ length: RECORDS_MAX_BYTES / RANGE_BYTES }, (_, i) => ({ client: 1, clock: 2 * i, len: 1 }))]]), secrets: [] } };
+  records.record(huge);
+  records.record({ from: A, numbers: [[B, 4]], blocks: new Map([[s3, [{ client: 2 ** 32, clock: 0 }]]]) });
+  assert.equal(records.names, 1, "a lost record keeps no name");
+  records.record({ from: A, numbers: [[B, 5]], blocks: new Map([[s2, [block]]]) });
+  assert.equal(records.names, 2);
+  const edit = { sub: B, seen: 4, last: 5, from: B, names: new Map(), action: { taken: new Map(), blocks: new Map(), secrets: [s1] } };
+  assert.equal(records.checkLive(edit), "pass", "the freed index now names s2, not s1");
+  assert.equal(records.checkLive({ ...edit, action: { ...edit.action, secrets: [s2] } }), "stale");
+  now = 2 * RECORD_MS + 2000;
+  assert.equal(records.names, 0);
+});
+
 describe("a live edit", () => {
   function page() {
     const rooms = { body: seeded("one", "two", "three", "four", "five"), secret: seeded() };
