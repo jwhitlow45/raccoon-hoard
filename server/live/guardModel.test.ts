@@ -465,6 +465,41 @@ describe("the relay numbers (D-261225-36)", () => {
     assert.ok(w.skipped >= 2, `${w.skipped} relays skipped`);
     assert.ok(w.log.some((line) => /takes relay 4 after 2: a relay never came/.test(line)), w.log.join("\n"));
   });
+
+  test("read a mark by each subscription's own number for its relay, so a tab that opened again later and saw the mark types without moving it", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh", "ij"] });
+    for (let i = 0; i < 3; i++) {
+      assert.ok(w.type(A, "body", 3, 0));
+      w.send(A);
+      w.process(A);
+    }
+    w.reloadTab(B);
+    assert.ok(w.drain());
+    // A and B cut the same words at once, so B's cut sets the mark with a number twice as high on A's subscription as
+    // on B's new one.
+    w.cut(A, "body", 1, 0, 4);
+    w.send(A);
+    w.process(A);
+    w.cut(B, "body", 1, 0, 4);
+    w.send(B);
+    w.process(B);
+    for (const t of [A, B]) catchUp(w, t);
+    assert.ok(w.tabs[A]!.last >= 2 * w.tabs[B]!.last, `A at ${w.tabs[A]!.last}, B at ${w.tabs[B]!.last}`);
+    // A types after the mark, and B types before that relay reaches it. B saw the mark's relay, so its typing leaves
+    // the mark where it stands. Read by A's number, B would not have seen it, and the typing would move it.
+    assert.ok(w.type(A, "body", 3, 0));
+    w.send(A);
+    w.process(A);
+    assert.ok(w.type(B, "body", 2, 0));
+    w.send(B);
+    w.process(B);
+    w.makeSecret(A, 0, 0, null);
+    w.send(A);
+    w.process(A);
+    holds(w, [/room waiting tab 0's edit \d+ \(action\)/, /room pass tab 0's copy edit \d+ \(action\)/]);
+    assert.ok(!w.log.some((line) => /room stale/.test(line)), w.log.join("\n"));
+    assert.deepEqual(secrets(w), ["ab"]);
+  });
 });
 
 describe("an evening of two people on one page", () => {
