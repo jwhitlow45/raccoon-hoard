@@ -184,3 +184,46 @@ test("with reloads, a word made secret stands in public only where a reload forg
     400,
   );
 });
+
+/**
+ * Two tabs that only type, make blocks secret, send, take what the room
+ * sends and reload: nobody deletes a word, so a word that stands nowhere
+ * at the end went silently, unless its tab was refused and met the
+ * conflict words (EDIT-OPUS-32, EDIT-FABLE-34). Several relays can take a
+ * tab's waiting words before it reloads, and the runs must reach that
+ * often.
+ */
+const SILENT = { ...Object.fromEntries(KINDS.map(([k]) => [k, 0])), type: 30, makeSecret: 8, send: 17, process: 20, deliver: 20, reloadTab: 5 };
+
+test("tabs that only type, make secrets and reload never lose a word with nobody told", () => {
+  let renewed = 0;
+  let runs = 0;
+  holds(
+    fc.property(ops(SILENT), (list) => {
+      const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh", "ij"] });
+      const typedBy = new Map<string, number>();
+      let next = 0x5000;
+      for (const op of list) {
+        const t = op.tab % 2;
+        if (op.kind === "type") {
+          const word = String.fromCharCode(next++);
+          const docs = w.docsOf(t);
+          if (w.type(t, docs[op.a % docs.length]!, op.b % 4, op.c % 4, word)) typedBy.set(word, t);
+        } else if (op.kind === "makeSecret") w.makeSecret(t, op.b % 4, 0, null);
+        else step(w, { ...op, tab: t });
+      }
+      assert.ok(w.drain(), "the room settles");
+      const told = [0, 1].map((t) => w.log.some((line) => new RegExp(`^tab ${t} answered (stale|waiting .*copy)`).test(line)));
+      const text = w.docs.map((d) => w.text(d)).join("");
+      assert.deepEqual(
+        [...typedBy].filter(([word, t]) => !text.includes(word) && !told[t]),
+        [],
+        w.log.join("\n"),
+      );
+      runs++;
+      if (w.reloadsRenewed > 0) renewed++;
+    }),
+    600,
+  );
+  assert.ok(renewed > runs / 100, `${renewed} of ${runs} runs reloaded a copy a second relay renewed`);
+});

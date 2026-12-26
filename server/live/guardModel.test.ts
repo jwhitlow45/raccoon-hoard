@@ -84,6 +84,80 @@ describe("the guard refuses", () => {
     }
   });
 
+  test("D1 with typing, an answer and a second relay before a reload: the kept copy is renewed at the relay that takes the second letter, so the copy's edit carries it and is refused (EDIT-FABLE-34)", () => {
+    for (const first of ["a plain deletion", "a secret action"]) {
+      const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh", "ijkl", "mn"] });
+      assert.ok(w.type(B, "body", 1, 2, "x"));
+      assert.ok(first === "a plain deletion" ? w.removeBlock(A, "body", 1) : w.makeSecret(A, 1, 0, null));
+      w.send(A);
+      w.process(A);
+      w.send(B);
+      w.process(B);
+      w.deliver(B);
+      assert.ok(!w.tabText(B, "body").includes("x"), `${first}: A's first relay took x in B's tab`);
+      assert.ok(w.type(B, "body", 2, 2, "y"));
+      w.deliver(B);
+      catchUp(w, A);
+      assert.ok(w.makeSecret(A, 2, 0, null));
+      w.send(A);
+      w.process(A);
+      catchUp(w, B);
+      assert.ok(!w.tabText(B, "body").includes("y"), `${first}: A's second relay took y in B's tab`);
+      const reloaded = w.log.length;
+      w.reloadTab(B);
+      assert.equal(w.reloadsRenewed, 1, `${first}: the copy kept from before the second relay`);
+      holds(w, []);
+      assert.ok(
+        w.log.slice(reloaded).some((line) => /^tab 1 answered stale \(copy\)/.test(line)) || w.docs.some((d) => w.text(d).includes("y")),
+        `${first}: y stands, or B is told\n${w.log.join("\n")}`,
+      );
+    }
+  });
+
+  test("D1 with typing and a reload before the answer to the copy an opened made: the copy is kept before the opened's state takes the letter, so it is refused (EDIT-OPUS-32)", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh"] });
+    assert.ok(w.type(B, "body", 1, 2, "x"));
+    assert.ok(w.makeSecret(A, 1, 0, null));
+    w.send(A);
+    w.process(A);
+    // B misses the relay, and the opened it reconnects with takes the letter in its tab.
+    w.offline(B);
+    w.online(B);
+    w.process(B);
+    w.deliver(B);
+    assert.equal(w.tabText(B, "body"), "abgh");
+    const reloaded = w.log.length;
+    w.reloadTab(B);
+    holds(w, []);
+    assert.ok(w.log.slice(reloaded).some((line) => /^tab 1 answered stale \(copy\)/.test(line)), w.log.join("\n"));
+    assert.equal(w.text("body"), "abgh");
+    assert.deepEqual(secrets(w), ["cdef"]);
+  });
+
+  test("an action whose tab reloads after another tab's letter in its block reached it: the copy sends only what the room lacks, so the letter counts as unseen (EDIT-OPUS-32)", () => {
+    for (const how of ["stays online", "goes offline and comes back", "reloads"]) {
+      for (const own of [false, true]) {
+        const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh"] });
+        if (own) assert.ok(w.type(B, "body", 0, 1, "y"));
+        assert.ok(w.makeSecret(B, 1, 0, null));
+        assert.ok(w.type(A, "body", 1, 2, "z"));
+        w.send(A);
+        w.process(A);
+        w.deliver(B);
+        if (how === "reloads") w.reloadTab(B);
+        else if (how === "goes offline and comes back") {
+          w.offline(B);
+          w.online(B);
+        }
+        holds(w, []);
+        assert.ok(
+          w.docs.some((d) => w.text(d).includes("z")),
+          `${how}${own ? ", after a word of its own" : ""}: A's z stands\n${w.log.join("\n")}`,
+        );
+      }
+    }
+  });
+
   test("a reload whose relays took no unanswered words sends the device copy's one difference, and every letter stands (section 5.11)", () => {
     const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh"] });
     assert.ok(w.type(B, "body", 0, 1, "x"));

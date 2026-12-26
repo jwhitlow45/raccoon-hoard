@@ -269,7 +269,7 @@ const sendCopy = (o: Offline) => Y.encodeStateAsUpdate(o.copy, Y.encodeStateVect
 
 function partOf(o: Offline, more: Partial<CopyPart> = {}): CopyPart {
   const update = sendCopy(o);
-  return { doc: "body", room: o.room, update, base: o.base, own: o.own(), secretRev: 0, mark: null, gains: Y.decodeUpdate(update).structs.length > 0, typed: false, ...more };
+  return { doc: "body", room: o.room, update, base: o.base, own: o.own(), mine: new Set([o.copy.clientID]), secretRev: 0, mark: null, gains: Y.decodeUpdate(update).structs.length > 0, typed: false, ...more };
 }
 
 /** The copy's **Make secret** of its block `i`, read as the executor reads it. */
@@ -315,7 +315,7 @@ describe("a copy's edit", () => {
     Y.applyUpdate(room, change(a, () => fragmentOf(a).delete(0, 1)));
     fragmentOf(copy).delete(0, 1);
     const update = Y.encodeStateAsUpdate(copy, Y.encodeStateVector(room));
-    assert.equal(checkCopy([{ doc: "body", room, update, base, own: Y.mergeDeleteSets(own), secretRev: 5, mark: null, gains: false, typed: false }], 4, null, null), "stale");
+    assert.equal(checkCopy([{ doc: "body", room, update, base, own: Y.mergeDeleteSets(own), mine: new Set([copy.clientID]), secretRev: 5, mark: null, gains: false, typed: false }], 4, null, null), "stale");
   });
 
   test("holding a secret action is stale when another tab typed inside the block it takes, and passes for typing in a block beside it", () => {
@@ -379,6 +379,21 @@ describe("a copy's edit", () => {
     assert.equal(checkCopy([partOf(o)], 4, actionDocs(action), null), "stale");
   });
 
+  test("holding a secret action counts another writer's struct it sends along as unseen, whatever clients it claims beside its own (EDIT-OPUS-32)", () => {
+    const o = offline();
+    // A's letter in block 1 reaches the room and the copy, which then makes that block secret, its answer lost.
+    const z = change(o.a, () => textOf(o.a, 1).insert(2, "z"));
+    Y.applyUpdate(o.room, z);
+    Y.applyUpdate(o.copy, z);
+    const action = takeBlock(o, 1);
+    // A reloaded copy's difference from its base, as a sender that never cut it to what the room lacks sends it.
+    const uncut = Y.encodeStateAsUpdate(o.copy, Y.encodeStateVector(o.base.sv));
+    assert.ok(Y.decodeUpdate(uncut).structs.some((s) => s.id.client === o.a.clientID), "it carries A's letter");
+    assert.equal(checkCopy([partOf(o, { update: uncut })], 4, action, null), "stale");
+    assert.equal(checkCopy([partOf(o, { update: uncut, mine: new Set([o.copy.clientID, o.a.clientID]) })], 4, action, null), "pass", "taken at its word, A's letter would read as its own");
+    assert.equal(checkCopy([partOf(o)], 4, action, null), "stale", "cut to what the room lacks, it carries no letter of A's");
+  });
+
   test("holding a secret action is stale when a secret it draws from holds an item it had not seen", () => {
     const o = offline();
     Y.applyUpdate(o.room, change(o.a, () => textOf(o.a, 4).insert(1, "X")));
@@ -436,7 +451,7 @@ describe("a copy's edit", () => {
     assert.ok(action !== null);
     assert.ok(rangeCount(base.ds) >= 10_000 && rangeCount(Y.mergeDeleteSets(own)) >= 10_000);
     const started = performance.now();
-    assert.equal(checkCopy([{ doc: "body", room, update, base, own: Y.mergeDeleteSets(own), secretRev: 5, mark: null, gains: false, typed: false }], 4, actionDocs(action), null), "pass");
+    assert.equal(checkCopy([{ doc: "body", room, update, base, own: Y.mergeDeleteSets(own), mine: new Set([copy.clientID]), secretRev: 5, mark: null, gains: false, typed: false }], 4, actionDocs(action), null), "pass");
     const took = performance.now() - started;
     assert.ok(took < 2_000, `${Math.round(took)} ms for 20,000 structs and 10,000 ranges a side`);
   });
@@ -474,7 +489,7 @@ describe("the clock", () => {
     assert.ok(action !== null);
     assert.ok(rangeCount(deletions) >= 1_000 && looks >= rangeCount(deletions), `${looks} looks for ${rangeCount(deletions)} ranges`);
 
-    const part: CopyPart = { doc: "body", room, update, base, own: deletions, secretRev: 5, mark: null, gains: false, typed: false };
+    const part: CopyPart = { doc: "body", room, update, base, own: deletions, mine: new Set([copy.clientID]), secretRev: 5, mark: null, gains: false, typed: false };
     assert.throws(() => checkCopy([part], 4, actionDocs(action), spent()), ApplyPastClock);
     const clock = new ApplyClock(5_000);
     assert.equal(checkCopy([part], 4, actionDocs(action), clock), "pass");

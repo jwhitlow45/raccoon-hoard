@@ -47,6 +47,8 @@ export type GuardPart = {
   /** A copy's `base` and `own`, null for a live edit. */
   base: Y.Snapshot | null;
   own: DeleteSet | null;
+  /** The clients a copy names as its own, which the wire carries in `own`'s state vector, null for a live edit. */
+  mine: ReadonlySet<number> | null;
   /** The edit's own deletions: a live edit's delete set, or a copy's `own`. */
   deletions: DeleteSet;
   secretRev: number;
@@ -94,7 +96,7 @@ export const newGuard: GuardFactory = (now) => {
       const changed = input.parts.filter((p) => p.room !== null && !sameAsRoom(p.room, p.scratch)).map((p) => p.doc);
       const answer: Answer = input.copy
         ? checkCopy(
-            input.parts.filter((p) => p.room !== null).map((p) => ({ doc: p.doc, room: p.room!, update: p.update, base: p.base!, own: p.own!, secretRev: p.secretRev, mark: p.mark, gains: p.gains, typed: p.typed })),
+            input.parts.filter((p) => p.room !== null).map((p) => ({ doc: p.doc, room: p.room!, update: p.update, base: p.base!, own: p.own!, mine: p.mine!, secretRev: p.secretRev, mark: p.mark, gains: p.gains, typed: p.typed })),
             input.rev,
             input.action === null ? null : actionDocs(input.action),
             null,
@@ -132,7 +134,8 @@ type EditMsg = {
   copy: boolean;
   seen: number;
   rev: number;
-  parts: Array<{ doc: string; update: Uint8Array; base: Y.Snapshot | null; own: DeleteSet | null }>;
+  /** A copy's part names the clients its changes wrote, as the wire does in `own`'s state vector (EDIT-OPUS-32). */
+  parts: Array<{ doc: string; update: Uint8Array; base: Y.Snapshot | null; own: DeleteSet | null; mine?: ReadonlySet<number> }>;
   added: Array<{ id: string; state: Uint8Array }>;
   deleted: string[];
   changes: number[];
@@ -172,11 +175,12 @@ class Tab {
   /** Each document's state vector at its last `opened` or adoption, which the device copy's difference is taken against, as against a `stored` one. */
   readonly storedSv = new Map<string, Uint8Array>();
   /**
-   * Each document's device copy as it stood before a relay took words of an
-   * unanswered change, kept until no change of the document waits
-   * (EDIT-OPUS-23, section 5.11).
+   * Each document's device copy as it stood before the last relay or
+   * `opened` that took words of an unanswered change no earlier one took,
+   * kept until no change of the document waits (EDIT-OPUS-23,
+   * EDIT-FABLE-34, section 5.11).
    */
-  readonly kept = new Map<string, { difference: Uint8Array; sv: Uint8Array }>();
+  readonly kept = new Map<string, { difference: Uint8Array; sv: Uint8Array; renewed: boolean }>();
   copies: EditMsg[] = [];
   readonly edits = new Map<number, { changes: number[]; copy: boolean; action: boolean }>();
   readonly outbox: ToRoom[] = [];
@@ -255,6 +259,8 @@ export class World {
   readonly #corrections = new Map<number, number>();
   /** Whether a reload dropped a mark before the first fault, the limit the note names. */
   markLost = false;
+  /** Tab reloads whose device copy held a difference a second relay or `opened` had renewed, which the properties count (EDIT-FABLE-34). */
+  reloadsRenewed = 0;
   readonly tabs: Tab[];
   readonly #factory: GuardFactory;
   readonly #skip: boolean;
@@ -575,11 +581,7 @@ export class World {
         }
         for (const part of msg.parts) {
           const doc = tab.docs.get(part.doc);
-          if (doc === undefined) continue;
-          const waiting = tab.pending.filter((c) => c.docs.has(part.doc));
-          const before = waiting.length > 0 && !tab.kept.has(part.doc) && holdsAll(doc, waiting, part.doc) ? { difference: deviceDifference(tab, part.doc), sv: Y.encodeStateVector(doc) } : null;
-          Y.applyUpdate(doc, part.update, REMOTE);
-          if (before !== null && !holdsAll(doc, waiting, part.doc)) tab.kept.set(part.doc, before);
+          if (doc !== undefined) applyKept(tab, part.doc, doc, part.update);
         }
         for (const a of msg.added) if (!tab.docs.has(a.id)) this.#adopt(tab, a.id, a.state);
         for (const d of msg.deleted) this.#drop(tab, d);
@@ -644,10 +646,11 @@ export class World {
    * room's newly met tab, its device copy and its device's clipboard kept.
    * The copy holds one difference a document, encoded through a collected
    * document, with each change's stamp, `base`, `own` and flag (section
-   * 5.11): never the changes' own bytes. Where a relay took words of an
-   * unanswered change, the copy holds the difference as it stood before
-   * that relay, so the room still sees those words and the tab is told
-   * (EDIT-OPUS-23), with what the document took after it.
+   * 5.11): never the changes' own bytes. Where a relay or an `opened` took
+   * words of an unanswered change, the copy holds the difference as it
+   * stood before the last that took words of a change not lost before, so
+   * the room still sees those words and the tab is told (EDIT-OPUS-23,
+   * EDIT-FABLE-34), with what the document took after it.
    */
   reloadTab(t: number): void {
     const tab = this.tabs[t]!;
@@ -658,12 +661,15 @@ export class World {
       if (waiting.length === 0) continue;
       const before = tab.kept.get(id);
       const difference = before === undefined ? deviceDifference(tab, id) : Y.mergeUpdates([before.difference, deviceDifference(tab, id, before.sv)]);
-      for (const [i, c] of waiting.entries()) {
+      // Each waiting change holds the whole difference, so it stays the document's while any of them waits, never
+      // going with the first once the room holds that one (EDIT-OPUS-32).
+      for (const c of waiting) {
         const part = c.docs.get(id)!;
         part.wrote ??= wroteBy(part.update);
-        part.update = i === 0 ? difference : NOTHING;
+        part.update = difference;
       }
     }
+    if ([...tab.kept.values()].some((k) => k.renewed)) this.reloadsRenewed++;
     for (const manager of tab.undo.values()) manager.clear();
     tab.key = ++this.#tabKeys;
     this.log.push(`tab ${t} reloads as key ${tab.key}`);
@@ -789,6 +795,7 @@ export class World {
       room: this.#docs.get(p.doc)!,
       base: p.base,
       own: p.own,
+      mine: p.mine ?? null,
       deletions: msg.copy ? p.own! : Y.decodeUpdate(p.update).ds,
       secretRev: this.#secretRev.get(p.doc) ?? 0,
       mark: this.#marks.get(p.doc) ?? null,
@@ -1052,7 +1059,7 @@ export class World {
       }
       for (const [id, state] of msg.states) {
         const doc = tab.docs.get(id);
-        if (doc !== undefined) Y.applyUpdate(doc, state, REMOTE);
+        if (doc !== undefined) applyKept(tab, id, doc, state);
         else this.#adopt(tab, id, state);
         tab.storedSv.set(id, Y.encodeStateVectorFromUpdate(state));
       }
@@ -1096,7 +1103,7 @@ export class World {
           // A secret the room deleted already is named only when the tab changed it before its own deletion, as a
           // move out of it does: the room refuses that part as `stale`, and a deletion alone changes nothing.
           if (held.has(doc) || touching.some((c) => c.docs.get(doc)!.update !== NOTHING)) {
-            parts.push({ doc, update: NOTHING, base: touching[0]!.docs.get(doc)!.pre, own: Y.mergeDeleteSets(touching.map((c) => c.docs.get(doc)!.own)) });
+            parts.push({ doc, update: NOTHING, base: touching[0]!.docs.get(doc)!.pre, own: Y.mergeDeleteSets(touching.map((c) => c.docs.get(doc)!.own)), mine: mineOf(touching, doc) });
           }
           continue;
         }
@@ -1104,7 +1111,7 @@ export class World {
         if (ydoc === undefined) {
           // A secret another tab deleted, which the room refuses as `stale`.
           const touching = changes.filter((c) => c.docs.has(doc));
-          if (touching.length > 0) parts.push({ doc, update: Y.mergeUpdates(touching.map((c) => c.docs.get(doc)!.update)), base: touching[0]!.docs.get(doc)!.pre, own: Y.mergeDeleteSets(touching.map((c) => c.docs.get(doc)!.own)) });
+          if (touching.length > 0) parts.push({ doc, update: Y.mergeUpdates(touching.map((c) => c.docs.get(doc)!.update)), base: touching[0]!.docs.get(doc)!.pre, own: Y.mergeDeleteSets(touching.map((c) => c.docs.get(doc)!.own)), mine: mineOf(touching, doc) });
           continue;
         }
         if (!held.has(doc)) {
@@ -1117,8 +1124,11 @@ export class World {
         const own = Y.mergeDeleteSets(touching.map((c) => c.docs.get(doc)!.own));
         // The room's difference only while the document holds all the changes put in: a relay that took a block away
         // leaves their words collected, and the difference would carry nothing the guard can refuse (D-261225-39).
-        const update = whole(ydoc, updates, own) ? Y.encodeStateAsUpdate(ydoc, Y.encodeStateVector(held.get(doc)! as unknown as Y.Doc)) : Y.mergeUpdates(updates);
-        parts.push({ doc, update, base: touching[0]!.docs.get(doc)!.pre, own });
+        // Either way cut to what the room lacks, so a reloaded copy's difference, which holds what relays brought
+        // since its stored state, never passes another writer's structs off as the copy's own (EDIT-OPUS-32).
+        const roomSv = Y.encodeStateVector(held.get(doc)!);
+        const update = whole(ydoc, updates, own) ? Y.encodeStateAsUpdate(ydoc, roomSv) : Y.diffUpdate(Y.mergeUpdates(updates), roomSv);
+        parts.push({ doc, update, base: touching[0]!.docs.get(doc)!.pre, own, mine: mineOf(touching, doc) });
       }
       if (parts.length === 0 && added.length === 0 && deleted.length === 0) continue;
       // A device copy keeps each change's flag beside `base` and `own`, and the edit is typed only if all of them are.
@@ -1262,6 +1272,11 @@ function heldByRoom(change: Change, held: Map<string, Map<number, number>>): boo
   return false;
 }
 
+/** The clients a copy names as its own for one document: those of the IDs its waiting changes wrote, kept through a reload. */
+function mineOf(changes: readonly Change[], doc: string): Set<number> {
+  return new Set(changes.flatMap((c) => c.docs.get(doc)!.wrote ?? wroteBy(c.docs.get(doc)!.update)).map(([client]) => client));
+}
+
 /** The first ID of each struct an update writes. */
 function wroteBy(update: Uint8Array): Array<[number, number]> {
   return Y.decodeUpdate(update)
@@ -1285,6 +1300,30 @@ function deviceDifference(tab: Tab, id: string, against: Uint8Array = tab.stored
 function holdsAll(doc: Y.Doc, waiting: readonly Change[], id: string): boolean {
   const parts = waiting.map((c) => c.docs.get(id)!);
   return whole(doc, parts.map((p) => p.update), Y.mergeDeleteSets(parts.map((p) => p.own)));
+}
+
+/**
+ * Applies a relay's or an `opened`'s bytes to a tab's document. When they
+ * take words of a waiting change no earlier bytes took, the device copy
+ * is kept as it stood just before them: the copy kept before, joined with
+ * the document's difference since, or the whole difference when none was
+ * kept (EDIT-OPUS-23, EDIT-OPUS-32, EDIT-FABLE-34). Kept only at the first
+ * relay, a second relay's taking of other words would leave them out of
+ * the copy, and a reloaded tab's edit would pass without them.
+ */
+function applyKept(tab: Tab, id: string, doc: Y.Doc, update: Uint8Array): void {
+  const waiting = tab.pending.filter((c) => c.docs.has(id));
+  // Only a deletion takes words, so bytes that delete nothing need no copy encoded before them.
+  if (waiting.length === 0 || Y.decodeUpdate(update).ds.clients.size === 0) {
+    Y.applyUpdate(doc, update, REMOTE);
+    return;
+  }
+  const lost = (c: Change) => !holdsAll(doc, [c], id);
+  const lostBefore = new Set(waiting.filter(lost));
+  const kept = tab.kept.get(id);
+  const before = waiting.length > lostBefore.size ? { difference: kept === undefined ? deviceDifference(tab, id) : Y.mergeUpdates([kept.difference, deviceDifference(tab, id, kept.sv)]), sv: Y.encodeStateVector(doc), renewed: kept !== undefined } : null;
+  Y.applyUpdate(doc, update, REMOTE);
+  if (before !== null && waiting.some((c) => !lostBefore.has(c) && lost(c))) tab.kept.set(id, before);
 }
 
 /** Forgets each kept copy of a document no change waits on any more. */
