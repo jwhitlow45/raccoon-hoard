@@ -393,28 +393,6 @@ describe("a word composed around links and names", { skip: NO_COMPOSING }, () =>
     }
   });
 
-  test("over all of a text with a secret in it the page stays as it was, and the line that says why shows once", async () => {
-    const secret = { type: "secret", attrs: { id: randomUUID() }, content: [paragraphOf(letters("Under the mill"))] };
-    const named = paragraphOf([...letters("At dusk "), name(handles.mira)]);
-    const rows = { last: [named, secret], first: [secret, named], "in the middle": [named, secret, paragraphOf(letters(BELOW))] };
-    for (const [where, content] of Object.entries(rows)) {
-      // The rule for secrets keeps this one in the text, so no other text can take its place there.
-      await open(await newNotes(`A secret ${where}`));
-      await setText({ type: "doc", content });
-      const shows = () => page.evaluate(() => {
-        const root = (globalThis as unknown as Dom).document.querySelector(".hoard-editor")!;
-        return [JSON.stringify((root.editor as unknown as { getJSON(): unknown }).getJSON()), (root as unknown as { innerText: string }).innerText];
-      });
-      const before = await shows();
-      await page.keyboard.press("ControlOrMeta+a");
-      await compose(KANA);
-      await sleep(100);
-      assert.deepEqual(await shows(), before, `a secret ${where}`);
-      assert.equal(await page.getByText("A secret stays until you choose Delete secret, the bin on its first line.", { exact: true }).count(), 1, `a secret ${where}`);
-      assert.deepEqual(faults, [], where);
-    }
-  });
-
   test("where it is a text of its own in a link, as where bold begins or is set by hand, it is left whole", async () => {
     for (const link of [{ web: ADDRESS }, { page: handles.one }]) {
       const line = [...letters("At "), ...letters("the old ", link), ...letters("gate", { ...link, bold: true }), ...letters(", at dusk")];
@@ -544,6 +522,152 @@ test("Backspace and Delete take a letter each time, right after a selection besi
       left = deleted(left, from, from, back);
       await comesTo(left, `${where}, ${first} and ${then}`);
     }
+  }
+});
+
+/** What a browser does to the page for a word an input method composes, by hand, for WebKit, where nothing composes one. */
+async function composeByHand({ shows, leaves }: Composed): Promise<void> {
+  const event = (kind: string, data: string) =>
+    page.evaluate(([type, said]) => {
+      const dom = globalThis as unknown as Dom & { CompositionEvent: new (type: string, init: object) => unknown };
+      (dom.document.querySelector(".hoard-editor")! as unknown as Target).dispatchEvent(new dom.CompositionEvent(type!, { bubbles: true, data: said }));
+    }, [kind, data]);
+  await event("compositionstart", "");
+  for (const text of [...shows, leaves]) {
+    await page.evaluate((word) => {
+      const { document: doc, getSelection } = globalThis as unknown as { document: { createTextNode(text: string): object }; getSelection(): { getRangeAt(i: number): { deleteContents(): void; insertNode(node: object): void }; collapse(node: object, at: number): void } };
+      const range = getSelection().getRangeAt(0);
+      const letters = doc.createTextNode(word);
+      range.deleteContents();
+      range.insertNode(letters);
+      getSelection().collapse(letters, word.length);
+    }, text);
+    await sleep(30);
+  }
+  await event("compositionend", leaves);
+}
+
+test("over all of a text with a secret in it a composed word changes nothing, what somebody else writes meanwhile goes in, and so does the next letter at the cursor", async () => {
+  const secret = { type: "secret", attrs: { id: randomUUID() }, content: [paragraphOf(letters("Under the mill"))] };
+  const named = paragraphOf([...letters("At dusk "), name(handles.mira)]);
+  const rows = { last: [named, secret], first: [secret, named], "in the middle": [named, secret, paragraphOf(letters(BELOW))] };
+  /** The text as the editor holds it, and as the page shows it with every element. */
+  const shows = () => page.evaluate(() => {
+    const root = (globalThis as unknown as Dom).document.querySelector(".hoard-editor")! as unknown as { editor: { getJSON(): unknown }; innerHTML: string; innerText: string };
+    return { doc: JSON.stringify(root.editor.getJSON()), html: root.innerHTML, words: root.innerText.replace(/\n+/g, "\n") };
+  });
+  for (const [where, content] of Object.entries(rows)) {
+    for (const elsewhere of [false, true]) {
+      const what = `a secret ${where}${elsewhere ? ", and somebody else writes" : ""}`;
+      // The rule for secrets keeps this one in the text, so no other text can take its place there.
+      await open(await newNotes(what));
+      await setText({ type: "doc", content });
+      // For 200 ms after its focus ProseMirror undoes a move to the text's start.
+      await sleep(200);
+      const before = await shows();
+      await page.keyboard.press("ControlOrMeta+a");
+      const writes = () => page.evaluate(() => {
+        const { view, state } = (globalThis as unknown as Dom).document.querySelector(".hoard-editor")!.editor as unknown as { view: Editor["view"]; state: { doc: { descendants(run: (node: InDoc, at: number) => void): void }; tr: { insertText(text: string, at: number): { setMeta(key: string, value: unknown): unknown } } } };
+        let at = 0;
+        state.doc.descendants((node, place) => void (node.text?.startsWith("At dusk") && (at = place)));
+        view.dispatch(state.tr.insertText("Late: ", at).setMeta("addToHistory", false));
+      });
+      if (WEBKIT) {
+        if (elsewhere) continue;
+        await composeByHand(KANA);
+      } else {
+        let nth = 0;
+        await compose(KANA, async () => {
+          await sleep(30);
+          if (elsewhere && nth++ === 1) await writes();
+          await sleep(30);
+        });
+      }
+      await sleep(100);
+      const after = await shows();
+      if (elsewhere) assert.deepEqual([after.words, after.doc], [before.words, before.doc].map((held) => held.replace("At dusk", "Late: At dusk")), what);
+      else assert.deepEqual(after, before, what);
+      assert.equal(await page.getByText("A secret stays until you choose Delete secret, the bin on its first line.", { exact: true }).count(), 1, what);
+      // Letters that come at once, as dictation puts them in, do no more, and neither does a typed one. One at a cursor goes in.
+      await page.evaluate(() => (globalThis as unknown as { document: { execCommand(name: string, ui: boolean, text: string): boolean } }).document.execCommand("insertText", false, "Dusk"));
+      await sleep(50);
+      assert.deepEqual(await shows(), after, `${what}, and letters at once over it`);
+      await page.keyboard.press("X");
+      await sleep(50);
+      assert.deepEqual(await shows(), after, `${what}, and a letter over it`);
+      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.press("Y");
+      await waitFor(`${what}, the next letter`, async () => (await shows()).words !== after.words, 3_000).catch(() => undefined);
+      assert.match((await shows()).words, new RegExp(`^Y\\n?${after.words.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`), `${what}, and one at the cursor`);
+      assert.deepEqual(faults, [], what);
+    }
+  }
+});
+
+test("a word composed after one that somebody else's change broke off takes the place of what is selected", { skip: NO_COMPOSING }, async () => {
+  for (const [where, from, to] of [["words up to a name", 7, 11], ["a link's last word", 13, 17], ["nothing", 20, 20]] as const) {
+    await open();
+    await setLine(gate());
+    await select(1, 1);
+    await begin("k");
+    await sleep(30);
+    await setLine(gate());
+    await sleep(30);
+    await select(from, to);
+    await compose(KANA);
+    await comesTo(typed(gate(), from, to, KANA.leaves), where);
+  }
+});
+
+test("Backspace takes one letter, and only that one, wherever the cursor stands and however it came there", async () => {
+  const held = () => page.evaluate(() => (globalThis as unknown as Dom).document.querySelector(".hoard-editor")!.editor.state.doc.child(0).textContent);
+  const after = async (what: string, wanted: string) => {
+    await page.keyboard.press("Backspace");
+    await waitFor(what, async () => (await held()) === wanted, 3_000).catch(() => undefined);
+    assert.equal(await held(), wanted, what);
+  };
+  // Selected from its end to its start, which goes whole, and then a letter.
+  await setLine(gate());
+  await select(16, 16);
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.press("Backspace");
+  await comesTo(deleted(gate(), 13, 16, true), "a selection made backwards");
+  await page.keyboard.press("Backspace");
+  await comesTo(deleted(gate(), 12, 16, true), "and the letter before it");
+  // Right after a name goes the name, and then the letter before it.
+  await setLine(gate());
+  await select(12, 12);
+  await page.keyboard.press("Backspace");
+  await comesTo(deleted(gate(), 12, 12, true), "right after a name");
+  await page.keyboard.press("Backspace");
+  await comesTo(deleted(gate(), 10, 12, true), "and the letter before that");
+  // An emoji of several characters is one letter to a writer, at the end of a link too.
+  for (const marks of [{}, { page: handles.one }]) {
+    const line = [...letters("ab👩‍🚀🇳🇴é", marks), ...letters(".")];
+    await setLine(line);
+    const end = line.map((unit) => unit.is).join("").length;
+    await select(end, end);
+    await after("the point", "ab👩‍🚀🇳🇴é");
+    await after("a letter with its accent", "ab👩‍🚀🇳🇴");
+    await after("a flag", "ab👩‍🚀");
+    await after("a person with a job", "ab");
+    await after("a letter", "a");
+  }
+  // At the start of a line the page wrapped.
+  const long = "Lanterns ".repeat(40);
+  await setLine(letters(long, { page: handles.one }));
+  const place = await page.evaluate(() => {
+    const { view } = (globalThis as unknown as Dom).document.querySelector(".hoard-editor")!.editor as unknown as { view: { coordsAtPos(at: number): { top: number } } };
+    const top = view.coordsAtPos(1).top;
+    for (let at = 2; ; at++) if (view.coordsAtPos(at).top > top + 5) return at - 1;
+  });
+  for (const [key, back] of [["ArrowRight", "ArrowLeft"], ["ArrowLeft", "ArrowRight"]] as const) {
+    await setLine(letters(long, { page: handles.one }));
+    await select(place, place);
+    await page.keyboard.press(key);
+    await page.keyboard.press(back);
+    await sleep(50);
+    await after(`at the start of a wrapped line, by ${back}`, long.slice(0, place - 1) + long.slice(place));
   }
 });
 

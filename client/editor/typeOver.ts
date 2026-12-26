@@ -1,5 +1,5 @@
 import { Mark, type ResolvedPos } from "@tiptap/pm/model";
-import { AllSelection, Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
+import { AllSelection, Plugin, PluginKey, type SelectionBookmark, TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { MAKES_PLACE } from "./composing.ts";
 import { APART, linkAround, linkOver } from "./linkRange.ts";
@@ -15,7 +15,7 @@ import { APART, linkAround, linkOver } from "./linkRange.ts";
 const atName = ({ nodeBefore, nodeAfter }: ResolvedPos): boolean => [nodeBefore, nodeAfter].some((node) => node?.type.name === "pageMention");
 
 /** Whether a selection holds the end of a link's words and nothing before them, a page link's or an outside one's. */
-function endsLink({ $from, $to }: TextSelection): boolean {
+function endsLink({ $from, $to }: TextSelection | AllSelection): boolean {
   const words = $to.textOffset === 0 ? $to.nodeBefore : null;
   return words !== null && words.marks.some((mark) => mark.type.name === "pageLink" || mark.type.name === "link") && $from.sameParent($to) && $from.pos >= $to.pos - words.nodeSize;
 }
@@ -41,14 +41,15 @@ function besideLink($at: ResolvedPos, marks: readonly Mark[]): readonly Mark[] {
  * text (`compositionstart`).
  */
 function goesFirst(selection: TextSelection | AllSelection): boolean {
-  if (!(selection instanceof TextSelection) || !selection.$from.sameParent(selection.$to)) return true;
-  return atName(selection.$from) || atName(selection.$to) || endsLink(selection) || takesMore(selection);
+  return takesMore(selection) || atName(selection.$from) || atName(selection.$to) || endsLink(selection);
 }
 
-/** Whether a selection in a line takes more than some letters of one text: all of it, as the words right before a bold link, some of the next one too, or a line break. */
-function takesMore({ $from, $to }: TextSelection): boolean {
+/** Whether a selection takes more than some letters of one text: all of it, as the words right before a bold link, some of the next one too, a line break, or some of several lines. */
+function takesMore(selection: TextSelection | AllSelection): boolean {
+  const { $from, $to } = selection;
+  if (!(selection instanceof TextSelection) || !$from.sameParent($to)) return true;
   const first = $from.parent.maybeChild($from.index());
-  if ($from.pos === $to.pos || !$from.sameParent($to) || first === null) return false;
+  if ($from.pos === $to.pos || first === null) return false;
   const start = $from.pos - $from.textOffset;
   const end = start + first.nodeSize;
   return !first.isText || $to.pos > end || ($from.pos === start && $to.pos === end);
@@ -120,6 +121,18 @@ function atLetter(view: EditorView, back: boolean): void {
   shown.collapse(node, offset);
 }
 
+/**
+ * Ends a word for ProseMirror that the browser is done with. A change of
+ * the text around it, as when somebody else writes there, or the rule that
+ * keeps the word out, breaks a word off, and Chrome tells of no end then.
+ * ProseMirror took all that came next for letters of that word.
+ */
+function endBrokenOff(view: EditorView, event: UIEvent & { readonly isComposing?: boolean; readonly inputType?: string }): void {
+  // Safari has long said of a word's own input that nothing is being composed.
+  if (!view.composing || event.isComposing === true || event.inputType?.includes("Composition")) return;
+  view.dom.dispatchEvent(new CompositionEvent("compositionend"));
+}
+
 /** Corrects a word that stands whole in a link, and answers whether it did. */
 function correct(view: EditorView, event: InputEvent): boolean {
   const text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
@@ -133,27 +146,43 @@ function correct(view: EditorView, event: InputEvent): boolean {
   return true;
 }
 
-/** Types over a selection that takes more than some letters of one text, as ProseMirror types over one of several lines, and answers whether it did. */
+/** Types over a selection that takes more than some letters of one text, as ProseMirror does by a letter's key over several lines, and answers whether it did. */
 function typeOverMore(view: EditorView, event: InputEvent): boolean {
   const text = event.data ?? "";
   const { selection } = view.state;
-  if (text === "" || /[\r\n]/.test(text) || !(selection instanceof TextSelection) || !takesMore(selection)) return false;
+  if (text === "" || /[\r\n]/.test(text) || !(selection instanceof TextSelection || selection instanceof AllSelection) || !takesMore(selection)) return false;
   if (!shownSelected(view, event.getTargetRanges()[0])) return false;
   const typed = () => view.state.tr.insertText(text).scrollIntoView();
   if (!view.someProp("handleTextInput", (handle) => handle(view, selection.from, selection.to, text, typed))) view.dispatch(typed());
   return true;
 }
 
+/** A word composed over a selection the editor's rules keep, as one that holds a secret, by its number, and that selection. */
+type Refused = { word: number; over: SelectionBookmark };
+
+const REFUSED = new PluginKey<Refused | null>("hoardTypeOver");
+
 export function typeOver(): Plugin {
-  /** The word composed over a selection the editor's rules keep, as one that holds a secret. */
-  let refused: number | null = null;
-  return new Plugin({
-    key: new PluginKey("hoardTypeOver"),
-    // It changes nothing, as a letter typed there does not. Chrome would go on with the word over less of the selection.
-    filterTransaction: (tr) => refused === null || !tr.docChanged || tr.getMeta("composition") !== refused,
+  return new Plugin<Refused | null>({
+    key: REFUSED,
+    state: {
+      init: () => null,
+      apply(tr, refused) {
+        const now = tr.getMeta(REFUSED) as Refused | null | undefined;
+        if (now !== undefined) return now;
+        return refused === null || !tr.docChanged ? refused : { ...refused, over: refused.over.map(tr.mapping) };
+      },
+    },
+    // It changes nothing, as a letter typed there does not, and leaves the selection too. Chrome would go on with the word
+    // over less of it. What anybody else writes meanwhile goes in.
+    filterTransaction(tr, state) {
+      const refused = REFUSED.getState(state) ?? null;
+      return refused === null || tr.getMeta("composition") !== refused.word;
+    },
     props: {
       handleDOMEvents: {
         beforeinput(view, event) {
+          endBrokenOff(view, event);
           // What can't be stopped the browser does itself, and ProseMirror reads it back.
           if (!view.editable || view.composing || !event.cancelable) return false;
           if (event.inputType === "insertReplacementText" || event.inputType === "insertText") readPage(view);
@@ -170,7 +199,9 @@ export function typeOver(): Plugin {
         // ProseMirror's own keys act on what its state has as selected: **Backspace**, **Delete** and **Enter**, and a letter
         // over several lines. On a phone each key is 229 and tells of itself in `beforeinput` or as a word begins.
         keydown(view, event) {
-          if (!view.editable || view.composing || event.keyCode === 229) return false;
+          if (event.keyCode === 229) return false;
+          endBrokenOff(view, event);
+          if (!view.editable || view.composing) return false;
           readPage(view);
           if (event.key === "Backspace" || event.key === "Delete") atLetter(view, event.key === "Backspace");
           return false;
@@ -188,9 +219,10 @@ export function typeOver(): Plugin {
         // for a typed letter. Over a line break and over several lines it can leave the first letter before the word, and over
         // all of the text a name that ends it. So the selection goes first, and the word is composed at a cursor, with the
         // marks typing over it would take.
-        compositionstart(view) {
+        compositionstart(view, event) {
+          endBrokenOff(view, event);
           if (!view.editable || view.composing) return false;
-          refused = null;
+          if (REFUSED.getState(view.state)) view.dispatch(view.state.tr.setMeta(REFUSED, null));
           readPage(view);
           const { doc, selection, storedMarks, tr } = view.state;
           if (!(selection instanceof TextSelection || selection instanceof AllSelection) || !shownSelected(view, browserRange(view))) return false;
@@ -214,7 +246,16 @@ export function typeOver(): Plugin {
           const beforeName = $at.nodeAfter?.type.name === "pageMention" && $at.nodeBefore?.isText !== true;
           tr.setStoredMarks(Mark.sameSet(marks, $at.marks()) && !beforeName ? null : marks);
           if (tr.docChanged || tr.storedMarks !== storedMarks) view.dispatch(tr);
-          if (tr.docChanged && view.state.doc === doc) refused = inner(view).input.compositionID;
+          if (tr.docChanged && view.state.doc === doc) view.dispatch(view.state.tr.setMeta(REFUSED, { word: inner(view).input.compositionID, over: selection.getBookmark() }));
+          return false;
+        },
+        // Chrome goes on with less of what was selected, which the next key would take.
+        compositionend(view) {
+          const refused = REFUSED.getState(view.state) ?? null;
+          if (!view.composing || refused?.word !== inner(view).input.compositionID) return false;
+          readPage(view);
+          view.dispatch(view.state.tr.setSelection(refused.over.resolve(view.state.doc)));
+          view.focus();
           return false;
         },
       },
