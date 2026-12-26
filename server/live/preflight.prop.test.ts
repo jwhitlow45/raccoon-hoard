@@ -219,21 +219,21 @@ const plain: fc.Arbitrary<number[]> = fc.letrec<{ value: number[] }>((tie) => ({
 
 type Part = { bytes: number[]; allowed: boolean };
 
-/** An item's content by its ref, and whether the walk allows it. */
+/** An item's content by its ref, and whether the walk allows it: never at length 0 (EDIT-OPUS-5). */
 const content: fc.Arbitrary<Part & { ref: number }> = fc.oneof(
-  fc.nat({ max: 1000 }).map((n) => ({ ref: 1, bytes: varuint(n), allowed: true })),
+  fc.nat({ max: 1000 }).map((n) => ({ ref: 1, bytes: varuint(n), allowed: n > 0 })),
   fc.array(json, { maxLength: 2 }).map((js) => ({ ref: 2, bytes: [...varuint(js.length), ...js.flat()], allowed: false })),
   fc.uint8Array({ maxLength: 4 }).map((b) => ({ ref: 3, bytes: [...varuint(b.length), ...b], allowed: false })),
-  word.map((w) => ({ ref: 4, bytes: w, allowed: true })),
+  word.map((w) => ({ ref: 4, bytes: w, allowed: w[0] !== 0 })),
   json.map((j) => ({ ref: 5, bytes: j, allowed: false })),
   fc.tuple(word, json).map(([k, j]) => ({ ref: 6, bytes: [...k, ...j], allowed: true })),
   fc.tuple(fc.integer({ min: 0, max: 7 }), word).map(([type, k]) => ({ ref: 7, bytes: type === 3 || type === 5 ? [type, ...k] : [type], allowed: type === 3 || type === 6 })),
-  fc.array(plain, { maxLength: 3 }).map((vs) => ({ ref: 8, bytes: [...varuint(vs.length), ...vs.flat()], allowed: true })),
+  fc.array(plain, { maxLength: 3 }).map((vs) => ({ ref: 8, bytes: [...varuint(vs.length), ...vs.flat()], allowed: vs.length > 0 })),
   fc.tuple(word, plain).map(([guid, opts]) => ({ ref: 9, bytes: [...guid, ...opts], allowed: false })),
 );
 
 const struct: fc.Arbitrary<Part> = fc.oneof(
-  fc.nat({ max: 50 }).map((n) => ({ bytes: [0, ...varuint(n)], allowed: true })),
+  fc.nat({ max: 50 }).map((n) => ({ bytes: [0, ...varuint(n)], allowed: n > 0 })),
   fc.nat({ max: 50 }).map((n) => ({ bytes: [10, ...varuint(n)], allowed: false })),
   fc.tuple(content, fc.boolean(), fc.boolean(), fc.boolean(), id, id, fc.option(id, { nil: undefined }), word, word).map(([c, left, right, sub, origin, rightOrigin, parentId, parentKey, subKey]) => {
     const bytes = [c.ref | (left ? 0x80 : 0) | (right ? 0x40 : 0) | (sub ? 0x20 : 0)];

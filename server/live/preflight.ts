@@ -19,7 +19,7 @@
  * Yjs draws 32-bit clients and the guard packs IDs in 32-bit words
  * (LIVE-ASTRA-02). A state vector's entries, and a client's group of no
  * structs, count as ranges do, since Yjs makes an entry for each
- * (LIVE-ASTRA-03).
+ * (LIVE-ASTRA-03). A struct of length 0 answers `invalid` (EDIT-OPUS-5).
  */
 
 /** The largest client or clock an ID may hold, and one past it the furthest a range or a client's structs may end. */
@@ -223,7 +223,7 @@ function readStructs(r: Reader, tally: Tally): void {
 function readStruct(r: Reader): number {
   const info = r.byte();
   const ref = info & 0x1f;
-  if (ref === GC_REF) return r.uint();
+  if (ref === GC_REF) return length(r.uint());
   if (ref !== DELETED_REF && ref !== STRING_REF && ref !== FORMAT_REF && ref !== TYPE_REF && ref !== ANY_REF) throw INVALID;
   // The origin's ID, then the right origin's, each a client and a clock.
   if ((info & 0x80) !== 0) skipId(r);
@@ -236,11 +236,11 @@ function readStruct(r: Reader): number {
   }
   switch (ref) {
     case DELETED_REF:
-      return r.uint();
+      return length(r.uint());
     case STRING_REF: {
       const bytes = r.uint();
       r.skip(bytes);
-      return bytes;
+      return length(bytes);
     }
     case FORMAT_REF:
       // A key, then a value yjs parses as JSON. Bytes that are not JSON pass here and fail at the apply.
@@ -256,9 +256,20 @@ function readStruct(r: Reader): number {
     default: {
       const count = r.uint();
       skipAnys(r, count);
-      return count;
+      return length(count);
     }
   }
+}
+
+/**
+ * A struct's length, at least 1. Yjs reads a GC, deleted content, a string
+ * or plain values of length 0 and then throws at a later step: out of a
+ * scratch's collection, or out of the room's own apply after it relayed the
+ * edit (EDIT-OPUS-5).
+ */
+function length(n: number): number {
+  if (n === 0) throw INVALID;
+  return n;
 }
 
 /** A client or a clock, at most 32 bits. */
