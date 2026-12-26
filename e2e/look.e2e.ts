@@ -8,7 +8,7 @@ import { clearLoopbackLimits, PASSWORD, signedUpAccount, signInCookie, useSessio
 import { askedOf } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, launchBrowser, openLine, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { buttonsPast, checkCrumbs, checkOverlaps, checkSideways, checkTargets, checkTitle, doubleLetters } from "./layout.ts";
-import { devicesCounted, LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, newLine, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, type LookWorld } from "./lookScreens.ts";
+import { devicesCounted, LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, newLine, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, updatedBanner, type LookWorld } from "./lookScreens.ts";
 
 /**
  * The account's interface size and easy-read font in the browser
@@ -1032,6 +1032,87 @@ describe("the controls at every interface size", () => {
         } finally {
           await context.close();
         }
+      }
+      assert.deepEqual(wrong, []);
+    });
+  }
+
+  /**
+   * What of a notice cannot be read or pressed while the text's bar stands:
+   * each of its controls and its words, once it is in the window's middle,
+   * or as near to it as the page scrolls, has to be what a tap there hits,
+   * and to lie whole in the window. Nor may it cross the header or the bar.
+   */
+  const hidden = (notice: Locator): Promise<string[]> =>
+    notice.evaluate((el) => {
+      type Box = { left: number; right: number; top: number; bottom: number };
+      type El = { textContent: string; contains(other: El | null): boolean; closest(s: string): El | null; matches(s: string): boolean; querySelectorAll(s: string): ArrayLike<El>; scrollIntoView(where: { block: "center"; behavior: "instant" }): void; getBoundingClientRect(): Box; checkVisibility(): boolean };
+      const w = globalThis as unknown as { innerWidth: number; innerHeight: number; document: { elementFromPoint(x: number, y: number): El | null; querySelectorAll(s: string): ArrayLike<El> } };
+      const parts = Array.from((el as unknown as El).querySelectorAll("p, button")).filter((part) => part.checkVisibility() && part.textContent.trim() !== "" && part.getBoundingClientRect().right - part.getBoundingClientRect().left > 2);
+      return parts.flatMap((part) => {
+        const said = `"${part.textContent.trim().slice(0, 30)}"`;
+        part.scrollIntoView({ block: "center", behavior: "instant" });
+        const { left, right, top, bottom } = part.getBoundingClientRect();
+        if (top < -0.5 || bottom > w.innerHeight + 0.5 || left < -0.5 || right > w.innerWidth + 0.5) return [`${said} is not whole in the window: ${top} to ${bottom} of ${w.innerHeight}`];
+        const over = [top + 2, (top + bottom) / 2, bottom - 2].flatMap((y) => [left + 2, (left + right) / 2, right - 2].map((x) => w.document.elementFromPoint(x, y))).find((there) => there === null || !(part.contains(there) || there.contains(part)));
+        const across = Array.from(w.document.querySelectorAll('header, [role="toolbar"]')).filter((bar) => {
+          const box = bar.getBoundingClientRect();
+          return Math.min(right, box.right) - Math.max(left, box.left) > 0.5 && Math.min(bottom, box.bottom) - Math.max(top, box.top) > 0.5;
+        });
+        return [...(over === undefined ? [] : [`"${over?.textContent.trim().slice(0, 30)}" lies over ${said}`]), ...across.map((bar) => `${said} crosses "${bar.textContent.trim().slice(0, 30)}"`)];
+      });
+    });
+
+  // At 915 by 412 the text's bar stands at the page's top at every size. A phone of 667 by 375 has it over the keyboard at 115% and up.
+  for (const [width, height] of [[915, 412], [844, 390], [667, 375]] as const) {
+    test(`each lasting notice shows whole, clear of the header and the text's bar, on a phone held sideways at ${width} by ${height} px`, async () => {
+      const wrong: string[] = [];
+      const { context, page } = await openContext({ width, height, phone: true });
+      const at = async (name: string, notice: Locator) => {
+        await notice.waitFor();
+        for (const scale of [100, 115, 130] as const) {
+          await lookFromAnotherTab(page, { scale, easyFont: false });
+          for (const problem of [...(await hidden(notice)), ...(await layoutProblems(page, { width, height, phone: true, scales: [] }, "The Docks of Saltmere"))]) wrong.push(`${name} at ${scale}%: ${problem}`);
+          await shots.take(page, `look-notice-${name}-${width}-${scale}`, { fullPage: false });
+        }
+        await lookFromAnotherTab(page, DEFAULT_LOOK);
+      };
+      const text = page.getByRole("textbox", { name: "Page text" });
+      const bar = page.getByRole("toolbar", { name: "Formatting" });
+      try {
+        await opened(page, "page", 100);
+        await updatedBanner(page);
+        await text.locator("p").last().click();
+        await bar.waitFor();
+        await at("reload", page.getByRole("status", { name: "Connection" }));
+
+        await opened(page, "page", 100);
+        await page.getByRole("button", { name: "Cover", exact: true }).click();
+        await page.getByRole("button", { name: "Remove cover" }).click();
+        const cover = page.getByRole("status").filter({ hasText: "Cover removed." });
+        await cover.waitFor();
+        await text.locator("p").last().click();
+        await bar.waitFor();
+        await at("cover", cover);
+        await cover.getByRole("button", { name: "Undo" }).click();
+        await page.getByText("Cover is back.").waitFor();
+
+        // An image that the server refuses holds the save, with **Remove image**.
+        await page.route("**/body", async (route) => {
+          const ids = /"asset":"([^"]+)"/.exec(route.request().postData() ?? "")?.slice(1) ?? [];
+          await route.fulfill({ status: 400, json: { error: "image_refused", ids } });
+        });
+        await newLine(page);
+        await page.keyboard.type("The tide turns again.");
+        await at("image", page.getByRole("status").filter({ has: page.getByRole("button", { name: "Remove image", exact: true }) }));
+
+        // Nobody writes in an archived campaign, so its banner has the header alone beside it.
+        await db.query("update campaigns set archived_at = now() where id = $1", [world.fresh]);
+        await opened(page, "day-one", 100);
+        await at("archived", page.getByRole("region", { name: "Archived" }));
+      } finally {
+        await db.query("update campaigns set archived_at = null where id = $1", [world.fresh]);
+        await context.close();
       }
       assert.deepEqual(wrong, []);
     });

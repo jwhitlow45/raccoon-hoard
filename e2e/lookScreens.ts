@@ -432,7 +432,7 @@ export const LOOK_LAYERS: readonly LookLayer[] = [
  * campaign within the app and comes back, so its next socket is the
  * stand-in's and the look it draws stays as it was.
  */
-async function updatedBanner(page: Page): Promise<Locator> {
+export async function updatedBanner(page: Page): Promise<Locator> {
   const back = new URL(page.url()).pathname;
   await page.routeWebSocket(/\/api\/campaigns\/[^/]+\/live$/, (ws) => {
     ws.onMessage((message) => {
