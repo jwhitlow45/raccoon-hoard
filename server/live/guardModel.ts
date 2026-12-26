@@ -294,6 +294,17 @@ export class World {
     return d === undefined ? "" : textOf(d.getXmlFragment(BODY_FRAGMENT));
   }
 
+  /** How many top-level blocks a tab's document holds. */
+  blocks(t: number, doc: string): number {
+    return pmOf(this.tabs[t]!, doc)?.node.childCount ?? 0;
+  }
+
+  /** The words of a tab's top-level block, or null past the last. */
+  blockText(t: number, doc: string, block: number): string | null {
+    const node = pmOf(this.tabs[t]!, doc)?.node;
+    return node === undefined || block >= node.childCount ? null : node.child(block).textContent;
+  }
+
   /** The room's documents. */
   get docs(): string[] {
     return [...this.#docs.keys()];
@@ -324,15 +335,9 @@ export class World {
     }, "delete", true);
   }
 
-  /** Enter at character `at`. */
+  /** Enter at character `at`. y-prosemirror writes the words after the cursor anew, which decides whether it is typed. */
   split(t: number, doc: string, block: number, at: number): boolean {
-    // y-prosemirror writes the words after the cursor anew in the new block, so only Enter at a block's start or end is typing.
-    let moves = false;
-    return this.#inBlock(t, doc, block, (b, start) => {
-      const offset = at % (b.node.content.size + 1);
-      moves = offset > 0 && offset < b.node.content.size;
-      return new Transform(b.doc).split(start + offset).doc;
-    }, "split", () => !moves);
+    return this.#inBlock(t, doc, block, (b, start) => new Transform(b.doc).split(start + (at % (b.node.content.size + 1))).doc, "split", true);
   }
 
   /** Backspace at the start of the block after `block`. */
@@ -342,7 +347,7 @@ export class World {
       const i = block % (node.childCount - 1);
       const pos = posOf(node, i + 1);
       return canJoin(node, pos) ? new Transform(node).join(pos).doc : null;
-    }, "join");
+    }, "join", true);
   }
 
   /** A paragraph made a heading, or a heading made a paragraph. */
@@ -353,7 +358,7 @@ export class World {
       const b = node.child(i);
       const [type, attrs] = b.type.name === "paragraph" ? [editorSchema.nodes.heading!, { level: 2 }] : [editorSchema.nodes.paragraph!, null];
       return new Transform(node).setNodeMarkup(posOf(node, i), type, attrs).doc;
-    }, "heading");
+    }, "heading", true);
   }
 
   /** A block dragged to another place in its document. */
@@ -924,7 +929,7 @@ export class World {
     return done;
   }
 
-  #inBlock(t: number, doc: string, block: number, make: (b: { doc: ProseMirrorNode; node: ProseMirrorNode }, start: number) => ProseMirrorNode | null, what: string, typed: boolean | (() => boolean) = false): boolean {
+  #inBlock(t: number, doc: string, block: number, make: (b: { doc: ProseMirrorNode; node: ProseMirrorNode }, start: number) => ProseMirrorNode | null, what: string, typed = false): boolean {
     return this.#write(t, doc, (node) => {
       if (node.childCount === 0) return null;
       const i = block % node.childCount;
@@ -934,19 +939,24 @@ export class World {
     }, what, typed);
   }
 
-  #write(t: number, doc: string, make: (node: ProseMirrorNode) => ProseMirrorNode | null, what: string, typed: boolean | (() => boolean) = false): boolean {
+  #write(t: number, doc: string, make: (node: ProseMirrorNode) => ProseMirrorNode | null, what: string, typed = false): boolean {
     const tab = this.tabs[t]!;
     const pm = pmOf(tab, doc);
     if (tab.held || pm === null) return false;
     const next = make(pm.node);
     if (next === null || next.eq(pm.node)) return false;
-    const done = this.#capture(tab, [doc], () => pm.ydoc.transact(() => updateYFragment(pm.ydoc, pm.fragment, next, pm.meta), LOCAL), null, typeof typed === "function" ? typed() : typed);
+    const done = this.#capture(tab, [doc], () => pm.ydoc.transact(() => updateYFragment(pm.ydoc, pm.fragment, next, pm.meta), LOCAL), null, typed);
     if (done) this.log.push(`tab ${t} ${what} in ${doc}: ${textOf(pm.fragment)}`);
     return done;
   }
 
-  /** Runs a tab's change and keeps it with its stamp, as the binding keeps each local transaction's update (Appendix K). */
-  #capture(tab: Tab, docs: string[], run: () => void, action: Change["action"], typed = false): boolean {
+  /**
+   * Runs a tab's change and keeps it with its stamp, as the binding keeps
+   * each local transaction's update (Appendix K). `typing` says the change
+   * came from no paste, drop, undo or redo, and it is typed when it also put
+   * at most one word into Yjs (D-261225-37).
+   */
+  #capture(tab: Tab, docs: string[], run: () => void, action: Change["action"], typing = false): boolean {
     const caps = new Map<string, { pre: Y.Snapshot; updates: Uint8Array[]; deletions: DeleteSet[] }>();
     const offs: Array<() => void> = [];
     for (const id of docs) {
@@ -974,6 +984,7 @@ export class World {
     const parts = new Map<string, { update: Uint8Array; pre: Y.Snapshot; own: DeleteSet }>();
     for (const [id, cap] of caps) if (cap.updates.length > 0) parts.set(id, { update: Y.mergeUpdates(cap.updates), pre: cap.pre, own: Y.mergeDeleteSets(cap.deletions) });
     if (parts.size === 0 && (action === null || (action.added.size === 0 && action.deleted.length === 0))) return false;
+    const typed = typing && [...caps.values()].every((cap) => cap.updates.every(writesOneWord));
     tab.pending.push({ id: ++this.#changes, docs: parts, stamp: tab.last, rev: tab.rev, action, sent: false, copy: false, typed });
     return true;
   }
@@ -1120,6 +1131,24 @@ function viewCounts(tab: Tab): Map<string, number> {
   const counts = new Map<string, number>();
   for (const doc of tab.docs.values()) for (const c of textOf(doc.getXmlFragment(BODY_FRAGMENT))) counts.set(c, (counts.get(c) ?? 0) + 1);
   return counts;
+}
+
+/**
+ * Whether one transaction's update put at most one word into Yjs, as
+ * D-261225-37 has it: one run without white space, of at most 40 letters,
+ * across every string it inserted. The model's letters are all Latin, so
+ * the 10 letters of a script written without spaces never come up.
+ */
+function writesOneWord(update: Uint8Array): boolean {
+  let runs = 0;
+  for (const struct of Y.decodeUpdate(update).structs) {
+    if (!(struct instanceof Y.Item) || !(struct.content instanceof Y.ContentString)) continue;
+    for (const run of struct.content.str.split(/\s+/u)) {
+      if (run === "") continue;
+      if (++runs > 1 || [...run].length > 40) return false;
+    }
+  }
+  return true;
 }
 
 function textOf(fragment: Y.XmlFragment | Y.XmlElement): string {
