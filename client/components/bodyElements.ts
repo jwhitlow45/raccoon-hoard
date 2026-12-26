@@ -91,7 +91,7 @@ function opens(path: string) {
   };
 }
 
-/** A target's name with its Status mark, as the editor's views draw it: the name, the icon, and the mark in words for a screen reader. */
+/** A target's name with its Status mark, as the editor's views draw it: the name, the icon, and the mark in words for a screen reader, which the editor's icon says itself. */
 function markedParts(target: LinkTarget): ReactNode[] {
   const mark = markOf(target.type, target.status);
   const name = createElement("span", { key: "name", className: "hoard-link-name" }, target.title);

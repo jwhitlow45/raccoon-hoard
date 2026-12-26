@@ -263,8 +263,10 @@ jobs:
 
   # The interface size and the easy-read font once more in WebKit, the
   # engine of Safari and of every iPhone browser, whose rectangles under a
-  # zoom changed in Safari 26.4 (docs/design/m6-players.md, section 5.12). A
-  # job of its own, so it adds nothing to the e2e job's time.
+  # zoom changed in Safari 26.4 (docs/design/m6-players.md, section 5.12), and
+  # typing around links (docs/design/m3-pages.md, section 5.7), whose letters
+  # each engine puts into the page in a way of its own. A job of its own, so
+  # it adds nothing to the e2e job's time.
   webkit:
     needs: build
     runs-on: ubuntu-24.04
@@ -314,7 +316,7 @@ jobs:
       - name: WebKit's libraries
         run: pnpm exec playwright-core install-deps webkit
       - name: Browser tests
-        run: node --test --test-timeout=300000 --test-force-exit e2e/look.e2e.ts
+        run: node --test --test-concurrency=1 --test-timeout=300000 --test-force-exit e2e/look.e2e.ts e2e/composing.e2e.ts
       - name: Keep the screenshots
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

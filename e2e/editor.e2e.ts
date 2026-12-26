@@ -2320,7 +2320,9 @@ type Drawn = { tag?: string; text?: string; attrs?: Record<string, unknown>; sty
  * wrappers TipTap puts around a React node view, an image's or a secret's,
  * and around a secret's blocks, whose children stand in their place, and a
  * secret's first line, whose label opens the audience picker in a DM's
- * editor alone, and is compared by itself (`labelsDrawn()`).
+ * editor alone, and is compared by itself (`labelsDrawn()`). A Status
+ * mark's word for a screen reader counts as its icon's label, which the
+ * editor gives it, where the body holds it hidden after the icon.
  */
 async function drawnBody(page: Page, selector: string): Promise<{ width: number; height: number; tree: Drawn[] }> {
   return page.evaluate((sel) => {
@@ -2331,6 +2333,7 @@ async function drawnBody(page: Page, selector: string): Promise<{ width: number;
       tagName: string;
       classList: { contains(c: string): boolean };
       parentElement: HTMLElementLike | null;
+      nextElementSibling: (HTMLElementLike & { textContent: string }) | null;
       childNodes: ArrayLike<HTMLElementLike>;
       hasAttribute(n: string): boolean;
       getAttribute(n: string): string | null;
@@ -2352,10 +2355,12 @@ async function drawnBody(page: Page, selector: string): Promise<{ width: number;
       if (tag === "div" && node.getAttribute("contenteditable") === "false" && node.parentElement?.classList.contains("hoard-secret")) return null;
       if (tag === "img" && node.classList.contains("ProseMirror-separator")) return null;
       if (tag === "span" && node.parentElement?.tagName === "LABEL") return null;
+      if (node.classList.contains("hoard-sr")) return null;
       const attrs: Record<string, unknown> = {};
       for (const name of ["href", "target", "rel", "start", "data-type", "data-checked", "aria-label"]) if (node.hasAttribute(name)) attrs[name] = node.getAttribute(name);
       if (tag === "td" || tag === "th") Object.assign(attrs, { colSpan: node.colSpan, rowSpan: node.rowSpan });
       if (tag === "input") attrs.checked = node.checked;
+      if (tag === "svg" && node.nextElementSibling?.classList.contains("hoard-sr")) attrs["aria-label"] = node.nextElementSibling.textContent;
       if (tag === "table" || tag === "col") Object.assign(attrs, { width: node.style.width, minWidth: node.style.minWidth });
       // A checklist's checkbox is drawn by its label, unseen itself, so only its state and name count.
       const look = styleOf(node);

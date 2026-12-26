@@ -39,18 +39,27 @@ function pastedTarget(element: HTMLElement): string | null {
   return id !== null && UUID_V4.test(id) ? id.toLowerCase() : null;
 }
 
-/** A link's name with its Status mark, as the read-only body draws it too: the name, the icon, and the mark in words for a screen reader. */
+/**
+ * A Status mark's icon, which says the mark to a screen reader itself. The
+ * read-only body says it in hidden words after the icon. In the editor
+ * nothing hidden may end what the writer cannot type in: Chrome then drops
+ * all but the first letter of a word an input method composes right after.
+ */
+function statusIcon(mark: StatusMark): SVGSVGElement {
+  const icon = markIconNode(mark, 14);
+  icon.removeAttribute("aria-hidden");
+  icon.setAttribute("role", "img");
+  icon.setAttribute("aria-label", `, ${mark}`);
+  return icon;
+}
+
+/** A link's name with its Status mark. */
 function appendName(parent: HTMLElement, title: string, mark: StatusMark | null): void {
   const name = document.createElement("span");
   name.className = "hoard-link-name";
   name.textContent = title;
   parent.append(name);
-  if (mark === null) return;
-  parent.append(markIconNode(mark, 14));
-  const words = document.createElement("span");
-  words.className = "hoard-sr";
-  words.textContent = `, ${mark}`;
-  parent.append(words);
+  if (mark !== null) parent.append(statusIcon(mark));
 }
 
 /** What a link's view needs beside the map: how to open a page, and the hover previews, when this device hovers. */
@@ -145,11 +154,7 @@ export function decorate(doc: ProseMirrorNode, view: LinkView): DecorationSet {
           () => {
             const after = document.createElement("span");
             after.className = "hoard-link-mark";
-            after.append(markIconNode(mark, 14));
-            const words = document.createElement("span");
-            words.className = "hoard-sr";
-            words.textContent = `, ${mark}`;
-            after.append(words);
+            after.append(statusIcon(mark));
             return after;
           },
           { side: -1, key: `mark-${run.handle}-${mark}`, ignoreSelection: true },

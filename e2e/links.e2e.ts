@@ -211,7 +211,7 @@ describe("links, mentions and stubs", () => {
       const miraLink = editorOf(page).locator("a.hoard-mention-link", { hasText: "Mira Vell" });
       await miraLink.waitFor();
       assert.equal(await miraLink.getAttribute("data-mark"), "dead");
-      assert.equal(await miraLink.locator(".hoard-sr").textContent(), ", dead", "read out as Mira Vell, dead");
+      assert.equal(await editorOf(page).getByRole("link", { name: "Mira Vell, dead", exact: true }).count(), 1, "read out as Mira Vell, dead");
       // An Other name finds its page, shown as "also Harbormaster".
       await page.keyboard.type("and @harbor");
       await menu(page).getByText("also Harbormaster").waitFor();
@@ -408,7 +408,8 @@ describe("links, mentions and stubs", () => {
       await editorReady(page);
       assert.deepEqual(await texts(mira.id).allTextContents(), ["the old ", " gate", "by the sea"]);
       assert.equal(await marks.count(), 1, "one Status mark");
-      assert.equal(await texts(mira.id).last().evaluate((el) => (el as unknown as { parentElement: { textContent: string } }).parentElement.textContent), "by the sea, dead", "after its last words");
+      assert.equal(await marks.evaluate((el) => (el as unknown as { previousElementSibling: { textContent: string } }).previousElementSibling.textContent), "by the sea", "after its last words");
+      assert.equal(await marks.getByRole("img", { name: ", dead", exact: true }).count(), 1, "said in the same place");
       // A copy of the line, pasted after it, is one more link with a mark of its own.
       await editorOf(page).focus();
       await page.keyboard.press("ControlOrMeta+a");
