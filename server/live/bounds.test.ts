@@ -51,6 +51,31 @@ describe("the conversion", () => {
   test("answers null for a scratch y-prosemirror cannot convert, a text at the top level", () => {
     assert.equal(convertPart(scratchFrom((f) => f.insert(0, [new Y.XmlText("loose")]))), null);
   });
+
+  test("deletes thousands of nodes the schema refuses, each from a client of its own, in one transaction (EDIT-OPUS-22)", () => {
+    const room = new Y.Doc();
+    room.clientID = 7;
+    prosemirrorJSONToYXmlFragment(editorSchema, doc(p("Harbor"), p("lights")), room.getXmlFragment(BODY_FRAGMENT));
+    const tab = new Y.Doc();
+    Y.applyUpdate(tab, Y.encodeStateAsUpdate(room));
+    const fragment = tab.getXmlFragment(BODY_FRAGMENT);
+    // Each an empty list, which the schema refuses, hung on the one before it, all in one transaction of the tab's,
+    // since a transaction each would cost the tab the square of the clients as well.
+    tab.transact(() => {
+      for (let i = 0; i < 5_000; i++) {
+        tab.clientID = 1_000 + i;
+        fragment.insert(fragment.length, [new Y.XmlElement("bulletList")]);
+      }
+    });
+    const made = makeScratch(Y.encodeStateAsUpdate(room), Y.encodeStateAsUpdate(tab, Y.encodeStateVector(room)), 2 ** 30);
+    assert.ok(made.ok);
+    let transactions = 0;
+    made.scratch.ydoc.on("afterTransaction", () => transactions++);
+    const converted = convertPart(made.scratch);
+    assert.equal(transactions, 1);
+    assert.deepEqual(converted?.json, convertPart(scratchFrom((f) => prosemirrorJSONToYXmlFragment(editorSchema, doc(p("Harbor"), p("lights")), f)))?.json);
+    assert.equal(made.scratch.fragment.length, 2, "the lists deleted in the scratch");
+  });
 });
 
 describe("a part's own bounds", () => {
