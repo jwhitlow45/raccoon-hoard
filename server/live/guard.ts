@@ -143,9 +143,13 @@ export class GuardRecords {
     // Charged before it names anything, so a record past the bound never takes index slots.
     const charge = RECORD_BYTES + NAME_BYTES * (relay.numbers.length + new Set(relay.changed).size + new Set(relay.took).size);
     const words = charge > RECORDS_MAX_BYTES ? null : this.#pack(relay, named);
+    // Its names are counted before an older record goes, so one that alone named a document this record names again
+    // takes neither the name nor its index with it, and each is taken back once for each place a lost record named it
+    // (LIVE-ASTRA-08).
+    for (const doc of named) this.#docRefs[doc]!++;
     if (words === null) {
       for (const [sub, n] of relay.numbers) this.#lose(sub, n);
-      for (const doc of named) if (this.#docRefs[doc] === 0) this.#freeDoc(doc);
+      for (const doc of named) if (--this.#docRefs[doc]! === 0) this.#freeDoc(doc);
       return;
     }
     while (this.#start < this.#end && this.#bytes + charge > RECORDS_MAX_BYTES) this.#drop();
@@ -153,7 +157,6 @@ export class GuardRecords {
     this.#words.set(words, this.#end);
     this.#end += words.length;
     this.#bytes += charge;
-    for (const doc of named) this.#docRefs[doc]!++;
   }
 
   /**
