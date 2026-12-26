@@ -1,7 +1,7 @@
 import * as Y from "yjs";
 import { liveDoc } from "#shared/live/liveDoc.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
-import { APPLY_CPU_MS, ApplyPastClock, boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
+import { APPLY_CPU_MS, type ApplyClock, ApplyPastClock, boundedApply, CONFLICT_STEPS, clocked, ConflictsPastBound } from "./conflicts.ts";
 
 /*
  * An edit's scratch (docs/design/m5-coediting.md, section 5.5 step 2 and
@@ -52,9 +52,12 @@ export type ScratchMade = { ok: true; scratch: Scratch } | { ok: false; why: "in
  * `built` says the room's document was built from its JSON and has taken
  * no edit since: its state applies without the clock, or a server too slow
  * for the clock on that state would answer every edit `rebuild` and build
- * the same document again each time. `ms` is the clock, for tests.
+ * the same document again each time. `ms` is the clock, for tests. The
+ * update applies on `clock` when one is given, a clock the rest of its
+ * edit's work shares, and on one of `ms` of its own otherwise. The state
+ * always applies on its own.
  */
-export function makeScratch(state: Uint8Array | null, update: Uint8Array, clientId: number, opts: { built?: boolean; ms?: number } = {}): ScratchMade {
+export function makeScratch(state: Uint8Array | null, update: Uint8Array, clientId: number, opts: { built?: boolean; ms?: number; clock?: ApplyClock } = {}): ScratchMade {
   const ms = opts.ms ?? APPLY_CPU_MS;
   const ydoc = liveDoc({ gc: false });
   // Defined first, so an update naming the fragment by its root name finds this type.
@@ -71,7 +74,7 @@ export function makeScratch(state: Uint8Array | null, update: Uint8Array, client
   }
   const roomHeld = Y.getState(ydoc.store, clientId);
   try {
-    boundedApply(ydoc, update, CONFLICT_STEPS, ms);
+    boundedApply(ydoc, update, CONFLICT_STEPS, opts.clock ?? ms);
   } catch {
     ydoc.destroy();
     return { ok: false, why: "invalid" };
@@ -105,9 +108,15 @@ export function sameAsRoom(room: Y.Doc, scratch: Scratch): boolean {
 /**
  * Collects what a scratch deleted, as a room's document does at the end
  * of each transaction, so a deleted block keeps only its IDs and the
- * difference from it carries no deleted content.
+ * difference from it carries no deleted content. It runs on `clock`, the
+ * edit's when given, and throws `ApplyPastClock` past it, the scratch then
+ * fit only to be thrown away and the edit answered `invalid`: joining the
+ * deleted structs costs a splice of the struct array each, 0.2 to 3
+ * seconds on edits whose apply cost milliseconds (EDIT-FABLE-27,
+ * EDIT-OPUS-25), and the room's own apply of what the scratch took repeats
+ * that cost where nothing can break it off.
  */
-export function collect(scratch: Scratch): void {
+export function collect(scratch: Scratch, clock: ApplyClock | number | null = APPLY_CPU_MS): void {
   const { store } = scratch.ydoc;
-  Y.tryGc(Y.createDeleteSetFromStructStore(store), store, () => true);
+  clocked(clock, () => Y.tryGc(Y.createDeleteSetFromStructStore(store), store, () => true));
 }
