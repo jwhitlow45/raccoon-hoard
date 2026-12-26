@@ -50,7 +50,12 @@ function pageLinkOf(node: Json): string | null {
   return null;
 }
 
-/** The text and links of one block's inline content. A page link over several text nodes in a row is one link. */
+/**
+ * The text and links of one block's inline content. A page link over
+ * several text nodes in a row is one link. A mention or a line break in it
+ * holds no mark (D-261225-27), so the link goes on over it to more text of
+ * the same handle, and ends at its last such text.
+ */
 function readBlock(inline: readonly Json[]): LinkBlock {
   let text = "";
   const links: BlockLink[] = [];
@@ -61,7 +66,7 @@ function readBlock(inline: readonly Json[]): LinkBlock {
     else if (node.type === "pageMention") text += typeof attr(node, "text") === "string" ? (attr(node, "text") as string) : "";
     else if (node.type === "hardBreak") text += " ";
     const marked = pageLinkOf(node);
-    if (open !== null && marked !== open.handle) open = null;
+    if (open !== null && marked !== open.handle && (marked !== null || node.type === "text")) open = null;
     if (marked !== null) {
       if (open === null) {
         open = { handle: marked, kind: "pageLink", from: start, to: text.length };

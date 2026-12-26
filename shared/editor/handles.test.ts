@@ -48,6 +48,20 @@ test("blocks come in document order from lists, check items, quotes and table ce
   assert.deepEqual(bodyHandles(body), [A, B, C], "each handle once, where it first appears");
 });
 
+test("a page link goes on over a mention or a line break to more words of its own, and ends at the last of them (D-261225-27)", () => {
+  const br = { type: "hardBreak" };
+  const links = (...content: unknown[]) =>
+    linkBlocks(doc(p(...content)))
+      .flatMap((b) => b.links.map((l) => [l.handle, b.text.slice(l.from, l.to)]))
+      .filter(([handle]) => handle !== C);
+  assert.deepEqual(links(text("At "), text("the old ", pageLink(A)), mention(C, "Bree"), text(" gate", pageLink(A)), text(".")), [[A, "the old Bree gate"]]);
+  assert.deepEqual(links(text("the ", pageLink(A)), mention(C, "Bree"), br, mention(C, "Mira"), text("gate", pageLink(A), { type: "bold" }), br, mention(C, "Bree")), [[A, "the Bree Miragate"]], "over several, and not over what stands after its last words");
+  assert.deepEqual(links(text("the ", pageLink(A)), mention(C, "Bree"), text(" keeps")), [[A, "the "]]);
+  assert.deepEqual(links(text("the ", pageLink(A)), mention(C, "Bree"), text(" gate", pageLink(B))), [[A, "the "], [B, " gate"]], "not into another link");
+  // The line for a refused link names all of its words.
+  assert.deepEqual(unlinkHandles(doc(p(text("the old ", pageLink(A)), mention(C, "Bree"), text(" gate", pageLink(A)))), new Set([A])).words, ["the old Bree gate"]);
+});
+
 test("the same page link split by another link is two links, and a page link on a mention is its own link beside the mention's", () => {
   const blocks = linkBlocks(doc(p(text("a", pageLink(A)), text("b"), text("c", pageLink(A)), mention(B, "Mira", [pageLink(C)]))));
   assert.deepEqual(blocks[0]?.links, [
