@@ -23,6 +23,7 @@ import { deleted, letters, nodeOf, spelled, typed, WORDS, type Composed, type Ha
 
 const WEBKIT = process.env.E2E_WEBKIT_PATH !== undefined;
 const NO_COMPOSING = WEBKIT && "nothing composes a word in Playwright's WebKit";
+const ADDRESS = "https://example.com/gate";
 const MIRA = "Mira Vell";
 /** The line under the one the tests write in, which nothing they do may change. */
 const BELOW = "Ash keeps watch.";
@@ -266,6 +267,25 @@ describe("a word composed around links and names", { skip: NO_COMPOSING }, () =>
       // Another word right after it, as a sentence goes on.
       await compose(FLOWER);
       await comesTo(typed(one, from + 2, from + 2, FLOWER.leaves), `${where}, and another after it`);
+    }
+  });
+
+  test("beside a name in a link it joins the link, in a page link and an outside one alike, and the link's words look like one all the while", async () => {
+    const outside = gate().map(({ page: link, ...unit }) => (link === undefined ? unit : { ...unit, web: ADDRESS }));
+    // No letter of this word stands in the line, so what is drawn without them is the line.
+    const word = WORDS[3]!;
+    for (const line of [gate(), outside]) {
+      for (const [where, at] of [["before the name", 11], ["after it", 12]] as const) {
+        await setLine(line);
+        await select(at, at);
+        const looks: string[] = [];
+        await compose(word, async () => {
+          await sleep(30);
+          looks.push(spelled((await read()).drawn.filter((unit) => !word.shows.join("").includes(unit.is))));
+        });
+        await comesTo(typed(line, at, at, word.leaves), where);
+        assert.deepEqual(looks, word.shows.map(() => spelled(drawnAs(line))), where);
+      }
     }
   });
 });

@@ -176,7 +176,17 @@ test("typing beside a name in a link keeps the bold set by hand, and is one step
   assert.equal(typed.read(), "At [the old ]Bree[ gate]", "then the first, each whole");
 });
 
-test("text an input method composes beside a name in a link stays as ProseMirror puts it in", () => {
+test("a word an input method composes beside a name in a link joins the link, each of its steps marked as the word's own", () => {
   const over = [text("At "), text("the old ", A), name, text(" gate", A)];
-  assert.equal(typing(over, 13).type("か", 1), "At [the old ]Breeか[ gate]");
+  for (const [from, expected] of [[13, "At [the old ]Bree[か gate]"], [12, "At [the old か]Bree[ gate]"]] as const) {
+    const composed = typing(over, from);
+    const steps: unknown[] = [];
+    const dispatch = composed.view.dispatch;
+    composed.view.dispatch = (tr) => {
+      steps.push(tr.getMeta("composition"));
+      dispatch(tr);
+    };
+    assert.equal(composed.type("か", 1), expected);
+    assert.deepEqual(steps, [1], "ProseMirror tells a word's own steps by this and leaves its letters in place");
+  }
 });

@@ -17,6 +17,7 @@ import type { MenuLine } from "../lib/menuPlace.ts";
 import { PageMenu, rememberType, type Current } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { LinkView, mentionText } from "./linkView.ts";
+import { inOwnTurn } from "./composing.ts";
 import { followRange, insertMention } from "./content.ts";
 import { ShownLinks } from "./shownLinks.ts";
 
@@ -209,7 +210,14 @@ export function pageParser(schema: Schema, drawn: DrawnLinks): DOMParser {
   return parser;
 }
 
-const LINKS_KEY = new PluginKey<DecorationSet>("hoardPageLinks");
+/** How the page links stand drawn: `moved` while they only moved along with the letters of a word being put together. */
+type Drawing = { set: DecorationSet; moved: boolean };
+
+const LINKS_KEY = new PluginKey<Drawing>("hoardPageLinks");
+
+/** Whether a step puts in letters of a word an input method composes, or follows from one that does. */
+const composes = (tr: Transaction): boolean => [tr, tr.getMeta("appendedTransaction") as Transaction | undefined].some((step) => step?.getMeta("composition") !== undefined);
+
 
 /**
  * Each page link whose target the reader may read draws as a link to it,
@@ -277,14 +285,21 @@ function pageLinksPlugin(shown: ShownLinks, actions: LinkActions, schema: Schema
     const element = target instanceof Element ? target.closest<HTMLElement>("a.hoard-page-link") : null;
     return element !== null && pm.dom.contains(element) ? element : null;
   };
-  return new Plugin<DecorationSet>({
+  return new Plugin<Drawing>({
     key: LINKS_KEY,
     state: {
-      init: (_config, state: EditorState) => decorate(state.doc, shown),
-      apply: (tr, set, _old, state) => (tr.docChanged || tr.getMeta(LINKS_KEY) === true ? decorate(state.doc, shown) : set),
+      init: (_config, state: EditorState) => ({ set: decorate(state.doc, shown), moved: false }),
+      // ProseMirror cuts a link's words off its element where the element would hold the word being composed and more, and
+      // never wraps them again. So until the word is done its letters stand beside the element.
+      apply: (tr, was, _old, state) =>
+        tr.docChanged && composes(tr)
+          ? { set: was.set.map(tr.mapping, tr.doc), moved: true }
+          : tr.docChanged || tr.getMeta(LINKS_KEY) === true
+            ? { set: decorate(state.doc, shown), moved: false }
+            : was,
     },
     props: {
-      decorations: (state) => LINKS_KEY.getState(state) ?? DecorationSet.empty,
+      decorations: (state) => LINKS_KEY.getState(state)?.set ?? DecorationSet.empty,
       domParser: pageParser(schema, drawn),
       handleClick(pm, _pos, event) {
         // While the page is written, a tap places the cursor, and the bar's link row offers Open.
@@ -320,10 +335,20 @@ function pageLinksPlugin(shown: ShownLinks, actions: LinkActions, schema: Schema
       },
     },
     view(pm) {
-      const undraw = shown.subscribe(() => pm.dispatch(pm.state.tr.setMeta(LINKS_KEY, true)));
+      const draw = () => pm.dispatch(pm.state.tr.setMeta(LINKS_KEY, true));
+      const undraw = shown.subscribe(draw);
       const unfollow = shown.follow(pm);
+      let giveUp: (() => void) | null = null;
       return {
+        update() {
+          if (LINKS_KEY.getState(pm.state)?.moved !== true) return;
+          giveUp ??= inOwnTurn(pm, () => {
+            giveUp = null;
+            draw();
+          });
+        },
         destroy() {
+          giveUp?.();
           unfollow();
           undraw();
         },
