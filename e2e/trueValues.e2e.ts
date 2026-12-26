@@ -1198,13 +1198,16 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
   };
   const asks = (at: Page | Locator, words: string) => at.getByRole("group", { name: `${words} Your change isn't saved yet.`, exact: true });
   const button = (step: Locator, name: string) => step.getByRole("button", { name, exact: true });
-  /** The tab reads the page again, as when its person comes back to it. */
-  const comesBack = async (page: Page) => {
-    const answered = page.waitForResponse((res) => res.request().method() === "GET" && /\/pages\/[0-9a-f-]{36}$/.test(res.url()));
-    await page.evaluate(() => {
+  /** The tab is shown again, as when its person comes back to it. */
+  const shownAgain = (page: Page) =>
+    page.evaluate(() => {
       const w = globalThis as unknown as { document: { dispatchEvent(event: unknown): boolean }; Event: new (type: string) => unknown };
       w.document.dispatchEvent(new w.Event("visibilitychange"));
     });
+  /** Once it has read the page again too. */
+  const comesBack = async (page: Page) => {
+    const answered = page.waitForResponse((res) => res.request().method() === "GET" && /\/pages\/[0-9a-f-]{36}$/.test(res.url()));
+    await shownAgain(page);
     await answered;
     await draws(page);
   };
@@ -1441,6 +1444,24 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
       await button(asks(page, PARTY), "Hide it and save").click();
       await waitFor("the value stored", async () => (await w.stored()).class === "Duelist 4" || null);
       assert.equal((await w.breeReads()).class, null);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a value kept in a tab that can keep no copy goes, and its page's name with it, once its DM is made a Player elsewhere (NL-04)", async () => {
+    const w = await shared(LAPTOP);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
+    try {
+      await keepsNone(context, page);
+      await page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only you|shared with)/).fill("Duelist 4");
+      await w.setFor(w.cass, "class", "party");
+      await page.getByRole("navigation").getByRole("link", { name: "Characters" }).first().click();
+      const waits = page.getByRole("link", { name: "1 page not saved" });
+      await waits.waitFor();
+      await db.query("update campaign_members set role = 'player' where campaign_id = $1 and account_id = (select id from users where email = $2)", [w.id, w.dm.email]);
+      await shownAgain(page);
+      await waits.waitFor({ state: "detached" });
     } finally {
       await done(context);
     }
