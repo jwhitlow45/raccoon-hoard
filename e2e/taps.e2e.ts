@@ -592,6 +592,33 @@ describe("a page", () => {
     });
   }
 
+  for (const size of [PHONE, LAPTOP]) {
+    test(`a quick press on the first line of Page actions counts, however near the press that opened it was, at ${size.width} px`, async () => {
+      const w = await table();
+      const made = await newPage(w.dm, w.id, "person", "Mira Vell");
+      const { context, page } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        const dots = page.getByRole("button", { name: "Page actions" });
+        await spotOf(dots);
+        const button = (await dots.boundingBox())!;
+        // The dots hang a little past the end of the lines that come up under them.
+        const x = button.x + button.width / 2 - 8;
+        await holdClock(page);
+        const first = { x, y: button.y + button.height - 2 };
+        await pressSpot(page, size, first);
+        const line = page.getByRole("group", { name: "Page actions" }).getByRole("button").first();
+        const box = (await line.boundingBox())!;
+        // Straight down from the first press, as near as the second tap of a double tap.
+        const second = { x, y: box.y + box.height / 2 };
+        assert.ok(x > box.x && x < box.x + box.width && second.y - first.y < DOUBLE_TAP_PX, JSON.stringify({ first, second, box }));
+        await pressSpot(page, size, second);
+        await waitFor("the line's answer", async () => (await line.getAttribute("aria-expanded")) === "true" || null);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   test("a tap on Add a cover as the players of Preview as come in above it starts no preview and opens no sheet, on a phone", async () => {
     const w = await table();
     await addMember(w.id, (await signedUpAccount(server, { displayName: "Bree" })).email, "player");

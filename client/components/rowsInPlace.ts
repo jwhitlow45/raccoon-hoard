@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type RefCallback, type RefObject } from "react";
 import { inPlace, PressGuard, rowsMoved, SteeredPresses } from "../lib/pressAgain.ts";
 import { inLayout, layoutBox, type LayoutBox } from "../lib/scale.ts";
-import { guardDoubleTap } from "./doubleTap.ts";
 
 const LIST = "list";
 
@@ -221,20 +220,18 @@ export function useSheetGuard(open: boolean, rows: readonly string[] = [], conte
 /**
  * The guard of a menu that hangs over the page beside its button, as the
  * props of its box. A menu comes up clear of the finger that opened it, so
- * its lines count at once, but for a second tap at the very place of the
- * first: with little room, as over a phone's keyboard, it may lie over its
- * own button. One that a refusal opens (`itself`) comes up while the finger
- * may be on its way to what it covers, so its lines wait for a moment.
- * After that only a line that opens or shuts a step, a list that has loaded
- * and a refusal that comes or goes move the lines under them, and each
- * changes the height of `box`. What lies behind isn't guarded as a press
- * closes it, only as it goes by itself.
+ * its lines count at once. One that a refusal opens (`itself`) comes up
+ * while the finger may be on its way to what it covers, so its lines wait
+ * for a moment. After that only a line that opens or shuts a step, a list
+ * that has loaded and a refusal that comes or goes move the lines under
+ * them, and each changes the height of `box`. What lies behind isn't
+ * guarded as a press closes it, only as it goes by itself.
  */
 export function useMenuGuard(open: boolean, box: RefObject<HTMLElement | null>, itself = false): Guard {
   const { guard, moved } = useMoves();
   // Before the browser draws the menu, so no press comes between.
   useLayoutEffect(() => {
-    if (open) (itself ? moved : guardDoubleTap)();
+    if (open && itself) moved();
   }, [open, itself, moved]);
   useHeightMoves(open, box, moved);
   useGuardAsTaken(() => box.current, open);

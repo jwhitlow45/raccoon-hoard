@@ -651,6 +651,11 @@ function PhoneTableRow({ editor, below, right, adds, deletes, press, inset, inVi
     editor.on("update", shut).on("selectionUpdate", shut);
     return () => void editor.off("update", shut).off("selectionUpdate", shut);
   }, [open, editor]);
+  const toggle = () => {
+    // Unlike any other menu this one covers its button where the keyboard leaves little room, and a second tap would delete.
+    if (!open) guardDoubleTap();
+    setOpen(!open);
+  };
   const pick = (tool: TableTool) => () => {
     // By keys the focus is in the list, which goes, and with it a phone's bar. The dots take it, and a tool that acts hands
     // it on to the text. A finger leaves it in the text, whose keyboard would close.
@@ -667,7 +672,7 @@ function PhoneTableRow({ editor, below, right, adds, deletes, press, inset, inVi
         <TableButton label={below.label} short={roomy ? "Add row" : "Row"} kind="add" off={below.off} onClick={() => press(below)} />
         <TableButton label={right.label} short={roomy ? "Add column" : "Column"} kind="add" off={right.off} onClick={() => press(right)} />
       </div>
-      <IconButton ref={dots} kind="open" icon="ellipsis" label="More for this table" hangs={false} aria-expanded={open} aria-controls={id} onClickCapture={guard.onClickCapture} onClick={() => setOpen(!open)} />
+      <IconButton ref={dots} kind="open" icon="ellipsis" label="More for this table" hangs={false} aria-expanded={open} aria-controls={id} onClickCapture={guard.onClickCapture} onClick={toggle} />
       {open && (
         <div style={{ position: "fixed", insetInline: 0, bottom: inLayout(inset), zIndex: 21, boxSizing: "border-box", height: inLayout(inView), display: "flex", flexDirection: "column", justifyContent: "flex-end", alignItems: "flex-end", padding: space(2), pointerEvents: "none" }}>
           <Menu id={id} label="More for this table" button={dots} close={() => setOpen(false)} style={{ position: "relative", top: 0, flex: "0 1 auto", minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", pointerEvents: "auto" }}>
