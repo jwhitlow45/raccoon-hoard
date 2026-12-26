@@ -494,6 +494,8 @@ export class World {
     const done = this.#capture(tab, [doc], () => (redo ? manager.redo() : manager.undo()), null);
     if (!done) return false;
     this.log.push(`tab ${t} ${redo ? "redo" : "undo"} in ${doc}`);
+    // The undo manager's transaction is not the binding's own, so the binding draws after it, as after a relay.
+    this.#render(tab, false);
     // An undone cut brings its words back while the clipboard still holds them: a paste is then a copy.
     if (tab.clipboard !== null && tab.clipboard.doc === doc) tab.clipboard.cut = false;
     return true;
@@ -712,6 +714,8 @@ export class World {
     }
     if ([...tab.kept.values()].some((k) => k.renewed)) this.reloadsRenewed++;
     for (const manager of tab.undo.values()) manager.clear();
+    // A reloaded tab builds its documents anew, and each draws a client ID of its own, so the drawing no longer moves a text written before.
+    for (const doc of tab.docs.values()) doc.clientID = tab.id * 10_000 + ++tab.serial;
     tab.key = ++this.#tabKeys;
     this.log.push(`tab ${t} reloads as key ${tab.key}`);
     if (online) this.online(t);
@@ -1127,9 +1131,10 @@ export class World {
   }
 
   /**
-   * The binding's render of each document once bytes from the room went in. Where a text the tab wrote stands right
-   * after another text, as two tabs typing into one empty block leave them, y-prosemirror's render moves its words
-   * into the text before it and deletes it (y-prosemirror's issue 160). Those writes are the tab's own local
+   * The binding's drawing of each document after every transaction that is not its own: bytes from the room, an
+   * undo, a redo (EDIT-FABLE-60). Where a text the tab wrote stands right after another text, as two tabs typing
+   * into one empty block leave them, y-prosemirror's drawing moves its words into the text before it and deletes it
+   * (y-prosemirror's issue 160). Those writes are the tab's own local
    * transactions, so they are kept as a change, as every local transaction is (Appendix K): left out, the moved
    * letters stood under IDs no waiting change named, and bytes that took them kept no copy, which the silent property
    * found once its sessions held an empty block (EDIT-OPUS-43). The change is typed by what it wrote, as every change
@@ -1140,7 +1145,7 @@ export class World {
   #render(tab: Tab, typing: boolean): void {
     const t = this.tabs.indexOf(tab);
     for (const id of [...tab.docs.keys()]) {
-      if (this.#capture(tab, [id], () => void pmOf(tab, id), null, typing)) this.log.push(`tab ${t} binding moves its own text in ${id}: ${this.tabText(t, id)}`);
+      if (this.#capture(tab, [id], () => void pmOf(tab, id, true), null, typing)) this.log.push(`tab ${t} binding moves its own text in ${id}: ${this.tabText(t, id)}`);
     }
   }
 
@@ -1224,11 +1229,25 @@ function seeded(paragraphs: string[]): Y.Doc {
   return doc;
 }
 
-function pmOf(tab: Tab, id: string) {
+/**
+ * A tab's document as the editor shows it, drawn from Yjs as y-prosemirror
+ * draws. Only `World.#render()` may draw where the drawing writes, since
+ * the binding draws only after a transaction that is not its own and its
+ * writes are kept as a change there. A drawing that writes anywhere else
+ * throws, so every test fails on it (EDIT-FABLE-60).
+ */
+function pmOf(tab: Tab, id: string, rendering = false) {
   const ydoc = tab.docs.get(id);
   if (ydoc === undefined) return null;
   const fragment = ydoc.getXmlFragment(BODY_FRAGMENT);
+  let wrote = false;
+  const onUpdate = () => {
+    wrote = true;
+  };
+  ydoc.on("update", onUpdate);
   const { doc: node, meta } = initProseMirrorDoc(fragment, editorSchema);
+  ydoc.off("update", onUpdate);
+  if (wrote && !rendering) throw new Error(`tab ${tab.id}'s drawing of ${id} wrote outside a render, where no change keeps it (EDIT-FABLE-60)`);
   return { ydoc, fragment, node, meta };
 }
 

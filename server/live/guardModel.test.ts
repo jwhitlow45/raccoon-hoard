@@ -756,6 +756,47 @@ describe("the binding's drawing", () => {
       assert.equal((w.told.get(C) ?? []).length, words === "y" ? 0 : 2, `the conflict words for C\n${w.log.join("\n")}`);
     }
   });
+
+  test("follows an undo and a redo as it follows a relay, so the redo's text stands after another's only until the drawing moves it in a change of the tab's, and every letter stands (EDIT-FABLE-60, ruling 143)", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", ""] });
+    const up = (t: number) => {
+      w.send(t);
+      while (w.tabs[t]!.outbox.length > 0) w.process(t);
+    };
+    assert.ok(w.type(B, "body", 1, 0, "y"));
+    assert.ok(w.undo(B, "body"));
+    assert.ok(w.type(A, "body", 1, 0, "x"));
+    up(A);
+    catchUp(w, B);
+    // The redo brings B's text back right after A's, and the drawing after it moves y into A's text, untyped.
+    assert.ok(w.undo(B, "body", true));
+    const typed = w.tabs[B]!.pending.map((change) => change.typed);
+    assert.ok(w.type(B, "body", 1, 2, "z"));
+    up(B);
+    catchUp(w, B);
+    holds(w, [/^room pass tab 1's edit 1 of body/]);
+    assert.deepEqual(w.blockTexts("body"), ["ab", "xyz"]);
+    assert.deepEqual(w.told.get(B) ?? [], []);
+    assert.ok(w.log.includes("tab 1 binding moves its own text in body: abxy"), w.log.join("\n"));
+    assert.deepEqual(typed, [true, false, false, false], "the typing, the undo, the redo and the drawing");
+  });
+
+  test("leaves a text written before a reload where it stands, since the reloaded tab's documents draw new client IDs (EDIT-FABLE-60, ruling 143)", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "c"] });
+    assert.ok(w.addText(B, "body", 1, "y"));
+    const before = w.tabs[B]!.docs.get("body")!.clientID;
+    w.reloadTab(B);
+    assert.notEqual(w.tabs[B]!.docs.get("body")!.clientID, before);
+    holds(w, []);
+    assert.ok(!w.log.some((line) => line.startsWith("tab 1 binding moves")), w.log.join("\n"));
+    assert.deepEqual(w.blockTexts("body"), ["ab", "cy"]);
+  });
+
+  test("writes nowhere but in a render: a tab that draws a hand-built block of two texts as it types, before any relay, throws (EDIT-FABLE-60, ruling 143)", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "c"] });
+    assert.ok(w.addText(B, "body", 1, "y"));
+    assert.throws(() => w.type(B, "body", 1, 0, "z"), /tab 2's drawing of body wrote outside a render/);
+  });
 });
 
 describe("the typed flag", () => {
