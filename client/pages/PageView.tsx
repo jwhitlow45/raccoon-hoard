@@ -334,7 +334,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
     return (
       <CampaignLoadingColumn narrow={narrow} words={commonWords(state.error)}>
         {!preview && <CopyKept pageId={pageId} />}
-        <TryAgain error={state.error} again={() => store.dispatch({ type: "read" })} />
+        <TryAgain error={state.error} again={(byItself) => store.readAgain(byItself)} />
       </CampaignLoadingColumn>
     );
   }

@@ -293,6 +293,17 @@ export class PageStore {
     this.#pump();
   }
 
+  /**
+   * **Try again** under a read of this page that failed. A press lets go of
+   * a read that hangs, as one that met no answer, so its own goes at once
+   * (WORDS-OPUS-10). `byItself`, it waits behind that one.
+   */
+  readAgain(byItself: boolean): void {
+    const hangs = byItself ? undefined : this.#state.sent.find((op) => op.kind === "read");
+    this.dispatch({ type: "read" });
+    if (hangs !== undefined) this.#answer(hangs, { error: new ApiError(0, "network", null) });
+  }
+
   /** **Change type**: true once the page is the new type, false when it was refused or dropped. */
   changeType(to: PageType): Promise<boolean> {
     const before = this.#state.next;
@@ -1037,6 +1048,8 @@ export class PageStore {
       this.end();
       return;
     }
+    // A read let go says nothing any more (`readAgain()`).
+    if (!this.#state.sent.some((o) => o.id === op.id)) return;
     // No save goes from a base while another from that base has an outcome not known (docs/design/m4-audiences.md,
     // section 5.9). So the saves handed over behind a body save that met no answer wait while it goes again first,
     // and stay unsent when that try meets none either, or when a refusal leaves open whether a try of it was stored:

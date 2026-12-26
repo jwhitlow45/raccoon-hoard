@@ -453,7 +453,7 @@ function NamesWaiting({ store, state }: { store: PageStore; state: PageState }) 
           <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body }}>
             {failed}
           </p>
-          <TryAgain again={() => store.dispatch({ type: "read" })} />
+          <TryAgain again={(byItself) => store.readAgain(byItself)} />
         </>
       )}
     </>

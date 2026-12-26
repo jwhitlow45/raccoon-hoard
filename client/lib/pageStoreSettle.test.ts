@@ -662,3 +662,29 @@ test("whom this screen gave an item to stays its own until a read says another a
   assert.equal(s.own.unaliased("7.000000"), true);
   assert.equal(s.own.unaliased("6.000000"), false);
 });
+
+test("a press on Try again lets go of a read that hangs and sends its own at once, and a read by itself waits for it (WORDS-OPUS-10)", async () => {
+  const reads: Array<{ answer(title: string): void; fail(): void }> = [];
+  // What the device keeps of the page goes as another tab sends it, so only a read that began since shows it.
+  let kept: Edits | null = { campaign: CAMPAIGN, title: "Saltmere", at: 0, ackRev: 1, pending: null, body: doc("B") as Edits["body"], newLinks: {}, props: null, kept: [], lines: [], stuck: null };
+  const { store: s } = store({ read: () => new Promise<Page>((resolve, reject) => reads.push({ answer: (title) => resolve(page(title)), fail: () => reject(new ApiError(0, "network", null)) })) }, { kept: () => kept });
+  const shows = () => [s.snapshot().view, s.snapshot().server?.title];
+  kept = null;
+  assert.equal(s.behind(), true);
+  reads[0]!.fail();
+  await tick();
+  assert.deepEqual(shows(), ["failed", undefined]);
+  s.readAgain(true);
+  s.readAgain(true);
+  assert.equal(reads.length, 2, "one is out, and one waits for it");
+  s.readAgain(false);
+  assert.equal(reads.length, 3);
+  assert.deepEqual(shows(), ["failed", undefined], "the words stand until the answer");
+  reads[1]!.answer("Late");
+  await tick();
+  assert.deepEqual([...shows(), s.behind()], ["failed", undefined, true], "what was let go says nothing");
+  reads[2]!.answer("Saltmere");
+  await tick();
+  assert.deepEqual([...shows(), s.behind()], ["ready", "Saltmere", false]);
+  assert.equal(reads.length, 3);
+});
