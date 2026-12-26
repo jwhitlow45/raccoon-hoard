@@ -313,6 +313,75 @@ describe("links, mentions and stubs", () => {
     }
   });
 
+  test("a page link over a name and a line break is one link: its Status mark stands once, a paste of its copy is one more, and Edit and Remove from its first words take all of it, as an outside link's do", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const mira = await newPage(dm, campaign.id, "person", "Mira Vell");
+    await setProps(dm, campaign.id, mira.id, { fields: { status: "dead" } });
+    const port = await newPage(dm, campaign.id, "place", "Port Ash");
+    const notes = await newPage(dm, campaign.id, "lore", "Session notes");
+    const [over, inside] = ["0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", "a7b8c9d0-e1f2-4a3b-8c4d-5e6f7a8b9c0d"];
+    const linked = (text: string) => ({ type: "text", text, marks: [{ type: "pageLink", attrs: { link: over } }] });
+    const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "At " }, linked("the old "), { type: "pageMention", attrs: { link: inside, text: "Port Ash" } }, linked(" gate"), { type: "hardBreak" }, linked("by the sea"), { type: "text", text: ", at dusk" }] }] };
+    const stored = await api(dm, "POST", `/api/campaigns/${campaign.id}/pages/${notes.id}/body`, { baseRev: 0, saveId: "e0e0e0e0-0000-4000-8000-000000000002", doc, newLinks: { [over]: mira.id, [inside]: port.id } });
+    assert.equal(stored.status, 200);
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${notes.id}`, dm);
+    const texts = (id: string) => editorOf(page).locator(`a.hoard-page-link[data-hoard-page="${id}"]`);
+    const marks = editorOf(page).locator(".hoard-link-mark");
+    const bar = page.getByRole("toolbar", { name: "Formatting" });
+    /** The handles of the page links the stored body holds, each once, in order. */
+    const handles = async () => [...new Set([...(await storedBody(notes.id)).matchAll(/"type":"pageLink","attrs":\{"link":"([^"]+)"|"attrs":\{"link":"([^"]+)"\},"type":"pageLink"/g)].map((m) => m[1] ?? m[2]))];
+    try {
+      await editorReady(page);
+      assert.deepEqual(await texts(mira.id).allTextContents(), ["the old ", " gate", "by the sea"]);
+      assert.equal(await marks.count(), 1, "one Status mark");
+      assert.equal(await texts(mira.id).last().evaluate((el) => (el as unknown as { parentElement: { textContent: string } }).parentElement.textContent), "by the sea, dead", "after its last words");
+      // A copy of the line, pasted after it, is one more link with a mark of its own.
+      await editorOf(page).focus();
+      await page.keyboard.press("ControlOrMeta+a");
+      let html = "";
+      await waitFor("the line's copy", async () => (html = await copy(page)).includes("at dusk"));
+      await page.keyboard.press("ArrowRight");
+      // The editor hears of a moved cursor after the key, and a paste before then replaces the line.
+      await waitFor("the cursor after the line", async () => (await copy(page)) === "");
+      await paste(page, html);
+      await waitFor("the pasted link", async () => (await texts(mira.id).count()) === 6);
+      assert.equal(await marks.count(), 2, "one Status mark for each link");
+      await saved(page);
+      assert.equal((await handles()).length, 2, "the paste made one link");
+      // Another page for the first link, from its first words.
+      await texts(mira.id).first().click();
+      await bar.getByText("Mira Vell, dead").waitFor();
+      await layoutOk(page, LAPTOP, "link-over-a-name");
+      await bar.getByRole("button", { name: "Edit", exact: true }).click();
+      await page.getByRole("combobox", { name: "Address or page" }).fill("Port Ash");
+      await page.getByRole("listbox", { name: "Pages" }).getByRole("option", { name: "Port Ash" }).waitFor();
+      await page.getByRole("button", { name: "Save link" }).click();
+      await waitFor("every word of the link to lead to its new page", async () => (await texts(port.id).count()) === 3);
+      assert.deepEqual(await texts(port.id).allTextContents(), ["the old ", " gate", "by the sea"]);
+      assert.equal(await texts(mira.id).count(), 3, "the pasted link stays");
+      await texts(port.id).first().click();
+      await bar.getByRole("button", { name: "Remove", exact: true }).click();
+      await waitFor("every word of the link to be plain text", async () => (await texts(port.id).count()) === 0);
+      assert.equal(await editorOf(page).locator("a.hoard-mention-link", { hasText: "Port Ash" }).count(), 2, "the names stay");
+      // An outside link over a name and a line break.
+      await texts(mira.id).first().click();
+      await bar.getByRole("button", { name: "Edit", exact: true }).click();
+      await page.getByRole("combobox", { name: "Address or page" }).fill("https://example.com/gate");
+      await page.getByRole("button", { name: "Save link" }).click();
+      const outside = editorOf(page).locator('a[href="https://example.com/gate"]');
+      await waitFor("every word of the link to lead to the address", async () => (await outside.count()) === 3);
+      assert.equal(await texts(mira.id).count(), 0);
+      await outside.first().click();
+      await bar.getByRole("button", { name: "Remove", exact: true }).click();
+      await waitFor("every word of the outside link to be plain text", async () => (await outside.count()) === 0);
+      await saved(page);
+      assert.doesNotMatch(await storedBody(notes.id), /"type":"(?:pageLink|link)"/);
+    } finally {
+      await done(context);
+    }
+  });
+
   test("Linked from lists each readable page that links here with its sentence, and a pages field picks its page from the menu limited to its types", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");

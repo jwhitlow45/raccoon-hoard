@@ -1,0 +1,77 @@
+import { Fragment, Slice, type Mark, type MarkType, type Node as ProseMirrorNode, type ResolvedPos } from "@tiptap/pm/model";
+import { TextSelection, type Transaction } from "@tiptap/pm/state";
+
+/*
+ * A link at the cursor as one, from its first words to its last. A mention
+ * or a line break in a link holds no mark (D-261225-27), so the link's
+ * words are texts of their own on either side, and TipTap's own range of a
+ * mark ends at the first of them: **Remove** and a new address would then
+ * reach half of the link. A copy holds each of those texts as a link of
+ * its own too, which a paste joins again.
+ */
+
+/** The range of the link at a position, over each mention and line break with more of the same link after it, or null where no link stands. */
+export function linkRange($at: ResolvedPos, type: MarkType): { from: number; to: number } | null {
+  const line = $at.parent;
+  const markOn = (index: number) => (index >= 0 && index < line.childCount ? type.isInSet(line.child(index).marks) : undefined);
+  // At a text's edge the link after the position counts first, then the one before it, as TipTap reads it.
+  const index = $at.index();
+  const at = markOn(index) === undefined && $at.textOffset === 0 ? index - 1 : index;
+  const mark = markOn(at);
+  if (mark === undefined) return null;
+  const edge = (step: 1 | -1) => {
+    let last = at;
+    for (let i = at + step; i >= 0 && i < line.childCount; i += step) {
+      const other = markOn(i);
+      if (other?.eq(mark)) last = i;
+      else if (other !== undefined || line.child(i).isText) break;
+    }
+    return last;
+  };
+  return { from: $at.posAtIndex(edge(-1)), to: $at.posAtIndex(edge(1) + 1) };
+}
+
+/**
+ * The words of the link at a position, each name in them as its stored
+ * text and a line break as a space, or none where no link stands: what the
+ * link row shows a reader who cannot read the link's page.
+ */
+export function linkWords($at: ResolvedPos, type: MarkType): string {
+  const range = linkRange($at, type);
+  return range === null ? "" : $at.doc.textBetween(range.from, range.to, "", (leaf) => String(leaf.attrs.text ?? " "));
+}
+
+/** Selects the whole link at the selection's start, unless the selection reaches past it, which then stays as it is. */
+export function selectLink(tr: Transaction, type: MarkType): void {
+  const { $from, from, to } = tr.selection;
+  const range = linkRange($from, type);
+  if (range !== null && range.from <= from && range.to >= to) tr.setSelection(TextSelection.create(tr.doc, range.from, range.to));
+}
+
+/**
+ * A paste with each page link whose words came as several texts, as over a
+ * name or into bold, joined under one handle again, since the paste reads
+ * each text's link as a new one. `pageOf` names the page a pasted link
+ * leads to. Two links to one page join too where nothing but a name or a
+ * line break stands between them.
+ */
+export function joinLinks(slice: Slice, pageOf: (handle: string) => string | null): Slice {
+  const joined = (content: Fragment): Fragment => {
+    let before: Mark | undefined;
+    const nodes: ProseMirrorNode[] = [];
+    content.forEach((node) => {
+      if (!node.isInline) {
+        before = undefined;
+        nodes.push(node.copy(joined(node.content)));
+        return;
+      }
+      const link = node.marks.find((m) => m.type.name === "pageLink");
+      const page = link === undefined ? null : pageOf(String(link.attrs.link));
+      const goesOn = before !== undefined && page !== null && page === pageOf(String(before.attrs.link));
+      nodes.push(goesOn ? node.mark(before!.addToSet(node.marks)) : node);
+      if (!goesOn && (link !== undefined || node.isText)) before = link;
+    });
+    return Fragment.fromArray(nodes);
+  };
+  return new Slice(joined(slice.content), slice.openStart, slice.openEnd);
+}

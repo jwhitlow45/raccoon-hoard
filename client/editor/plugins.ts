@@ -14,6 +14,7 @@ import { checkImageFile, PickError } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { imagesIn, placeAt, placeAtCursor, type AddingPlace } from "./imageAdding.ts";
 import { PastedImages, takeMarkers, type PastedPlace } from "./pastedImages.ts";
+import { joinLinks } from "./linkRange.ts";
 import type { ShownTarget } from "./linkView.ts";
 import { CHECKING, deadMentionsAsText, renewLinks, takesSecret } from "./secrets.ts";
 
@@ -207,11 +208,19 @@ function boundsPlugin(): Plugin {
   });
 }
 
-/** Headings 4 to 6 from a word processor become heading 3, since the schema stops at 3 (section 5.4). */
-function clipboardParser(schema: Schema): DOMParser {
+/**
+ * Reads pasted HTML. Headings 4 to 6 from a word processor become heading
+ * 3, since the schema stops at 3 (section 5.4), and a page link copied as
+ * several texts comes in as one (`joinLinks()`).
+ */
+function clipboardParser(schema: Schema, links: DropLinks | null): DOMParser {
   const base = DOMParser.fromSchema(schema);
   const deeper = ["h4", "h5", "h6"].map((tag) => ({ tag, node: "heading", attrs: { level: 3 } }));
-  return new DOMParser(schema, [...base.rules, ...deeper]);
+  const parser = new DOMParser(schema, [...base.rules, ...deeper]);
+  if (links === null) return parser;
+  const parse = parser.parseSlice.bind(parser);
+  parser.parseSlice = (dom, options) => joinLinks(parse(dom, options), (handle) => links.pageOf(handle));
+  return parser;
 }
 
 /**
@@ -520,7 +529,7 @@ export function pastePlugin(note: (words: string | null) => void, schema: Schema
     // Only a paste that put the cursor somewhere: one that adds pictures after the line leaves the selection where it was.
     appendTransaction: (transactions, _old, state) => (transactions.some((tr) => tr.getMeta("paste") === true && tr.selectionSet) ? cursorAfterPasted(state) : null),
     props: {
-      clipboardParser: clipboardParser(schema),
+      clipboardParser: clipboardParser(schema, links),
       transformPastedHTML(html) {
         failed = false;
         // A paste's markers are its own, made as its HTML is parsed next.
