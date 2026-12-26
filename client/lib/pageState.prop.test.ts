@@ -897,9 +897,11 @@ class Harness {
         assert.equal(page.bodyRev, page.canEdit ? this.bodyRev : null, "the body shows an older revision than the newest answer");
         assert.deepEqual(page.body, asBody(this.bodyText), "the body shows an older body than the newest answer");
       }
-      // A refusal says so: with the draft's words, or the panel's notice for a field the type took away.
+      // A refusal says so: with the draft's words, or the panel's notice for a field the type took away. One the page
+      // holds all the same is saved (SAY-OPUS-12).
       for (const key of KEYS) {
         const last = this.submitted[key];
+        if (last?.value === String((key === "title" ? this.title : this.fields[key]) ?? "")) continue;
         if (!this.#writable(key) || this.typed[key] !== undefined || last === undefined || !(last.bad || this.refused[key]) || last.unsure || last.step <= this.lastDrop || last.step <= this.reopenedAt || this.remoteAfter[key]) continue;
         assert.equal(s.drafts[key]?.state, "refused", `${key}'s refused submission does not say so`);
         assert.ok((s.drafts[key]?.error ?? null) !== null || s.notice !== null, `${key}'s refused submission has no words`);

@@ -711,6 +711,24 @@ test("a text whose field is back is saved, or asks again, and one its page's cop
   }
 });
 
+test("a text whose answer was lost is saved once the page is read with it, in a tab that keeps no copy (SAY-OPUS-12)", async () => {
+  for (const part of [...PARTS, "class"] as const) {
+    const net = { lost: true };
+    const key = pageKey("c1", `lost-${part}`);
+    const s = await opened(new Server(), { key, lost: () => net.lost });
+    const [field, waits] = [part === "class" ? part : keyOf(part), () => textWaits(s.store.snapshot())];
+    s.store.dispatch({ type: "type", key: field, value: "alive " });
+    s.store.dispatch({ type: "submit", key: field });
+    await settled();
+    net.lost = false;
+    assert.deepEqual([waits(), s.store.snapshot().drafts[field]?.error !== null, typedUnsaved()], [true, true, part !== "class"]);
+    s.read();
+    await settled();
+    assert.deepEqual([waits(), s.store.snapshot().drafts[field]?.error, textOf(s.store.snapshot(), field), typedUnsaved(), s.writes.length], [false, null, "alive ", false, 1]);
+    s.store.end();
+  }
+});
+
 test("a text the device refused to keep, as when it is full, waits in the tab as its page is left, whether its save was refused or failed", async () => {
   for (const part of PARTS) {
     for (const online of [true, false]) {

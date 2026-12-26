@@ -1482,8 +1482,20 @@ function membershipChanged(state: PageState, role: Role, archived: boolean): Pag
 }
 
 /**
+ * `draft` once its text is stored: kept as typed while it says what `page`
+ * holds, else none. A field emptied goes back to **Add**, so its draft goes
+ * too, while the title keeps the spaces typed (M3B-ASTRA-13).
+ */
+function storedDraft(page: Page, key: string, draft: Draft): Draft | null {
+  const { waited: _waited, refused: _refused, ...rest } = draft;
+  const stored = serverText(page, key);
+  return canonical(page.type, key, draft.value) === stored && (key === TITLE || stored !== "") ? { ...rest, state: "saved", error: null } : null;
+}
+
+/**
  * The last answer is `page`: drafts of fields its type lacks wait apart
- * (`strays()`), and kept drafts whose stored value changed go. An answer
+ * (`strays()`), a refused one it holds is saved, as one whose answer was
+ * lost, and kept drafts whose stored value changed go. An answer
  * that says what the server holds of the properties (`names`), not a body
  * save's, settles the intended Other names once the server holds them and
  * no names write is out.
@@ -1504,9 +1516,10 @@ function withServer(state: PageState, answer: Page, names = true): PageState {
       if (left !== null) drafts[key] = left;
       continue;
     }
-    if (draft.state === "saved" && canonical(page.type, key, draft.value) !== serverText(page, key)) continue;
+    const stored = draft.state === "saved" || (names && draft.state === "refused") ? storedDraft(page, key, draft) : null;
+    if (draft.state === "saved" && stored === null) continue;
     const { refused: _shown, ...rest } = draft;
-    drafts[key] = names ? rest : draft;
+    drafts[key] = stored ?? (names ? rest : draft);
   }
   if (!names) return { ...state, server: page, drafts };
   const stored = otherNamesOf(page);
@@ -1589,15 +1602,7 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   // The page holds this screen's title now, which one typed on since goes over.
   const title = titleOf(op);
   if (title !== undefined && next.server !== null) next = { ...next, titleOver: serverText(next.server, TITLE), titlesSent: [], titleStored: { title, edit: titleEdit(op) } };
-  for (const key of submittedAs(next, op)) {
-    const { waited: _waited, ...draft } = next.drafts[key]!;
-    // The draft goes once its own write is answered, kept as typed while it says what the server stores. A field
-    // emptied goes back to **Add**, so its draft goes too, while the title keeps the spaces typed (M3B-ASTRA-13).
-    if (next.server !== null) {
-      const kept = canonical(next.server.type, key, draft.value);
-      next = setDraft(next, key, kept === serverText(next.server, key) && (key === TITLE || kept !== "") ? { ...draft, state: "saved" } : null);
-    }
-  }
+  for (const key of submittedAs(next, op)) if (next.server !== null) next = setDraft(next, key, storedDraft(next.server, key, next.drafts[key]!));
   // One typed on since goes over what this write stored.
   for (const key of Object.keys(typedOf(op))) {
     const draft = next.drafts[key];
