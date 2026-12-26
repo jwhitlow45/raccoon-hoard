@@ -14,7 +14,7 @@ import { checkImageFile, PickError } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { imagesIn, placeAt, placeAtCursor, type AddingPlace } from "./imageAdding.ts";
 import { PastedImages, takeMarkers, type PastedPlace } from "./pastedImages.ts";
-import { joinLinks } from "./linkRange.ts";
+import { joinLinks, typedInLink } from "./linkRange.ts";
 import type { ShownTarget } from "./linkView.ts";
 import { CHECKING, deadMentionsAsText, renewLinks, takesSecret } from "./secrets.ts";
 
@@ -654,4 +654,11 @@ export const HoardEditor = Extension.create<{ onNote: (words: string | null) => 
   addProseMirrorPlugins() {
     return [tidyPlugin(), boundsPlugin(), pastePlugin((words) => this.options.onNote(words), this.editor.schema, this.options.images, this.options.links)];
   },
+});
+
+/** Typing beside a name in a link (`typedInLink()`), after every other extension's rules, so Markdown typed there still counts. */
+export const TypedInLink = Extension.create({
+  name: "typedInLink",
+  priority: 1,
+  addProseMirrorPlugins: () => [typedInLink()],
 });

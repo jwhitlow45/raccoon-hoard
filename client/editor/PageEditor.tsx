@@ -65,7 +65,7 @@ import { LinkView, type ShownTarget } from "./linkView.ts";
 import { NameShownMark } from "./nameSpots.ts";
 import { linkExtensions, MentionMenuStore, storeLabels, unlinkInEditor, type LinkActions } from "./pageLinks.ts";
 import { locksSupported, PageLock, pageLockName } from "./pageLock.ts";
-import { HoardEditor } from "./plugins.ts";
+import { HoardEditor, TypedInLink } from "./plugins.ts";
 import { PageSession, type SessionView } from "./session.ts";
 import { SlashMenu, SlashStore } from "./slash.ts";
 import { SlashMenuView } from "./SlashMenuView.tsx";
@@ -1495,6 +1495,7 @@ function EditorSurface({
           secrets: () => secretsRef.current.writes,
           secret: () => secretSteps.afterCursor(),
         }),
+        TypedInLink,
       ],
       content: startingContent(body),
       editable,

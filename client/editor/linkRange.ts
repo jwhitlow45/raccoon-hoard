@@ -1,5 +1,5 @@
 import { Fragment, Slice, type Mark, type MarkType, type Node as ProseMirrorNode, type ResolvedPos } from "@tiptap/pm/model";
-import { TextSelection, type Transaction } from "@tiptap/pm/state";
+import { Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/state";
 
 /*
  * A link at the cursor as one, from its first words to its last. A mention
@@ -10,13 +10,15 @@ import { TextSelection, type Transaction } from "@tiptap/pm/state";
  * its own too, which a paste joins again.
  */
 
-/** The range of the link at a position, over each mention and line break with more of the same link after it, or null where no link stands. */
-export function linkRange($at: ResolvedPos, type: MarkType): { from: number; to: number } | null {
+/** The link at a position and its range, over each mention and line break with more of the same link after it, or null where no link stands. */
+export function linkRange($at: ResolvedPos, type: MarkType): { from: number; to: number; mark: Mark } | null {
   const line = $at.parent;
   const markOn = (index: number) => (index >= 0 && index < line.childCount ? type.isInSet(line.child(index).marks) : undefined);
   // At a text's edge the link after the position counts first, then the one before it, as TipTap reads it.
   const index = $at.index();
-  const at = markOn(index) === undefined && $at.textOffset === 0 ? index - 1 : index;
+  let at = markOn(index) === undefined && $at.textOffset === 0 ? index - 1 : index;
+  // Between two names, or a name and a line break, its words stand further back.
+  while (at > 0 && markOn(at) === undefined && !line.child(at).isText) at--;
   const mark = markOn(at);
   if (mark === undefined) return null;
   const edge = (step: 1 | -1) => {
@@ -28,7 +30,46 @@ export function linkRange($at: ResolvedPos, type: MarkType): { from: number; to:
     }
     return last;
   };
-  return { from: $at.posAtIndex(edge(-1)), to: $at.posAtIndex(edge(1) + 1) };
+  const to = $at.posAtIndex(edge(1) + 1);
+  return to < $at.pos ? null : { from: $at.posAtIndex(edge(-1)), to, mark };
+}
+
+/** The link with words of its own on both sides of a place, right beside a name in it too, which holds no mark, or null. */
+export function linkAround({ $from, $to }: { $from: ResolvedPos; $to: ResolvedPos }): Mark | null {
+  const { pageLink, link } = $from.doc.type.schema.marks;
+  const inside = [pageLink!, link!].map((type) => linkRange($from, type)).find((range) => range !== null && range.from < $from.pos && $to.pos < range.to);
+  return inside?.mark ?? null;
+}
+
+/**
+ * What is typed right beside a name or a line break in a link belongs to
+ * the link, as between two of its letters. ProseMirror gives typed text
+ * the marks of what stands beside it, and a name holds none. The text goes
+ * in with the link at once, so it is no step of its own to undo.
+ *
+ * Text an input method composes stays outside either kind of link. ProseMirror
+ * reads what it composes in back from the page's HTML, where a page link names
+ * no handle, so the link and the words after it would be lost.
+ */
+export function typedInLink(): Plugin {
+  return new Plugin({
+    key: new PluginKey("hoardTypedInLink"),
+    props: {
+      handleTextInput(view, from, to, text, deflt) {
+        const { doc, tr } = view.state;
+        const [$from, $to] = [doc.resolve(from), doc.resolve(to)];
+        const link = linkAround({ $from, $to });
+        const typed = deflt();
+        const marks = typed.doc.nodeAt(from)?.marks ?? [];
+        const amongLetters = link !== null && link.isInSet(marks) && link.isInSet($to.nodeAfter?.marks ?? []);
+        if (link === null || amongLetters || typed.getMeta("composition") !== undefined) return false;
+        // A typed space ends an outside link where no more of it follows, and TipTap reads the name as such an end.
+        tr.setStoredMarks(link.addToSet(marks)).insertText(text, from, to).setMeta("preventAutolink", true);
+        view.dispatch(tr.scrollIntoView());
+        return true;
+      },
+    },
+  });
 }
 
 /**
