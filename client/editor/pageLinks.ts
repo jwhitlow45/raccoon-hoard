@@ -1,5 +1,5 @@
 import type { Editor } from "@tiptap/core";
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { DOMParser, type Node as ProseMirrorNode, type ParseOptions, type Schema, type TagParseRule } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import type { MentionNodeAttrs } from "@tiptap/extension-mention";
@@ -8,6 +8,7 @@ import { PAGE_TRIGGERS, PageLink, PageMention } from "#shared/editor/extensions.
 import { unlinkHandles } from "#shared/editor/handles.ts";
 import type { Audience, ListCover, MatchRow } from "#shared/pages.ts";
 import type { PageType, StatusMark } from "#shared/pageTypes.ts";
+import { DRAWN } from "../components/bodyElements.ts";
 import { MENTION_COVER_CLASS, mentionCoverStyle } from "../components/coverAvatar.ts";
 import { markIconNode } from "../components/markIcons.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
@@ -135,6 +136,79 @@ function drawMention(dom: HTMLElement, node: ProseMirrorNode, view: LinkView, sh
   dom.append(link);
 }
 
+/**
+ * Which link each element the editor drew stands for. A browser splits and
+ * copies elements by itself, as to make half of a link bold, and a copy
+ * keeps its attributes and nothing else, so an element carries a sign. It
+ * is no handle: HTML from outside can say what it likes and names no link,
+ * since a sign is random and lasts as long as the editor.
+ */
+export class DrawnLinks {
+  readonly #signs = new Map<string, string>();
+  readonly #handles = new Map<string, string>();
+
+  /** Marks an element as drawn for a link. */
+  sign(element: Pick<Element, "setAttribute">, handle: string): void {
+    let sign = this.#signs.get(handle);
+    if (sign === undefined) {
+      sign = crypto.randomUUID();
+      this.#signs.set(handle, sign);
+      this.#handles.set(sign, handle);
+    }
+    element.setAttribute(DRAWN, sign);
+  }
+
+  /** The handle of the link an element was drawn for, or undefined for any other. */
+  handleOf(element: Pick<Element, "getAttribute">): string | undefined {
+    return this.#handles.get(element.getAttribute(DRAWN) ?? "");
+  }
+}
+
+/** ProseMirror asks this first of each element it reads back from the page, a part of its own that its types leave out. */
+type FromPage = ParseOptions & { ruleFromNode?: (node: Node) => Omit<TagParseRule, "tag"> | { skip: Node } | null };
+
+/**
+ * Reads what a browser typed or composed back from the page as the editor
+ * drew it. ProseMirror knows most elements as its own and asks here about
+ * the rest: those around a word an input method composes in a page link,
+ * and those the browser split or copied by itself.
+ *
+ * It holds none of the rules a paste is read by (`clipboardParser()`),
+ * each of which makes a new link, name or picture: whatever stands in the
+ * editor already has its handle, which its sign finds (`DrawnLinks`). A
+ * page link with no sign of this editor's is its words, and a name is its
+ * stored text, never the title it is drawn with, which can be a name only
+ * this reader reads (docs/design/m4-audiences.md, section 5.11,
+ * M4C3-OPUS-1).
+ */
+export function pageParser(schema: Schema, drawn: DrawnLinks): DOMParser {
+  const pasted = (rule: { mark?: string; node?: string }) => rule.mark === "pageLink" || rule.node === "pageMention" || rule.node === "image";
+  const parser = new DOMParser(
+    schema,
+    DOMParser.fromSchema(schema).rules.filter((rule) => !pasted(rule)),
+  );
+  const ours: NonNullable<FromPage["ruleFromNode"]> = (node) => {
+    if (!(node instanceof HTMLElement)) return null;
+    const type = node.getAttribute("data-type");
+    const link = drawn.handleOf(node);
+    if (type === "pageLink") return link === undefined ? null : { mark: "pageLink", attrs: { link } };
+    if (type !== "pageMention") return null;
+    const text = node.getAttribute("data-text") ?? "";
+    if (link !== undefined && text !== "") return { node: "pageMention", attrs: { link, text } };
+    const words = document.createElement("span");
+    words.textContent = text;
+    return { skip: words };
+  };
+  const parse = parser.parse.bind(parser);
+  parser.parse = (dom, options) => {
+    const asked: FromPage = { ...options };
+    const known = asked.ruleFromNode;
+    asked.ruleFromNode = (node) => known?.(node) ?? ours(node);
+    return parse(dom, asked);
+  };
+  return parser;
+}
+
 const LINKS_KEY = new PluginKey<DecorationSet>("hoardPageLinks");
 
 /**
@@ -198,7 +272,7 @@ export function decorate(doc: ProseMirrorNode, view: Pick<LinkView, "resolve" | 
 }
 
 /** Page links drawn from the link map, opened on a click while the page reads only, and previewed while the pointer rests on one or the keyboard focuses it. */
-function pageLinksPlugin(shown: ShownLinks, actions: LinkActions): Plugin {
+function pageLinksPlugin(shown: ShownLinks, actions: LinkActions, schema: Schema, drawn: DrawnLinks): Plugin {
   const linkAt = (pm: EditorView, target: EventTarget | null): HTMLElement | null => {
     const element = target instanceof Element ? target.closest<HTMLElement>("a.hoard-page-link") : null;
     return element !== null && pm.dom.contains(element) ? element : null;
@@ -211,6 +285,7 @@ function pageLinksPlugin(shown: ShownLinks, actions: LinkActions): Plugin {
     },
     props: {
       decorations: (state) => LINKS_KEY.getState(state) ?? DecorationSet.empty,
+      domParser: pageParser(schema, drawn),
       handleClick(pm, _pos, event) {
         // While the page is written, a tap places the cursor, and the bar's link row offers Open.
         const link = linkAt(pm, event.target);
@@ -439,6 +514,7 @@ function menuSuggestion(deps: MenuDeps): Omit<SuggestionOptions<MatchRow, Mentio
 export function linkExtensions(deps: MenuDeps & { actions: LinkActions }) {
   const { view, actions } = deps;
   const shown = new ShownLinks(view);
+  const drawn = new DrawnLinks();
   const mention = PageMention.extend({
     parseHTML() {
       return [
@@ -471,7 +547,10 @@ export function linkExtensions(deps: MenuDeps & { actions: LinkActions }) {
         dom.className = "hoard-mention";
         dom.setAttribute("data-type", "pageMention");
         let current = node;
-        const draw = () => drawMention(dom, current, view, shown, actions);
+        const draw = () => {
+          drawMention(dom, current, view, shown, actions);
+          drawn.sign(dom, String(current.attrs.link));
+        };
         draw();
         const stop = shown.subscribe(draw);
         return {
@@ -508,8 +587,19 @@ export function linkExtensions(deps: MenuDeps & { actions: LinkActions }) {
       const pageId = view.pageOf(String(mark.attrs.link));
       return ["span", { "data-type": "pageLink", ...(pageId === null ? {} : { "data-hoard-page": pageId }) }, 0];
     },
+    addMarkView() {
+      return ({ mark }) => {
+        const handle = String(mark.attrs.link);
+        const dom = document.createElement("span");
+        dom.setAttribute("data-type", "pageLink");
+        const pageId = view.pageOf(handle);
+        if (pageId !== null) dom.setAttribute("data-hoard-page", pageId);
+        drawn.sign(dom, handle);
+        return { dom, contentDOM: dom };
+      };
+    },
     addProseMirrorPlugins() {
-      return [pageLinksPlugin(shown, actions)];
+      return [pageLinksPlugin(shown, actions, this.editor.schema, drawn)];
     },
   });
 

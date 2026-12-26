@@ -6,7 +6,7 @@ import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { newCampaign } from "./campaigns.ts";
 import { DATABASE_URL, E2E_PORT, launchBrowser, sleep, startServer, waitFor, type Server } from "./harness.ts";
-import { letters, nodeOf, spelled, typed, WORDS, type Composed, type Handles, type Unit } from "./typedLine.ts";
+import { deleted, letters, nodeOf, spelled, typed, WORDS, type Composed, type Handles, type Unit } from "./typedLine.ts";
 
 /**
  * Typing, composing and deleting around links in the browser
@@ -204,7 +204,7 @@ async function compose({ shows, leaves }: Composed, between: () => Promise<void>
   await cdp!.send("Input.insertText", { text: leaves });
 }
 
-const KANA = WORDS[0]!;
+const [KANA, FLOWER] = [WORDS[0]!, WORDS[1]!];
 /** "At the old <Port Ash> gate, at dusk", all of "the old <Port Ash> gate" one page link to a dead person's page. */
 const gate = (): Unit[] => [...letters("At "), ...letters("the old ", { page: handles.one }), name(handles.port), ...letters(" gate", { page: handles.one }), ...letters(", at dusk")];
 /** Places in and around that link, from where to where. */
@@ -255,6 +255,35 @@ describe("a word composed around links and names", { skip: NO_COMPOSING }, () =>
       assert.deepEqual(faults, [], where);
     }
   });
+
+  test("a page link stays the same link with its Status mark, and the word joins it as a typed one does", async () => {
+    for (const [where, from, to] of PLACES) {
+      await setLine(gate());
+      await select(from, to);
+      await compose(KANA);
+      const one = typed(gate(), from, to, KANA.leaves);
+      await comesTo(one, where);
+      // Another word right after it, as a sentence goes on.
+      await compose(FLOWER);
+      await comesTo(typed(one, from + 2, from + 2, FLOWER.leaves), `${where}, and another after it`);
+    }
+  });
+});
+
+test("typing and deleting over words that touch a page link or a name leave the rest as it was, the link the same link", async () => {
+  const touching: typeof PLACES = [...PLACES.filter(([, from, to]) => from < to), ["up to a name", 7, 11], ["the name alone", 11, 12], ["from a name on", 11, 14], ["up to the link", 0, 3], ["all of the line", 0, 26]];
+  for (const [where, from, to] of touching) {
+    await setLine(gate());
+    await select(from, to);
+    await type("XYZ");
+    await comesTo(typed(gate(), from, to, "XYZ"), `typed ${where}`);
+    for (const key of ["Backspace", "Delete"]) {
+      await setLine(gate());
+      await select(from, to);
+      await page.keyboard.press(key);
+      await comesTo(deleted(gate(), from, to, key === "Backspace"), `${key} ${where}`);
+    }
+  }
 });
 
 describe("what the app changes in the text while a word is put together", { skip: NO_COMPOSING }, () => {
@@ -289,4 +318,102 @@ describe("what the app changes in the text while a word is put together", { skip
       await api("POST", `/pages/${miraId}/properties`, { title: MIRA, fields: { status: "dead" } });
     }
   });
+});
+
+test("a link the browser itself splits or copies stays the same link, as when it makes half of it bold or breaks the line in it", async () => {
+  /** What a phone's own menu, dictation or an extension has the browser do, with no key the editor could take. */
+  const native = (command: string, value = "") => page.evaluate(([name, text]) => (globalThis as unknown as { document: { execCommand(name: string, ui: boolean, text: string): boolean } }).document.execCommand(name!, false, text!), [command, value]);
+  for (const [where, from, to] of [["a word in it", 7, 10], ["its last word and on", 13, 20], ["words before it and its first", 1, 6], ["a name in it and both sides", 8, 15]] as const) {
+    await setLine(gate());
+    await select(from, to);
+    await native("bold");
+    // A name holds no mark (D-261225-27).
+    await comesTo(gate().map((unit, i) => (i >= from && i < to && unit.name !== true ? { ...unit, bold: true as const } : unit)), `${where}, bold`);
+  }
+  for (const [command, typedIn] of [["insertParagraph", ""], ["insertText", "Z"]] as const) {
+    for (const at of [8, 15]) {
+      await setLine(gate());
+      await select(at, at);
+      await native(command, typedIn === "" ? "" : `${typedIn}\n${typedIn}`);
+      const more = letters(typedIn, { page: handles.one });
+      const wanted = [spelled([...gate().slice(0, at), ...more]), spelled([...more, ...gate().slice(at)])];
+      await waitFor(`${command} at ${at}`, async () => (await read()).next.length > 0 && (await read()).below.includes("dusk"), 3_000).catch(() => undefined);
+      const { held, next, below } = await read();
+      assert.deepEqual([spelled(held), spelled(next)], wanted, `${command} at ${at}`);
+      assert.ok(below.endsWith(`${BELOW}\n`));
+    }
+  }
+  assert.deepEqual(faults, []);
+});
+
+/** The sign the editor's own element for a link carries, which finds the link only in the text itself. */
+async function signOf(selector: string): Promise<string> {
+  const sign = await page.locator(selector).first().getAttribute("data-drawn");
+  assert.ok(sign, selector);
+  return sign;
+}
+
+type Moved = Dom & {
+  DataTransfer: new () => { setData(type: string, data: string): void; getData(type: string): string };
+  ClipboardEvent: new (type: string, init: object) => unknown;
+  DragEvent: new (type: string, init: object) => unknown;
+  getSelection(): { selectAllChildren(el: unknown): void };
+};
+type Target = { dispatchEvent(event: unknown): boolean };
+
+test("pasted or dropped HTML names no link of the page's, whatever its elements say, its own sign for one included", async () => {
+  for (const how of ["paste", "drop"] as const) {
+    await setLine(gate());
+    await select(26, 26);
+    const sign = await signOf('.hoard-editor [data-type="pageLink"]');
+    await page.evaluate(
+      ([kind, link, target, own]) => {
+        const dom = globalThis as unknown as Moved;
+        const editor = dom.document.querySelector(".hoard-editor")!;
+        const data = new dom.DataTransfer();
+        data.setData("text/html", `<p>by <span data-type="pageLink" data-hoard-link="${link}" data-link="${link}" link="${link}" data-drawn="${own}">XY</span> and <span data-type="pageLink" data-hoard-page="${target}" link="${link}" data-drawn="${own}">Z</span></p>`);
+        data.setData("text/plain", "none");
+        const { left, top, bottom } = (editor.editor.view as unknown as { coordsAtPos(at: number): { left: number; top: number; bottom: number } }).coordsAtPos(27);
+        const event = kind === "paste" ? new dom.ClipboardEvent(kind, { clipboardData: data, bubbles: true, cancelable: true }) : new dom.DragEvent(kind, { dataTransfer: data, clientX: left, clientY: (top + bottom) / 2, bubbles: true, cancelable: true });
+        (editor as unknown as Target).dispatchEvent(event);
+      },
+      [how, handles.one, portId, sign] as const,
+    );
+    const { held } = await read();
+    assert.deepEqual(held.slice(0, 26), gate(), how);
+    assert.equal(held.slice(26).map((unit) => unit.is).join(""), "by XY and Z", how);
+    const pasted = held.slice(26).map((unit) => unit.page);
+    assert.ok(pasted.slice(0, -1).every((link) => link === undefined), `${how}: an element with no page to lead to is its words`);
+    assert.ok(pasted.at(-1) !== undefined && !Object.values(handles).includes(pasted.at(-1)!), `${how}: and one that names a page is a new link to it`);
+  }
+});
+
+test("the editor's signs stay in it: no copy, drag or save holds one, a Select all from outside the text included", async () => {
+  const sent = page.waitForRequest((req) => req.method() === "POST" && req.url().endsWith("/body"));
+  await setLine([...gate(), name(handles.mira)]);
+  const signs = [await signOf('.hoard-editor [data-type="pageLink"]'), await signOf('.hoard-editor [data-type="pageMention"]')];
+  const none = (held: string, what: string) => {
+    assert.ok(held.includes("the old "), `${what} holds the text: ${held}`);
+    for (const said of ["data-drawn", ...signs]) assert.ok(!held.includes(said), `${what} holds ${said}: ${held}`);
+  };
+  for (const from of ["the text", "outside it"] as const) {
+    for (const how of ["copy", "dragstart"] as const) {
+      await select(1, 27);
+      const held = await page.evaluate(
+        ([kind, outside]) => {
+          const dom = globalThis as unknown as Moved;
+          const body = dom.document.querySelector("body")!;
+          if (outside) dom.getSelection().selectAllChildren(body);
+          const data = new dom.DataTransfer();
+          const init = { clipboardData: data, dataTransfer: data, bubbles: true, cancelable: true };
+          const target = outside ? body : dom.document.querySelector(".hoard-editor p")!;
+          (target as unknown as Target).dispatchEvent(kind === "copy" ? new dom.ClipboardEvent(kind, init) : new dom.DragEvent(kind, init));
+          return data.getData("text/html");
+        },
+        [how, from === "outside it"] as const,
+      );
+      none(held, `a ${how} from ${from}`);
+    }
+  }
+  none((await sent).postData() ?? "", "a save");
 });

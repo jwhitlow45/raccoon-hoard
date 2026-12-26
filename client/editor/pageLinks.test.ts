@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { getSchema } from "@tiptap/core";
+import { DOMParser } from "@tiptap/pm/model";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { editorExtensions, HoardImage } from "#shared/editor/extensions.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { bodyElements } from "../components/bodyElements.ts";
 import { LinkView } from "./linkView.ts";
-import { decorate } from "./pageLinks.ts";
+import { decorate, DrawnLinks, linkExtensions, MentionMenuStore, pageParser } from "./pageLinks.ts";
 
 /*
  * Where a page link's Status mark stands (docs/design/m3-pages.md, section
  * 5.7): once, after its last words, in the editor and in the body drawn
  * before it alike. A name or a line break in the link holds no mark
  * (D-261225-27), so the link's words are texts of their own on either side.
+ * Below it, how the editor finds a link again in its own page.
  */
 
 const A = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
@@ -70,4 +74,34 @@ test("a page link's Status mark stands once, after its last words, over a name o
     assert.equal(inEditor(content), expected, `${what}, in the editor`);
     assert.equal(inBody(content), expected, `${what}, in the body`);
   }
+});
+
+test("the editor reads its own page back with none of the rules that make a link, a name or a picture of a paste", () => {
+  const view = new LinkView(LINKS, (id) => id);
+  const schema = getSchema([
+    ...editorExtensions.filter((e) => e.name !== "pageMention" && e.name !== "pageLink" && e.name !== "image"),
+    ...linkExtensions({ store: new MentionMenuStore(), view, calls: {} as never, canCreate: false, audience: "dms", actions: { open: () => undefined, previews: null } }),
+    HoardImage.extend({ parseHTML: () => [{ tag: "img" }] }),
+  ]);
+  const names = new Set(["pageLink", "pageMention", "image"]);
+  const makes = (parser: DOMParser) => parser.rules.flatMap((rule) => [rule.mark, "node" in rule ? rule.node : undefined]).filter((name) => name !== undefined && names.has(name));
+  assert.deepEqual(makes(DOMParser.fromSchema(schema)).sort(), ["image", "pageLink", "pageMention"], "a paste has a rule for each");
+  assert.deepEqual(makes(pageParser(schema, new DrawnLinks())), []);
+});
+
+test("an element's sign finds the link it was drawn for in its own editor alone, and says nothing of the link's handle", () => {
+  const element = () => {
+    const attributes = new Map<string, string>();
+    return { attributes, setAttribute: (name: string, value: string) => void attributes.set(name, value), getAttribute: (name: string) => attributes.get(name) ?? null };
+  };
+  const [one, copy, other, foreign] = [element(), element(), element(), element()];
+  const drawn = new DrawnLinks();
+  drawn.sign(one, A);
+  drawn.sign(copy, A);
+  drawn.sign(other, B);
+  assert.deepEqual([one, copy, other, foreign].map((el) => drawn.handleOf(el)), [A, A, B, undefined]);
+  assert.ok(![...one.attributes.values()].some((value) => value.includes(A)));
+  foreign.setAttribute("data-drawn", A);
+  assert.equal(drawn.handleOf(foreign), undefined);
+  assert.equal(new DrawnLinks().handleOf(one), undefined);
 });

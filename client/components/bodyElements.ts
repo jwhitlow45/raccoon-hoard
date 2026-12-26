@@ -151,6 +151,9 @@ const TEXTS = ".hoard-body, .hoard-editor";
 /** The elements a copy of the page's text leaves out: words for a screen reader, as a Status mark's ", dead", and a link's Status icon. A link's mark attribute goes too. */
 const NOT_COPIED = ".hoard-sr, .hoard-link-mark";
 
+/** What an element of a page link or a name the editor drew carries: a sign made up for its link (`DrawnLinks`, client/editor/pageLinks.ts). It stays in the editor, so no copy holds it. */
+export const DRAWN = "data-drawn";
+
 /** What no copy holds, as the browser's own copy leaves out what it does not draw. */
 const NOT_DRAWN = "[hidden], script, style, template";
 
@@ -213,12 +216,12 @@ export function storedElement(element: Element): Clipped {
   return clipped(holder);
 }
 
-/** Sets each stored-text element in `root` to its stored text and leaves the screen reader's words out of the page's text in it. */
+/** Sets each stored-text element in `root` to its stored text and leaves the screen reader's words and the editor's signs out of the page's text in it. */
 function storedParts(root: Element, inText: boolean): void {
   for (const gone of Array.from(root.querySelectorAll(NOT_DRAWN))) gone.remove();
   for (const text of inText ? [root] : Array.from(root.querySelectorAll(TEXTS))) {
     for (const gone of Array.from(text.querySelectorAll(NOT_COPIED))) gone.remove();
-    for (const marked of Array.from(text.querySelectorAll("[data-mark]"))) marked.removeAttribute("data-mark");
+    for (const attribute of ["data-mark", DRAWN]) for (const holding of Array.from(text.querySelectorAll(`[${attribute}]`))) holding.removeAttribute(attribute);
   }
   // Each names its target on itself, where a paste reads it.
   for (const span of Array.from(root.querySelectorAll(STORED))) span.replaceChildren(span.getAttribute("data-text") ?? "");
