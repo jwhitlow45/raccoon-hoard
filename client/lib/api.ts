@@ -520,11 +520,11 @@ export async function duplicatePage(session: string, campaignId: string, pageId:
  * `404 not_found`, as a missing one does. With `shown`, for a page that
  * shows already or one the sender of kept copies reads, the answer has
  * `ANSWER_MS`. A page's first read waits as long as it takes, so it opens
- * on a slow line too.
+ * on a slow line too. `signal` ends one that is waited for no more.
  */
-export async function getPage(session: string, campaignId: string, pageId: string, as: string | null = null, shown = false): Promise<Page> {
-  const read = (signal?: AbortSignal) => request<{ page: Page }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}`, undefined, { ...bound(session), ...previewHeaders(as) }, signal);
-  return asDocument((await (shown ? inTime(read) : read())).page);
+export async function getPage(session: string, campaignId: string, pageId: string, as: string | null = null, shown = false, signal?: AbortSignal): Promise<Page> {
+  const read = (ends?: AbortSignal) => request<{ page: Page }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}`, undefined, { ...bound(session), ...previewHeaders(as) }, ends);
+  return asDocument((await (shown ? inTime(read, signal) : read(signal))).page);
 }
 
 /** A writer's change to the title, Other names or fields, which answers the properties and the link map. */

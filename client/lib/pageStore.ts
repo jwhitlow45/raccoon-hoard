@@ -30,8 +30,13 @@ export const CLOSE_BOUND_MS = 10_000;
 
 /** The page's four routes, as the store calls them. The model test gives its own. */
 export type PageTransport = {
-  /** `shown` says the page shows already, so an answer that never comes is given up as a write's is, for the writes behind it. */
-  read(shown: boolean): Promise<Page>;
+  /**
+   * `shown` says the page shows already, so an answer that never comes is
+   * given up as a write's is, for the writes behind it. `signal` ends a
+   * read let go (`readAgain()`), whose late answer would sign out, delete
+   * copies or end texts by what was so before the read that took its place.
+   */
+  read(shown: boolean, signal: AbortSignal): Promise<Page>;
   /** `signal` aborts a copy's properties sent again once the copy is let go, before or while the request goes. */
   write(body: PropertiesInput, signal?: AbortSignal): Promise<PropertiesAnswer>;
   retype(to: PageType): Promise<PropertiesAnswer>;
@@ -175,6 +180,8 @@ export class PageStore {
   #copy: CopyHooks | null = null;
   /** Aborted as the copy is let go, or the store ends, so a copy's properties sent again never leave after (M3D-ASTRA-13). */
   #copyAbort = new AbortController();
+  /** Ends the read that went last. */
+  #readAbort = new AbortController();
   /** The next try of the writes held for the connection, and how many tries met no answer in a row (M3D-ASTRA-08). */
   #retryHeld: (() => void) | null = null;
   #heldTries = 0;
@@ -296,13 +303,16 @@ export class PageStore {
   /**
    * **Try again** under a read of this page that failed. A press lets go of
    * a read that hangs, as one that met no answer, so its own goes at once
-   * (WORDS-OPUS-10). `byItself`, that one's answer is waited for.
+   * (WORDS-OPUS-10), and ends its request, so nothing hears what it says
+   * late (WORDS-10). `byItself`, that one's answer is waited for.
    */
   readAgain(byItself: boolean): void {
     const hangs = this.#state.sent.find((op) => op.kind === "read");
     if (byItself && hangs !== undefined) return;
     this.dispatch({ type: "read", byItself });
-    if (hangs !== undefined) this.#answer(hangs, { error: new ApiError(0, "network", null) });
+    if (hangs === undefined) return;
+    this.#readAbort.abort();
+    this.#answer(hangs, { error: new ApiError(0, "network", null) });
   }
 
   /**
@@ -988,7 +998,7 @@ export class PageStore {
       const { transport } = this.#deps;
       const sent: Promise<Outcome> =
         request.kind === "read"
-          ? transport.read(this.#state.server !== null).then((page) => ({ page }))
+          ? this.#read().then((page) => ({ page }))
           : request.kind === "write"
             ? this.#settled(request.ask, request.ask === undefined && request.copy !== true ? transport.write(request.body) : this.#copyWrite(op, request.body))
             : request.kind === "body"
@@ -1006,6 +1016,11 @@ export class PageStore {
     // A closed screen's store ends once its last write is answered.
     if (this.#state.closing && this.#state.sent.length === 0 && nextToSend(this.#state) === null) this.end();
     this.#settleWaiters();
+  }
+
+  #read(): Promise<Page> {
+    this.#readAbort = new AbortController();
+    return this.#deps.transport.read(this.#state.server !== null, this.#readAbort.signal);
   }
 
   /** Takes the body saves that follow `saveId` out of the queue unsent: the editor counts them as no answer, and the copy keeps their edits. */
@@ -1057,13 +1072,13 @@ export class PageStore {
     // The editor's call settles with the route's own refusal or error, unless the save goes again for it.
     if (op.kind === "body" && "error" in outcome && !again) this.#settleAsk(op.ask, (entry) => entry.reject(outcome.error));
     if (!this.#live()) return;
+    // A read let go says nothing any more, not that nobody is signed in either (`readAgain()`).
+    if (!this.#state.sent.some((o) => o.id === op.id)) return;
     if ("error" in outcome && outcome.error instanceof ApiError && outcome.error.code === "no_session") {
       this.#deps.signedOut(this.#since);
       this.end();
       return;
     }
-    // A read let go says nothing any more (`readAgain()`).
-    if (!this.#state.sent.some((o) => o.id === op.id)) return;
     // No save goes from a base while another from that base has an outcome not known (docs/design/m4-audiences.md,
     // section 5.9). So the saves handed over behind a body save that met no answer wait while it goes again first,
     // and stay unsent when that try meets none either, or when a refusal leaves open whether a try of it was stored:
@@ -1354,12 +1369,12 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
     // acts on the device only once `viewerRead()` has kept the answer: one it drops, sent before a preview started or
     // ended, changes nothing, and a read that went with the header says only that the viewer cannot read the page
     // (D-261207-12). The header and the fence are those of the read as it began.
-    const read = (shown: boolean) => {
+    const read = (shown: boolean, signal: AbortSignal) => {
       const fence = fenceNow();
       let previewed = false;
       return viewerRead(campaignId, (as) => {
         previewed = as !== null;
-        return session.run((id) => getPage(id, campaignId, pageId, as, shown));
+        return session.run((id) => getPage(id, campaignId, pageId, as, shown, signal));
       }).then(
         (page) => {
           // An answer not made for a DM says the account is no DM here any more, so its copies of the campaign's DM pages

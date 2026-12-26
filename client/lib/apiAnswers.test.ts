@@ -31,6 +31,36 @@ test("a body that fails after its headers is no answer, as a lost connection is,
   await assert.rejects(getConfig(), (err) => err instanceof ApiError && err.status === 502 && err.code === undefined);
 });
 
+test("a read of a page let go by a press on Try again ends its request, so its late answer is nobody's: not a 401, a 404 or one made for no DM (WORDS-10)", async () => {
+  const late = [new Response('{"error":"no_session"}', { status: 401 }), new Response('{"error":"not_found"}', { status: 404 }), new Response(JSON.stringify({ page: { title: "As a Player reads it" } }))];
+  for (const answer of late) {
+    const reads: Array<{ signal: AbortSignal; answers(res: Response): void }> = [];
+    globalThis.fetch = ((_path: string, init?: RequestInit) =>
+      new Promise((answers, reject) => {
+        init!.signal!.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+        reads.push({ signal: init!.signal!, answers });
+      })) as typeof fetch;
+    const heard: unknown[] = [];
+    const read = (shown: boolean, signal: AbortSignal) => getPage("s", "c", "p", null, shown, signal).then((page) => (heard.push(page.title), page), (err: unknown) => {
+      heard.push(err instanceof ApiError ? err.code : err);
+      throw err;
+    });
+    const never = () => Promise.reject(new Error("not asked"));
+    let out = 0;
+    const store = new PageStore({ role: "dm", archived: false }, { transport: { read, write: never, retype: never, saveBody: never }, generation: () => 1, schedule: () => () => undefined, signedOut: () => void out++, retry: () => undefined });
+    const settled = () => new Promise((done) => setTimeout(done, 5));
+    store.readAgain(false);
+    await settled();
+    assert.deepEqual([reads.length, reads[0]!.signal.aborted, reads[1]!.signal.aborted, heard], [2, true, false, ["network"]]);
+    const page = { id: "p", type: "lore", title: "The Tide", audience: { kind: "dms", readers: [] }, fields: {}, body: { type: "doc", content: [{ type: "paragraph" }] }, bodyRev: 1, links: {}, updatedAt: "", canEdit: true, trashed: false, trash: null, images: [], cover: null, secrets: [] };
+    reads[1]!.answers(new Response(JSON.stringify({ page })));
+    await settled();
+    reads[0]!.answers(answer);
+    await settled();
+    assert.deepEqual([store.snapshot().view, store.snapshot().server?.title, store.snapshot().ended, out, heard], ["ready", "The Tide", false, 0, ["network", "The Tide"]]);
+  }
+});
+
 test("a refusal whose body stalls until the deadline counts as no answer (NL-05)", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   globalThis.fetch = (async (_path: string, init?: RequestInit) =>
