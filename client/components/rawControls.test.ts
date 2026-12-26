@@ -21,7 +21,9 @@ const CLIENT = fileURLToPath(new URL("..", import.meta.url));
  * two looks is lost: a place's own style goes into the kind's call.
  *
  * Names are read once a file, so two of the same name in one file count as
- * one, and a tag or a role that is computed is not seen.
+ * one, and a tag or a role that is computed is not seen. Nor is the box of
+ * a checklist in the text being written, whose elements TipTap makes and
+ * body.css draws, so theme.test.ts holds it to the look of `TickBox`.
  */
 const OWN_LOOK: Readonly<Record<string, { sites: number; why: string }>> = {
   "components/Link.tsx a": { sites: 1, why: "the one link of the app, whose look globals.css gives, or the kind that its caller spreads" },

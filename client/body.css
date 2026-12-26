@@ -327,7 +327,7 @@
   background: #f7df00;
 }
 
-/* The check, as `Checkbox` in components/Form.tsx draws it, over the middle of the box. It is a mask, so its color can
+/* The check, as `TickBox` in components/OnOff.tsx draws it, over the middle of the box. It is a mask, so its color can
    differ where somebody only reads and in forced colors. */
 :is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li[data-checked="true"] > label::before {
   content: "";
@@ -336,7 +336,7 @@
   width: 12px;
   height: 12px;
   margin: auto;
-  background: #16161a;
+  background: #1a1206;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 7.5l3 3 6-7'/%3E%3C/svg%3E") center / 12px no-repeat;
   pointer-events: none;
 }

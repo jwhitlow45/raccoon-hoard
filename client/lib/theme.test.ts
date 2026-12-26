@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { contrast, over } from "./contrastTesting.ts";
-import { kinds } from "./kinds.ts";
+import { kinds, parts } from "./kinds.ts";
 import { HOME, PAGE_TYPES } from "./sections.ts";
 import { audience, color, lineHeight } from "./theme.ts";
 
@@ -37,6 +37,22 @@ describe("the theme's contrast (WCAG 2.2 AA)", () => {
       assert.ok(contrast(reads, ground) >= 3, `on the ${name}: ${contrast(reads, ground).toFixed(2)}`);
       assert.ok(contrast(reads, ground) < contrast(taps, ground), `dimmer on the ${name}`);
     }
+  });
+
+  test("a checklist's box in the text being written looks as the tick box of a form does", () => {
+    const css = read("../body.css");
+    const box = ':is(.hoard-editor, .hoard-body) ul[data-type="taskList"] li';
+    const rule = (selector: string) => css.slice(css.indexOf(`${selector} {`)).split("}")[0]!;
+    const [rest, ticked, check] = [rule(`${box} > label::after`), rule(`${box}[data-checked="true"] > label::after`), rule(`${box}[data-checked="true"] > label::before`)];
+    const { rest: open, chosen } = parts.tick;
+    // The box and the check of `TickBox` have their lines where they are drawn.
+    const form = read("../components/OnOff.tsx");
+    const inForm = (what: RegExp) => form.match(what)![1]!;
+    assert.match(rest, new RegExp(`border: ${inForm(/const mark: .*borderWidth: ([\d.]+)/)}px solid ${open.borderColor};`));
+    assert.match(ticked, new RegExp(`border-color: ${chosen.borderColor};\\s+background: ${chosen.backgroundColor};`));
+    assert.match(check, new RegExp(`background: ${chosen.check};`));
+    assert.ok(check.includes(`stroke-width='${inForm(/strokeWidth=\{([\d.]+)\}/)}'`), "the check's line");
+    assert.ok(check.includes(`d='${inForm(/<path d="([^"]+)"/)}'`), "the check's shape");
   });
 
   test("ink reads on crest yellow, the primary button", () => {

@@ -375,7 +375,9 @@ same kinds and signs, so someone who uses both apps learns them once.
   where a whole row taps.
 - **Nothing is drawn by hand.** `client/components/rawControls.test.ts` reads
   the client's source and fails on a control that no kind draws, but for the
-  few it names, each with its reason.
+  few it names, each with its reason. It does not see the box of a checklist
+  in the text being written, whose elements TipTap makes and `client/body.css`
+  draws, so `client/lib/theme.test.ts` holds that box to the look of a form's.
 
 **What an Add opens or a list empties keeps its place.** A field with
 nothing in it is one line, a plus and its name, with no label above it. Once
