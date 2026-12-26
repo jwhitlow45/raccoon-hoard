@@ -5,7 +5,7 @@ import type { BodyJson } from "#shared/editor/check.ts";
 import type { StoredDocument } from "../pages/project.ts";
 import { buildDocument } from "../pages/secrets.ts";
 import { Executors, SYSTEM } from "./executor.ts";
-import { roomState, Rooms, storedState, type Loaded, type Room } from "./rooms.ts";
+import { roomState, Rooms, storedState, type Loaded, type Room, type RoomTold, type StoreAsk, type StoreOutcome } from "./rooms.ts";
 
 /**
  * The rooms' timers and registry (docs/design/m5-coediting.md, sections
@@ -19,9 +19,13 @@ const CAMPAIGN = "c1";
 const PAGE = "p1";
 const BODY: BodyJson = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Harbor lights" }] }] };
 
-function room(page = PAGE): Room {
+function room(page = PAGE, secrets: readonly string[] = []): Room {
   const ydoc = buildDocument(BODY, 42);
-  return { campaign: CAMPAIGN, page, loader: "a1", body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map() };
+  const docs = secrets.map((id): [string, Room["body"]] => {
+    const secret = buildDocument(BODY, 43);
+    return [id, { ydoc: secret, history: `h-${id}`, storedSv: Y.encodeStateVector(secret) }];
+  });
+  return { campaign: CAMPAIGN, page, loader: "a1", body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map(docs) };
 }
 
 function rooms(opts: { leftMs?: number; idleMs?: number } = {}) {
@@ -169,5 +173,217 @@ describe("a document as a subscription takes it", () => {
     }
     const sv = storedState(stored, undefined).sv;
     assert.equal(storedState(stored, { history: "h1", sv }).diff, true);
+  });
+});
+
+/**
+ * The room's stores (section 5.8): each document on its own timer, 1
+ * second after its own last accepted edit, at most 5 seconds after its own
+ * first unstored one, at once for new links or images, each store writing
+ * only the documents whose timer came, as the newest author first, a
+ * refusal kept and tried again on the room's retry alone, and an unload
+ * storing first. The tests shrink the seconds to milliseconds.
+ */
+describe("a room's stores", () => {
+  type Told = Array<[string, ...unknown[]]>;
+
+  function storing(opts: { outcome?: (ask: StoreAsk) => StoreOutcome; secrets?: string[]; leftMs?: number; idleMs?: number; retryMs?: number } = {}) {
+    const asks: StoreAsk[] = [];
+    const told: Told = [];
+    let rev = 1;
+    const outcome =
+      opts.outcome ??
+      ((ask: StoreAsk): StoreOutcome => ({
+        stored: ++rev,
+        svs: new Map([...ask.docs].map((doc) => [doc, Y.encodeStateVector(doc === "body" ? ask.room.body.ydoc : ask.room.secrets.get(doc)!.ydoc)])),
+      }));
+    const tells: RoomTold = {
+      stored: (_room, at, docs, marks) => told.push(["stored", at, [...docs.keys()], Object.fromEntries(marks)]),
+      unstored: (_room, doc, why) => told.push(["unstored", doc, why]),
+      lost: (_room, docs) => told.push(["lost", [...docs]]),
+      changed: () => told.push(["changed"]),
+    };
+    const r = new Rooms({
+      load: async (_c, _a, page): Promise<Loaded> => ({ room: room(page, opts.secrets ?? []), changed: new Set(), anchors: new Map(), rev: 1 }),
+      executors: new Executors(),
+      log: { warn: () => undefined, error: () => undefined },
+      store: async (ask) => {
+        asks.push(ask);
+        return outcome(ask);
+      },
+      told: tells,
+      quietMs: 30,
+      firstMs: 100,
+      retryMs: opts.retryMs ?? 40,
+      leftMs: opts.leftMs ?? 10_000,
+      idleMs: opts.idleMs ?? 10_000,
+    });
+    return { r, asks, told };
+  }
+
+  async function opened(r: Rooms, page = PAGE): Promise<Room> {
+    const loaded = await r.open(CAMPAIGN, "a1", page);
+    assert.ok("room" in loaded);
+    return loaded.room;
+  }
+
+  const edit = (account: string, n: number, docs: Record<string, boolean>, tab = `t-${account}`) => ({ account, tab, n, at: `2026-12-25 10:00:0${n}+00`, docs: new Map(Object.entries(docs).map(([doc, urgent]) => [doc, { urgent }])) });
+
+  test("store a document 1 second after its own last accepted edit, with the time of its last change and the revision it guards", async () => {
+    const t = storing();
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: false }));
+    await wait(15);
+    t.r.accepted(rm, edit("a1", 2, { body: false }));
+    await wait(20);
+    assert.equal(t.asks.length, 0, "the second edit moved the timer");
+    await wait(40);
+    assert.equal(t.asks.length, 1);
+    assert.deepEqual([...t.asks[0]!.docs], ["body"]);
+    assert.equal(t.asks[0]!.times.get("body"), "2026-12-25 10:00:02+00");
+    assert.equal(t.asks[0]!.rev, 1);
+    assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 2 }]]);
+    assert.equal(t.r.unstoredOf(rm).size, 0);
+    t.r.accepted(rm, edit("a1", 3, { body: false }));
+    await wait(60);
+    assert.equal(t.asks[1]!.rev, 2, "the next store guards the revision the last one wrote");
+    await t.r.stop();
+  });
+
+  test("store at most 5 seconds after a document's first unstored edit, however often it changes", async () => {
+    const t = storing();
+    const rm = await opened(t.r);
+    for (let n = 1; n <= 8; n++) {
+      t.r.accepted(rm, edit("a1", n, { body: false }));
+      await wait(18);
+    }
+    assert.ok(t.asks.length >= 1, "stored while the edits kept coming");
+    await t.r.stop();
+  });
+
+  test("store at once an edit that adds links or images", async () => {
+    const t = storing();
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: true }));
+    await wait(10);
+    assert.equal(t.asks.length, 1);
+    await t.r.stop();
+  });
+
+  test("store each document on its own timer, so a secret's store writes no body change the body's timer has not reached", async () => {
+    const t = storing({ secrets: ["s1"] });
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: false }));
+    t.r.accepted(rm, edit("a1", 2, { s1: true }));
+    await wait(10);
+    assert.deepEqual(t.asks.map((a) => [...a.docs]), [["s1"]]);
+    assert.deepEqual([...t.r.unstoredOf(rm)], ["body"]);
+    await wait(50);
+    assert.deepEqual(t.asks.map((a) => [...a.docs]), [["s1"], ["body"]]);
+    await t.r.stop();
+  });
+
+  test("run as the newest author first, then the others by their last edit", async () => {
+    const t = storing();
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: false }));
+    t.r.accepted(rm, edit("a2", 1, { body: false }));
+    t.r.accepted(rm, edit("a3", 1, { body: false }));
+    t.r.accepted(rm, edit("a1", 2, { body: false }));
+    await wait(60);
+    assert.deepEqual(t.asks[0]!.authors, ["a1", "a3", "a2"]);
+    await t.r.stop();
+  });
+
+  test("keep a refused document's edits, tell each new reason once, and try again on the room's retry alone, never at every edit", async () => {
+    let refusals = 2;
+    const t = storing({ retryMs: 60, outcome: (ask) => (refusals-- > 0 ? { refused: "storage_full" } : { stored: 5, svs: new Map([...ask.docs].map((d) => [d, new Uint8Array([0])])) }) });
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: false }));
+    await wait(45);
+    assert.equal(t.asks.length, 1);
+    assert.deepEqual(t.told, [["unstored", "body", "storage_full"]]);
+    for (let n = 2; n <= 4; n++) t.r.accepted(rm, edit("a1", n, { body: true }));
+    await wait(20);
+    assert.equal(t.asks.length, 1, "no try at each edit, links or not");
+    await wait(45);
+    assert.equal(t.asks.length, 2, "the retry, 60 ms after the refusal");
+    assert.deepEqual(t.told, [["unstored", "body", "storage_full"]], "the same reason is told once");
+    await wait(60);
+    assert.equal(t.asks.length, 2, "the next retry waits twice as long");
+    await wait(70);
+    assert.equal(t.asks.length, 3);
+    assert.deepEqual(t.told.at(-1), ["stored", 5, ["body"], { "t-a1": 4 }]);
+    assert.equal(t.r.unstoredOf(rm).size, 0);
+    await t.r.stop();
+  });
+
+  test("leave the registry at a store that found another revision, telling its subscriptions to load it again", async () => {
+    const t = storing({ outcome: () => ({ changed: true }) });
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: true }));
+    await wait(10);
+    assert.equal(t.r.size, 0);
+    assert.deepEqual(t.told, [["changed"]]);
+    assert.ok(rm.body.ydoc.isDestroyed);
+    await t.r.stop();
+  });
+
+  test("unload at a store an archive or a trash ended, telling which documents held what no store took", async () => {
+    const t = storing({ secrets: ["s1"], outcome: () => ({ ended: "page_in_trash" }) });
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: false, s1: false }));
+    t.r.accepted(rm, edit("a1", 2, { s1: true }));
+    await wait(10);
+    assert.equal(t.r.size, 0);
+    assert.deepEqual(t.told, [["lost", ["body", "s1"]]]);
+    await t.r.stop();
+  });
+
+  test("store before an unload at the left timer, and tell what a refused store could not take as lost", async () => {
+    const t = storing({ leftMs: 10, outcome: () => ({ refused: "page_space" }) });
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: false }));
+    t.r.editors(CAMPAIGN, PAGE, 0);
+    await wait(25);
+    assert.equal(t.r.size, 0);
+    assert.equal(t.asks.length, 1, "the unload stored first");
+    assert.deepEqual(t.told, [["unstored", "body", "page_space"], ["lost", ["body"]]]);
+    await t.r.stop();
+  });
+
+  test("store before the idle unload, which each accepted edit starts again", async () => {
+    const t = storing({ idleMs: 60 });
+    const rm = await opened(t.r);
+    await wait(40);
+    t.r.accepted(rm, edit("a1", 1, { body: false }));
+    await wait(40);
+    assert.equal(t.r.size, 1, "the edit started the idle timer again");
+    await wait(60);
+    assert.equal(t.r.size, 0);
+    assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 1 }]]);
+  });
+
+  test("tell what an unload asked from outside takes with it as lost", async () => {
+    const t = storing();
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: false }));
+    t.r.unload(CAMPAIGN, PAGE);
+    assert.deepEqual(t.told, [["lost", ["body"]]]);
+    await wait(50);
+    assert.equal(t.asks.length, 0, "its timer went with it");
+    await t.r.stop();
+  });
+
+  test("at shutdown store each room holding unstored changes, then let every room go", async () => {
+    const t = storing();
+    const rm = await opened(t.r);
+    await opened(t.r, "p2");
+    t.r.accepted(rm, edit("a1", 1, { body: false }));
+    const stopping = t.r.stop();
+    assert.equal(t.r.size, 1, "the room with nothing to store went at once");
+    await stopping;
+    assert.equal(t.r.size, 0);
+    assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 1 }]]);
   });
 });

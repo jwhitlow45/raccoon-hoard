@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from "node:crypto";
 import type pg from "pg";
 import * as Y from "yjs";
-import type { LiveDocState } from "#shared/live/messages.ts";
+import type { LiveDocState, UnstoredWhy } from "#shared/live/messages.ts";
 import { asOneRequest } from "../auth/tx.ts";
 import { lockCampaignShared, withScope } from "../campaigns/scope.ts";
 import { projectDocuments, type StoredDocument } from "../pages/project.ts";
@@ -40,10 +40,13 @@ import { SYSTEM, type Executors } from "./executor.ts";
  * Only a DM writes a page that holds secrets, and a DM reads every
  * secret, so a writer's load holds every document of its page.
  *
- * Nothing edits a room yet, so a room only serves: it unloads on the
- * system's own turn 60 seconds after its last subscription in edit mode
- * closes and 10 minutes after it loaded, with nothing to store, at
- * shutdown, when a write outside it gave one of its documents another
+ * A room stores what its accepted edits changed, each document on its
+ * own timer (section 5.8), through the `store` it is given, which part
+ * C's last piece feeds with edits. It unloads on the system's own turn 60
+ * seconds after its last subscription in edit mode closes and 10 minutes
+ * after it loaded or last accepted an edit, storing first, at shutdown,
+ * storing first, at a store an archive or a trash ended, at one that found
+ * another revision, when a write outside it gave one of its documents another
  * history, which server/live/pages.ts finds at each recheck and follows
  * with a load of its own (section 6, rule 3), and when a recheck covering
  * it failed to read or its write's outcome stayed unknown, since that
@@ -76,17 +79,65 @@ export type RoomLoad = (campaign: string, account: string, page: string) => Prom
 
 export type RoomLog = { warn(fields: Record<string, unknown>, msg: string): void; error(fields: Record<string, unknown>, msg: string): void };
 
+/**
+ * A store a room asks for (section 5.8): the documents it writes, each
+ * one's last accepted change time, the accounts whose accepted edits it
+ * holds, newest first, and the page's revision the room last loaded or
+ * stored, which guards it.
+ */
+export type StoreAsk = { room: Room; rev: number; docs: ReadonlySet<string>; times: ReadonlyMap<string, string>; authors: readonly string[] };
+
+/**
+ * How a store ended: stored at a revision, with each document's state
+ * vector as written. Refused by a bound while its writers may still write,
+ * which keeps the edits and tries again. Ended by an archive, a trash or
+ * no writer left, after which the room unloads. Or another revision found,
+ * after which the room unloads and its page loads again.
+ */
+export type StoreOutcome =
+  | { stored: number; svs: ReadonlyMap<string, Uint8Array> }
+  | { refused: UnstoredWhy }
+  | { ended: "campaign_archived" | "page_in_trash" | "no_writer" }
+  | { changed: true };
+
+export type RoomStore = (ask: StoreAsk) => Promise<StoreOutcome>;
+
+/** What a room's stores tell its page's subscriptions, which server/live/pages.ts sends. */
+export type RoomTold = {
+  /** A store committed: its revision, each document it wrote with its state vector, and each tab's highest accepted edit number. */
+  stored(room: Room, rev: number, docs: ReadonlyMap<string, Uint8Array>, marks: ReadonlyMap<string, number>): void;
+  /** A document's store was refused, once for each new reason, until a store writes it. */
+  unstored(room: Room, doc: string, why: UnstoredWhy): void;
+  /** The room unloaded holding changes no store holds, in these documents, after it took them out of the registry. */
+  lost(room: Room, docs: ReadonlySet<string>): void;
+  /** A store found another revision: the room is out of the registry, and its page's subscriptions load it again. */
+  changed(room: Room): void;
+};
+
 export type RoomsDeps = {
   load: RoomLoad;
   executors: Executors;
   log: RoomLog;
+  /** Absent, nothing a room holds is stored, as before edits reach rooms. */
+  store?: RoomStore;
+  told?: RoomTold;
   /** 60 seconds after the last subscription in edit mode closes. */
   leftMs?: number;
-  /** 10 minutes after the load, with no edit. */
+  /** 10 minutes after the load or the last accepted edit. */
   idleMs?: number;
+  /** A document stores 1 second after its own last accepted edit. */
+  quietMs?: number;
+  /** And at most 5 seconds after its own first unstored one. */
+  firstMs?: number;
+  /** A refused or failed store tries again after 5 seconds, doubling up to `RETRY_MAX_MS`. */
+  retryMs?: number;
 };
 
 export const ROOM_LEFT_MS = 60_000;
+export const STORE_QUIET_MS = 1_000;
+export const STORE_FIRST_MS = 5_000;
+export const STORE_RETRY_MS = 5_000;
+export const STORE_RETRY_MAX_MS = 60_000;
 
 /**
  * The least client a build draws. Every drawn client takes five bytes, so a state's size never varies with its draw,
@@ -107,12 +158,48 @@ export const UNBUILDABLE_LOG_MS = 600_000;
 const UNBUILDABLE_KEPT = 1_000;
 export const ROOM_IDLE_MS = 600_000;
 
-type Held = { room: Room; left: ReturnType<typeof setTimeout> | null; idle: ReturnType<typeof setTimeout> };
+/** A document's changes no store holds yet (section 5.8). */
+type Unstored = {
+  /** When the first accepted edit no store holds arrived, by the room's clock, and the last. */
+  first: number;
+  last: number;
+  /** The last accepted change's time, `clock_timestamp()` in its edit's task, which the store moves `updated_at` toward. */
+  changedAt: string;
+  /** The accounts whose accepted edits changed it, by the order of their last. */
+  authors: Map<string, number>;
+  /** The last store's refusal, until a store writes it. A refused document tries again on the room's retry alone. */
+  refused: UnstoredWhy | null;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+
+type Held = {
+  room: Room;
+  left: ReturnType<typeof setTimeout> | null;
+  idle: ReturnType<typeof setTimeout>;
+  /** The page's revision the room loaded or last stored. */
+  rev: number;
+  unstored: Map<string, Unstored>;
+  /** Each tab's highest accepted edit number. */
+  marks: Map<string, number>;
+  /** The wait before the next try after a refused or failed store, 0 while none failed. */
+  retry: number;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+};
+
+/**
+ * An edit the room applied, as its task tells the room: the account and
+ * the tab that sent it, the edit's number, its time from
+ * `clock_timestamp()`, and each document it changed, `urgent` where it
+ * added links or images, which store at once.
+ */
+export type Accepted = { account: string; tab: string; n: number; at: string; docs: ReadonlyMap<string, { urgent: boolean }> };
 
 export class Rooms {
   readonly #d: RoomsDeps;
   readonly #rooms = new Map<string, Held>();
   #stopped = false;
+  /** Orders accepted edits, so a store runs as the account of the newest one it holds. */
+  #seq = 0;
 
   constructor(deps: RoomsDeps) {
     this.#d = deps;
@@ -132,6 +219,12 @@ export class Rooms {
     return this.#rooms.size;
   }
 
+  /** The documents of the room with changes no store holds, for the tests and the subscriptions an unload closes. */
+  unstoredOf(room: Room): Set<string> {
+    const held = this.#rooms.get(key(room.campaign, room.page));
+    return held?.room === room ? new Set(held.unstored.keys()) : new Set();
+  }
+
   /** The page's room, loaded by `account` when none is, on the executor in the open's own task. */
   async open(campaign: string, account: string, page: string): Promise<Loaded> {
     const held = this.#rooms.get(key(campaign, page));
@@ -149,10 +242,46 @@ export class Rooms {
       return { refused: "busy" };
     }
     // Another load cannot have landed meanwhile: both run on the campaign's executor, one task at a time.
-    const idle = setTimeout(() => this.#unloadLater(campaign, page, loaded.room, () => true), this.#d.idleMs ?? ROOM_IDLE_MS);
-    idle.unref();
-    this.#rooms.set(key(campaign, page), { room: loaded.room, left: null, idle });
+    const fresh: Held = { room: loaded.room, left: null, idle: setTimeout(() => undefined, 0), rev: loaded.rev ?? 0, unstored: new Map(), marks: new Map(), retry: 0, retryTimer: null };
+    clearTimeout(fresh.idle);
+    fresh.idle = this.#idleTimer(fresh);
+    this.#rooms.set(key(campaign, page), fresh);
     return loaded;
+  }
+
+  /**
+   * An edit the room applied, in that edit's task on the campaign's
+   * executor (section 5.8). Each document it changed stores 1 second after
+   * its own last accepted edit, at most 5 seconds after its own first
+   * unstored one, and at once for one that added links or images. A
+   * document whose last store was refused waits for the room's retry, so
+   * a full disk is not tried at every edit. The room's idle timer starts
+   * again.
+   */
+  accepted(room: Room, edit: Accepted): void {
+    const held = this.#rooms.get(key(room.campaign, room.page));
+    if (!held || held.room !== room || this.#stopped) return;
+    const now = Date.now();
+    const seq = ++this.#seq;
+    held.marks.set(edit.tab, Math.max(held.marks.get(edit.tab) ?? 0, edit.n));
+    clearTimeout(held.idle);
+    held.idle = this.#idleTimer(held);
+    for (const [doc, { urgent }] of edit.docs) {
+      let u = held.unstored.get(doc);
+      if (!u) held.unstored.set(doc, (u = { first: now, last: now, changedAt: edit.at, authors: new Map(), refused: null, timer: null }));
+      u.last = now;
+      u.changedAt = edit.at;
+      u.authors.set(edit.account, seq);
+      if (u.refused !== null) continue;
+      if (u.timer !== null) clearTimeout(u.timer);
+      const due = urgent ? 0 : Math.max(0, Math.min(u.last + (this.#d.quietMs ?? STORE_QUIET_MS), u.first + (this.#d.firstMs ?? STORE_FIRST_MS)) - now);
+      const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+        if (u.timer === timer) u.timer = null;
+        this.#storeLater(held, new Set([doc]));
+      }, due);
+      timer.unref();
+      u.timer = timer;
+    }
   }
 
   /** The page's subscriptions in edit mode: with none left, the room unloads after `leftMs`. */
@@ -164,21 +293,35 @@ export class Rooms {
       return;
     }
     if (held.left !== null) return;
-    const left: ReturnType<typeof setTimeout> = setTimeout(() => this.#unloadLater(campaign, page, held.room, () => held.left === left), this.#d.leftMs ?? ROOM_LEFT_MS);
+    const left: ReturnType<typeof setTimeout> = setTimeout(() => this.#unloadLater(held, () => held.left === left), this.#d.leftMs ?? ROOM_LEFT_MS);
     left.unref();
     held.left = left;
   }
 
-  /** Unloads the page's room at once, as a write of one of its documents' JSON outside it needs. */
+  /**
+   * Unloads the page's room at once, as a write of one of its documents'
+   * JSON outside it needs. What no store holds goes with it, and the
+   * subscriptions holding those documents hear of it (M5D-ASTRA-33).
+   */
   unload(campaign: string, page: string): void {
     const held = this.#rooms.get(key(campaign, page));
-    if (held) this.#drop(held);
+    if (held) this.#lose(held);
   }
 
-  /** Shutdown: every room goes, with nothing to store, and no load starts after. */
-  stop(): void {
+  /**
+   * Shutdown: no load starts after, each room with nothing to store goes
+   * at once, and each holding unstored changes stores them on its
+   * campaign's executor first, then goes, what a store could not take told
+   * to its subscriptions as lost.
+   */
+  async stop(): Promise<void> {
     this.#stopped = true;
-    for (const held of [...this.#rooms.values()]) this.#drop(held);
+    const storing: Held[] = [];
+    for (const held of [...this.#rooms.values()]) {
+      if (held.unstored.size === 0 || this.#d.store === undefined) this.#lose(held);
+      else storing.push(held);
+    }
+    await Promise.all(storing.map((held) => this.#storeAndUnload(held, () => true)));
   }
 
   #writing(held: Held): void {
@@ -186,23 +329,141 @@ export class Rooms {
     held.left = null;
   }
 
+  #idleTimer(held: Held): ReturnType<typeof setTimeout> {
+    const idle: ReturnType<typeof setTimeout> = setTimeout(() => this.#unloadLater(held, () => held.idle === idle), this.#d.idleMs ?? ROOM_IDLE_MS);
+    idle.unref();
+    return idle;
+  }
+
   /**
    * A timer's unload, on the system's own turn, of the room it was set for alone, and only while `due()` still holds
    * in that turn: an editor's open that ran first, in the task ahead, cleared the left timer, which was already due,
-   * and holds the room now (ROOMS-OPUS-8).
+   * and holds the room now (ROOMS-OPUS-8). A room holding unstored changes stores them first.
    */
-  #unloadLater(campaign: string, page: string, room: Room, due: () => boolean): void {
+  #unloadLater(held: Held, due: () => boolean): void {
+    void this.#storeAndUnload(held, due);
+  }
+
+  async #storeAndUnload(held: Held, due: () => boolean): Promise<void> {
+    const { campaign, page } = held.room;
+    try {
+      await this.#d.executors.run(campaign, SYSTEM, 0, async () => {
+        if (this.#rooms.get(key(campaign, page)) !== held || !due()) return;
+        if (held.unstored.size > 0 && this.#d.store !== undefined) await this.#store(held, new Set(held.unstored.keys()));
+        if (this.#rooms.get(key(campaign, page)) === held) this.#lose(held);
+      });
+    } catch (err) {
+      this.#d.log.error({ err, campaignId: campaign, pageId: page }, "room unload failed");
+      if (this.#rooms.get(key(campaign, page)) === held && this.#stopped) this.#lose(held);
+    }
+  }
+
+  /** Stores `docs` of the room on the system's own turn, those still unstored then. */
+  #storeLater(held: Held, docs: ReadonlySet<string>): void {
+    const { campaign, page } = held.room;
     void this.#d.executors
       .run(campaign, SYSTEM, 0, async () => {
-        const held = this.#rooms.get(key(campaign, page));
-        if (held && held.room === room && due()) this.#drop(held);
+        if (this.#rooms.get(key(campaign, page)) !== held) return;
+        const due = new Set([...docs].filter((doc) => held.unstored.has(doc)));
+        if (due.size > 0) await this.#store(held, due);
       })
-      .catch((err: unknown) => this.#d.log.error({ err, campaignId: campaign, pageId: page }, "room unload failed"));
+      .then((ran) => {
+        if ("refused" in ran) this.#retry(held, docs);
+      })
+      .catch((err: unknown) => {
+        this.#d.log.error({ err, campaignId: campaign, pageId: page }, "room store failed");
+        this.#retry(held, docs);
+      });
+  }
+
+  /**
+   * One store, in a task on the campaign's executor, so no edit changes the
+   * room while it runs, and every change of `docs` the room holds when it
+   * starts is in what it writes. A store that throws tries again later.
+   */
+  async #store(held: Held, docs: ReadonlySet<string>): Promise<void> {
+    const store = this.#d.store;
+    if (store === undefined) return;
+    for (const doc of docs) {
+      const u = held.unstored.get(doc);
+      if (u?.timer) clearTimeout(u.timer);
+      if (u) u.timer = null;
+    }
+    const times = new Map<string, string>();
+    const authors = new Map<string, number>();
+    for (const doc of docs) {
+      const u = held.unstored.get(doc)!;
+      times.set(doc, u.changedAt);
+      for (const [account, seq] of u.authors) authors.set(account, Math.max(authors.get(account) ?? 0, seq));
+    }
+    let outcome: StoreOutcome;
+    try {
+      outcome = await store({ room: held.room, rev: held.rev, docs, times, authors: [...authors].sort((a, b) => b[1] - a[1]).map(([account]) => account) });
+    } catch (err) {
+      this.#d.log.error({ err, campaignId: held.room.campaign, pageId: held.room.page }, "room store failed");
+      this.#retry(held, docs);
+      return;
+    }
+    if (this.#rooms.get(key(held.room.campaign, held.room.page)) !== held) return;
+    if ("stored" in outcome) {
+      held.rev = outcome.stored;
+      held.retry = 0;
+      const written = new Map<string, Uint8Array>();
+      for (const doc of docs) {
+        const sv = outcome.svs.get(doc);
+        const roomDoc = doc === "body" ? held.room.body : held.room.secrets.get(doc);
+        if (sv === undefined || roomDoc === undefined) continue;
+        roomDoc.storedSv = sv;
+        held.unstored.delete(doc);
+        written.set(doc, sv);
+      }
+      this.#d.told?.stored(held.room, outcome.stored, written, new Map(held.marks));
+      return;
+    }
+    if ("refused" in outcome) {
+      for (const doc of docs) {
+        const u = held.unstored.get(doc);
+        if (!u || u.refused === outcome.refused) continue;
+        u.refused = outcome.refused;
+        this.#d.told?.unstored(held.room, doc, outcome.refused);
+      }
+      this.#retry(held, docs);
+      return;
+    }
+    if ("changed" in outcome) {
+      this.#drop(held);
+      this.#d.told?.changed(held.room);
+      return;
+    }
+    this.#lose(held);
+  }
+
+  /** Tries `docs` again after the room's retry, which doubles with each failure up to `STORE_RETRY_MAX_MS`. */
+  #retry(held: Held, docs: ReadonlySet<string>): void {
+    if (this.#rooms.get(key(held.room.campaign, held.room.page)) !== held || this.#stopped) return;
+    held.retry = held.retry === 0 ? (this.#d.retryMs ?? STORE_RETRY_MS) : Math.min(held.retry * 2, STORE_RETRY_MAX_MS);
+    if (held.retryTimer !== null) clearTimeout(held.retryTimer);
+    const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+      if (held.retryTimer === timer) held.retryTimer = null;
+      // Every document still unstored goes, since a refused one waits for this retry alone.
+      this.#storeLater(held, new Set([...docs, ...[...held.unstored].filter(([, u]) => u.refused !== null).map(([doc]) => doc)]));
+    }, held.retry);
+    timer.unref();
+    held.retryTimer = timer;
+  }
+
+  /** Takes the room out, telling its page's subscriptions which documents held changes no store took. */
+  #lose(held: Held): void {
+    const lost = new Set(held.unstored.keys());
+    this.#drop(held);
+    if (lost.size > 0) this.#d.told?.lost(held.room, lost);
   }
 
   #drop(held: Held): void {
     if (held.left !== null) clearTimeout(held.left);
     clearTimeout(held.idle);
+    if (held.retryTimer !== null) clearTimeout(held.retryTimer);
+    for (const u of held.unstored.values()) if (u.timer !== null) clearTimeout(u.timer);
     this.#rooms.delete(key(held.room.campaign, held.room.page));
     held.room.body.ydoc.destroy();
     for (const doc of held.room.secrets.values()) doc.ydoc.destroy();
