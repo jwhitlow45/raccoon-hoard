@@ -20,7 +20,7 @@ import { structCount } from "../pages/structs.ts";
 import { LogCapture } from "../testing.ts";
 import { asOneRequest, workDoneInRequest } from "../auth/tx.ts";
 import { liveOf } from "./socket.ts";
-import { loadRoom } from "./rooms.ts";
+import { loadRoom, type RoomLog } from "./rooms.ts";
 import { boundedApply, ConflictsPastBound } from "./conflicts.ts";
 
 /**
@@ -460,6 +460,27 @@ describe("a writer's open", () => {
     const lines = log.entries().filter((l) => l.msg === "document state past the conflict bound");
     assert.deepEqual(lines.map((l) => [l.pageId, l.secretId, l.code, l.level]), [[page, undefined, "conflicts", 40]]);
     assert.ok(!log.lines.slice(from).join("").includes("abbb"), "no line holds the text");
+  });
+
+  test("builds again from its JSON a stored state whose apply passes the clock, with a line naming the document alone, and builds it without the clock (D-261225-38)", async () => {
+    const w = await world();
+    const json = doc(...Array.from({ length: 500 }, (_, i) => paragraph(text(`Harbor light ${i}`))));
+    const page = await insertPage(owner, { campaign: w.campaign, body: json });
+    const quiet: RoomLog = { warn: () => undefined, error: () => undefined };
+    const first = await loadRoom(pool, quiet)(w.campaign, w.dm.account, page);
+    assert.ok("room" in first && first.changed.has("body"), "the first load stored a build");
+    const history = first.room.body.history;
+    first.room.body.ydoc.destroy();
+    const lines: Array<[string, unknown, unknown, unknown]> = [];
+    const seen: RoomLog = { warn: (f, msg) => lines.push([msg, f.pageId, f.secretId, f.code]), error: (f, msg) => lines.push([msg, f.pageId, f.secretId, f.code]) };
+    // A clock of no time at all, which the stored state's first items find spent.
+    const again = await loadRoom(pool, seen, undefined, undefined, 0)(w.campaign, w.dm.account, page);
+    assert.ok("room" in again && again.changed.has("body"), "built again and stored");
+    assert.notEqual(again.room.body.history, history, "under a new history");
+    assert.ok(again.room.body.ydoc.getXmlFragment(BODY_FRAGMENT).toString().includes("Harbor light 499"), "the JSON's text");
+    again.room.body.ydoc.destroy();
+    assert.deepEqual(lines, [["document state past the apply clock", page, undefined, "clock"]]);
+    assert.equal((await storedPage(page)).ydoc_id, again.room.body.history);
   });
 
   test("takes the campaign's lock in shared mode before the page's row, so a leave's reader cleanup, which takes it alone and a secret's row before its page's, never deadlocks with it (ROOMS-OPUS-4)", async () => {

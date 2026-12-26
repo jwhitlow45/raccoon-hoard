@@ -2,14 +2,15 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as Y from "yjs";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
-import { boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
+import { ApplyPastClock, boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
 import { makeScratch, type ScratchMade } from "./scratch.ts";
 
 /**
  * The bound on Yjs's conflict loop (docs/design/m5-coediting.md, section
  * 5.5 step 2, D-261225-34), against the constructions that made Yjs apply
  * a small update in seconds (EDIT-OPUS-3, EDIT-OPUS-20), and against
- * writers who wrote at one spot together, which must pass.
+ * writers who wrote at one spot together, which must pass. Then the clock
+ * inside the apply (D-261225-38).
  */
 
 function varuint(n: number): number[] {
@@ -47,13 +48,13 @@ function answer(made: ScratchMade): string {
   return made.ok ? "ok" : made.why;
 }
 
-/** Applies `base`, then `update` under the bound: the steps it counted, or "past" and the milliseconds it took. */
+/** Applies `base`, then `update` under the bound alone, no clock: the steps it counted, or "past" and the milliseconds it took. */
 function applyBounded(base: Uint8Array, update: Uint8Array, steps?: number): { steps: number | "past"; ms: number; doc: Y.Doc } {
   const doc = new Y.Doc({ gc: false });
   Y.applyUpdate(doc, base);
   const t0 = performance.now();
   try {
-    return { steps: boundedApply(doc, update, steps), ms: performance.now() - t0, doc };
+    return { steps: boundedApply(doc, update, steps, null), ms: performance.now() - t0, doc };
   } catch (err) {
     assert.ok(err instanceof ConflictsPastBound, String(err));
     return { steps: "past", ms: performance.now() - t0, doc };
@@ -216,5 +217,75 @@ describe("the bound on Yjs's conflict loop", () => {
     assert.ok(performance.now() - t0 < 2_000);
     const made = makeScratch(room, Y.encodeStateAsUpdate(tab, Y.encodeStateVectorFromUpdate(room)), 2 ** 30);
     assert.ok(made.ok, "the same edit on an honest state");
+  });
+});
+
+describe("the clock inside the apply", () => {
+  /** A text of `letters` letters typed in turn by two tabs that each saw the other's: one item a letter and no conflict. */
+  function typed(letters: number): Uint8Array {
+    const doc = new Y.Doc();
+    const text = doc.getText("t");
+    for (let i = 0; i < letters; i++) {
+      doc.clientID = 1 + (i % 2);
+      text.insert(i, "a");
+    }
+    return Y.encodeStateAsUpdate(doc);
+  }
+
+  test("stops an apply that integrates past its share of the thread's CPU time, and leaves the same apply whole with no clock", () => {
+    const state = typed(50_000);
+    assert.throws(() => boundedApply(new Y.Doc({ gc: false }), state, CONFLICT_STEPS, 1), ApplyPastClock);
+    const doc = new Y.Doc({ gc: false });
+    assert.equal(boundedApply(doc, state, CONFLICT_STEPS, null), 0);
+    assert.equal(doc.getText("t").length, 50_000);
+  });
+
+  test("stops a deletion alone past its clock, which integrates nothing", () => {
+    const state = typed(50_000);
+    const tab = new Y.Doc();
+    Y.applyUpdate(tab, state);
+    tab.getText("t").delete(0, 50_000);
+    const deletion = Y.encodeStateAsUpdate(tab, Y.encodeStateVectorFromUpdate(state));
+    const doc = new Y.Doc({ gc: false });
+    Y.applyUpdate(doc, state);
+    assert.throws(() => boundedApply(doc, deletion, CONFLICT_STEPS, 1), ApplyPastClock);
+  });
+
+  test("judges the thread's CPU time, so an apply whose thread waits past the clock is refused nothing", () => {
+    // Each letter's content sleeps 2 ms as it integrates: 80 ms on the clock and almost none of the thread's CPU time.
+    const sleep = new Int32Array(new SharedArrayBuffer(4));
+    const contentIntegrate = Y.ContentString.prototype.integrate;
+    Y.ContentString.prototype.integrate = function (this: Y.ContentString, transaction: Y.Transaction, item: Y.Item): void {
+      Atomics.wait(sleep, 0, 0, 2);
+      contentIntegrate.call(this, transaction, item);
+    };
+    try {
+      const state = typed(40);
+      const t0 = performance.now();
+      const doc = new Y.Doc();
+      assert.equal(boundedApply(doc, state, CONFLICT_STEPS, 20), 0);
+      assert.ok(performance.now() - t0 >= 60, "it waited past the clock");
+      assert.equal(doc.getText("t").length, 40);
+    } finally {
+      Y.ContentString.prototype.integrate = contentIntegrate;
+    }
+  });
+
+  test("answers rebuild for a room's state past the clock and invalid for an update past it, and takes a state fresh from its JSON without the clock, never the update", () => {
+    const big = typed(50_000);
+    const small = typed(2);
+    const letter = (state: Uint8Array) => {
+      const tab = new Y.Doc();
+      tab.clientID = 5;
+      Y.applyUpdate(tab, state);
+      tab.getText("t").insert(0, "q");
+      return Y.encodeStateAsUpdate(tab, Y.encodeStateVectorFromUpdate(state));
+    };
+    assert.equal(answer(makeScratch(big, letter(big), 2 ** 30, { ms: 1 })), "rebuild");
+    const made = makeScratch(big, letter(big), 2 ** 30, { ms: 1, built: true });
+    assert.ok(made.ok && made.scratch.ydoc.getText("t").length === 50_001, "the built state and the letter");
+    made.scratch.ydoc.destroy();
+    assert.equal(answer(makeScratch(small, big, 2 ** 30, { ms: 1 })), "invalid");
+    assert.equal(answer(makeScratch(small, big, 2 ** 30, { ms: 1, built: true })), "invalid");
   });
 });
