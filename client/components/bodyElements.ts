@@ -501,11 +501,16 @@ function textblock(nodes: Json[]): ReactNode[] {
   const items: Inline[] = nodes.flatMap((node) =>
     (node.type === "text" && typeof node.text === "string" && node.text !== "") || node.type === "hardBreak" || node.type === "pageMention" ? [{ node, marks: marksOf(node) }] : [],
   );
-  const handleOf = (item: Inline | undefined) => item?.marks.find((m) => m.type === "pageLink")?.handle;
-  items.forEach((item, i) => {
-    const handle = handleOf(item);
-    if (handle !== undefined && handleOf(items[i + 1]) !== handle) item.endsLink = true;
-  });
+  // From the last, so each item knows what stands after it. A mention or a line break holds no mark, so a run goes on
+  // over it to more text of the same link (D-261225-27).
+  let after: string | undefined;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    const handle = item.marks.find((m) => m.type === "pageLink")?.handle;
+    if (handle === undefined && item.node.type !== "text") continue;
+    item.endsLink = handle !== undefined && handle !== after;
+    after = handle;
+  }
   const out = nested(items, 0, "");
   if (items.at(-1)?.node.type !== "text") out.push(createElement("br", { key: "end" }));
   return out;
