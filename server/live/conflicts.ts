@@ -47,12 +47,13 @@ export const CONFLICT_STEPS = 100_000;
 /**
  * The thread CPU time one apply may spend, in milliseconds: ten times the
  * largest honest document's, rounded up, since the limit follows honest
- * pages. In the image with one CPU, a body at its 256 KiB of JSON in 4,227
- * paragraphs of one short word each, with a history of three tabs written
- * up to its compaction bound, 1.06 MB in 104,450 structs, applied in at
- * most 476 ms as a load's first try and 380 ms as a scratch's state. The
- * same body in 1,617 paragraphs of marked words took 188 ms, a paste of
- * 100 KB into it 18 ms, and a deletion of a third of its paragraphs 57 ms.
+ * pages. In the image with one CPU, the Mac's load at 24 to 31, which only
+ * raises the numbers, a body at its 256 KiB of JSON in 4,227 paragraphs of
+ * one short word each, with a history of three tabs written up to its
+ * compaction bound, 1.06 MB in 104,450 structs, applied in at most 476 ms
+ * as a load's first try and 380 ms as a scratch's state. The same body in
+ * 1,617 paragraphs of marked words took 188 ms, a paste of 100 KB into it
+ * 18 ms, and a deletion of a third of its paragraphs 57 ms.
  * A page's other documents are secrets of at most 64 KiB, each applied on
  * its own clock.
  */
