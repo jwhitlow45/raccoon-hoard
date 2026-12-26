@@ -29,6 +29,8 @@ export const SECONDS: Readonly<Record<string, number>> = {
   "breached.e2e.ts": 5,
   "campaignSettings.e2e.ts": 26,
   "campaigns.e2e.ts": 21,
+  // From a run on a laptop, where the other files take about as long as in CI.
+  "composing.e2e.ts": 80,
   "copies.e2e.ts": 106,
   "covers.e2e.ts": 115,
   "deleteAccount.e2e.ts": 9,
