@@ -81,6 +81,19 @@ function shownSelected(view: EditorView, range: StaticRange | undefined): boolea
   return shown.from === held.from && shown.to === held.to;
 }
 
+/**
+ * Puts the browser's cursor right after the letter before it, inside
+ * whatever that letter stands in. An arrow key leaves it after a page
+ * link's Status mark, and in a bold link Chrome then deletes the mark's
+ * icon, which ProseMirror draws again, so **Backspace** did nothing.
+ */
+function intoWords(view: EditorView): void {
+  const { selection } = view.state;
+  if (!selection.empty || selection.$from.textOffset !== 0 || selection.$from.nodeBefore?.isText !== true) return;
+  const { node, offset } = view.domAtPos(selection.from, -1);
+  view.dom.ownerDocument.getSelection()?.collapse(node, offset);
+}
+
 /** What the browser shows as selected now. */
 function browserRange(view: EditorView): StaticRange | undefined {
   const selection = view.dom.ownerDocument.getSelection();
@@ -132,7 +145,9 @@ export function typeOver(): Plugin {
         // ProseMirror's own keys act on what its state has as selected: **Backspace**, **Delete** and **Enter**, and a letter
         // over several lines. On a phone each key is 229 and tells of itself in `beforeinput` or as a word begins.
         keydown(view, event) {
-          if (view.editable && !view.composing && event.keyCode !== 229) readPage(view);
+          if (!view.editable || view.composing || event.keyCode === 229) return false;
+          readPage(view);
+          if (event.key === "Backspace") intoWords(view);
           return false;
         },
         keypress(view) {

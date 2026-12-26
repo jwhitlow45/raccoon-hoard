@@ -422,6 +422,21 @@ test("a key right after the cursor left what was selected acts where the cursor 
   }
 });
 
+test("Backspace takes the last letter of a link the cursor came to by its arrow keys, a bold link with a Status mark too", async () => {
+  for (const marks of [{ page: handles.one, bold: true as const }, { page: handles.one }, { web: ADDRESS, bold: true as const }]) {
+    const line = [...letters("At the "), ...letters("gate", marks), ...letters(" at dusk")];
+    for (const [from, to, arrow] of [[11, 12, "ArrowLeft"], [10, 11, "ArrowRight"]] as const) {
+      await setLine(line);
+      await select(from, to);
+      await press(arrow);
+      // Long after the arrow key, as a writer's next key mostly comes.
+      await sleep(80);
+      await press("Backspace");
+      await comesTo(deleted(line, 11, 11, true), `${arrow} beside ${spelled(line)}`);
+    }
+  }
+});
+
 test("a word the browser corrects stays in its link, the link's last word too", async () => {
   type Correcting = { StaticRange: new (at: object) => unknown; InputEvent: new (type: string, init: object) => unknown };
   for (const [where, from, to] of [["the last word", 13, 17], ["the first word", 3, 6]] as const) {
