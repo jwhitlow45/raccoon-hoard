@@ -62,8 +62,9 @@ async function toApiError(res: Response): Promise<ApiError> {
       detail = body as Record<string, unknown>;
       if (isApiErrorCode(detail.error)) code = detail.error;
     }
-  } catch {
-    // No JSON body. The status says enough.
+  } catch (err) {
+    // One cut off or aborted after its headers is no answer, as `sent()` says. With no JSON body, the status says enough.
+    if (!(err instanceof SyntaxError)) return new ApiError(0, "network", null);
   }
   return new ApiError(res.status, code, parseRetryAfter(res.headers.get("retry-after")), detail);
 }
@@ -378,7 +379,8 @@ export async function askLive(campaignId: string, signal?: AbortSignal): Promise
   }
   if (res.ok) return { status: res.status, error: null, cap: null };
   const err = await toApiError(res);
-  return { status: err.status, error: err.code === "network" ? null : (err.code ?? null), cap: typeof err.detail.cap === "string" ? err.detail.cap : null };
+  if (err.code === "network") throw err;
+  return { status: err.status, error: err.code ?? null, cap: typeof err.detail.cap === "string" ? err.detail.cap : null };
 }
 
 /** A DM's new name for an open campaign. An archived one answers `409 campaign_archived`. */
