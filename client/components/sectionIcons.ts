@@ -116,7 +116,7 @@ export const SECTION_SHAPES: Readonly<Record<SectionIcon, readonly Shape[]>> = {
  */
 const DOWN: Partial<Record<SectionIcon, number>> = { house: 0.5, speech: 0.5, gem: -0.5 };
 
-/** The side of a section's icon beside its words, in the index and in a list without covers. */
+/** The side of a section's icon beside its words, in the index, in a list without covers and in a link's preview. */
 export const MARK = 16;
 
 /** A section's mark: its icon in its color, which a screen reader doesn't read, since the section's or the type's word stands beside it. */

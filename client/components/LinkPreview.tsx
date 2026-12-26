@@ -98,7 +98,7 @@ export function LinkPreviewCard({ previews, campaignId }: { previews: LinkPrevie
         <>
           {answer.preview.cover !== null && previewAcross(answer.preview.type) && <PreviewBanner campaignId={campaignId} cover={answer.preview.cover} />}
           <span style={{ display: "flex", alignItems: "center", gap: space(1.5), color: color.textMuted, fontSize: font.small }}>
-            {sectionIcon(sectionOfType(answer.preview.type), 14)}
+            {sectionIcon(sectionOfType(answer.preview.type))}
             {PAGE_TYPES[answer.preview.type].label}
           </span>
           {answer.preview.cover !== null && !previewAcross(answer.preview.type) ? (

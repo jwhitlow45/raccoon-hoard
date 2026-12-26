@@ -750,7 +750,10 @@ describe("the caret, a selection and the menus at the cursor", () => {
         const link = page.locator(".hoard-editor a[data-hoard-page]").first();
         await link.scrollIntoViewIfNeeded();
         await link.hover();
-        await by("the preview", link, page.getByRole("tooltip").filter({ hasText: "The Docks of Saltmere" }), 8);
+        const preview = page.getByRole("tooltip").filter({ hasText: "The Docks of Saltmere" });
+        await by("the preview", link, preview, 8);
+        const icon = await preview.locator("svg").first().boundingBox();
+        assert.ok(icon && Math.abs(icon.width - 16 * (scale / 100)) <= 0.1, `the type's icon is as large as in a list, where its line still shows: ${icon?.width} px`);
         await page.mouse.move(0, 0);
         await page.evaluate(() => (globalThis as unknown as { scrollTo(x: number, y: number): void }).scrollTo(0, 0));
         const box = page.getByRole("button", { name: /^Who sees this page: / }).first();
