@@ -6,7 +6,8 @@ import type { BodyJson } from "#shared/editor/check.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { insertAccount, insertImage, insertPage, insertUse, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
-import { correctJson, planCorrections } from "./corrections.ts";
+import { renewedHandle } from "#shared/editor/renewal.ts";
+import { correctJson, handleKinds, planCorrections } from "./corrections.ts";
 
 /**
  * The corrections an edit's parts take, read under the editor's scope as a
@@ -66,12 +67,53 @@ test("a part's corrections: stored labels set back, a new handle labeled, an unl
   };
   const secret = "55555555-5555-4555-8555-555555555555";
   const plans = await withScope(pool, { account: dm, campaign }, (tx) =>
-    planCorrections(tx, campaign, page, null, [{ doc: "body", json: body }, { doc: secret, json: { type: "doc", content: [p(mention(stored, "Mira"))] } }], { [fresh]: mira, [unread]: hidden, [freshLink]: mira, [unreadLink]: hidden }),
+    planCorrections(tx, campaign, page, null, [{ doc: "body", json: body }, { doc: secret, json: { type: "doc", content: [p(mention(stored, "Mira"))] } }], { [fresh]: mira, [unread]: hidden, [freshLink]: mira, [unreadLink]: hidden }, { order: ["body", secret], unchanged: new Map(), unstored: new Map() }),
   );
   assert.ok(plans !== "invalid");
-  const corrected = correctJson(body, plans.get("body")!, true);
+  const corrected = correctJson(body, plans.get("body")!);
   assert.deepEqual(corrected.json.content, [p(mention(stored, "Mira Vell"), mention(fresh, "Mira Vell")), p(linked("the inn", freshLink), { type: "text", text: "far away" }), image(ours), image(used)]);
   assert.deepEqual(new Set(corrected.removed.handles), new Set([detached, unread, unknown, unreadLink]));
   assert.deepEqual(corrected.removed.images, [theirs]);
-  assert.deepEqual(correctJson({ type: "doc", content: [p(mention(stored, "Mira"))] }, plans.get(secret)!, false).json.content, [p(mention(stored, "Mira Vell"))], "a secret's mention takes the row's label too");
+  assert.deepEqual(correctJson({ type: "doc", content: [p(mention(stored, "Mira"))] }, plans.get(secret)!).json.content, [p(mention(stored, "Mira Vell"))], "a secret's mention takes the row's label too");
+});
+
+test("a handle an earlier edit added or renewed counts as a row until a store writes it, and a renewal in a part the edit left unchanged gives that part a plan with its rows' labels (EDIT-FABLE-4, EDIT-FABLE-5)", async () => {
+  const dm = await insertAccount(owner);
+  const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+  const page = await insertPage(owner, { campaign, title: "Harbor" });
+  const mira = await insertPage(owner, { campaign, title: "Mira Vell" });
+  const [added, addedLink, shared] = [randomUUID(), randomUUID(), randomUUID()];
+  await linkRow(campaign, page, shared, mira, "Mira Vell");
+  const [earlier, later] = ["55555555-5555-4555-8555-555555555555", "66666666-6666-4666-8666-666666666666"];
+  const body: BodyJson = { type: "doc", content: [p(mention(added, "Typed again"), linked("the inn", addedLink))] };
+  const laterJson: BodyJson = { type: "doc", content: [p(mention(shared, "Mira"))] };
+  const parts = [
+    { doc: "body", json: body },
+    { doc: earlier, json: { type: "doc", content: [p(mention(shared, "Mira"))] } as BodyJson },
+  ];
+  const plan = (unstored: Map<string, { label: string | null; secret: string | null }>, order = ["body", earlier, later]) =>
+    withScope(pool, { account: dm, campaign }, (tx) => planCorrections(tx, campaign, page, null, parts, {}, { order, unchanged: new Map([[later, handleKinds(laterJson)]]), unstored }));
+
+  const plans = await plan(
+    new Map([
+      [added, { label: "Mira Vell", secret: null }],
+      [addedLink, { label: null, secret: null }],
+    ]),
+  );
+  assert.ok(plans !== "invalid");
+  assert.deepEqual(correctJson(body, plans.get("body")!).json, { type: "doc", content: [p(mention(added, "Mira Vell"), linked("the inn", addedLink))] }, "the unstored mention takes its label, and the page link stays");
+  assert.deepEqual([...plans.keys()].sort(), ["body", earlier, later].sort(), "the unchanged secret the renewal lands in has a plan");
+  const renewed = renewedHandle(shared, later);
+  assert.deepEqual(correctJson(laterJson, plans.get(later)!).json, { type: "doc", content: [p(mention(renewed, "Mira Vell"))] }, "renewed under the row's label");
+  assert.equal(plans.get(earlier)!.renew, undefined, "the earlier secret keeps its handle");
+  const swapped = await plan(new Map(), ["body", later, earlier]);
+  assert.ok(swapped !== "invalid");
+  assert.deepEqual(swapped.get(earlier)!.renew, new Map([[shared, renewedHandle(shared, earlier)]]), "a changed secret after the unchanged one renews");
+  assert.equal(swapped.has(later), false, "and the unchanged one needs no plan");
+
+  const forgotten = await plan(new Map());
+  assert.ok(forgotten !== "invalid");
+  const lost = correctJson(body, forgotten.get("body")!);
+  assert.deepEqual(lost.json, { type: "doc", content: [p(linked("the inn", addedLink))] }, "without the room's unstored handles the mention would go");
+  assert.deepEqual(lost.removed.handles, [added]);
 });

@@ -9,7 +9,7 @@ import { RICH_BODY } from "../fixtures/richBody.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
 import { checkPart, convertPart } from "./bounds.ts";
 import { renewedHandle } from "#shared/editor/renewal.ts";
-import { correctJson, planCorrections, renewals, writeCorrected } from "./corrections.ts";
+import { correctJson, handleKinds, planCorrections, renewals, writeCorrected, type PageHandles } from "./corrections.ts";
 import { makeScratch, type Scratch } from "./scratch.ts";
 import { walkPasses } from "./walk.ts";
 
@@ -38,20 +38,36 @@ describe("a part's corrections", () => {
   test("set a mention's label, take away a mention and an image, turn a page link to its words and renew handles, naming what they removed", () => {
     const [kept, fresh] = [randomUUID(), randomUUID()];
     const json: BodyJson = { type: "doc", content: [p(text("Ask "), mention(MENTION, "Mira typed"), text(" or "), mention(kept, "Kept")), p(text("the inn", [linkMark(PAGE_LINK), { type: "bold" }])), p(text("the docks", [linkMark(kept)])), { type: "image", attrs: { asset: IMAGE, alt: "" } }] };
-    const labels = correctJson(json, { labels: new Map([[MENTION, "Mira Vell"]]) }, true);
+    const labels = correctJson(json, { labels: new Map([[MENTION, "Mira Vell"], [kept, "Kept"]]) });
     assert.ok(labels.changed);
     assert.deepEqual((labels.json.content![0] as { content: Array<{ attrs?: { text: string } }> }).content[1]!.attrs!.text, "Mira Vell");
-    const all = correctJson(json, { dropMentions: new Set([MENTION]), unlink: new Set([PAGE_LINK]), dropImages: new Set([IMAGE]), renew: new Map([[kept, fresh]]), labels: new Map([[kept, "Kept's row"]]) }, true);
+    const all = correctJson(json, { dropMentions: new Set([MENTION]), unlink: new Set([PAGE_LINK]), dropImages: new Set([IMAGE]), renew: new Map([[kept, fresh]]), labels: new Map([[kept, "Kept's row"]]) });
     assert.deepEqual(all.json, { type: "doc", content: [p(text("Ask "), text(" or "), mention(fresh, "Kept's row")), p(text("the inn", [{ type: "bold" }])), p(text("the docks", [linkMark(fresh)]))] });
     assert.deepEqual(all.removed, { handles: [MENTION, PAGE_LINK], images: [IMAGE] });
-    assert.deepEqual(correctJson(json, {}, true), { json, changed: false, removed: { handles: [], images: [] } }, "nothing to correct, the same JSON");
+    assert.deepEqual(correctJson(json, {}), { json, changed: false, removed: { handles: [], images: [] } }, "nothing to correct, the same JSON");
   });
 
-  test("give a body left with no block the empty paragraph, and a secret none", () => {
-    const only = { type: "doc", content: [{ type: "image", attrs: { asset: IMAGE, alt: "" } }] } as BodyJson;
-    assert.deepEqual(correctJson(only, { dropImages: new Set([IMAGE]) }, true).json, { type: "doc", content: [{ type: "paragraph" }] });
-    assert.deepEqual(correctJson(only, { dropImages: new Set([IMAGE]) }, false).json, { type: "doc", content: [] });
-    assert.deepEqual(correctJson({ type: "doc" }, {}, true), { json: { type: "doc", content: [{ type: "paragraph" }] }, changed: true, removed: { handles: [], images: [] } });
+  test("take away a mention the plan's labels do not name, so no client's text stands for it, and keep one where the plan gives no labels (EDIT-FABLE-7)", () => {
+    const json: BodyJson = { type: "doc", content: [p(mention(MENTION, "Mira typed"), mention(PAGE_LINK, "Typed by the client"))] };
+    const out = correctJson(json, { labels: new Map([[MENTION, "Mira Vell"]]) });
+    assert.deepEqual(out.json, { type: "doc", content: [p(mention(MENTION, "Mira Vell"))] });
+    assert.deepEqual(out.removed.handles, [PAGE_LINK]);
+    assert.equal(correctJson(json, { dropImages: new Set([IMAGE]) }).changed, false);
+  });
+
+  test("give a body, a secret, a quote, a table cell and a table header left with no block the empty paragraph (EDIT-FABLE-6)", () => {
+    const img = { type: "image", attrs: { asset: IMAGE, alt: "" } };
+    const drop = { dropImages: new Set([IMAGE]) };
+    const only = { type: "doc", content: [img] } as BodyJson;
+    assert.deepEqual(correctJson(only, drop).json, { type: "doc", content: [{ type: "paragraph" }] }, "a body or a secret's top level");
+    assert.deepEqual(correctJson({ type: "doc" }, {}), { json: { type: "doc", content: [{ type: "paragraph" }] }, changed: true, removed: { handles: [], images: [] } });
+    const cell = (type: string) => ({ type, attrs: { colspan: 1, rowspan: 1, colwidth: null }, content: [img] });
+    const nested = { type: "doc", content: [{ type: "blockquote", content: [img] }, { type: "table", content: [{ type: "tableRow", content: [cell("tableHeader"), cell("tableCell")] }] }] } as BodyJson;
+    const corrected = correctJson(nested, drop);
+    const filled = (type: string) => ({ ...cell(type), content: [{ type: "paragraph" }] });
+    assert.deepEqual(corrected.json, { type: "doc", content: [{ type: "blockquote", content: [{ type: "paragraph" }] }, { type: "table", content: [{ type: "tableRow", content: [filled("tableHeader"), filled("tableCell")] }] }] });
+    assert.ok(checkPart(corrected.json, false).ok, "the bounds take it");
+    assert.ok(!checkPart({ type: "doc", content: [{ type: "blockquote", content: [] }] }, false).ok, "and refuse the quote left empty");
   });
 
   test("written into the scratch as the room's own, change only what they correct, pass the walk, and convert to the corrected JSON", () => {
@@ -59,7 +75,7 @@ describe("a part's corrections", () => {
     const converted = convertPart(scratch);
     assert.ok(converted !== null);
     const fresh = randomUUID();
-    const corrected = correctJson(converted.json, { labels: new Map([[MENTION, "Mira Vell"]]), renew: new Map([[PAGE_LINK, fresh]]), dropImages: new Set([IMAGE]) }, true);
+    const corrected = correctJson(converted.json, { labels: new Map([[MENTION, "Mira Vell"]]), renew: new Map([[PAGE_LINK, fresh]]), dropImages: new Set([IMAGE]) });
     const before = Y.encodeStateVector(scratch.ydoc);
     writeCorrected(scratch, converted.meta, corrected.json);
     const difference = Y.decodeUpdate(Y.encodeStateAsUpdate(scratch.ydoc, before));
@@ -76,19 +92,33 @@ describe("a part's corrections", () => {
     const scratch = scratchOf({ type: "doc", content: [p(text("gone"))] });
     scratch.fragment.delete(0, 1);
     const converted = convertPart(scratch)!;
-    writeCorrected(scratch, converted.meta, correctJson(converted.json, {}, true).json);
+    writeCorrected(scratch, converted.meta, correctJson(converted.json, {}).json);
     assert.equal(scratch.fragment.length, 1);
     assert.deepEqual(convertPart(scratch)?.json, { type: "doc", content: [{ type: "paragraph" }] });
   });
 });
 
+const noHandles = (order: string[]): PageHandles => ({ order, unchanged: new Map(), unstored: new Map() });
+
 test("an image ID that is not a v4 UUID answers invalid before any query, which would fail at its uuid cast (LIVE-ASTRA-06)", async () => {
   const untouched = { query: () => Promise.reject(new Error("queried")) };
   const image = (asset: string): BodyJson => ({ type: "doc", content: [{ type: "image", attrs: { asset } }] });
   for (const asset of ["not-a-uuid", "22222222-2222-1222-8222-222222222222", "22222222-2222-4222-8222-22222222222A", ""]) {
-    assert.equal(await planCorrections(untouched, randomUUID(), randomUUID(), null, [{ doc: "body", json: image("22222222-2222-4222-8222-222222222222") }, { doc: randomUUID(), json: image(asset) }], {}), "invalid", asset);
+    const secret = randomUUID();
+    assert.equal(await planCorrections(untouched, randomUUID(), randomUUID(), null, [{ doc: "body", json: image("22222222-2222-4222-8222-222222222222") }, { doc: secret, json: image(asset) }], {}, noHandles(["body", secret])), "invalid", asset);
   }
-  await assert.rejects(planCorrections(untouched, randomUUID(), randomUUID(), null, [{ doc: "body", json: image("22222222-2222-4222-8222-222222222222") }], {}), /queried/, "a UUID goes on to the query");
+  await assert.rejects(planCorrections(untouched, randomUUID(), randomUUID(), null, [{ doc: "body", json: image("22222222-2222-4222-8222-222222222222") }], {}, noHandles(["body"])), /queried/, "a UUID goes on to the query");
+});
+
+test("an edit whose parts hold one handle as a mention and a page link answers invalid before any query, in either order (EDIT-FABLE-8)", async () => {
+  const untouched = { query: () => Promise.reject(new Error("queried")) };
+  const secret = randomUUID();
+  const asMention: BodyJson = { type: "doc", content: [p(mention(MENTION, "Mira"))] };
+  const asLink: BodyJson = { type: "doc", content: [p(text("the inn", [linkMark(MENTION)]))] };
+  const both: BodyJson = { type: "doc", content: [p(mention(MENTION, "Mira"), text("the inn", [linkMark(MENTION)]))] };
+  for (const parts of [[{ doc: "body", json: asMention }, { doc: secret, json: asLink }], [{ doc: "body", json: asLink }, { doc: secret, json: asMention }], [{ doc: "body", json: both }]]) {
+    assert.equal(await planCorrections(untouched, randomUUID(), randomUUID(), null, parts, {}, noHandles(["body", secret])), "invalid");
+  }
 });
 
 describe("the renewals after a merge", () => {
@@ -97,19 +127,19 @@ describe("the renewals after a merge", () => {
 
   test("renew a handle in the later of two secrets as the editor's step does, and never in the public body", () => {
     const out = renewals([
-      { doc: "body", json: body(p(mention(MENTION, "Mira"))) },
-      { doc: a, json: body(p(mention(MENTION, "Mira"), mention(PAGE_LINK, "Inn"))) },
-      { doc: b, json: body(p(text("the inn", [linkMark(PAGE_LINK)]))) },
+      { doc: "body", kinds: handleKinds(body(p(mention(MENTION, "Mira")))) },
+      { doc: a, kinds: handleKinds(body(p(mention(MENTION, "Mira"), mention(PAGE_LINK, "Inn")))) },
+      { doc: b, kinds: handleKinds(body(p(text("the inn", [linkMark(PAGE_LINK)])))) },
     ]);
     assert.deepEqual([...out], [[b, new Map([[PAGE_LINK, renewedHandle(PAGE_LINK, b)]])]], "the body and one secret share a handle freely");
   });
 
   test("renew in a secret a handle the body holds as the other kind, and leave a part holding both kinds to the bounds", () => {
     const out = renewals([
-      { doc: "body", json: body(p(mention(MENTION, "Mira"), text("x", [linkMark(PAGE_LINK)]))) },
-      { doc: a, json: body(p(text("y", [linkMark(MENTION)]), mention(PAGE_LINK, "Inn"))) },
+      { doc: "body", kinds: handleKinds(body(p(mention(MENTION, "Mira"), text("x", [linkMark(PAGE_LINK)])))) },
+      { doc: a, kinds: handleKinds(body(p(text("y", [linkMark(MENTION)]), mention(PAGE_LINK, "Inn")))) },
     ]);
     assert.deepEqual([...out], [[a, new Map([[MENTION, renewedHandle(MENTION, a)], [PAGE_LINK, renewedHandle(PAGE_LINK, a)]])]]);
-    assert.equal(renewals([{ doc: a, json: body(p(text("y", [linkMark(MENTION)]), mention(MENTION, "Mira"))) }]).size, 0);
+    assert.equal(renewals([{ doc: a, kinds: handleKinds(body(p(text("y", [linkMark(MENTION)]), mention(MENTION, "Mira")))) }]).size, 0);
   });
 });
