@@ -220,8 +220,8 @@ describe("the guard refuses", () => {
   });
 });
 
-describe("the mark's holders", () => {
-  /** A and B cut the same words at once, so B holds them. Both catch up, B changes the page, and A makes block 0 secret before it sees that. */
+describe("the mark", () => {
+  /** A and B cut the same words at once, so B's cut sets the mark. Both catch up, B changes the page, and A makes block 0 secret before it sees that. */
   function play(change: (w: World) => void): World {
     const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh", "ij"] });
     w.cut(A, "body", 1, 0, 4);
@@ -240,7 +240,7 @@ describe("the mark's holders", () => {
     return w;
   }
 
-  test("let an action pass that had not seen a holder's typing, however many letters, since its edit says it was typed (ruling 32)", () => {
+  test("let an action pass that had not seen the other's typing, however many letters, since its edit says it was typed (ruling 32)", () => {
     for (const word of ["X", "XYZWV"]) {
       const w = play((w) => w.type(B, "body", 3, 1, word));
       holds(w, [/room waiting tab 0's edit 2 \(action\)/, /room pass tab 0's copy edit 3 \(action\)/]);
@@ -248,9 +248,135 @@ describe("the mark's holders", () => {
     }
   });
 
-  test("refuse an action that had not seen a holder's paste, which may be the other copy of the words", () => {
+  test("refuse an action that had not seen the other's paste, which may be the other copy of the words", () => {
     const w = play((w) => w.paste(B, "body", 3, 1));
     holds(w, [/room stale tab 0's copy edit 3 \(action\)/]);
+    assert.deepEqual(secrets(w), []);
+  });
+});
+
+describe("a clipboard belongs to a device, so any of its tabs moves the mark (EDIT-OPUS-11, EDIT-OPUS-12)", () => {
+  /**
+   * A and B cut block "f" at once, so B's cut sets the mark, and both catch
+   * up. Strict: a word a change shows twice in its own tab's view is no
+   * excuse, so each order fails on the guard that kept holders by tab.
+   */
+  function cutTwice(devices: number[]): { w: World; up: (t: number) => void } {
+    const w = new World({ guard: newGuard, tabs: devices.length, devices, body: ["ab", "cde", "f", "gh", "i"], strict: true });
+    const up = (t: number) => {
+      w.send(t);
+      while (w.tabs[t]!.outbox.length > 0) w.process(t);
+    };
+    assert.ok(w.cutBlock(A, "body", 2));
+    up(A);
+    assert.ok(w.cutBlock(B, "body", 2));
+    up(B);
+    for (const t of w.tabs.keys()) catchUp(w, t);
+    return { w, up };
+  }
+  const refused = /room stale tab \d's copy edit \d+ \(action\)/;
+
+  test("X1: A pastes and makes its paste secret, not having seen B paste B's cut in B's other tab", () => {
+    const { w, up } = cutTwice([0, 1, 1]);
+    assert.ok(w.paste(A, "body", 2, 0));
+    up(A);
+    catchUp(w, A);
+    assert.ok(w.paste(C, "body", 0, 0));
+    up(C);
+    assert.ok(w.makeSecret(A, 2, 0, null));
+    up(A);
+    holds(w, [refused]);
+  });
+
+  test("X2: the same with one tab for B, reloaded between its cut and its paste, and X0, without the reload", () => {
+    for (const reload of [true, false]) {
+      const { w, up } = cutTwice([0, 1]);
+      if (reload) {
+        w.reloadTab(B);
+        up(B);
+        catchUp(w, B);
+      }
+      assert.ok(w.paste(A, "body", 2, 0));
+      up(A);
+      catchUp(w, A);
+      assert.ok(w.paste(B, "body", 0, 0));
+      up(B);
+      assert.ok(w.makeSecret(A, 2, 0, null));
+      up(A);
+      holds(w, [refused]);
+    }
+  });
+
+  test("X3: B pastes and makes its paste secret, not having seen A paste A's own cut with B's paste in view", () => {
+    const { w, up } = cutTwice([0, 1]);
+    assert.ok(w.paste(B, "body", 2, 0));
+    up(B);
+    catchUp(w, B);
+    catchUp(w, A);
+    assert.ok(w.paste(A, "body", 0, 0));
+    up(A);
+    assert.ok(w.makeSecret(B, 2, 0, null));
+    up(B);
+    holds(w, [refused]);
+  });
+
+  test("X4: the same with A's undo of its cut in place of its paste", () => {
+    const { w, up } = cutTwice([0, 1]);
+    assert.ok(w.paste(B, "body", 2, 0));
+    up(B);
+    catchUp(w, B);
+    catchUp(w, A);
+    assert.ok(w.undo(A, "body"));
+    up(A);
+    assert.ok(w.makeSecret(B, 2, 0, null));
+    up(B);
+    holds(w, [refused]);
+  });
+
+  test("X5: X1 with A's action first and the paste of B's other tab last", () => {
+    const { w, up } = cutTwice([0, 1, 1]);
+    assert.ok(w.paste(A, "body", 2, 0));
+    up(A);
+    catchUp(w, A);
+    assert.ok(w.paste(C, "body", 0, 0));
+    assert.ok(w.makeSecret(A, 2, 0, null));
+    up(A);
+    catchUp(w, A);
+    up(C);
+    holds(w, [/room stale tab 2's copy edit \d+ of body/]);
+  });
+
+  test("X6: X3 with B's action first and A's paste last", () => {
+    const { w, up } = cutTwice([0, 1]);
+    assert.ok(w.paste(B, "body", 2, 0));
+    up(B);
+    catchUp(w, B);
+    catchUp(w, A);
+    assert.ok(w.paste(A, "body", 0, 0));
+    assert.ok(w.makeSecret(B, 2, 0, null));
+    up(B);
+    up(A);
+    holds(w, [/room stale tab 0's copy edit \d+ of body/]);
+  });
+});
+
+describe("a relay the room wrote into is news to its sender (EDIT-FABLE-18)", () => {
+  test("an action whose tab had not seen the room write anew the words of its own edit's block, then split them off before that relay came, is refused", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh"] });
+    const up = (t: number) => {
+      w.send(t);
+      while (w.tabs[t]!.outbox.length > 0) w.process(t);
+    };
+    // A's edit leaves a mention the server refuses, and the correction writes the words after it anew.
+    w.correctNext(A, 1);
+    assert.ok(w.type(A, "body", 1, 0, "x"));
+    up(A);
+    // Before that relay comes, Enter before "ef" moves the words A sees, which the room has already deleted.
+    assert.ok(w.split(A, "body", 1, 3));
+    up(A);
+    assert.ok(w.makeSecret(A, 2, 0, null));
+    up(A);
+    holds(w, [/room rewrites block 1/, /room waiting tab 0's edit 3 \(action\)/, /room stale tab 0's copy edit 4 \(action\)/]);
     assert.deepEqual(secrets(w), []);
   });
 });
@@ -323,7 +449,7 @@ describe("the relay numbers (D-261225-36)", () => {
 describe("an evening of two people on one page", () => {
   /**
    * A and B delete the same words at once, so whichever reaches the room
-   * second holds the mark. Then B types a letter every 200 ms in another
+   * second sets the mark. Then B types a letter every 200 ms in another
    * paragraph for a minute, one live edit each, while A makes 20 blocks
    * secret, one every 3 s, every message `late` ms on its way each way.
    * With `pastes`, B also pastes words it copied every 10 s. Counts the
@@ -377,20 +503,21 @@ describe("an evening of two people on one page", () => {
     return { a: conflicts(A), b: conflicts(B), secrets: w.docs.length - 1 };
   }
 
-  test("never meet the conflict words though both once deleted the same words, while one types and the other makes 20 blocks secret, either holding the mark (ruling 32)", () => {
-    for (const holder of [B, A]) assert.deepEqual(evening(250, holder), { a: 0, b: 0, secrets: 20 }, `tab ${holder} holds the mark`);
+  test("never meet the conflict words though both once deleted the same words, while one types and the other makes 20 blocks secret, whichever set the mark (ruling 32)", () => {
+    for (const holder of [B, A]) assert.deepEqual(evening(250, holder), { a: 0, b: 0, secrets: 20 }, `tab ${holder}'s cut set the mark`);
   });
 
-  test("meet them at most once for each of a holder's pastes: for an action that had not seen it, or for the paste once it lands after the action", () => {
-    // 4 actions and 2 pastes when this was written.
-    const met = evening(250, B, true);
-    assert.ok(met.a + met.b <= 6 && met.secrets === 20 - met.a, JSON.stringify(met));
-    assert.deepEqual(evening(250, A, true), { a: 0, b: 0, secrets: 20 }, "the typing tab's pastes never move a mark it does not hold, once it had seen it");
+  test("meet them at most once for each of the typing tab's pastes, whichever tab's cut set the mark: for an action that had not seen it, or for the paste once it lands after the action (EDIT-OPUS-11)", () => {
+    // 4 actions and 2 pastes either way when this was written.
+    for (const holder of [B, A]) {
+      const met = evening(250, holder, true);
+      assert.ok(met.a + met.b <= 6 && met.secrets === 20 - met.a, `tab ${holder}'s cut set the mark: ${JSON.stringify(met)}`);
+    }
   });
 });
 
 describe("words somebody copied stay public by their choice", () => {
-  test("U1: a cut undone after another tab moved the same words brings them back where the undoing tab sees both", () => {
+  test("U1: a cut undone after another tab moved the same words brings them back where the undoing tab sees both, and an action that had not seen the undo is refused (EDIT-OPUS-12)", () => {
     const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh", "ij"] });
     w.cut(B, "body", 1, 0, 4);
     w.send(B);
@@ -408,9 +535,9 @@ describe("words somebody copied stay public by their choice", () => {
     w.makeSecret(A, 4, 0, null);
     w.send(A);
     w.process(A);
-    holds(w, [/room pass tab 0's copy edit 3 \(action\)/]);
-    assert.equal(w.text("body"), "abcdefghij", "the undone cut's words, which tab 1 saw twice when it undid");
-    assert.deepEqual(secrets(w), ["cdef"]);
+    holds(w, [/room stale tab 0's copy edit 3 \(action\)/]);
+    assert.equal(w.text("body"), "abcdefghijcdef", "the undone cut's words, which tab 1 saw twice when it undid, stand twice in public");
+    assert.deepEqual(secrets(w), []);
   });
 
   test("U2: an action made while the actor's own view showed the words twice, after another tab's undo", () => {
