@@ -16,7 +16,12 @@ const CLIENT = fileURLToPath(new URL("..", import.meta.url));
  * later, as a state, a hover or a size, and nobody sees that in a review. So
  * one without any of them fails here, unless `OWN_LOOK` says why it has a
  * look of its own. A link may be plain words, whose look globals.css gives to
- * every `a`, but one with colors of its own counts as drawn by hand.
+ * every `a`, but one with colors, an edge, a shadow or a line of its own
+ * counts as drawn by hand. So does a kind beside a `style`, since one of the
+ * two looks is lost: a place's own style goes into the kind's call.
+ *
+ * Names are read once a file, so two of the same name in one file count as
+ * one, and a tag or a role that is computed is not seen.
  */
 const OWN_LOOK: Readonly<Record<string, { sites: number; why: string }>> = {
   "components/Link.tsx a": { sites: 1, why: "the one link of the app, whose look globals.css gives, or the kind that its caller spreads" },
@@ -43,7 +48,7 @@ const ROLES = new Set(["button", "checkbox", "combobox", "link", "menuitem", "me
 /** What draws by a kind: `drawn()` itself, and what gives the row of a Go, a field or a list its kind with a place's own room. */
 const BY_KIND = /\b(drawn|goRow|fieldLook|selectLook)\(/;
 /** What a link sets once it has a look of its own rather than the one of every link. */
-const LOOK = /\b(color|background|backgroundColor|border|borderColor|textDecoration)\s*:/;
+const LOOK = /\b(color|background|backgroundColor|border\w*|boxShadow|outline\w*|textDecoration\w*)\s*:/;
 
 type Node = { type: string; start: number; end: number; [key: string]: unknown };
 type Site = { key: string; at: string };
@@ -51,8 +56,7 @@ type Site = { key: string; at: string };
 const isNode = (value: unknown): value is Node => typeof value === "object" && value !== null && typeof (value as Node).type === "string";
 
 /** Every control of a file that no kind draws. */
-function handDrawn(file: string): Site[] {
-  const text = readFileSync(path.join(CLIENT, file), "utf8");
+function handDrawn(file: string, text: string): Site[] {
   const { program, errors } = parseSync(file, text);
   assert.deepEqual(errors, [], file);
   const words = (node: unknown): string => (isNode(node) ? text.slice(node.start, node.end) : "");
@@ -93,8 +97,9 @@ function handDrawn(file: string): Site[] {
       const type = name === "input" ? plain(value("type")) : "";
       if (!own && !TAPPED.has(name) && !ROLES.has(role) && !has("onClick")) return;
       const spread = given.filter((a) => a.type === "JSXSpreadAttribute").map((a) => inFull(words(a.argument)));
-      if (spread.some((look) => BY_KIND.test(look))) return;
-      if (own && !LOOK.test(inFull(words(value("style"))))) return;
+      const byItsKind = spread.some((look) => BY_KIND.test(look));
+      if (byItsKind && !has("style")) return;
+      if (own && !byItsKind && ![inFull(words(value("style"))), ...spread].some((look) => LOOK.test(look))) return;
       sites.push({ key: [file, name, type, TAPPED.has(name) ? "" : role].filter(Boolean).join(" "), at: at(node) });
     }
     if (node.type === "CallExpression" && /(^|\.)createElement$/.test(words(node.callee))) {
@@ -107,11 +112,32 @@ function handDrawn(file: string): Site[] {
 }
 
 const files = readdirSync(CLIENT, { recursive: true, encoding: "utf8" }).filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$|Testing\.tsx?$|controlSamples\.tsx$/.test(file));
-const sites = files.sort().flatMap(handDrawn);
+const sites = files.sort().flatMap((file) => handDrawn(file, readFileSync(path.join(CLIENT, file), "utf8")));
 
 test("every control is drawn by its kind, or OWN_LOOK says why not", () => {
   const left = sites.filter(({ key }) => !(key in OWN_LOOK));
   assert.equal(left.length, 0, `${left.length} controls are drawn by hand:\n${left.map(({ at, key }) => `  ${at}  ${key.slice(key.indexOf(" ") + 1)}`).join("\n")}`);
+});
+
+test("a look by hand is found in each shape it can take, and one by a kind is not", () => {
+  const byHand = {
+    "a look of its own": '<button style={{ background: "red" }}>Go</button>',
+    "a style after the kind, which takes the whole look away": '<button {...drawn(kinds.act)} style={{ background: "red" }}>Go</button>',
+    "a style before the kind, which the look takes away": '<button style={{ flexShrink: 0 }} {...drawn(kinds.act)}>Go</button>',
+    "a link's kind and a style": '<Link to="/" {...drawn(kinds.goLine)} style={{ flexShrink: 0 }}>Go</Link>',
+    "a link's edge": '<Link to="/" style={{ borderWidth: 2, borderStyle: "solid" }}>Go</Link>',
+    "a link's shadow": '<Link to="/" style={{ boxShadow: "0 0 0 1px red" }}>Go</Link>',
+    "a link's outline": '<Link to="/" style={{ outlineOffset: 4 }}>Go</Link>',
+    "a link's line under its words": '<Link to="/" style={{ textDecorationLine: "none" }}>Go</Link>',
+    "a link's spread": '<Link to="/" {...{ style: { background: "red", color: "white" } }}>Go</Link>',
+  };
+  const byKind = {
+    "a kind with the place's own room": '<button {...drawn(kinds.act, "rest", { flexShrink: 0 })}>Go</button>',
+    "a plain link with a finger's room": '<Link to="/" style={{ padding: 12, minHeight: 44 }}>Go</Link>',
+  };
+  const found = (samples: Readonly<Record<string, string>>) => Object.entries(samples).flatMap(([name, text]) => (handDrawn("sample.tsx", `export const sample = ${text};`).length > 0 ? [name] : []));
+  assert.deepEqual(found(byHand), Object.keys(byHand));
+  assert.deepEqual(found(byKind), []);
 });
 
 test("OWN_LOOK names what is there and no more", () => {
