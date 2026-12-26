@@ -233,7 +233,10 @@ export async function storePage(tx: Queryable, deps: PageDeps, campaignId: strin
   const named = await planLabels(tx, campaignId, rows, documentSources(secrets.body, secrets.secrets), save.newLinks, held.kept);
   if (named.refused.length > 0) throw linksRefused(named.refused);
   setLabels(secrets, named.labels);
-  checkState(secrets);
+  // A room's store takes what the room accepted: a part past its bound that no edit raised (D-261225-28), or that a
+  // rename's longer label took there, is stored, refused only for the budget, the disk and the campaign's states, which
+  // the edit check cannot know (LIVE-ASTRA-09). The save keeps its strict check.
+  if (room === null) checkState(secrets);
   const renewed = await renewedLinks(tx, campaignId, pageId, renamed, rows);
   // The links follow every secret the state holds, a kept one from its stored body, so a public occurrence can take a
   // kept secret's row. A kept secret's uses stay as stored, so the images' sources are the public body and the secrets
@@ -349,7 +352,7 @@ async function planSave(tx: Queryable, campaignId: string, pageId: string, page:
   const stored = await storedSecrets(tx, campaignId, pageId, [...save.secrets.map((s) => s.id), ...deleted]);
   const plan = planSecrets(save.body, save.secrets, stored, deleted, places);
   const renamed = renewShared(plan);
-  checkState(plan);
+  if (places === null) checkState(plan);
   return { plan, renamed };
 }
 
