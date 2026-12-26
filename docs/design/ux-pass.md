@@ -374,6 +374,9 @@ same kinds and signs, so someone who uses both apps learns them once.
   where they stand.
 - **A link is a real link,** so it opens in a new tab when asked to, also
   where a whole row taps.
+- **Nothing is drawn by hand.** `client/components/rawControls.test.ts` reads
+  the client's source and fails on a control that no kind draws, but for the
+  few it names, each with its reason.
 
 **What an Add opens or a list empties keeps its place.** A field with
 nothing in it is one line, a plus and its name, with no label above it. Once
