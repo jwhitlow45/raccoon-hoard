@@ -318,6 +318,33 @@ describe("a room's stores", () => {
     await t.r.stop();
   });
 
+  test("try again every document whose store failed before the room's retry came, a throw or a refusal, in either order (LIVE-ASTRA-13)", async () => {
+    const failures: Record<string, Array<"throw" | "refuse">> = { "two throws": ["throw", "throw"], "a refusal, then a throw": ["refuse", "throw"], "a throw, then a refusal": ["throw", "refuse"] };
+    for (const [name, fails] of Object.entries(failures)) {
+      const left = [...fails];
+      const t = storing({
+        secrets: ["s1"],
+        retryMs: 100,
+        outcome: (ask) => {
+          const fail = left.shift();
+          if (fail === "throw") throw new Error("the store's connection went");
+          if (fail === "refuse") return { refused: "storage_full" };
+          return { stored: 5, svs: new Map([...ask.docs].map((d) => [d, new Uint8Array([0])])) };
+        },
+      });
+      const rm = await opened(t.r);
+      t.r.accepted(rm, edit("a1", 1, { body: true }));
+      await wait(15);
+      t.r.accepted(rm, edit("a1", 2, { s1: true }));
+      await wait(15);
+      assert.deepEqual(t.asks.map((a) => [...a.docs]), [["body"], ["s1"]], `${name}: both failed before the first retry`);
+      await wait(300);
+      assert.deepEqual(new Set(t.asks.slice(2).flatMap((a) => [...a.docs])), new Set(["body", "s1"]), `${name}: the retry took both`);
+      assert.equal(t.r.unstoredOf(rm).size, 0, name);
+      await t.r.stop();
+    }
+  });
+
   test("leave the registry at a store that found another revision, telling its subscriptions to load it again", async () => {
     const t = storing({ outcome: () => ({ changed: true }) });
     const rm = await opened(t.r);
