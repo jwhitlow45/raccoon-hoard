@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import * as Y from "yjs";
 import { SECRETS_MAX } from "../editor/check.ts";
 import { MAX_FRAME_BYTES } from "./limits.ts";
-import { ClientMessage, EDIT_BOUNDS, EDIT_SLICE_MAX, EditMessage, EditPieceMessage, openMessage, STATE_VECTOR_MAX, type HeldDoc } from "./messages.ts";
+import { ClientMessage, EDIT_BOUNDS, EDIT_SLICE_MAX, EditMessage, EditPieceMessage, openMessage, STATE_VECTOR_MAX, type HeldDoc, type RefusedMessage } from "./messages.ts";
 
 /**
  * The `open` a tab sends fits one frame whatever the page holds (docs/design/m5-coediting.md, section 5.3,
@@ -108,5 +108,31 @@ describe("an edit", () => {
 
   test("goes outside the socket's union until part C's last piece, so the socket closes it 4003", () => {
     assert.ok(!ClientMessage.safeParse(live).success);
+  });
+});
+
+describe("a refusal", () => {
+  test("carries each field with its own reason alone, which the type checker holds (EDIT-FABLE-23)", () => {
+    const page = randomUUID();
+    const passes: RefusedMessage[] = [
+      { t: "refused", page, n: 1, why: "too_big", part: "body" },
+      { t: "refused", page, n: 2, why: "gone", doc: "body" },
+      { t: "refused", page, n: 3, why: "busy", retry: 2 },
+      { t: "refused", page, n: 4, why: "secret_limit", max: 50_000 },
+      { t: "refused", page, n: 5, why: "stale", waiting: true },
+      { t: "refused", page, n: 6, why: "stale" },
+      { t: "refused", page, n: 7, why: "invalid" },
+    ];
+    const fails = [
+      // @ts-expect-error `part` comes with `too_big` alone.
+      { t: "refused", page, n: 8, why: "stale", part: "body" } satisfies RefusedMessage,
+      // @ts-expect-error `too_big` names its part.
+      { t: "refused", page, n: 9, why: "too_big" } satisfies RefusedMessage,
+      // @ts-expect-error `waiting` comes with `stale` alone.
+      { t: "refused", page, n: 10, why: "invalid", waiting: true } satisfies RefusedMessage,
+      // @ts-expect-error `busy` says when to try again.
+      { t: "refused", page, n: 11, why: "busy" } satisfies RefusedMessage,
+    ];
+    assert.equal(passes.length + fails.length, 11);
   });
 });
