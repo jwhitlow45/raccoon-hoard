@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { editorExtensions } from "#shared/editor/extensions.ts";
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { Audience, LinkMap, Page } from "#shared/pages.ts";
-import { OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
+import { fieldOf, OTHER_NAMES, type PageType } from "#shared/pageTypes.ts";
 import { Add, AddLine } from "../components/Add.tsx";
 import { AskStep } from "../components/AskStep.tsx";
 import { Button } from "../components/Button.tsx";
@@ -39,6 +39,7 @@ import { navigate } from "../lib/navigation.ts";
 import { pagePath } from "../lib/router.ts";
 import { TRASH_WORDS, trashedMeanwhileWords } from "../lib/trashWords.ts";
 import { sizeNote } from "../lib/pageSize.ts";
+import { partOf } from "../lib/typedEdits.ts";
 import { takePageMade } from "../lib/pageMade.ts";
 import { goesAgain, strays, TITLE, unsentDrafts, unsentProperties } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
@@ -1732,7 +1733,7 @@ function StrayTexts({ store, type, onDevice }: { store: PageStore; type: PageTyp
   return strays(state).map(([key, value]) => <KeptLine key={key} field={{ key, label: keptLabel(key), value }} type={type} onDevice={onDevice} drop={() => store.dispatch({ type: "drop", key })} />);
 }
 
-/** A field value the page's type no longer has, kept on this device or in this tab alone, with **Copy my text** and **Discard** (Appendix G). */
+/** A value kept apart on this device or in this tab alone, as one whose field the page's type no longer has, with **Copy my text** and **Discard** (Appendix G). */
 function KeptLine({ field, type, onDevice = true, drop }: { field: KeptField; type: PageType; onDevice?: boolean; drop: ((key: string) => void) | null }) {
   const [copied, setCopied] = useState(false);
   // A refused clear has no text to copy, only **Discard** (M3D-ASTRA-20).
@@ -1743,7 +1744,7 @@ function KeptLine({ field, type, onDevice = true, drop }: { field: KeptField; ty
     field.key === TITLE && typeof field.value === "string" && field.why !== undefined
       ? keptTitleWords(field.value, field.why)
       : onDevice
-        ? keptFieldWords(field.label, type, field.why, cleared, field.removed, added, field.respelled)
+        ? keptFieldWords(field.label, fieldOf(type, partOf(field.key)) === undefined ? type : null, field.why, cleared, field.removed, added, field.respelled)
         : strayWords(field.label, type);
   const copy = !cleared && <Button onClick={() => void copyPlain(keptText(field)).then(setCopied)}>{EDITOR_WORDS.copyMyText}</Button>;
   return (

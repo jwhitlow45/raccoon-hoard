@@ -50,5 +50,6 @@ test("the page's status says Saved only once none of its writes is on its way an
 
 test("a text whose field is gone says where it is, on this device or in this tab alone (SAY-FABLE-18)", () => {
   assert.equal(keptFieldWords("Status", "place"), "Status isn't part of a Place any more, so your change to it wasn't saved. It's kept on this device.");
+  assert.equal(keptFieldWords("Status", null), "Your change to Status wasn't saved. It's kept on this device.", "once the page's type has the field again");
   assert.equal(strayWords("Status", "place"), "Status isn't part of a Place any more, so your change to it wasn't saved. It's still in this tab.");
 });

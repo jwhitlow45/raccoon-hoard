@@ -1315,12 +1315,15 @@ describe("unsaved edits kept on the device", () => {
       await waitFor("the copy", () => copyHolds(page, '"status":"dead"'));
       await page.close();
       // Another device makes the page a Handout, which has no Status.
-      const changed = await fetch(`${server.origin}/api/campaigns/${campaign.id}/pages/${made.id}/type`, {
-        method: "POST",
-        headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${dm.cookie}`, [PAGE_SESSION_HEADER]: await sessionOf(dm) },
-        body: JSON.stringify({ type: "handout" }),
-      });
-      assert.equal(changed.status, 200);
+      const become = async (type: string) => {
+        const changed = await fetch(`${server.origin}/api/campaigns/${campaign.id}/pages/${made.id}/type`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: server.origin, cookie: `hoard=${dm.cookie}`, [PAGE_SESSION_HEADER]: await sessionOf(dm) },
+          body: JSON.stringify({ type }),
+        });
+        assert.equal(changed.status, 200);
+      };
+      await become("handout");
       await context.setOffline(false);
       const again = await openPage(context, `/c/${campaign.id}/pages/${made.id}`);
       const words = "Status isn't part of a Handout any more, so your change to it wasn't saved. It's kept on this device.";
@@ -1338,10 +1341,18 @@ describe("unsaved edits kept on the device", () => {
       await step.waitFor({ state: "detached" });
       assert.equal(await focusedText(again), "Discard");
       assert.equal((await kept(again)).copies.length, 1, "Cancel keeps it");
+      // A Person again, which has a Status: the line goes on keeping the change, and gives no reason that isn't so any more.
+      await become("person");
+      await again.reload();
+      const back = again.getByText("Your change to Status wasn't saved. It's kept on this device.", { exact: true });
+      await back.waitFor({ timeout: 20_000 });
+      assert.equal(await again.getByText("isn't part of", { exact: false }).count(), 0);
+      await waitFor("the page to say Not saved yet still", async () => (await status(again)) === "Not saved yet" || null);
+      await layoutOk(again, PHONE, "field-back");
       await again.getByRole("button", { name: "Discard", exact: true }).tap();
       await layoutOk(again, PHONE, "field-discard");
       await step.getByRole("button", { name: "Discard", exact: true }).tap();
-      await waitFor("the line gone", async () => (await again.getByText(words).count()) === 0 || null);
+      await waitFor("the line gone", async () => (await back.count()) === 0 || null);
       await waitFor("the page to say Saved", async () => (await status(again)) === "Saved" || null);
       await waitFor("the copy deleted", async () => (await kept(again)).copies.length === 0 || null);
     } finally {
