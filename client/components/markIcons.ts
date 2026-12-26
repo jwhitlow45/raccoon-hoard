@@ -10,8 +10,13 @@ import type { StatusMark } from "#shared/pageTypes.ts";
  * keeps outside React.
  */
 
-/** One element of an icon: its tag and its attributes. */
-export type Shape = readonly ["path", { d: string }] | readonly ["circle", { cx: string; cy: string; r: string }];
+/** One element of an icon: its tag and its attributes, as Lucide's file has them. */
+export type Shape =
+  | readonly ["path", { d: string }]
+  | readonly ["circle", { cx: string; cy: string; r: string }]
+  | readonly ["line", { x1: string; x2: string; y1: string; y2: string }]
+  | readonly ["polyline", { points: string }]
+  | readonly ["rect", { width: string; height: string; x: string; y: string; rx: string }];
 
 export const MARK_SHAPES: Readonly<Record<StatusMark, readonly Shape[]>> = {
   dead: [
@@ -35,13 +40,18 @@ export const MARK_SHAPES: Readonly<Record<StatusMark, readonly Shape[]>> = {
 /** The icon's own attributes, as Icon.tsx draws every icon. */
 const SVG_ATTRS = { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" } as const;
 
-/** A Status mark's icon as a React element, drawn as Icon.tsx draws it. */
-export function markIconElement(mark: StatusMark, size: number): ReactElement {
+/** An icon as a React element, drawn as Icon.tsx draws every icon, in the color of the text around it or in one of its own. */
+export function iconElement(shapes: readonly Shape[], size: number, color?: string): ReactElement {
   return createElement(
     "svg",
-    { width: size, height: size, viewBox: SVG_ATTRS.viewBox, fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true", style: { flex: "0 0 auto" } },
-    MARK_SHAPES[mark].map(([tag, attrs], i) => createElement(tag, { key: i, ...attrs })),
+    { width: size, height: size, viewBox: SVG_ATTRS.viewBox, fill: "none", stroke: color ?? "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true", style: { flex: "0 0 auto" } },
+    shapes.map(([tag, attrs], i) => createElement(tag, { key: i, ...attrs })),
   );
+}
+
+/** A Status mark's icon as a React element. */
+export function markIconElement(mark: StatusMark, size: number): ReactElement {
+  return iconElement(MARK_SHAPES[mark], size);
 }
 
 const SVG = "http://www.w3.org/2000/svg";
