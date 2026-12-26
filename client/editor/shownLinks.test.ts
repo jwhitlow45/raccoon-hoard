@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, mock, test } from "node:test";
 import type { LinkMap } from "#shared/pages.ts";
-import { onceComposed, WORD_MS } from "./composing.ts";
+import { onceComposed, WORD_MS, wordEnded } from "./composing.ts";
 import { LinkView } from "./linkView.ts";
 import { ShownLinks } from "./shownLinks.ts";
 
@@ -83,6 +83,41 @@ test("a change waiting while words are put together one after another is made af
   pm.dom.dispatchEvent(new Event("compositionend"));
   pass(20);
   assert.equal(made.length, 1);
+});
+
+test("a change asked for right as a word ends waits until ProseMirror has put the word away, or the next one after it", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const pm = editor();
+  let made = 0;
+  const end = () => {
+    wordEnded(pm);
+    pm.composing = false;
+  };
+  pm.composing = true;
+  end();
+  onceComposed(pm, () => made++);
+  assert.equal(made, 0, "ProseMirror still reads the word's last letters");
+  await turn();
+  mock.timers.tick(19);
+  onceComposed(pm, () => made++);
+  assert.equal(made, 0);
+  mock.timers.tick(20);
+  assert.equal(made, 2);
+  onceComposed(pm, () => made++);
+  assert.equal(made, 3, "at once again");
+  // The next word begins before the first is put away, so the change waits for that one too.
+  pm.composing = true;
+  end();
+  onceComposed(pm, () => made++);
+  await turn();
+  pm.composing = true;
+  mock.timers.tick(WORD_MS);
+  assert.equal(made, 3);
+  end();
+  pm.dom.dispatchEvent(new Event("compositionend"));
+  await turn();
+  mock.timers.tick(20);
+  assert.equal(made, 4);
 });
 
 test("the links are drawn again in a turn of their own, once for all of a turn's changes, and never inside the change", async () => {

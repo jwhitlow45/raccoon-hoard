@@ -1,3 +1,5 @@
+import { Plugin } from "@tiptap/pm/state";
+
 /*
  * An input method puts a word together from several keys, as Japanese and
  * Chinese need and as a phone's keyboard does with every word. Until the
@@ -19,6 +21,37 @@ export type Composing = { readonly composing: boolean; readonly isDestroyed: boo
  */
 const PUT_AWAY_MS = 20;
 
+/** The editors whose last word has just ended and which ProseMirror has not put away yet, each with that end. */
+const ENDING = new WeakMap<object, object>();
+
+/** Notes that a word ended in an editor, until ProseMirror has put it away. */
+export function wordEnded({ dom }: Pick<Composing, "dom">): void {
+  const end = {};
+  ENDING.set(dom, end);
+  // In a turn of its own, which comes after ProseMirror's hearing of the end, so this timer comes after its own too.
+  queueMicrotask(() =>
+    setTimeout(() => {
+      if (ENDING.get(dom) === end) ENDING.delete(dom);
+    }, PUT_AWAY_MS),
+  );
+}
+
+/** Notes each word's end, for a change asked for right after it (`onceComposed()`). */
+export const wordEnds = (): Plugin =>
+  new Plugin({
+    props: {
+      handleDOMEvents: {
+        compositionend(view) {
+          wordEnded(view);
+          return false;
+        },
+      },
+    },
+  });
+
+/** Whether a word is being put together, or was a moment ago and ProseMirror still reads its last letters. */
+const wordGoesOn = (view: Composing): boolean => view.composing || ENDING.has(view.dom);
+
 /** How long a change waits at most to ask again whether a word is done, for one that ends with no event, as ProseMirror ends a word on Android that rests for 5 seconds. */
 export const WORD_MS = 300;
 
@@ -30,7 +63,7 @@ export const WORD_MS = 300;
  * Answers what gives a waiting change up.
  */
 export function onceComposed(view: Composing, change: () => void): () => void {
-  if (!view.composing) {
+  if (!wordGoesOn(view)) {
     if (!view.isDestroyed) change();
     return () => {};
   }
@@ -45,12 +78,13 @@ export function onceComposed(view: Composing, change: () => void): () => void {
     view.dom.removeEventListener("compositionend", ended);
   };
   const look = () => {
-    if (view.composing && !view.isDestroyed) return lookIn(WORD_MS);
+    // One asked for in the very turn a word ended looks a moment before that word is put away.
+    if (wordGoesOn(view) && !view.isDestroyed) return lookIn(view.composing ? WORD_MS : 0);
     stop();
     if (!view.isDestroyed) change();
   };
   view.dom.addEventListener("compositionend", ended);
-  lookIn(WORD_MS);
+  lookIn(view.composing ? WORD_MS : PUT_AWAY_MS);
   return stop;
 }
 

@@ -12,6 +12,7 @@ import { EDITOR_WORDS } from "../lib/editorWords.ts";
 import type { ImageSource } from "../lib/imageAdds.ts";
 import { checkImageFile, PickError } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
+import { wordEnds } from "./composing.ts";
 import { imagesIn, placeAt, placeAtCursor, type AddingPlace } from "./imageAdding.ts";
 import { PastedImages, takeMarkers, type PastedPlace } from "./pastedImages.ts";
 import { joinLinks, typedInLink } from "./linkRange.ts";
@@ -657,9 +658,9 @@ export const HoardEditor = Extension.create<{ onNote: (words: string | null) => 
   },
 });
 
-/** Typing beside a name in a link (`typedInLink()`) and over text that touches one (`typeOver()`), after every other extension's rules, so Markdown typed there still counts. */
+/** Typing beside a name in a link (`typedInLink()`) and over text that touches one (`typeOver()`), and the end of each composed word (`wordEnds()`), after every other extension's rules, so Markdown typed there still counts. */
 export const TypedInLink = Extension.create({
   name: "typedInLink",
   priority: 1,
-  addProseMirrorPlugins: () => [typedInLink(), typeOver()],
+  addProseMirrorPlugins: () => [typedInLink(), typeOver(), wordEnds()],
 });
