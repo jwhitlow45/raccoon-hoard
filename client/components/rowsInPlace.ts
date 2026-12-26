@@ -279,7 +279,12 @@ const ACTS = ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "keyd
 let acting = false;
 
 function hearAct(e: Event): void {
-  if (!e.isTrusted || acting) return;
+  if (e.isTrusted) actedHere();
+}
+
+/** Says that the person here did what the page now answers, where none of `ACTS` tells of it, as a phone's Back or a screen reader that moves the focus. */
+export function actedHere(): void {
+  if (acting) return;
   acting = true;
   setTimeout(() => (acting = false));
 }

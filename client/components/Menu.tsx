@@ -6,7 +6,7 @@ import { Sign } from "./Button.tsx";
 import { selectOff, selectStyle } from "./Field.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
-import { underSheet, useMenuGuard, useUnderSheet } from "./rowsInPlace.ts";
+import { actedHere, underSheet, useMenuGuard, useUnderSheet } from "./rowsInPlace.ts";
 import { Words } from "./Words.tsx";
 
 /*
@@ -85,19 +85,24 @@ type CloseWatcherLike = { onclose: (() => void) | null; destroy: () => void };
  * somewhere else, and on the browser's Back. An Android phone's Back closes
  * it and stays on the page, as it does with the app's sheets, where the
  * browser has a CloseWatcher. Anywhere else Back leaves the page. Under a
- * sheet Escape is the sheet's.
+ * sheet Escape is the sheet's. The person closes it by each of these, so
+ * their next press counts at once (`useGuardAsTaken()`).
  */
 export function useClosesOutside(open: boolean, box: RefObject<HTMLElement | null>, button: RefObject<HTMLElement | null>, close: () => void): void {
   const latest = useRef(close);
   latest.current = close;
   useEffect(() => {
     if (!open) return;
+    const shut = () => {
+      actedHere();
+      latest.current();
+    };
     const outside = (e: Event) => {
       const at = e.target as Node;
-      if (!box.current?.contains(at) && !button.current?.contains(at)) latest.current();
+      if (!box.current?.contains(at) && !button.current?.contains(at)) shut();
     };
     const back = () => {
-      latest.current();
+      shut();
       button.current?.focus();
     };
     const escape = (e: KeyboardEvent) => {
@@ -106,20 +111,19 @@ export function useClosesOutside(open: boolean, box: RefObject<HTMLElement | nul
       e.preventDefault();
       back();
     };
-    const left = () => latest.current();
     const Watcher = (window as unknown as { CloseWatcher?: new () => CloseWatcherLike }).CloseWatcher;
     const watcher = Watcher === undefined ? null : new Watcher();
     if (watcher !== null) watcher.onclose = back;
     document.addEventListener("pointerdown", outside);
     document.addEventListener("focusin", outside);
     document.addEventListener("keydown", escape);
-    window.addEventListener("popstate", left);
+    window.addEventListener("popstate", shut);
     return () => {
       watcher?.destroy();
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("focusin", outside);
       document.removeEventListener("keydown", escape);
-      window.removeEventListener("popstate", left);
+      window.removeEventListener("popstate", shut);
     };
   }, [open, box, button]);
 }

@@ -145,6 +145,46 @@ describe("the page's menu", () => {
     });
   }
 
+  /** The middle of the button that says who sees the page, which the open menu lies over. */
+  const under = async (page: Page, menu: Locator): Promise<{ x: number; y: number }> => {
+    const box = (await page.getByRole("button", { name: /^Who sees this page/ }).boundingBox())!;
+    const over = (await menu.boundingBox())!;
+    // As far to its right as both reach.
+    const at = { x: Math.min(box.x + box.width, over.x + over.width) - 8, y: box.y + box.height / 2 };
+    assert.ok(at.x > Math.max(box.x, over.x) && at.y > over.y && at.y < over.y + over.height, `the menu lies over it: ${JSON.stringify([box, over])}`);
+    return at;
+  };
+
+  for (const { how, closes } of [
+    // The browser tells of it by an event, during which React draws at once.
+    {
+      how: "a phone's Back closed it",
+      closes: (page: Page) =>
+        page.evaluate(() => {
+          const back = new EventTarget();
+          back.addEventListener("close", () => (globalThis as unknown as { __watchers: Array<{ onclose: () => void }> }).__watchers[0]!.onclose());
+          back.dispatchEvent(new Event("close"));
+        }),
+    },
+    { how: "a screen reader took the focus elsewhere", closes: (page: Page) => page.getByRole("textbox", { name: "Title" }).evaluate((el) => (el as unknown as { focus(): void }).focus()) },
+  ])
+    test(`a tap where the menu stood counts right after ${how}`, async () => {
+      const { context, page, menu, actions } = await openPage(PHONE, "Fen Finch");
+      try {
+        await holdClock(page);
+        await actions.tap();
+        await menu.waitFor();
+        await pastDoubleTap(page);
+        const at = await under(page, menu);
+        await closes(page);
+        await menu.waitFor({ state: "detached" });
+        await page.touchscreen.tap(at.x, at.y);
+        await page.getByRole("dialog").waitFor();
+      } finally {
+        await context.close();
+      }
+    });
+
   test("Preview as opens its rows right under itself, all alike, and Change type its step only once another type is picked", async () => {
     const { context, page, menu, actions } = await openPage(PHONE, "Old Pym");
     try {
