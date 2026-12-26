@@ -141,7 +141,7 @@ The access table is the projection's answer at each open, kept exact by holds an
 | --- | --- | --- |
 | A page's audience narrowed, **Hide again** | The page | Each socket that lost the page gets `closed` with `gone` |
 | A secret's audience narrowed | The page | Each socket that lost the secret gets an `update` that removes it, with its list of secret IDs, and drops the secret's document |
-| A page or secret shared, **Reveal now** | The page | Each socket on the page that gained a secret gets it with its anchor, its list and its link and image facts, and 5b's notice follows |
+| A page or secret shared | The page | Each socket on the page that gained a secret gets it with its anchor, its list and its link and image facts, and 5b's notice follows |
 | A title's or a field's audience changed (the audience route's `title` and `field` items) | The page | No document changes, and 5b's notice reads which items each member reads before and after |
 | Trash | The page | Readers get `gone`, and writers `mode` read with `trashed` |
 | **Restore** | The page | Writers on the page get `mode` edit back |

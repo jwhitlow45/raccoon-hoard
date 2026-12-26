@@ -171,18 +171,18 @@ Tiers:
 - Everything has an audience: each page, secret block, field value, note, Journal page and log entry. The audiences are **Only you** (the DM, or **Only the DMs** where there are co-DMs) or **Only me** (a player), **The party**, and chosen players, shown as **Shared with Bree**. A player also has **Me and the DM**.
 - Each audience shows in words, with its color and icon: amber with a lock for only you or only me, no tint with an eye for the party, and blue with an eye for chosen players, named. Color never stands alone.
 - A DM's new page starts as only you, and a player's new note as only me. The picker remembers each person's last choice for notes.
-- A row of chips under each title says who sees what: "The party sees this page" (a button that changes it), "1 secret only you see", "1 shared with Bree".
+- A row of chips under each title says who sees what: "The party sees this page" (a button that changes it), "Only you: 2 secrets, 1 value", "Bree: 1 secret".
 - Secret blocks:
   - **Add a secret**, `/secret`, or select text and **Make secret** (Saga20). A secret only you see has an amber dashed border, and one shared with chosen players a blue one.
   - A reader outside a secret's audience receives nothing of it: no gap, marker or count. A revealed secret reads as ordinary text to its readers.
   - A secret keeps its place when the text around it changes. A player who deletes the text around a secret they cannot see leaves the secret in place: it moves to the nearest position left, and the DM sees it there.
 - Alias names: a page can show players another title, such as "The Harbormaster" for Mira Vell, until the DM reveals the real one. Links, search, the index and the jump box use the alias for those readers, and the real name never matches their search.
 - DM-only field values: a field can show players one value and the DM another (Status: Alive for the party, Dead for the DM), or stay DM only.
-- **Reveal…** on a secret, an alias, a field value or a page opens a small panel:
-  - The whole party, or chosen players.
+- The label of a secret, an alias, a field value or a page, which says who sees it, opens a small panel:
+  - **Only you**, **The party** or **Chosen players**.
   - A line on what happens: "They see it right away, with a notice. You can hide it again, but anyone who read it will remember."
-  - **Reveal now**, **Save for Session 12** or **Cancel**.
-- Each reveal is recorded with its time and the session it happened in. **Hide again** narrows the audience and says plainly that readers may remember.
+  - The button that says who learns it, **Share with the party** or **Share with Bree**, then **Save for Session 12** or **Cancel**.
+- Each reveal is recorded with its time and the session it happened in. The same panel hides it again, with **Hide from Bree**, and says plainly that readers may remember.
 - A reveal reaches each player's device at once, with a notice, and goes in their **New for you** list (section 13).
 - **Preview as** a player shows a page exactly as that player's device receives it, from the server.
   - A banner reads "Previewing as Bree. This is exactly what Bree sees. Editing is off while you preview", with **Back to DM view**.
@@ -250,7 +250,7 @@ Tiers:
   - **Where we stop** holds the cliffhanger the DM aims to end the session on (ScribesBlade).
 - Secrets and clues:
   - Each item is a secret on the plan, or a link to a secret, page, handout or map elsewhere in the campaign.
-  - **Save for Session 12** in any **Reveal…** panel adds that item to Session 12's checklist.
+  - **Save for Session 12** in the panel of who sees an item (section 5) adds that item to Session 12's checklist.
   - During play, each item reveals with one tap after the usual choice of who, and revealing ticks it.
   - At **End session**, every item left unrevealed rolls forward to the next session's plan, marked "From Session 11".
 - **Start session**, under the title, "Starts the clock and opens the log here and on your phone". The clock shows on each DM's devices until **End session**.

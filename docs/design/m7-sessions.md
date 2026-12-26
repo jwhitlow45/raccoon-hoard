@@ -363,7 +363,7 @@ Every answer the queue can meet is a retry, a pause or final. **Retry**, after t
 
 ### 5.8 Secrets and clues
 
-**Saving.** Every **Reveal…** panel of milestone 4, a page's, a secret's, a real name's and a field value's, gains **Save for Session 12** for a DM beside **Reveal now** and **Cancel**, the panels of the DMs' parts of a Player's Character page included, naming the next session's short name, or **Save for the next session** when none is planned. It sends `POST .../sessions/clues` with the item and leaves the item as it is: its audience, history and times are untouched, so no reader can tell it was saved (D-261222-311). Saving an item already open on a checklist answers `200` with that one. The line says "Saved for Session 12. It's on that session's plan." with **Undo**. **Add a note** on a checklist writes a note there.
+**Saving.** Every audience picker of milestone 4, a page's, a secret's, a real name's and a field value's, gains **Save for Session 12** for a DM beside **Share with the party** and **Cancel**, the pickers of the DMs' parts of a Player's Character page included, naming the next session's short name, or **Save for the next session** when none is planned. It sends `POST .../sessions/clues` with the item and leaves the item as it is: its audience, history and times are untouched, so no reader can tell it was saved (D-261222-311). Saving an item already open on a checklist answers `200` with that one. The line says "Saved for Session 12. It's on that session's plan." with **Undo**. **Add a note** on a checklist writes a note there.
 
 **The checklist** shows on a session's Plan and Reveal tabs. On the next session it lists first every open item saved for a session that is played, in the trash or deleted, or for none, each marked "From Session 11" with the session it was saved for, or with none "Saved from Mira Vell", or for a note "Saved earlier", then its own items in the order they were added. On any other planned session it lists its own items alone, and on a played session its own items with what became of each. So an item rolls forward at each read, from session to session until it is ticked, and **End session** writes nothing to the checklist (D-261222-312). Each open item shows its target's title as the DM reads it and what it is, "A secret on Mira Vell", "Mira Vell's real name", "Status of Mira Vell" or "The Sunken Temple", "In the trash" when its page is, **Reveal…**, a box to tick by hand and **Remove**. An untick by hand, or an **Undo** that reopens items, leaves an item done when its target was saved again since and is open on a checklist, which `session_clues_target` would otherwise refuse, so one target never has two open items and the open one keeps its place. An item reads only while the DM reads its target's page, so one on a page its owner made Only me leaves the list and every count as a deleted one does, and comes back with the page. The checklist has no live message: a tab reads it again when it opens, when it comes back into focus and after each write's answer, as it does spare names.
 
@@ -464,7 +464,7 @@ They follow ux-pass.md section 2 and milestones 3 to 5: phones first, 44 px targ
 - **The homes**: the DM's next session card, a Player's last recap and the DMs' phone bar.
 - **The Log tab**: the entries, the field with its switch, its two states and the chips, "Not sent yet", the entry menu, **Change time**'s clock picker, kept text after a refusal and **Earlier entries**.
 - **The Reveal tab**: the checklist with **Reveal…**, the boxes and "From Session 11", and "Revealed this session".
-- **The Reveal… panel**: **Save for Session 12** beside **Reveal now** and **Cancel**.
+- **The audience picker**: **Save for Session 12** beside **Share with the party** and **Cancel**.
 - **The header's clock** and the bar with **Open the log** on DM devices.
 - **Spare names** on the Sessions list.
 - **Open beside**: columns, sheets, **Close** and **Open here**.
@@ -734,9 +734,9 @@ IDs are lowercase version 4 UUIDs, times ISO 8601 with milliseconds, a request's
 | | empty | "Nothing saved for this session. Use Save for Session 12 in any Reveal… panel, or add a note." |
 | | `checklist_full` | "This checklist is full. Tick or remove an item first." |
 | | `no_session_running` | "Start the session to reveal this note." |
-| Reveal… panel | for a DM | **Save for Session 12**, or **Save for the next session** |
+| The audience picker | for a DM | **Save for Session 12**, or **Save for the next session** |
 | | saved | "Saved for Session 12. It's on that session's plan." with **Undo**, or "Already on Session 12's plan." |
-| Reveal… panel | adds readers to the session | "Bree can't read Session 12 yet. Revealing this also shows her the session: its title, date, cover, text and the party's log entries." |
+| The audience picker | adds readers to the session | "Bree can't read Session 12 yet. Revealing this also shows her the session: its title, date, cover, text and the party's log entries." |
 | Log tab | the party can't read the session | "The party can't read this session yet." with **Share session** |
 | Checklist | a note's **Undo** that leaves the session to a reader | "Bree can still read Session 12." |
 | Reveal tab | heading | "Revealed this session" |

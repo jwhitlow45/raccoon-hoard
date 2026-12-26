@@ -470,7 +470,7 @@ For each view with such a map open, the hold reads those IDs alone under the vie
 | --- | --- | --- |
 | A pin or path placed, changed, moved, deleted, taken down or put back, the scale set or removed | The map | Each view gets the mark's new form or its `remove`, and the scale in its own form |
 | A pin's or path's audience or link changed | The map | The same, and 5b's `revealed` for a widening |
-| A page's audience narrowed or widened, **Hide again**, **Reveal now**, a trash or **Restore** of a page that pins link | The page | Each view on a map with pins linking it gets the difference |
+| A page's audience narrowed or widened, a trash or **Restore** of a page that pins link | The page | Each view on a map with pins linking it gets the difference |
 | The same for a map | The map | Views that keep the map get `remove` for the pins of owners who lost it and `put` for those of owners who gained it, and views that lose it get `gone` |
 | A map set, replaced or removed | The page, narrowing when the map is replaced or removed, since its readers lose the old image's use | Each view gets `map` with the new image's facts, or null, and the pins and paths keep their fractions. On a Map page with no cover, each view on a map with pins linking the page also gets their new form, as for a cover's write |
 | A title, type, real name or cover written, of a page that pins link | The hold its route takes already, main's campaign hold for a real name's hide and milestone 6's page hold for **Change type**, both narrowing, else the page | Each view gets the new form of the linking pins it reads |
