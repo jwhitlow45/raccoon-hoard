@@ -27,7 +27,11 @@ import * as Y from "yjs";
  * of the thread's CPU time. The joins count since a scratch's `collect()`
  * and the end of every transaction join deleted neighbors with a splice of
  * the struct array each, which cost a collect 0.2 to 3 seconds on a 6-byte
- * edit (EDIT-FABLE-27, EDIT-OPUS-25). Several applies may share one clock.
+ * edit (EDIT-FABLE-27, EDIT-OPUS-25). Several applies may share one clock,
+ * which counts only the work run on it: a clock run inside another stops
+ * the outer one, and nothing counts across an `await`, so a room state
+ * applied on its own clock and the wait for a database answer are never
+ * charged to an edit's clock (LIVE-ASTRA-17).
  * The count above stops the shapes known to be costly early and exactly,
  * the clock any shape not known yet, as every new look at Yjs's inside
  * found another (EDIT-OPUS-13 to -20). Rejected: a worker with a time
@@ -80,19 +84,72 @@ export class ApplyPastClock extends Error {
 let budget: { left: number } | null = null;
 
 /**
- * A clock of the thread's CPU time, from its making: its limit, and the
- * time on `performance.now()` before which the limit cannot have passed.
- * Each apply given it spends from what the ones before left.
+ * Adds up the thread's CPU time over the spans it runs and nothing between
+ * them, so a wait, an `await` or another task's work in between counts
+ * nowhere (LIVE-ASTRA-17). An edit's clock is one with a limit, and each
+ * account's allowance of thread time charges an edit its synchronous
+ * stretches read on one (LIVE-ASTRA-18).
  */
-export class ApplyClock {
-  readonly from: number;
+export class CpuMeter {
+  #spent = 0;
+  /** The thread's CPU time when the running span began, or null between spans. */
+  #since: number | null = null;
+
+  /** Milliseconds of the thread's CPU time spent in its spans, the running one included. */
+  get used(): number {
+    return this.#since === null ? this.#spent : this.#spent + threadMs() - this.#since;
+  }
+
+  get running(): boolean {
+    return this.#since !== null;
+  }
+
+  start(): void {
+    if (this.#since !== null) throw new Error("a meter's span started while one runs");
+    this.#since = threadMs();
+  }
+
+  stop(): void {
+    if (this.#since === null) return;
+    this.#spent += threadMs() - this.#since;
+    this.#since = null;
+  }
+
+  /**
+   * Runs `work` as one span, or inside the span already running. The span
+   * ends when `work` returns, so of an async `work` only the stretch
+   * before its first `await` counts.
+   */
+  run<T>(work: () => T): T {
+    if (this.#since !== null) return work();
+    this.start();
+    try {
+      return work();
+    } finally {
+      this.stop();
+    }
+  }
+}
+
+/**
+ * A clock of the thread's CPU time for applies: a meter with a limit,
+ * which `clocked()` starts and stops, so each apply given it spends from
+ * what the ones before left and nothing else does. `until` is the time on
+ * `performance.now()` before which the limit cannot have passed while it
+ * runs.
+ */
+export class ApplyClock extends CpuMeter {
   readonly ms: number;
-  until: number;
+  until = 0;
 
   constructor(ms: number = APPLY_CPU_MS) {
-    this.from = threadMs();
+    super();
     this.ms = ms;
-    this.until = performance.now() + ms;
+  }
+
+  override start(): void {
+    super.start();
+    this.until = performance.now() + (this.ms - this.used);
   }
 }
 
@@ -148,15 +205,24 @@ export function boundedApply(ydoc: Y.Doc, update: Uint8Array, steps: number = CO
  * Runs `work` against `clock`, as an apply runs, a clock of its own for a
  * number of milliseconds, or none for null. Throws `ApplyPastClock` once an
  * item it integrates or deletes, or a pair of structs it joins, finds the
- * time spent.
+ * time spent. The clock runs only while `work` does, and a clock already
+ * running stops meanwhile, null included, so work on another clock or on
+ * none, as a state built from its JSON, is never charged to it. `work`
+ * must be synchronous.
  */
 export function clocked<T>(clock: ApplyClock | number | null, work: () => T): T {
   const outer = watch;
-  watch = typeof clock === "number" ? new ApplyClock(clock) : clock;
+  const mine = typeof clock === "number" ? new ApplyClock(clock) : clock;
+  if (mine === outer) return work();
+  outer?.stop();
+  mine?.start();
+  watch = mine;
   try {
     return work();
   } finally {
     watch = outer;
+    mine?.stop();
+    outer?.start();
   }
 }
 
@@ -173,7 +239,7 @@ function threadMs(): number {
  */
 function look(w: ApplyClock): void {
   if (performance.now() < w.until) return;
-  const used = threadMs() - w.from;
+  const used = w.used;
   if (used > w.ms) throw new ApplyPastClock();
   w.until = performance.now() + (w.ms - used);
 }

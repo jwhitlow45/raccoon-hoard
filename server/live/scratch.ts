@@ -55,7 +55,7 @@ export type ScratchMade = { ok: true; scratch: Scratch } | { ok: false; why: "in
  * the same document again each time. `ms` is the clock, for tests. The
  * update applies on `clock` when one is given, a clock the rest of its
  * edit's work shares, and on one of `ms` of its own otherwise. The state
- * always applies on its own.
+ * always applies on its own, which `clock` never counts (LIVE-ASTRA-17).
  */
 export function makeScratch(state: Uint8Array | null, update: Uint8Array, clientId: number, opts: { built?: boolean; ms?: number; clock?: ApplyClock } = {}): ScratchMade {
   const ms = opts.ms ?? APPLY_CPU_MS;
