@@ -1,0 +1,1034 @@
+import { Fragment, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { canJoin, Transform } from "@tiptap/pm/transform";
+import { initProseMirrorDoc, prosemirrorToYXmlFragment, updateYFragment } from "y-prosemirror";
+import * as Y from "yjs";
+import { editorSchema } from "#shared/editor/schema.ts";
+import { type DeleteSet, secretAction, type SecretAction } from "#shared/live/secretAction.ts";
+import { BODY_FRAGMENT } from "../pages/secrets.ts";
+import { actionDocs, checkCopy, type DocMark, GuardRecords, markAfter, tookDocs } from "./guard.ts";
+import { collect, makeScratch, sameAsRoom, type Scratch } from "./scratch.ts";
+
+/*
+ * A model of real tabs editing one DM's page through a room, for the tests
+ * of the merge-loss guard alone (docs/design/m5-coediting.md, section 5.5,
+ * Appendices K and L, D-261225-33). Each tab writes its documents through
+ * y-prosemirror's `updateYFragment` as the binding does, keeps its changes
+ * with their stamps until an `accepted` takes them, undoes with Yjs's own
+ * manager, and sends its changes again as a copy's edit after a waiting
+ * `stale` or a lost socket. The room builds each edit's scratch, finds a
+ * secret action with the server's own test, asks the guard, and applies
+ * and relays what passes. Messages wait in queues the caller moves one at
+ * a time, so any order of arrival can be played.
+ *
+ * Every word is one character no other word uses, so a word stays itself
+ * however y-prosemirror rewrites a text. After each change the room takes,
+ * no word in a secret may stand in the body unless a tab copied it.
+ */
+
+/** The room's own client, as each scratch writes. */
+export const ROOM_CLIENT = 2 ** 30;
+/** The client that wrote the page before any tab opened it. */
+const SEED_CLIENT = 7;
+
+const LOCAL = Symbol("local");
+const ACTION = Symbol("action");
+const REMOTE = Symbol("remote");
+
+export type Answer = "pass" | "waiting" | "stale";
+
+/** One document of an edit as the guard reads it, before its scratch is collected. */
+export type GuardPart = {
+  doc: string;
+  update: Uint8Array;
+  scratch: Scratch;
+  /** The room's document, or null for a secret the edit adds. */
+  room: Y.Doc | null;
+  /** A copy's `base` and `own`, null for a live edit. */
+  base: Y.Snapshot | null;
+  own: DeleteSet | null;
+  /** The edit's own deletions: a live edit's delete set, or a copy's `own`. */
+  deletions: DeleteSet;
+  secretRev: number;
+  mark: DocMark | null;
+  /** Whether the edit adds structs to the document. */
+  gains: boolean;
+};
+
+/** What the room gives the guard for one edit. */
+export type GuardInput = {
+  copy: boolean;
+  from: number;
+  sub: number;
+  seen: number;
+  last: number;
+  rev: number;
+  parts: GuardPart[];
+  action: SecretAction | null;
+};
+
+/** A guard as the model's room uses it, over whatever records it keeps. */
+export type ModelGuard = {
+  meet(sub: number, last: number): void;
+  leave(sub: number): void;
+  /** The answer, and how to keep the relay's record once the room has applied it. */
+  check(input: GuardInput): { answer: Answer; commit(numbers: ReadonlyArray<readonly [number, number]>): void };
+  /** What an applied edit does to its document's mark, or null for a guard that keeps none. */
+  marks: ((part: GuardPart, from: number, seen: number) => "set" | "move" | null) | null;
+};
+
+export type GuardFactory = (now: () => number) => ModelGuard;
+
+/** The guard of D-261225-33: records by document for a live edit, `checkCopy()` by items for a copy's, and the mark. */
+export const newGuard: GuardFactory = (now) => {
+  const records = new GuardRecords(now);
+  return {
+    meet: (sub, last) => records.meet(sub, last),
+    leave: (sub) => records.leave(sub),
+    marks: (p, from, seen) => markAfter({ room: p.room!, deletions: p.deletions, gains: p.gains, from, seen, update: p.update, base: p.base, mark: p.mark }),
+    check(input) {
+      const took = tookDocs(input.action);
+      const changed = input.parts.filter((p) => p.room !== null && !sameAsRoom(p.room, p.scratch)).map((p) => p.doc);
+      const answer: Answer = input.copy
+        ? checkCopy(
+            input.parts.filter((p) => p.room !== null).map((p) => ({ doc: p.doc, room: p.room!, update: p.update, base: p.base!, own: p.own!, secretRev: p.secretRev, mark: p.mark, from: input.from, gains: p.gains })),
+            input.rev,
+            input.action === null ? null : actionDocs(input.action),
+          )
+        : records.checkLive({ sub: input.sub, seen: input.seen, last: input.last, from: input.from, docs: input.parts.map((p) => p.doc), took });
+      return { answer, commit: (numbers) => records.record({ from: input.from, numbers, changed, took }) };
+    },
+  };
+};
+
+/** An update that changes nothing, a deleted secret's part. */
+const NOTHING = new Uint8Array([0, 0]);
+
+type Change = {
+  id: number;
+  docs: Map<string, { update: Uint8Array; pre: Y.Snapshot; own: DeleteSet }>;
+  stamp: number;
+  rev: number;
+  action: { added: Map<string, Uint8Array>; deleted: string[] } | null;
+  sent: boolean;
+  copy: boolean;
+};
+
+type EditMsg = {
+  t: "edit";
+  n: number;
+  sub: number;
+  copy: boolean;
+  seen: number;
+  rev: number;
+  parts: Array<{ doc: string; update: Uint8Array; base: Y.Snapshot | null; own: DeleteSet | null }>;
+  added: Array<{ id: string; state: Uint8Array }>;
+  deleted: string[];
+  changes: number[];
+};
+type ToRoom = EditMsg | { t: "open"; fresh: boolean };
+type ToTab =
+  | { t: "relay"; no: number; parts: Array<{ doc: string; update: Uint8Array }>; added: Array<{ id: string; state: Uint8Array }>; deleted: string[]; rev: number | null; took: string[] }
+  | { t: "accepted" | "waiting" | "stale"; n: number }
+  | { t: "opened"; sub: number; last: number; rev: number; states: Map<string, Uint8Array>; deleted: string[] };
+
+/** What a tab cut or copied, with the revision it knew then: pasted after a secret action it learned of since, the words are the person's copy. */
+type Clipboard = { chars: string; cut: boolean; pasted: number; doc: string; rev: number };
+
+class Tab {
+  readonly id: number;
+  serial = 0;
+  readonly docs = new Map<string, Y.Doc>();
+  readonly undo = new Map<string, Y.UndoManager>();
+  sub = 0;
+  last = 0;
+  rev = 0;
+  online = true;
+  opening = false;
+  fresh = false;
+  waitingAction: number | null = null;
+  nextEdit = 0;
+  pending: Change[] = [];
+  copies: EditMsg[] = [];
+  readonly edits = new Map<number, { changes: number[]; copy: boolean; action: boolean }>();
+  readonly outbox: ToRoom[] = [];
+  readonly inbox: ToTab[] = [];
+  clipboard: Clipboard | null = null;
+
+  constructor(id: number) {
+    this.id = id;
+  }
+
+  /** Whether the tab takes no change now: a secret action it sent waits for its answer while connected. */
+  get held(): boolean {
+    return this.online && this.waitingAction !== null;
+  }
+}
+
+type Sub = { key: number; tab: Tab; open: boolean };
+
+/** What the guard answered, by the kind of edit. */
+export type Counts = Record<"live" | "liveAction" | "copy" | "copyAction", Record<Answer, number>>;
+
+const emptyCounts = (): Counts => ({
+  live: { pass: 0, waiting: 0, stale: 0 },
+  liveAction: { pass: 0, waiting: 0, stale: 0 },
+  copy: { pass: 0, waiting: 0, stale: 0 },
+  copyAction: { pass: 0, waiting: 0, stale: 0 },
+});
+
+export type WorldOptions = {
+  guard: GuardFactory;
+  tabs: number;
+  /** The body's paragraphs, each a string of characters no other paragraph uses. */
+  body: string[];
+  secrets?: Record<string, string[]>;
+};
+
+export class World {
+  /** The first fault the claim met, or empty. */
+  readonly bad: string[] = [];
+  /**
+   * Words in a secret and in the body that the tab making the action saw
+   * in both places when it acted, as when its own undo brought back words
+   * another tab had moved: the DM chose with both in view, as with a copy.
+   */
+  readonly seenTwice: string[] = [];
+  readonly log: string[] = [];
+  readonly counts = emptyCounts();
+  /** Whether a reload dropped a mark before the first fault, the limit the note names. */
+  markLost = false;
+  readonly tabs: Tab[];
+  readonly #factory: GuardFactory;
+  #guard: ModelGuard;
+  readonly #docs = new Map<string, Y.Doc>();
+  readonly #deleted = new Set<string>();
+  readonly #secretRev = new Map<string, number>();
+  readonly #marks = new Map<string, DocMark>();
+  readonly #subs = new Map<number, Sub>();
+  readonly #copied = new Set<string>();
+  readonly #seen = new Set<string>();
+  #rev = 0;
+  #relayNo = 0;
+  #subKeys = 0;
+  #changes = 0;
+  #words = 0x4e00;
+  #now = 0;
+
+  constructor(opts: WorldOptions) {
+    this.#factory = opts.guard;
+    this.#guard = opts.guard(() => this.#now);
+    this.#docs.set("body", seeded(opts.body));
+    for (const [id, paragraphs] of Object.entries(opts.secrets ?? {})) this.#docs.set(id, seeded(paragraphs));
+    this.tabs = Array.from({ length: opts.tabs }, (_, i) => new Tab(i + 1));
+    for (const tab of this.tabs) {
+      const sub = this.#openSub(tab);
+      tab.sub = sub.key;
+      for (const [id, doc] of this.#docs) this.#adopt(tab, id, Y.encodeStateAsUpdate(doc));
+    }
+  }
+
+  /** The words of a room's document, in order. */
+  text(doc: string): string {
+    const d = this.#docs.get(doc);
+    return d === undefined ? "" : textOf(d.getXmlFragment(BODY_FRAGMENT));
+  }
+
+  /** The room's documents. */
+  get docs(): string[] {
+    return [...this.#docs.keys()];
+  }
+
+  /** A tab's documents, the body first. */
+  docsOf(t: number): string[] {
+    return [...this.tabs[t]!.docs.keys()].sort((a, b) => (a === "body" ? -1 : b === "body" ? 1 : a < b ? -1 : 1));
+  }
+
+  // --- A tab's changes ---------------------------------------------------------------------------------------------
+
+  /** A new word typed into block `block` of `doc` at character `at`. */
+  type(t: number, doc: string, block: number, at: number, word?: string): boolean {
+    const typed = word ?? this.#word();
+    return this.#inBlock(t, doc, block, (b, start) => {
+      const tr = new Transform(b.doc);
+      tr.insert(start + (at % (b.node.content.size + 1)), editorSchema.text(typed));
+      return tr.doc;
+    }, `type ${typed}`);
+  }
+
+  del(t: number, doc: string, block: number, from: number, to: number): boolean {
+    return this.#inBlock(t, doc, block, (b, start) => {
+      const [x, y] = span(b.node.content.size, from, to);
+      if (x === y) return null;
+      return new Transform(b.doc).delete(start + x, start + y).doc;
+    }, "delete");
+  }
+
+  /** Enter at character `at`. */
+  split(t: number, doc: string, block: number, at: number): boolean {
+    return this.#inBlock(t, doc, block, (b, start) => new Transform(b.doc).split(start + (at % (b.node.content.size + 1))).doc, "split");
+  }
+
+  /** Backspace at the start of the block after `block`. */
+  join(t: number, doc: string, block: number): boolean {
+    return this.#write(t, doc, (node) => {
+      if (node.childCount < 2) return null;
+      const i = block % (node.childCount - 1);
+      const pos = posOf(node, i + 1);
+      return canJoin(node, pos) ? new Transform(node).join(pos).doc : null;
+    }, "join");
+  }
+
+  /** A paragraph made a heading, or a heading made a paragraph. */
+  heading(t: number, doc: string, block: number): boolean {
+    return this.#write(t, doc, (node) => {
+      if (node.childCount === 0) return null;
+      const i = block % node.childCount;
+      const b = node.child(i);
+      const [type, attrs] = b.type.name === "paragraph" ? [editorSchema.nodes.heading!, { level: 2 }] : [editorSchema.nodes.paragraph!, null];
+      return new Transform(node).setNodeMarkup(posOf(node, i), type, attrs).doc;
+    }, "heading");
+  }
+
+  /** A block dragged to another place in its document. */
+  drag(t: number, doc: string, from: number, to: number): boolean {
+    return this.#write(t, doc, (node) => {
+      if (node.childCount < 2) return null;
+      const i = from % node.childCount;
+      const j = to % node.childCount;
+      if (i === j) return null;
+      const moved = node.child(i);
+      const tr = new Transform(node).delete(posOf(node, i), posOf(node, i) + moved.nodeSize);
+      tr.insert(posOf(tr.doc, j), moved);
+      return tr.doc;
+    }, "drag");
+  }
+
+  /** A whole block deleted, as a selection across it and Backspace do. */
+  removeBlock(t: number, doc: string, block: number, label = "remove block"): boolean {
+    return this.#write(t, doc, (node) => {
+      if (node.childCount < 2) return null;
+      const i = block % node.childCount;
+      return new Transform(node).delete(posOf(node, i), posOf(node, i) + node.child(i).nodeSize).doc;
+    }, label);
+  }
+
+  /** A whole block cut: its words go to the clipboard and the block goes. */
+  cutBlock(t: number, doc: string, block: number): boolean {
+    const tab = this.tabs[t]!;
+    const pm = pmOf(tab, doc);
+    if (pm === null || pm.node.childCount < 2) return false;
+    const chars = pm.node.child(block % pm.node.childCount).textContent;
+    if (!this.removeBlock(t, doc, block, "cut block")) return false;
+    tab.clipboard = { chars, cut: true, pasted: 0, doc, rev: tab.rev };
+    return true;
+  }
+
+  cut(t: number, doc: string, block: number, from: number, to: number): boolean {
+    return this.#inBlock(t, doc, block, (b, start) => {
+      const [x, y] = span(b.node.content.size, from, to);
+      if (x === y) return null;
+      this.tabs[t]!.clipboard = { chars: b.node.textBetween(x, y), cut: true, pasted: 0, doc, rev: this.tabs[t]!.rev };
+      return new Transform(b.doc).delete(start + x, start + y).doc;
+    }, "cut");
+  }
+
+  copy(t: number, doc: string, block: number, from: number, to: number): boolean {
+    const tab = this.tabs[t]!;
+    const pm = pmOf(tab, doc);
+    if (pm === null || pm.node.childCount === 0) return false;
+    const b = pm.node.child(block % pm.node.childCount);
+    const [x, y] = span(b.content.size, from, to);
+    if (x === y) return false;
+    tab.clipboard = { chars: b.textBetween(x, y), cut: false, pasted: 0, doc, rev: tab.rev };
+    this.log.push(`tab ${t} copy ${tab.clipboard.chars}`);
+    return false;
+  }
+
+  /** The clipboard pasted. Only the first paste of a cut in its own document moves words: any other copies them. */
+  paste(t: number, doc: string, block: number, at: number): boolean {
+    const clip = this.tabs[t]!.clipboard;
+    if (clip === null || clip.chars === "") return false;
+    const done = this.#inBlock(t, doc, block, (b, start) => new Transform(b.doc).insert(start + (at % (b.node.content.size + 1)), editorSchema.text(clip.chars)).doc, `paste ${clip.chars}`);
+    if (!done) return false;
+    if (!clip.cut || clip.pasted > 0 || clip.doc !== doc || this.tabs[t]!.rev > clip.rev) for (const c of clip.chars) this.#copied.add(c);
+    clip.pasted++;
+    return true;
+  }
+
+  undo(t: number, doc: string, redo = false): boolean {
+    const tab = this.tabs[t]!;
+    const manager = tab.undo.get(doc);
+    if (tab.held || manager === undefined || !(redo ? manager.canRedo() : manager.canUndo())) return false;
+    const done = this.#capture(tab, [doc], () => (redo ? manager.redo() : manager.undo()), null);
+    if (!done) return false;
+    this.log.push(`tab ${t} ${redo ? "redo" : "undo"} in ${doc}`);
+    // An undone cut brings its words back while the clipboard still holds them: a paste is then a copy.
+    if (tab.clipboard !== null && tab.clipboard.doc === doc) tab.clipboard.cut = false;
+    return true;
+  }
+
+  /** **Make secret** of `count` blocks from `from` of the body, into a secret the tab holds, or a new one for null. */
+  makeSecret(t: number, from: number, count: number, into: string | null): boolean {
+    const tab = this.tabs[t]!;
+    const body = pmOf(tab, "body");
+    if (tab.held || body === null || body.node.childCount === 0) return false;
+    const i = from % body.node.childCount;
+    const k = Math.min(1 + (count % 2), body.node.childCount - i);
+    const nodes = Array.from({ length: k }, (_, x) => body.node.child(i + x));
+    const target = into !== null && tab.docs.has(into) ? into : `n${tab.id}x${++tab.serial}`;
+    const added = new Map<string, Uint8Array>();
+    if (!tab.docs.has(target)) this.#adopt(tab, target, null);
+    const isNew = into === null || target !== into;
+    const done = this.#capture(
+      tab,
+      isNew ? ["body"] : ["body", target],
+      () => {
+        body.ydoc.transact(() => {
+          body.fragment.delete(i, k);
+          if (body.fragment.length === 0) body.fragment.insert(0, [new Y.XmlElement("paragraph")]);
+        }, ACTION);
+        gain(tab, target, Number.MAX_SAFE_INTEGER, nodes);
+        if (isNew) added.set(target, Y.encodeStateAsUpdate(tab.docs.get(target)!));
+      },
+      { added, deleted: [] },
+    );
+    this.log.push(`tab ${t} make secret ${nodes.map((n) => n.textContent).join("|")} into ${target}`);
+    if (done) this.#sawTwice(tab, nodes);
+    if (done) this.#tookOwn(tab, ["body"]);
+    return done;
+  }
+
+  /** Whole blocks dragged out of a secret into the body at top-level place `at`. */
+  dragOut(t: number, secret: string, from: number, at: number): boolean {
+    return this.#moveBlocks(t, secret, from, "body", at);
+  }
+
+  /** Whole blocks moved from one secret to the end of another. */
+  moveBetween(t: number, from: string, block: number, to: string): boolean {
+    return this.#moveBlocks(t, from, block, to, Number.MAX_SAFE_INTEGER);
+  }
+
+  deleteSecret(t: number, secret: string): boolean {
+    const tab = this.tabs[t]!;
+    if (tab.held || secret === "body" || !tab.docs.has(secret)) return false;
+    const pre = Y.snapshot(tab.docs.get(secret)!);
+    tab.undo.get(secret)?.destroy();
+    tab.undo.delete(secret);
+    tab.docs.get(secret)!.destroy();
+    tab.docs.delete(secret);
+    // The deleted secret goes as a part that changes nothing, so the guard reads what its tab had seen of it.
+    const docs = new Map([[secret, { update: NOTHING, pre, own: Y.createDeleteSet() }]]);
+    tab.pending.push({ id: ++this.#changes, docs, stamp: tab.last, rev: tab.rev, action: { added: new Map(), deleted: [secret] }, sent: false, copy: false });
+    if (tab.online) tab.waitingAction = -1;
+    this.log.push(`tab ${t} delete secret ${secret}`);
+    return true;
+  }
+
+  // --- Moving messages ---------------------------------------------------------------------------------------------
+
+  /** The tab sends what it may: queued copies first, then its live changes, a secret action alone. */
+  send(t: number): void {
+    const tab = this.tabs[t]!;
+    if (!tab.online || tab.opening) return;
+    if (tab.copies.length > 0) {
+      for (const edit of tab.copies.splice(0)) tab.outbox.push(edit);
+      return;
+    }
+    if (tab.waitingAction !== null && tab.waitingAction > 0) return;
+    const unsent = tab.pending.filter((c) => !c.sent && !c.copy);
+    if (unsent.length === 0) return;
+    if (unsent[0]!.action !== null) {
+      const change = unsent[0]!;
+      change.sent = true;
+      const edit = this.#edit(tab, false, [...change.docs].map(([doc, d]) => ({ doc, update: d.update, base: null, own: null })), [...change.action!.added].map(([id, state]) => ({ id, state })), change.action!.deleted, [change.id], change.stamp, change.rev, true);
+      tab.waitingAction = edit.n;
+      tab.outbox.push(edit);
+      return;
+    }
+    const run: Change[] = [];
+    for (const c of unsent) {
+      if (c.action !== null) break;
+      run.push(c);
+    }
+    const byDoc = new Map<string, Change[]>();
+    for (const c of run) for (const doc of c.docs.keys()) byDoc.set(doc, [...(byDoc.get(doc) ?? []), c]);
+    for (const doc of [...byDoc.keys()].sort((a, b) => (a === "body" ? -1 : b === "body" ? 1 : 0))) {
+      const changes = byDoc.get(doc)!;
+      for (const c of changes) c.sent = true;
+      const update = Y.mergeUpdates(changes.map((c) => c.docs.get(doc)!.update));
+      tab.outbox.push(this.#edit(tab, false, [{ doc, update, base: null, own: null }], [], [], changes.map((c) => c.id), Math.min(...changes.map((c) => c.stamp)), Math.min(...changes.map((c) => c.rev)), false));
+    }
+  }
+
+  /** The room takes the next message the tab sent. */
+  process(t: number): void {
+    const tab = this.tabs[t]!;
+    const msg = tab.outbox.shift();
+    if (msg === undefined) return;
+    if (msg.t === "open") this.#open(tab, msg.fresh);
+    else this.#takeEdit(tab, msg);
+  }
+
+  /** The tab takes the next message the room sent it. */
+  deliver(t: number): void {
+    const tab = this.tabs[t]!;
+    const msg = tab.inbox.shift();
+    if (msg === undefined) return;
+    switch (msg.t) {
+      case "relay":
+        for (const part of msg.parts) {
+          const doc = tab.docs.get(part.doc);
+          if (doc !== undefined) Y.applyUpdate(doc, part.update, REMOTE);
+        }
+        for (const a of msg.added) if (!tab.docs.has(a.id)) this.#adopt(tab, a.id, a.state);
+        for (const d of msg.deleted) this.#drop(tab, d);
+        tab.last = msg.no;
+        this.log.push(`tab ${t} takes relay ${msg.no}`);
+        if (msg.rev !== null) {
+          tab.rev = Math.max(tab.rev, msg.rev);
+          for (const doc of msg.took) tab.undo.get(doc)?.clear();
+        }
+        return;
+      case "accepted": {
+        const sent = tab.edits.get(msg.n);
+        if (sent === undefined) return;
+        tab.pending = tab.pending.filter((c) => !sent.changes.includes(c.id));
+        if (tab.waitingAction === msg.n) tab.waitingAction = null;
+        return;
+      }
+      case "waiting":
+      case "stale": {
+        const sent = tab.edits.get(msg.n);
+        // A copy's edit that waits again meets the conflict words, as the guard's `stale` does (section 5.11).
+        const fresh = msg.t === "stale" || sent?.copy === true;
+        this.log.push(`tab ${t} answered ${msg.t}${sent?.action ? " (action)" : ""}${sent?.copy ? " (copy)" : ""}`);
+        tab.waitingAction = null;
+        tab.opening = true;
+        tab.fresh = fresh;
+        tab.outbox.push({ t: "open", fresh });
+        return;
+      }
+      case "opened":
+        this.#opened(tab, msg);
+        return;
+    }
+  }
+
+  offline(t: number): void {
+    const tab = this.tabs[t]!;
+    if (!tab.online) return;
+    tab.online = false;
+    tab.inbox.length = 0;
+    tab.outbox.length = 0;
+    tab.copies.length = 0;
+    tab.opening = false;
+    tab.waitingAction = null;
+    const sub = this.#subs.get(tab.sub);
+    if (sub !== undefined) this.#closeSub(sub);
+    this.log.push(`tab ${t} offline`);
+  }
+
+  online(t: number): void {
+    const tab = this.tabs[t]!;
+    if (tab.online) return;
+    tab.online = true;
+    tab.opening = true;
+    tab.outbox.push({ t: "open", fresh: tab.fresh });
+    this.log.push(`tab ${t} online`);
+  }
+
+  later(ms: number): void {
+    this.#now += ms;
+  }
+
+  /** The room unloads and loads again from what it stored: its records and marks are gone, and every tab opens again. */
+  reload(): void {
+    if (this.#marks.size > 0) this.markLost = true;
+    for (const t of this.tabs.keys()) this.offline(t);
+    for (const [id, doc] of [...this.#docs]) {
+      const again = new Y.Doc();
+      Y.applyUpdate(again, Y.encodeStateAsUpdate(doc));
+      doc.destroy();
+      this.#docs.set(id, again);
+    }
+    this.#marks.clear();
+    this.#subs.clear();
+    this.#guard = this.#factory(() => this.#now);
+    this.log.push("reload");
+  }
+
+  /** Every tab back online, and every message moved until nothing is left. False when it never settles. */
+  drain(rounds = 400): boolean {
+    for (const t of this.tabs.keys()) this.online(t);
+    for (let r = 0; r < rounds; r++) {
+      let moved = false;
+      for (const [t, tab] of this.tabs.entries()) {
+        this.send(t);
+        while (tab.outbox.length > 0) {
+          this.process(t);
+          moved = true;
+        }
+      }
+      for (const [t, tab] of this.tabs.entries()) {
+        while (tab.inbox.length > 0) {
+          this.deliver(t);
+          moved = true;
+        }
+      }
+      if (!moved && this.tabs.every((tab) => tab.pending.length === 0 && tab.copies.length === 0 && !tab.opening)) return true;
+    }
+    return false;
+  }
+
+  // --- The room ----------------------------------------------------------------------------------------------------
+
+  #openSub(tab: Tab): Sub {
+    const sub = { key: ++this.#subKeys, tab, open: true };
+    this.#subs.set(sub.key, sub);
+    this.#guard.meet(sub.key, this.#relayNo);
+    return sub;
+  }
+
+  #closeSub(sub: Sub): void {
+    if (!sub.open) return;
+    sub.open = false;
+    this.#guard.leave(sub.key);
+  }
+
+  #open(tab: Tab, fresh: boolean): void {
+    const old = this.#subs.get(tab.sub);
+    if (old !== undefined) this.#closeSub(old);
+    const sub = this.#openSub(tab);
+    const states = new Map([...this.#docs].map(([id, doc]) => [id, Y.encodeStateAsUpdate(doc)]));
+    tab.inbox.push({ t: "opened", sub: sub.key, last: this.#relayNo, rev: this.#rev, states, deleted: [...this.#deleted] });
+    tab.fresh = fresh;
+  }
+
+  #refuse(tab: Tab, msg: EditMsg, why: "waiting" | "stale"): void {
+    const sub = this.#subs.get(msg.sub);
+    if (sub !== undefined) this.#closeSub(sub);
+    tab.inbox.push({ t: why, n: msg.n });
+  }
+
+  #takeEdit(tab: Tab, msg: EditMsg): void {
+    const sub = this.#subs.get(msg.sub);
+    if (sub === undefined || !sub.open) return;
+    for (const p of msg.parts) {
+      if (!this.#docs.has(p.doc)) return this.#refuse(tab, msg, "stale");
+    }
+    const scratches = new Map<string, Scratch>();
+    const destroy = () => {
+      for (const s of scratches.values()) s.ydoc.destroy();
+    };
+    for (const p of msg.parts) {
+      const made = makeScratch(Y.encodeStateAsUpdate(this.#docs.get(p.doc)!), p.update, ROOM_CLIENT);
+      if (!made.ok) {
+        destroy();
+        if (made.why === "stale") return this.#refuse(tab, msg, "waiting");
+        throw new Error("an honest tab's update did not apply");
+      }
+      scratches.set(p.doc, made.scratch);
+    }
+    const added = msg.added.filter((a) => !this.#docs.has(a.id) && !this.#deleted.has(a.id));
+    for (const a of added) {
+      const made = makeScratch(null, a.state, ROOM_CLIENT);
+      if (!made.ok) throw new Error("an honest tab's new secret did not apply");
+      scratches.set(a.id, made.scratch);
+    }
+    const deleted = msg.deleted.filter((d) => this.#docs.has(d));
+    const nothing = added.length === 0 && deleted.length === 0 && msg.parts.every((p) => sameAsRoom(this.#docs.get(p.doc)!, scratches.get(p.doc)!));
+    // A copy's edit that changes nothing is accepted at once, so an action resent after a lost answer is never
+    // refused. A live one asks the guard first: a cut of words an unseen action took changes nothing, and its paste
+    // alone would read as typing.
+    const parts: GuardPart[] = msg.parts.map((p) => ({
+      doc: p.doc,
+      update: p.update,
+      scratch: scratches.get(p.doc)!,
+      room: this.#docs.get(p.doc)!,
+      base: p.base,
+      own: p.own,
+      deletions: msg.copy ? p.own! : Y.decodeUpdate(p.update).ds,
+      secretRev: this.#secretRev.get(p.doc) ?? 0,
+      mark: this.#marks.get(p.doc) ?? null,
+      gains: gains(this.#docs.get(p.doc)!, scratches.get(p.doc)!),
+    }));
+    const marking = this.#guard.marks === null ? [] : parts.flatMap((p) => {
+      const kind = this.#guard.marks!(p, tab.id, msg.seen);
+      return kind === null ? [] : [{ p, kind }];
+    });
+    if (nothing && msg.copy) {
+      this.#mark(marking, this.#relayNo, tab.id);
+      destroy();
+      tab.inbox.push({ t: "accepted", n: msg.n });
+      return;
+    }
+    const action = secretAction(
+      [
+        ...parts.map((p) => ({ doc: p.doc, fragment: p.scratch.fragment, deletions: p.deletions, gains: gains(p.room!, p.scratch) })),
+        ...added.map((a) => ({ doc: a.id, fragment: scratches.get(a.id)!.fragment, deletions: Y.createDeleteSet(), gains: true })),
+      ],
+      added.map((a) => a.id),
+      deleted,
+    );
+    const { answer, commit } = this.#guard.check({ copy: msg.copy, from: tab.id, sub: msg.sub, seen: msg.seen, last: this.#relayNo, rev: msg.rev, parts, action });
+    this.counts[`${msg.copy ? "copy" : "live"}${action === null ? "" : "Action"}` as keyof Counts][answer]++;
+    this.log.push(`room ${answer} tab ${tab.id - 1}'s ${msg.copy ? "copy " : ""}edit ${msg.n}${action === null ? "" : " (action)"} of ${[...msg.parts.map((p) => p.doc), ...added.map((a) => `+${a.id}`), ...deleted.map((d) => `-${d}`)].join(",")}`);
+    if (answer !== "pass") {
+      destroy();
+      return this.#refuse(tab, msg, answer);
+    }
+    if (nothing) {
+      this.#mark(marking, this.#relayNo, tab.id);
+      destroy();
+      tab.inbox.push({ t: "accepted", n: msg.n });
+      return;
+    }
+    const relayParts: Array<{ doc: string; update: Uint8Array }> = [];
+    for (const p of parts) {
+      collect(p.scratch);
+      const update = Y.encodeStateAsUpdate(p.scratch.ydoc, Y.encodeStateVector(p.room!));
+      Y.applyUpdate(p.room!, update);
+      relayParts.push({ doc: p.doc, update });
+    }
+    const addedStates: Array<{ id: string; state: Uint8Array }> = [];
+    for (const a of added) {
+      const scratch = scratches.get(a.id)!;
+      collect(scratch);
+      const doc = new Y.Doc();
+      const state = Y.encodeStateAsUpdate(scratch.ydoc);
+      Y.applyUpdate(doc, state);
+      this.#docs.set(a.id, doc);
+      addedStates.push({ id: a.id, state });
+    }
+    for (const d of deleted) {
+      this.#docs.get(d)!.destroy();
+      this.#docs.delete(d);
+      this.#deleted.add(d);
+      this.#marks.delete(d);
+    }
+    destroy();
+    if (action !== null) {
+      this.#rev++;
+      for (const doc of action.takes.keys()) this.#secretRev.set(doc, this.#rev);
+    }
+    const no = ++this.#relayNo;
+    this.#mark(marking, no, tab.id);
+    const open = [...this.#subs.values()].filter((s) => s.open);
+    commit(open.map((s) => [s.key, no] as const));
+    for (const s of open) s.tab.inbox.push({ t: "relay", no, parts: relayParts, added: addedStates, deleted, rev: action === null ? null : this.#rev, took: action === null ? [] : [...action.takes.keys()] });
+    tab.inbox.push({ t: "accepted", n: msg.n });
+    this.#claim(`after tab ${tab.id - 1}'s edit ${msg.n}`);
+  }
+
+  /** Sets or moves each document's mark to the room's state now, as of relay `no`. */
+  #mark(marking: ReadonlyArray<{ p: GuardPart; kind: "set" | "move" }>, no: number, from: number): void {
+    for (const { p, kind } of marking) {
+      if (!this.#docs.has(p.doc)) continue;
+      const holders = new Set(this.#marks.get(p.doc)?.holders ?? []);
+      if (kind === "set") holders.add(from);
+      this.#marks.set(p.doc, { sv: Y.decodeStateVector(Y.encodeStateVector(this.#docs.get(p.doc)!)), relay: no, holders });
+    }
+  }
+
+  /** No word in a secret stands in the body unless a tab copied it. */
+  /** Notes the moved words the tab's own view still shows on the other side of a secret's edge. */
+  #sawTwice(tab: Tab, moved: readonly ProseMirrorNode[]): void {
+    const words = new Set(moved.map((n) => n.textContent).join(""));
+    const body = new Set(textOf(tab.docs.get("body")!.getXmlFragment(BODY_FRAGMENT)));
+    const secrets = new Set([...tab.docs].filter(([id]) => id !== "body").flatMap(([, d]) => [...textOf(d.getXmlFragment(BODY_FRAGMENT))]));
+    for (const c of words) if (body.has(c) && secrets.has(c)) this.#seen.add(c);
+  }
+
+  #claim(when: string): void {
+    if (this.bad.length > 0) return;
+    const body = new Set(this.text("body"));
+    for (const id of this.#docs.keys()) {
+      if (id === "body") continue;
+      for (const c of this.text(id)) {
+        if (body.has(c) && this.#seen.has(c) && !this.#copied.has(c)) {
+          if (this.seenTwice.length === 0) this.seenTwice.push(`${when}: "${c}" stands in secret ${id} and in the body, both in view when its action was made`);
+          continue;
+        }
+        if (body.has(c) && !this.#copied.has(c)) {
+          this.bad.push(`${when}: "${c}" stands in secret ${id} and in the body`);
+          return;
+        }
+      }
+    }
+  }
+
+  // --- The tab's side ----------------------------------------------------------------------------------------------
+
+  #word(): string {
+    return String.fromCharCode(this.#words++);
+  }
+
+  #adopt(tab: Tab, id: string, state: Uint8Array | null): void {
+    const doc = new Y.Doc();
+    doc.clientID = tab.id * 10_000 + ++tab.serial;
+    const fragment = doc.getXmlFragment(BODY_FRAGMENT);
+    if (state !== null) Y.applyUpdate(doc, state, REMOTE);
+    tab.docs.set(id, doc);
+    tab.undo.set(id, new Y.UndoManager(fragment, { trackedOrigins: new Set([LOCAL]), captureTimeout: 0 }));
+  }
+
+  #drop(tab: Tab, id: string): void {
+    tab.undo.get(id)?.destroy();
+    tab.undo.delete(id);
+    tab.docs.get(id)?.destroy();
+    tab.docs.delete(id);
+  }
+
+  /** A tab's own secret action clears the undo stacks of the documents it took from, as its relay will. */
+  #tookOwn(tab: Tab, docs: string[]): void {
+    for (const doc of docs) tab.undo.get(doc)?.clear();
+    if (tab.online) tab.waitingAction = -1;
+  }
+
+  #moveBlocks(t: number, from: string, block: number, to: string, at: number): boolean {
+    const tab = this.tabs[t]!;
+    if (tab.held || from === to) return false;
+    const source = pmOf(tab, from);
+    const target = pmOf(tab, to);
+    // A secret keeps at least one block: taking its last is **Delete secret**.
+    if (source === null || target === null || source.node.childCount < 2) return false;
+    const i = block % source.node.childCount;
+    const moved = source.node.child(i);
+    const done = this.#capture(
+      tab,
+      [from, to],
+      () => {
+        source.ydoc.transact(() => source.fragment.delete(i, 1), ACTION);
+        gain(tab, to, Math.min(at, target.node.childCount), [moved]);
+      },
+      { added: new Map(), deleted: [] },
+    );
+    this.log.push(`tab ${t} move ${moved.textContent} from ${from} to ${to}`);
+    if (done) this.#sawTwice(tab, [moved]);
+    if (done) this.#tookOwn(tab, [from]);
+    return done;
+  }
+
+  #inBlock(t: number, doc: string, block: number, make: (b: { doc: ProseMirrorNode; node: ProseMirrorNode }, start: number) => ProseMirrorNode | null, what: string): boolean {
+    return this.#write(t, doc, (node) => {
+      if (node.childCount === 0) return null;
+      const i = block % node.childCount;
+      const b = node.child(i);
+      if (!b.isTextblock) return null;
+      return make({ doc: node, node: b }, posOf(node, i) + 1);
+    }, what);
+  }
+
+  #write(t: number, doc: string, make: (node: ProseMirrorNode) => ProseMirrorNode | null, what: string): boolean {
+    const tab = this.tabs[t]!;
+    const pm = pmOf(tab, doc);
+    if (tab.held || pm === null) return false;
+    const next = make(pm.node);
+    if (next === null || next.eq(pm.node)) return false;
+    const done = this.#capture(tab, [doc], () => pm.ydoc.transact(() => updateYFragment(pm.ydoc, pm.fragment, next, pm.meta), LOCAL), null);
+    if (done) this.log.push(`tab ${t} ${what} in ${doc}: ${textOf(pm.fragment)}`);
+    return done;
+  }
+
+  /** Runs a tab's change and keeps it with its stamp, as the binding keeps each local transaction's update (Appendix K). */
+  #capture(tab: Tab, docs: string[], run: () => void, action: Change["action"]): boolean {
+    const caps = new Map<string, { pre: Y.Snapshot; updates: Uint8Array[]; deletions: DeleteSet[] }>();
+    const offs: Array<() => void> = [];
+    for (const id of docs) {
+      const doc = tab.docs.get(id);
+      if (doc === undefined) continue;
+      const cap = { pre: Y.snapshot(doc), updates: [] as Uint8Array[], deletions: [] as DeleteSet[] };
+      caps.set(id, cap);
+      const onUpdate = (u: Uint8Array, origin: unknown) => {
+        if (origin !== REMOTE) cap.updates.push(u);
+      };
+      const onTransaction = (tr: Y.Transaction) => {
+        if (tr.origin !== REMOTE) cap.deletions.push(tr.deleteSet);
+      };
+      doc.on("update", onUpdate);
+      doc.on("afterTransaction", onTransaction);
+      offs.push(() => {
+        doc.off("update", onUpdate);
+        doc.off("afterTransaction", onTransaction);
+      });
+    }
+    const before = viewCounts(tab);
+    run();
+    for (const off of offs) off();
+    for (const [c, n] of viewCounts(tab)) if (n > 1 && n > (before.get(c) ?? 0)) this.#copied.add(c);
+    const parts = new Map<string, { update: Uint8Array; pre: Y.Snapshot; own: DeleteSet }>();
+    for (const [id, cap] of caps) if (cap.updates.length > 0) parts.set(id, { update: Y.mergeUpdates(cap.updates), pre: cap.pre, own: Y.mergeDeleteSets(cap.deletions) });
+    if (parts.size === 0 && (action === null || (action.added.size === 0 && action.deleted.length === 0))) return false;
+    tab.pending.push({ id: ++this.#changes, docs: parts, stamp: tab.last, rev: tab.rev, action, sent: false, copy: false });
+    return true;
+  }
+
+  #edit(tab: Tab, copy: boolean, parts: EditMsg["parts"], added: EditMsg["added"], deleted: string[], changes: number[], seen: number, rev: number, action: boolean): EditMsg {
+    const n = ++tab.nextEdit;
+    tab.edits.set(n, { changes, copy, action });
+    return { t: "edit", n, sub: tab.sub, copy, seen, rev, parts, added, deleted, changes };
+  }
+
+  /** The room's `opened`: changes it holds leave, the rest go again as copies' edits taken against its state vectors before it applies (D-261222-164). */
+  #opened(tab: Tab, msg: Extract<ToTab, { t: "opened" }>): void {
+    tab.opening = false;
+    tab.sub = msg.sub;
+    if (tab.fresh) {
+      for (const id of [...tab.docs.keys()]) this.#drop(tab, id);
+      tab.pending = [];
+      tab.copies = [];
+      tab.fresh = false;
+      for (const [id, state] of msg.states) this.#adopt(tab, id, state);
+    } else {
+      const held = new Map([...msg.states].map(([id, state]) => [id, Y.decodeStateVector(Y.encodeStateVectorFromUpdate(state))]));
+      tab.pending = tab.pending.filter((c) => !heldByRoom(c, held));
+      tab.copies = this.#copyEdits(tab, held);
+      for (const c of tab.pending) {
+        c.copy = true;
+        c.sent = true;
+      }
+      for (const [id, state] of msg.states) {
+        const doc = tab.docs.get(id);
+        if (doc !== undefined) Y.applyUpdate(doc, state, REMOTE);
+        else this.#adopt(tab, id, state);
+      }
+      for (const id of msg.deleted) this.#drop(tab, id);
+    }
+    if (msg.rev > tab.rev) for (const m of tab.undo.values()) m.clear();
+    tab.rev = Math.max(tab.rev, msg.rev);
+    tab.last = msg.last;
+    tab.waitingAction = null;
+  }
+
+  /** A tab's waiting changes as copies' edits: the documents an action joined in one, every other document alone, the body first (section 5.5). */
+  #copyEdits(tab: Tab, held: Map<string, Map<number, number>>): EditMsg[] {
+    const group = new Map<string, number>();
+    let groups = 0;
+    const find = (doc: string) => group.get(doc) ?? (group.set(doc, ++groups), groups);
+    for (const c of tab.pending) {
+      const docs = [...c.docs.keys(), ...(c.action?.added.keys() ?? []), ...(c.action?.deleted ?? [])];
+      if (docs.length === 0) continue;
+      const into = find(docs[0]!);
+      for (const doc of docs.slice(1)) {
+        const was = find(doc);
+        if (was !== into) for (const [d, g] of group) if (g === was) group.set(d, into);
+      }
+    }
+    const out: EditMsg[] = [];
+    const ids = [...new Set(group.values())].sort((a, b) => {
+      const hasBody = (g: number) => group.get("body") === g;
+      return hasBody(a) ? -1 : hasBody(b) ? 1 : a - b;
+    });
+    for (const g of ids) {
+      const docs = [...group].filter(([, x]) => x === g).map(([d]) => d);
+      const changes = tab.pending.filter((c) => [...c.docs.keys(), ...(c.action?.added.keys() ?? []), ...(c.action?.deleted ?? [])].some((d) => docs.includes(d)));
+      const parts: EditMsg["parts"] = [];
+      const added: EditMsg["added"] = [];
+      const deleted: string[] = [];
+      for (const doc of docs) {
+        if (changes.some((c) => c.action?.deleted.includes(doc))) {
+          deleted.push(doc);
+          const touching = changes.filter((c) => c.docs.has(doc));
+          // A secret the room deleted already is named only when the tab changed it before its own deletion, as a
+          // move out of it does: the room refuses that part as `stale`, and a deletion alone changes nothing.
+          if (held.has(doc) || touching.some((c) => c.docs.get(doc)!.update !== NOTHING)) {
+            parts.push({ doc, update: NOTHING, base: touching[0]!.docs.get(doc)!.pre, own: Y.mergeDeleteSets(touching.map((c) => c.docs.get(doc)!.own)) });
+          }
+          continue;
+        }
+        const ydoc = tab.docs.get(doc);
+        if (ydoc === undefined) {
+          // A secret another tab deleted, which the room refuses as `stale`.
+          const touching = changes.filter((c) => c.docs.has(doc));
+          if (touching.length > 0) parts.push({ doc, update: Y.mergeUpdates(touching.map((c) => c.docs.get(doc)!.update)), base: touching[0]!.docs.get(doc)!.pre, own: Y.mergeDeleteSets(touching.map((c) => c.docs.get(doc)!.own)) });
+          continue;
+        }
+        if (!held.has(doc)) {
+          added.push({ id: doc, state: Y.encodeStateAsUpdate(ydoc) });
+          continue;
+        }
+        const touching = changes.filter((c) => c.docs.has(doc));
+        if (touching.length === 0) continue;
+        parts.push({ doc, update: Y.encodeStateAsUpdate(ydoc, Y.encodeStateVector(held.get(doc)! as unknown as Y.Doc)), base: touching[0]!.docs.get(doc)!.pre, own: Y.mergeDeleteSets(touching.map((c) => c.docs.get(doc)!.own)) });
+      }
+      if (parts.length === 0 && added.length === 0 && deleted.length === 0) continue;
+      out.push(this.#edit(tab, true, parts, added, deleted, changes.map((c) => c.id), 0, Math.min(...changes.map((c) => c.rev)), changes.some((c) => c.action !== null)));
+    }
+    return out;
+  }
+}
+
+// --- Helpers -----------------------------------------------------------------------------------------------------
+
+function seeded(paragraphs: string[]): Y.Doc {
+  const doc = new Y.Doc();
+  doc.clientID = SEED_CLIENT;
+  const node = editorSchema.topNodeType.create(
+    null,
+    paragraphs.map((p) => editorSchema.nodes.paragraph!.create(null, p === "" ? null : editorSchema.text(p))),
+  );
+  prosemirrorToYXmlFragment(node, doc.getXmlFragment(BODY_FRAGMENT));
+  return doc;
+}
+
+function pmOf(tab: Tab, id: string) {
+  const ydoc = tab.docs.get(id);
+  if (ydoc === undefined) return null;
+  const fragment = ydoc.getXmlFragment(BODY_FRAGMENT);
+  const { doc: node, meta } = initProseMirrorDoc(fragment, editorSchema);
+  return { ydoc, fragment, node, meta };
+}
+
+/** Whole blocks written into a part at top-level place `at`, under the action's origin. */
+function gain(tab: Tab, id: string, at: number, nodes: readonly ProseMirrorNode[]): void {
+  const pm = pmOf(tab, id)!;
+  const place = Math.min(at, pm.node.childCount);
+  const content = pm.node.content.cut(0, posOf(pm.node, place)).append(Fragment.from(nodes)).append(pm.node.content.cut(posOf(pm.node, place)));
+  const next = editorSchema.topNodeType.create(null, content);
+  pm.ydoc.transact(() => updateYFragment(pm.ydoc, pm.fragment, next, pm.meta), ACTION);
+}
+
+function posOf(node: ProseMirrorNode, index: number): number {
+  let pos = 0;
+  for (let i = 0; i < index; i++) pos += node.child(i).nodeSize;
+  return pos;
+}
+
+function span(size: number, a: number, b: number): [number, number] {
+  const [x, y] = [a % (size + 1), b % (size + 1)];
+  return [Math.min(x, y), Math.max(x, y)];
+}
+
+/** How many times each word stands in the tab's own view, over all its documents. */
+function viewCounts(tab: Tab): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const doc of tab.docs.values()) for (const c of textOf(doc.getXmlFragment(BODY_FRAGMENT))) counts.set(c, (counts.get(c) ?? 0) + 1);
+  return counts;
+}
+
+function textOf(fragment: Y.XmlFragment | Y.XmlElement): string {
+  let out = "";
+  for (const child of fragment.toArray()) {
+    if (child instanceof Y.XmlText) out += child.toString();
+    else if (child instanceof Y.XmlElement) out += textOf(child);
+  }
+  return out;
+}
+
+/** Whether a scratch holds a struct its room does not. */
+function gains(room: Y.Doc, scratch: Scratch): boolean {
+  const held = Y.decodeStateVector(Y.encodeStateVector(room));
+  for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(scratch.ydoc))) if (clock > (held.get(client) ?? 0)) return true;
+  return false;
+}
+
+/** Whether the room holds a struct of a change, so the edit that carried it was applied whole. */
+function heldByRoom(change: Change, held: Map<string, Map<number, number>>): boolean {
+  for (const id of change.action?.added.keys() ?? []) if (held.has(id)) return true;
+  for (const [doc, part] of change.docs) {
+    const sv = held.get(doc);
+    if (sv === undefined) continue;
+    for (const s of Y.decodeUpdate(part.update).structs) if (!(s instanceof Y.Skip) && s.id.clock < (sv.get(s.id.client) ?? 0)) return true;
+  }
+  return false;
+}
