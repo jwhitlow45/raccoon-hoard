@@ -38,15 +38,16 @@ export const UNDER_BUTTON = space(1.5);
  * A menu under the `button` that opens it, over the page, so nothing moves
  * as it opens. It stands right after the button in a box of their own that
  * is `position: relative`, which keeps it next in the tab order, on that
- * box's right edge or on its left one. `itself` is for one that no press
+ * box's right edge or on its left one. `style` is for one that stands
+ * elsewhere, as over a phone's bar. `itself` is for one that no press
  * opened just now (`useMenuOpen()`).
  */
-export function Menu({ id, label, edge = "right", button, itself = false, close, children }: { id: string; label: string; edge?: "left" | "right"; button: RefObject<HTMLElement | null>; itself?: boolean; close: () => void; children: ReactNode }) {
+export function Menu({ id, label, edge = "right", button, itself = false, close, style, children }: { id: string; label: string; edge?: "left" | "right"; button: RefObject<HTMLElement | null>; itself?: boolean; close: () => void; style?: CSSProperties; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const guard = useMenuGuard(true, box, itself);
   useClosesOutside(true, box, button, close);
   return (
-    <div ref={box} {...guard} id={id} role="group" aria-label={label} data-opens-over="" style={{ ...menuBox, top: `calc(100% + ${UNDER_BUTTON}px)`, [edge]: 0 }}>
+    <div ref={box} {...guard} id={id} role="group" aria-label={label} data-opens-over="" style={{ ...menuBox, top: `calc(100% + ${UNDER_BUTTON}px)`, [edge]: 0, ...style }}>
       {children}
     </div>
   );
@@ -81,7 +82,8 @@ type CloseWatcherLike = { onclose: (() => void) | null; destroy: () => void };
 
 /**
  * Closes what hangs over the page: on Escape, which gives the focus back to
- * the `button` that opened it, on a press anywhere else, as the focus goes
+ * the `button` that opened it unless it never left the page's text, as over
+ * a phone's keyboard, on a press anywhere else, as the focus goes
  * somewhere else, and on the browser's Back. An Android phone's Back closes
  * it and stays on the page, as it does with the app's sheets, where the
  * browser has a CloseWatcher. Anywhere else Back leaves the page. Under a
@@ -102,11 +104,15 @@ export function useClosesOutside(open: boolean, box: RefObject<HTMLElement | nul
       if (!box.current?.contains(at) && !button.current?.contains(at)) shut();
     };
     const back = () => {
+      const at = document.activeElement;
+      const leaves = at === null || at === document.body || box.current?.contains(at) === true;
       shut();
-      button.current?.focus();
+      if (leaves) button.current?.focus();
     };
     const escape = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || underSheet()) return;
+      // The page's text keeps the browser from every Escape in it, whether or not the text has a use for it, so there that says nothing.
+      const taken = e.defaultPrevented && !(e.target as HTMLElement).isContentEditable;
+      if (e.key !== "Escape" || taken || underSheet()) return;
       // Handled, so the CloseWatcher does not answer the same key again.
       e.preventDefault();
       back();

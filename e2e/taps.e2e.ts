@@ -1357,7 +1357,13 @@ describe("the text bar", () => {
       what: "Delete table",
       first: { type: "table", content: [1, 2].map(() => ({ type: "tableRow", content: [1, 2].map(() => ({ type: "tableCell", content: [words("Kept")] })) })) },
       gone: "",
-      open: async (_page, _size, bar) => bar.getByRole("button", { name: "Delete table", exact: true }),
+      open: async (page, size, bar) => {
+        if (size === PHONE) {
+          await press(size, bar.getByRole("button", { name: "More for this table", exact: true }));
+          await pastDoubleTap(page);
+        }
+        return bar.getByRole("button", { name: "Delete table", exact: true });
+      },
     },
   ];
   for (const { what, first, gone, open: opened } of goes) {

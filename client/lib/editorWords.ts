@@ -1,3 +1,4 @@
+import { TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "#shared/editor/extensions.ts";
 import type { LinkProblem } from "#shared/editor/links.ts";
 import { ApiError } from "./api.ts";
 import { EDIT_FIXES, type Halt, type SaveStatus, type Temporary } from "./autosave.ts";
@@ -74,6 +75,8 @@ export const EDITOR_WORDS = {
   shortOfSpace: "The server is short of space, so your changes wait on this device.",
   shortOfSpaceInTab: "The server is short of space, so your changes wait in this tab.",
   noBlock: "No block matches.",
+  tableRowsFull: `A table holds up to ${TABLE_MAX_ROWS} rows.`,
+  tableColumnsFull: `A table holds up to ${TABLE_MAX_COLUMNS} columns.`,
 } as const;
 
 /** What the row under the page's title shows at its end: the save status and, after a temporary failure, what waits. */

@@ -1357,7 +1357,7 @@ describe("the controls at every interface size", () => {
     }
   });
 
-  test("the phone's bar is one row that scrolls sideways on a 320 px phone, and so are a table's buttons, each ending in an icon that is plainly one while more come", async () => {
+  test("the phone's bar is one row that scrolls sideways on a 320 px phone, ending in an icon that is plainly one while more come", async () => {
     const { context, page } = await openContext(SIZES[0]!);
     try {
       for (const scale of [130, 100] as const) {
@@ -1410,25 +1410,125 @@ describe("the controls at every interface size", () => {
           await toEnd("Undo");
           await waitFor("the fade gone at the row's end", async () => (await rowOf("Undo"))?.keeps === 1);
         }
-        const tables = page.getByRole("textbox", { name: "Page text" }).locator("table");
-        const before = await tables.count();
-        await bar.getByRole("button", { name: "Table", exact: true }).tap();
-        const menu = bar.getByRole("group", { name: "Table" });
-        await menu.waitFor();
-        await sleep(600);
-        assert.deepEqual(await rowOf("Add row above"), { tops: 1, keeps: 0.5 });
-        assert.ok((await box(menu)).height < 60 * (scale / 100), "the table's buttons take one line");
-        const cut = await cutAt("Add row above");
-        assert.ok(cut !== null && cut.shows > 23 && cut.hidden > 17, `and end inside one: ${JSON.stringify(cut)}`);
-        await toEnd("Add row above");
-        await waitFor("the fade gone at the table's end", async () => (await rowOf("Add row above"))?.keeps === 1);
         await shots.take(page, `bar-rows-${scale}`, { fullPage: false });
-        // Another test's table may stand over it, where the cursor goes next, so the row can stay.
-        await menu.getByRole("button", { name: "Delete table", exact: true }).tap();
-        await waitFor("the table gone", async () => (await tables.count()) === before);
       }
     } finally {
       await context.close();
+    }
+  });
+
+  test("a phone has a table's tools in one line over the icons, two that add and three dots with the rest, and the keyboard stays", async () => {
+    // As high as the page is over a phone's keyboard, and on the smallest one held upright.
+    for (const [width, height, scales] of [[320, 380, [130, 100]], [390, 508, [130, 100]]] as const) {
+      const { context, page } = await openContext({ width, height, phone: true });
+      try {
+        for (const scale of scales) {
+          const at = `${width} px at ${scale}%`;
+          await opened(page, "page-plain", scale);
+          const bar = page.getByRole("toolbar", { name: "Formatting" });
+          const text = page.getByRole("textbox", { name: "Page text" });
+          await newLine(page);
+          const rows = text.locator("tr");
+          const before = await rows.count();
+          await bar.getByRole("button", { name: "Table", exact: true }).tap();
+          const tools = bar.getByRole("group", { name: "Table", exact: true });
+          await tools.waitFor();
+          await sleep(600);
+          const line = await box(tools);
+          assert.ok(line.height <= 54 * (scale / 100), `${at}: one line, ${line.height} px`);
+          const dots = tools.getByRole("button", { name: "More for this table", exact: true });
+          for (const tool of [tools.getByRole("button", { name: "Add row below", exact: true }), tools.getByRole("button", { name: "Add column right", exact: true }), dots]) {
+            const { x, width: wide, height: tall } = await box(tool);
+            assert.ok(wide >= 44 && tall >= 44 && x >= 0 && x + wide <= width, `${at}: ${JSON.stringify({ x, wide, tall })}`);
+          }
+          assert.ok(width - (await box(dots)).x < 60 * (scale / 100), `${at}: the dots stand at the right end`);
+          assert.equal(await tools.getByRole("button", { name: /^Delete/ }).count(), 0, `${at}: nothing red over the icons`);
+          await dots.tap();
+          const menu = tools.getByRole("group", { name: "More for this table" });
+          await menu.waitFor();
+          const list = await box(menu);
+          assert.ok(list.x >= 0 && list.x + list.width <= width && list.y >= 0 && list.y + list.height <= height, `${at}: the list stands whole in the window: ${JSON.stringify(list)}`);
+          assert.deepEqual(await menu.getByRole("button").allInnerTexts(), ["Add row above", "Add column left", "Delete row", "Delete column", "Delete table"]);
+          await shots.take(page, `table-tools-${width}-${scale}`, { fullPage: false });
+          const writes = () => text.evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement);
+          assert.equal(await writes(), true, `${at}: the text keeps the cursor, and with it the keyboard`);
+          await page.keyboard.press("Escape");
+          await menu.waitFor({ state: "detached" });
+          assert.equal(await writes(), true, `${at}: also once Escape shut the list`);
+          await sleep(600);
+          await dots.tap();
+          await menu.getByRole("button", { name: "Add row above", exact: true }).tap();
+          await waitFor(`${at}: another row`, async () => (await rows.count()) === before + 4 || null);
+          assert.equal(await menu.count(), 0, `${at}: a pick shuts the list`);
+          await sleep(600);
+          await dots.tap();
+          await menu.getByRole("button", { name: "Delete table", exact: true }).tap();
+          await waitFor(`${at}: the table gone`, async () => (await rows.count()) === before || null);
+          assert.equal(await writes(), true);
+        }
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
+  test("a button of the text's bar that is off says why as it is pressed, also far down a page, where the line over the text is out of sight", async () => {
+    const pages = `/api/campaigns/${world.campaign}/pages`;
+    const { page: made } = await post<{ page: { id: string } }>(server, world.dm, pages, { type: "lore", title: "Every berth" });
+    const cell = (text: string) => ({ type: "tableCell", content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
+    const doc = { type: "doc", content: [{ type: "table", content: Array.from({ length: 100 }, (_, i) => ({ type: "tableRow", content: [cell(`Berth ${i + 1}`)] })) }] };
+    await post(server, world.dm, `${pages}/${made.id}/body`, { baseRev: 0, saveId: crypto.randomUUID(), doc, newLinks: {} });
+    try {
+      for (const size of [PHONE, LAPTOP]) {
+        const { context, page } = await openContext(size);
+        try {
+          await useSession(context, server, world.dm);
+          await page.goto(`${server.origin}/c/${world.campaign}/pages/${made.id}`);
+          const bar = page.getByRole("toolbar", { name: "Formatting" });
+          const text = page.getByRole("textbox", { name: "Page text" });
+          // By force where the button is off, which Playwright would wait to come on.
+          const press = (what: Locator, force = false) => (size.phone ? what.tap({ force }) : what.click({ force }));
+          for (const [row, inSight] of [["Berth 1", true], ["Berth 90", false]] as const) {
+            await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
+            await press(text.getByText(row, { exact: true }));
+            await bar.getByRole("group", { name: "Table", exact: true }).waitFor();
+            await sleep(600);
+            for (const [button, why] of [["Add row below", "A table holds up to 100 rows."], ["Make secret", "Select some text first."]] as const) {
+              await press(bar.getByRole("button", { name: button, exact: true }), true);
+              const said = page.getByRole("status").filter({ hasText: why });
+              await said.waitFor();
+              if (inSight) assert.equal(await bar.locator("[data-bar-status]").count(), 0, `${size.width} px, ${button}: said once`);
+              else await bar.locator("[data-bar-status]", { hasText: why }).waitFor();
+            }
+            await shots.take(page, `look-says-why-${size.width}-${inSight ? "top" : "far"}`, { fullPage: false });
+            assert.equal(await text.locator("tr").count(), 100);
+          }
+        } finally {
+          await context.close();
+        }
+      }
+    } finally {
+      await db.query("delete from pages where id = $1", [made.id]);
+    }
+  });
+
+  test("a wide window's bar has what deletes in a table at its right end, on a line of its own", async () => {
+    for (const { width, height } of [{ width: 768, height: 1024 }, LAPTOP]) {
+      const { context, page } = await openContext({ width, height, phone: false });
+      try {
+        await opened(page, "page-plain", 100);
+        await newLine(page);
+        const bar = page.getByRole("toolbar", { name: "Formatting" });
+        await bar.getByRole("button", { name: "Table", exact: true }).click();
+        const tools = bar.getByRole("group", { name: "Table", exact: true });
+        await tools.waitFor();
+        await shots.take(page, `table-tools-${width}`, { fullPage: false });
+        const [whole, last, add, deletes] = [await box(tools), await box(tools.getByRole("button", { name: "Delete table", exact: true })), await box(tools.getByRole("button", { name: "Add column right", exact: true })), await box(tools.getByRole("button", { name: "Delete row", exact: true }))];
+        assert.ok(Math.abs(whole.x + whole.width - (last.x + last.width) - 4) < 1, `${width} px: ${JSON.stringify({ whole, last })}`);
+        assert.ok(deletes.y >= add.y + add.height && Math.abs(deletes.y - last.y) < 1, `${width} px: a line of their own`);
+      } finally {
+        await context.close();
+      }
     }
   });
 
