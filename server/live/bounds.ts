@@ -64,7 +64,11 @@ export const WEIGH_NODES_MAX = 2 * BODY_MAX_NODES;
  * A document holds at most 500 handles, and the body may share each with
  * one secret, though no two secrets share one, so its parts count 1,000
  * at most, and the room's text and an honest edit together twice that
- * (EDIT-OPUS-42).
+ * (EDIT-OPUS-42), as two tabs' merge of 251 handles each in the body and
+ * a secret makes. No second bound counts distinct handles: the renewal's
+ * work goes by these places and the targets' reading by distinct handles,
+ * so 2,000 places hold both, and `checkWhole()` still answers for a
+ * document's 500 after the corrections (LIVE-ASTRA-23).
  */
 export const WEIGH_HANDLES_MAX = 2_000;
 /** The most images an edit's parts may hold together before the corrections, twice a body's bound (EDIT-FABLE-40, ruling 126). */

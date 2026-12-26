@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
-import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
+import { Fragment } from "@tiptap/pm/model";
+import { initProseMirrorDoc, prosemirrorJSONToYXmlFragment, updateYFragment } from "y-prosemirror";
 import * as Y from "yjs";
-import { BODY_MAX_BYTES, byteLength, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, type BodyJson } from "#shared/editor/check.ts";
+import { BODY_MAX_BYTES, byteLength, checkDocument, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, type BodyJson } from "#shared/editor/check.ts";
 import { LINK_MAX } from "#shared/editor/links.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
@@ -270,6 +271,51 @@ describe("the count before the corrections (EDIT-OPUS-27, ruling 78)", () => {
     assert.deepEqual(checkWhole(facts(corrected.json, true), [facts(secret)], null, null), { ok: true }, "and the corrections bring it inside the document's bounds");
     assert.deepEqual(weighBoth(linkedFrom(0, 1_000), linkedFrom(0, 1_000)), [null, null], "2,000 shared");
     assert.deepEqual(weighBoth(linkedFrom(0, 1_000, [refused]), linkedFrom(0, 1_000)), [null, { ok: false, why: "invalid" }], "2,001");
+  });
+
+  test("passes a merge of two tabs that each add 251 handles to the body and one secret, the second's targets gone when it comes, which the corrections bring to 251 (LIVE-ASTRA-23, ruling 130)", () => {
+    const room = { body: new Y.Doc(), secret: new Y.Doc() };
+    prosemirrorJSONToYXmlFragment(editorSchema, doc(p("the inn")), room.body.getXmlFragment(BODY_FRAGMENT));
+    prosemirrorJSONToYXmlFragment(editorSchema, doc(p("a door")), room.secret.getXmlFragment(BODY_FRAGMENT));
+    // A tab's edit: each handle from `from` mentioned at the end of the body and of the secret, as the room stood.
+    const tabEdit = (client: number, from: number) => {
+      const parts = new Map<"body" | "secret", { update: Uint8Array; json: BodyJson }>();
+      for (const part of ["body", "secret"] as const) {
+        const tab = new Y.Doc();
+        tab.clientID = client;
+        Y.applyUpdate(tab, Y.encodeStateAsUpdate(room[part]));
+        const fragment = tab.getXmlFragment(BODY_FRAGMENT);
+        const { doc: node, meta } = initProseMirrorDoc(fragment, editorSchema);
+        const mentions = Array.from({ length: 251 }, (_, i) => editorSchema.nodeFromJSON(mention(handle(from + i))));
+        const next = node.copy(node.content.append(Fragment.from(mentions)));
+        const before = Y.encodeStateVector(tab);
+        updateYFragment(tab, fragment, next, meta);
+        parts.set(part, { update: Y.encodeStateAsUpdate(tab, before), json: next.toJSON() as BodyJson });
+      }
+      const local = spliceDocument(parts.get("body")!.json, [{ id: handle(9_000), at: 1, body: parts.get("secret")!.json }]);
+      assert.ok(checkDocument(local).ok, "each tab's own document is within its bounds");
+      return parts;
+    };
+    const a = tabEdit(11, 0);
+    const b = tabEdit(12, 1_000);
+    for (const part of ["body", "secret"] as const) Y.applyUpdate(room[part], a.get(part)!.update);
+    // B's edit comes once its targets are gone, so the corrections drop its mentions.
+    const count = editCount();
+    const converted = (["body", "secret"] as const).map((part) => {
+      const made = makeScratch(Y.encodeStateAsUpdate(room[part]), b.get(part)!.update, 2 ** 30);
+      assert.ok(made.ok);
+      const json = convertPart(made.scratch, null)?.json;
+      assert.ok(json);
+      assert.equal(weighPart(json, part === "body", null, count, null), null, `the count passes the ${part}`);
+      return json;
+    });
+    assert.deepEqual(count, { handles: 1_004, images: 0 }, "502 handles in each part");
+    assert.equal(checkPart(converted[0], true, null, null).ok, false, "the merge alone is past the body's bounds");
+    const gone = { dropMentions: new Set(Array.from({ length: 251 }, (_, i) => handle(1_000 + i))) };
+    const [body, secret] = converted.map((json, i) => facts(correctJson(json!, gone, null).json, i === 0));
+    assert.equal(body!.mentions.size, 251);
+    assert.equal(secret!.mentions.size, 251);
+    assert.deepEqual(checkWhole(body!, [secret!], null, null), { ok: true }, "and the corrections bring it inside every bound");
   });
 
   test("refuses past 200 images as invalid, as it does past 2,000 handles, and passes a part at 200 (EDIT-FABLE-40)", () => {
