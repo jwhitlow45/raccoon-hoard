@@ -26,7 +26,7 @@ test("the editor's documents and the changes between them pass the walk and conv
       const room = new Y.Doc();
       room.clientID = 2 ** 29;
       prosemirrorJSONToYXmlFragment(editorSchema, first, room.getXmlFragment(BODY_FRAGMENT));
-      assert.ok(walkPasses(room));
+      assert.ok(walkPasses(room, null));
       const tab = new Y.Doc({ gc: false });
       tab.clientID = 41;
       Y.applyUpdate(tab, Y.encodeStateAsUpdate(room));
@@ -42,10 +42,10 @@ test("the editor's documents and the changes between them pass the walk and conv
       const made = makeScratch(Y.encodeStateAsUpdate(room), update, 2 ** 30);
       assert.ok(made.ok);
       assert.ok(heldStructs(made.scratch.ydoc) <= heldStructs(room) + 3 * counted.structs + 2 * counted.ranges, "within the preflight's bound");
-      assert.ok(walkPasses(made.scratch.ydoc), "before it is collected");
+      assert.ok(walkPasses(made.scratch.ydoc, null), "before it is collected");
       collect(made.scratch);
-      assert.ok(walkPasses(made.scratch.ydoc), "collected");
-      const [converted, held] = [checkPart(convertPart(made.scratch)?.json, true), checkPart(later.at(-1), true)];
+      assert.ok(walkPasses(made.scratch.ydoc, null), "collected");
+      const [converted, held] = [checkPart(convertPart(made.scratch)?.json, true, null, null), checkPart(later.at(-1), true, null, null)];
       assert.ok(converted.ok && held.ok);
       assert.deepEqual(converted.json, held.json);
     }),

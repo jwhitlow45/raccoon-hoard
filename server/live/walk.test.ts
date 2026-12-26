@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { initProseMirrorDoc, prosemirrorJSONToYXmlFragment, updateYFragment } from "y-prosemirror";
 import * as Y from "yjs";
+import { MENTION_TEXT_MAX, TABLE_MAX_COLUMNS } from "#shared/editor/extensions.ts";
+import { LINK_MAX } from "#shared/editor/links.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { RICH_BODY } from "../fixtures/richBody.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
+import { ApplyClock, ApplyPastClock } from "./conflicts.ts";
 import { collect, heldStructs, makeScratch, sameAsRoom, type Scratch } from "./scratch.ts";
-import { checkAnchor, walkPasses } from "./walk.ts";
+import { ATTR_VALUES, checkAnchor, walkPasses } from "./walk.ts";
 
 /**
  * The structure walk of an edit's scratch and its anchors
@@ -47,16 +50,25 @@ function scratchOf(room: Y.Doc, update: Uint8Array): Scratch {
 
 function passes(change: (fragment: Y.XmlFragment, tab: Y.Doc) => void): boolean {
   const room = roomDoc();
-  return walkPasses(scratchOf(room, editOf(room, change)).ydoc);
+  return walkPasses(scratchOf(room, editOf(room, change)).ydoc, null);
 }
 
 const firstParagraph = (fragment: Y.XmlFragment) => fragment.get(1) as Y.XmlElement;
 const firstText = (fragment: Y.XmlFragment) => firstParagraph(fragment).get(0) as Y.XmlText;
+const HREF = "https://example.com/";
+
+/** A change that adds an element at the top with one attribute, and deletes it again when `deleted`. */
+const withAttr = (node: string, key: string, value: unknown, deleted = false) => (f: Y.XmlFragment) => {
+  const el = new Y.XmlElement(node);
+  f.insert(0, [el]);
+  el.setAttribute(key, value as string);
+  if (deleted) f.delete(0, 1);
+};
 
 describe("the structure walk", () => {
   test("passes every struct y-prosemirror writes for every node, attribute and mark, and the editor's changes over them, deleted ones included", () => {
     const room = roomDoc();
-    assert.ok(walkPasses(room), "the build");
+    assert.ok(walkPasses(room, null), "the build");
     const tab = tabOf(room);
     const fragment = tab.getXmlFragment(BODY_FRAGMENT);
     const { doc, meta } = initProseMirrorDoc(fragment, editorSchema);
@@ -76,9 +88,9 @@ describe("the structure walk", () => {
     }
     const update = Y.encodeStateAsUpdate(tab, Y.encodeStateVector(room));
     const scratch = scratchOf(room, update);
-    assert.ok(walkPasses(scratch.ydoc), "the scratch, its deleted blocks kept");
+    assert.ok(walkPasses(scratch.ydoc, null), "the scratch, its deleted blocks kept");
     collect(scratch);
-    assert.ok(walkPasses(scratch.ydoc), "collected");
+    assert.ok(walkPasses(scratch.ydoc, null), "collected");
   });
 
   test("refuses y-prosemirror's hashed key for a mark that may overlap itself, which no mark of the schema does", () => {
@@ -117,15 +129,49 @@ describe("the structure walk", () => {
       f.insert(0, [new Y.XmlElement("secret")]);
       f.delete(0, 1);
     }],
+    ["an href past the schema's 2,000 units (EDIT-OPUS-27)", (f) => firstText(f).insert(0, "x", { link: { href: HREF + "a".repeat(LINK_MAX) } })],
+    ["an href that is a list (EDIT-OPUS-27)", (f) => firstText(f).insert(0, "x", { link: { href: Array.from({ length: 50 }, () => 0) } })],
+    ["a page link's handle longer than a UUID", (f) => firstText(f).insert(0, "x", { pageLink: { link: "a".repeat(37) } })],
+    ["a heading's level that is a list, as an attribute's value took one before (EDIT-OPUS-27)", (f) => (f.get(0) as Y.XmlElement).setAttribute("level", [3] as unknown as string)],
+    ["a heading's level that is a string", (f) => (f.get(0) as Y.XmlElement).setAttribute("level", "3")],
+    ["a list's start that is a boolean", withAttr("orderedList", "start", true)],
+    ["a task's check that is a number", withAttr("taskItem", "checked", 1)],
+    ["a mention's text past 200 code points' units", withAttr("pageMention", "text", "M".repeat(2 * MENTION_TEXT_MAX + 1))],
+    ["a mention's long text, deleted again", withAttr("pageMention", "text", "M".repeat(2 * MENTION_TEXT_MAX + 1), true)],
+    ["a cell's widths past a table's columns", withAttr("tableCell", "colwidth", Array.from({ length: TABLE_MAX_COLUMNS + 1 }, () => 100))],
+    ["a cell's width that is a string", withAttr("tableCell", "colwidth", ["100"])],
+    ["a cell's widths holding a list", withAttr("tableCell", "colwidth", [[100]])],
+    ["a cell's span that is a string", withAttr("tableCell", "colspan", "2")],
   ];
   for (const [name, change] of refused) test(`refuses ${name}`, () => assert.equal(passes(change), false));
+
+  test("holds each attribute and mark to the kind and the length the schema holds there, and passes values at those lengths (EDIT-OPUS-27)", () => {
+    const keys = new Set<string>();
+    for (const [name, type] of Object.entries(editorSchema.nodes)) if (name !== "doc" && name !== "text" && name !== "secret") for (const key of Object.keys(type.spec.attrs ?? {})) keys.add(key);
+    for (const type of Object.values(editorSchema.marks)) for (const key of Object.keys(type.spec.attrs ?? {})) keys.add(key);
+    assert.deepEqual([...keys].sort(), [...ATTR_VALUES.keys()].sort(), "one bound for each attribute of the schema, and none for another");
+    const passing: Array<[string, (fragment: Y.XmlFragment, tab: Y.Doc) => void]> = [
+      ["an href of 2,000 units", (f) => firstText(f).insert(0, "x", { link: { href: HREF + "a".repeat(LINK_MAX - HREF.length) } })],
+      ["a mention's text of 200 code points of two units each", withAttr("pageMention", "text", "😀".repeat(MENTION_TEXT_MAX))],
+      ["a cell's 20 widths", withAttr("tableCell", "colwidth", Array.from({ length: TABLE_MAX_COLUMNS }, () => 100))],
+      ["a cell's widths of null", withAttr("tableCell", "colwidth", null)],
+      ["an image's empty description", withAttr("image", "alt", "")],
+    ];
+    for (const [name, change] of passing) assert.ok(passes(change), name);
+  });
+
+  test("looks at the clock it runs on for each struct, so a spent clock stops it with nothing Yjs writes (ruling 77)", () => {
+    const room = roomDoc();
+    assert.ok(walkPasses(room, 5_000), "a clock with time left");
+    assert.throws(() => walkPasses(room, new ApplyClock(0)), ApplyPastClock);
+  });
 
   test("refuses a map entry on the fragment, sent under its root name", () => {
     const room = roomDoc();
     const other = new Y.Doc();
     other.clientID = 43;
     other.getMap(BODY_FRAGMENT).set("a", 1);
-    assert.equal(walkPasses(scratchOf(room, Y.encodeStateAsUpdate(other)).ydoc), false);
+    assert.equal(walkPasses(scratchOf(room, Y.encodeStateAsUpdate(other)).ydoc, null), false);
   });
 
   test("refuses a root no struct holds, made by a resent struct that names another root by name", () => {
@@ -140,7 +186,7 @@ describe("the structure walk", () => {
     const resent = Uint8Array.from([1, 1, ...varuint(2 ** 29), 0, 7, 1, name.length, ...name, 6, 0]);
     const scratch = scratchOf(room, resent);
     assert.ok(scratch.ydoc.share.has("other") && sameAsRoom(room, scratch));
-    assert.equal(walkPasses(scratch.ydoc), false);
+    assert.equal(walkPasses(scratch.ydoc, null), false);
   });
 
   test("refuses a live attribute item holding two values, which no editor writes and Yjs reads as its last", () => {
@@ -153,8 +199,8 @@ describe("the structure walk", () => {
     };
     // One client, one struct as client 41 at clock 0: a value list (ref 8) whose origin (0x80) is the level's value, so it takes the key after it.
     const item = (values: number[]) => Uint8Array.from([1, 1, 41, 0, 0x88, ...varuint(level.client), ...varuint(level.clock), values.length, ...values.flatMap((v) => [125, v]), 0]);
-    assert.ok(walkPasses(scratchOf(room, item([3])).ydoc), "one value");
-    assert.equal(walkPasses(scratchOf(room, item([3, 4])).ydoc), false);
+    assert.ok(walkPasses(scratchOf(room, item([3])).ydoc, null), "one value");
+    assert.equal(walkPasses(scratchOf(room, item([3, 4])).ydoc, null), false);
   });
 
   test("refuses an item whose origin or right origin stands in another text than its own, which crosses the two lists (EDIT-OPUS-9)", () => {
@@ -175,9 +221,9 @@ describe("the structure walk", () => {
       new Y.Item(Y.createID(41, 0), null, origin, null, right, null, null, new Y.ContentString("hello")).write(enc, 0);
       return Uint8Array.from([1, 1, 41, 0, ...enc.toUint8Array(), 0]);
     };
-    assert.ok(walkPasses(scratchOf(room, hello(at(one, 0), at(one, 1))).ydoc), "inside one text");
-    assert.equal(walkPasses(scratchOf(room, hello(at(one, 0), at(two, 1))).ydoc), false, "a right origin in another text");
-    assert.equal(walkPasses(scratchOf(room, hello(at(two, 0), at(one, 1))).ydoc), false, "an origin in another text");
+    assert.ok(walkPasses(scratchOf(room, hello(at(one, 0), at(one, 1))).ydoc, null), "inside one text");
+    assert.equal(walkPasses(scratchOf(room, hello(at(one, 0), at(two, 1))).ydoc, null), false, "a right origin in another text");
+    assert.equal(walkPasses(scratchOf(room, hello(at(two, 0), at(one, 1))).ydoc, null), false, "an origin in another text");
   });
 
   test("bounds how deep types nest at the body's 20 levels, a deleted chain included", () => {
@@ -209,7 +255,7 @@ describe("the structure walk", () => {
       }
     };
     const built = editOf(room, deep);
-    assert.equal(walkPasses(scratchOf(room, built).ydoc), false);
+    assert.equal(walkPasses(scratchOf(room, built).ydoc, null), false);
     // The chain's first element is client 41's first struct: a delete set of it alone, sent with the chain.
     const deletion = Uint8Array.of(0, 1, 41, 1, 0, 1);
     assert.deepEqual(makeScratch(Y.encodeStateAsUpdate(room), Y.mergeUpdates([built, deletion]), ROOM_CLIENT), { ok: false, why: "invalid" }, "Yjs deletes a type's children by recursion");

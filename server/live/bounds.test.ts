@@ -4,12 +4,15 @@ import { describe, test } from "node:test";
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import { BODY_MAX_BYTES, byteLength, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, type BodyJson } from "#shared/editor/check.ts";
+import { LINK_MAX } from "#shared/editor/links.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
 import { RICH_BODY } from "../fixtures/richBody.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
-import { checkPart, checkWhole, convertPart, measureWhole, type PartFacts } from "./bounds.ts";
+import { checkPart, checkWhole, convertPart, measureWhole, type PartFacts, WEIGH_HANDLES_MAX, WEIGH_NODES_MAX, weighPart } from "./bounds.ts";
+import { ApplyClock, ApplyPastClock } from "./conflicts.ts";
 import { makeScratch, type Scratch } from "./scratch.ts";
+import { walkPasses } from "./walk.ts";
 
 /** The conversion of an edit's scratches and milestone 4c's bounds on them (docs/design/m5-coediting.md, Appendix L step 7). */
 
@@ -29,7 +32,7 @@ const image = (asset: string) => ({ type: "image", attrs: { asset, alt: "" } });
 const doc = (...content: unknown[]): BodyJson => ({ type: "doc", content });
 
 function facts(json: BodyJson, body = false, before: { bytes: number; reach: number } | null = null): PartFacts {
-  const checked = checkPart(json, body, before);
+  const checked = checkPart(json, body, before, null);
   assert.ok(checked.ok, JSON.stringify(checked));
   return checked.facts;
 }
@@ -37,7 +40,7 @@ function facts(json: BodyJson, body = false, before: { bytes: number; reach: num
 describe("the conversion", () => {
   test("gives the JSON a build holds", () => {
     const scratch = scratchFrom((f) => prosemirrorJSONToYXmlFragment(editorSchema, RICH_BODY, f));
-    const [converted, sent] = [checkPart(convertPart(scratch)?.json, true), checkPart(RICH_BODY, true)];
+    const [converted, sent] = [checkPart(convertPart(scratch)?.json, true, null, null), checkPart(RICH_BODY, true, null, null)];
     assert.ok(converted.ok && sent.ok);
     assert.deepEqual(converted.json, sent.json);
   });
@@ -45,7 +48,7 @@ describe("the conversion", () => {
   test("gives a part with no block no content, which a secret's bounds refuse", () => {
     const json = convertPart(scratchFrom(() => {}))?.json;
     assert.deepEqual(json, { type: "doc" });
-    assert.deepEqual(checkPart(json, false), { ok: false, why: "invalid" }, "a secret holds a block at least");
+    assert.deepEqual(checkPart(json, false, null, null), { ok: false, why: "invalid" }, "a secret holds a block at least");
   });
 
   test("answers null for a scratch y-prosemirror cannot convert, a text at the top level", () => {
@@ -81,18 +84,18 @@ describe("the conversion", () => {
 describe("a part's own bounds", () => {
   test("refuses a body past 256 KiB and a secret past 64 KiB with their sizes, and what the schema refuses as invalid", () => {
     const big = (bytes: number) => doc(...Array.from({ length: Math.ceil(bytes / 1000) }, () => p("x".repeat(1000))));
-    const body = checkPart(big(BODY_MAX_BYTES), true);
+    const body = checkPart(big(BODY_MAX_BYTES), true, null, null);
     assert.ok(!body.ok && body.why === "too_big" && body.part === "body" && body.max === BODY_MAX_BYTES && body.bytes > BODY_MAX_BYTES);
-    const secret = checkPart(big(SECRET_MAX_BYTES), false);
+    const secret = checkPart(big(SECRET_MAX_BYTES), false, null, null);
     assert.ok(!secret.ok && secret.why === "too_big" && secret.part === "secret" && secret.max === SECRET_MAX_BYTES);
-    assert.ok(checkPart(big(SECRET_MAX_BYTES), true).ok, "the same blocks fit a body");
-    assert.deepEqual(checkPart(doc({ type: "bulletList", content: [] }), true), { ok: false, why: "invalid" });
-    assert.deepEqual(checkPart(doc({ type: "secret", attrs: { id: randomUUID() }, content: [p("a")] }), true), { ok: false, why: "invalid" });
+    assert.ok(checkPart(big(SECRET_MAX_BYTES), true, null, null).ok, "the same blocks fit a body");
+    assert.deepEqual(checkPart(doc({ type: "bulletList", content: [] }), true, null, null), { ok: false, why: "invalid" });
+    assert.deepEqual(checkPart(doc({ type: "secret", attrs: { id: randomUUID() }, content: [p("a")] }), true, null, null), { ok: false, why: "invalid" });
   });
 
   test("gives its canonical JSON and the handles of its mentions and page links and its images", () => {
     const [a, b, img] = [randomUUID(), randomUUID(), randomUUID()];
-    const checked = checkPart(doc(mention(a), linked(b), image(img)), true);
+    const checked = checkPart(doc(mention(a), linked(b), image(img)), true, null, null);
     assert.ok(checked.ok);
     assert.equal(checked.facts.bytes, byteLength(JSON.stringify(checked.json)));
     assert.deepEqual([...checked.facts.mentions], [a]);
@@ -107,26 +110,26 @@ describe("the whole document's bounds", () => {
     const secrets = [doc(p("hidden")), doc(p("also"), image(randomUUID())), doc(linked(randomUUID()))];
     const whole = spliceDocument(body, secrets.map((s, i) => ({ id: randomUUID(), at: i, body: s })));
     const bytes = byteLength(JSON.stringify(whole));
-    const refused = checkWhole({ ...facts(body, true), bytes: facts(body, true).bytes + DOCUMENT_MAX_BYTES - bytes + 1 }, secrets.map((s) => facts(s)));
+    const refused = checkWhole({ ...facts(body, true), bytes: facts(body, true).bytes + DOCUMENT_MAX_BYTES - bytes + 1 }, secrets.map((s) => facts(s)), null, null);
     assert.ok(!refused.ok && refused.why === "too_big" && refused.part === "document" && refused.bytes === DOCUMENT_MAX_BYTES + 1, JSON.stringify(refused));
-    assert.ok(checkWhole({ ...facts(body, true), bytes: facts(body, true).bytes + DOCUMENT_MAX_BYTES - bytes }, secrets.map((s) => facts(s))).ok, "at 512 KiB exactly");
+    assert.ok(checkWhole({ ...facts(body, true), bytes: facts(body, true).bytes + DOCUMENT_MAX_BYTES - bytes }, secrets.map((s) => facts(s)), null, null).ok, "at 512 KiB exactly");
   });
 
   test("refuse 101 secrets, 501 handles, 101 images, a handle a mention and a page link both name, and one two secrets hold", () => {
     const one = facts(doc(p("a")));
     const body = facts(doc(p("body")), true);
-    assert.ok(checkWhole(body, Array.from({ length: 100 }, () => one)).ok);
-    assert.deepEqual(checkWhole(body, Array.from({ length: 101 }, () => one)), { ok: false, why: "too_many_secrets" }, "as a save answers (EDIT-FABLE-13)");
-    assert.deepEqual(checkWhole(body, Array.from({ length: 100 }, () => one)), { ok: true });
+    assert.ok(checkWhole(body, Array.from({ length: 100 }, () => one), null, null).ok);
+    assert.deepEqual(checkWhole(body, Array.from({ length: 101 }, () => one), null, null), { ok: false, why: "too_many_secrets" }, "as a save answers (EDIT-FABLE-13)");
+    assert.deepEqual(checkWhole(body, Array.from({ length: 100 }, () => one), null, null), { ok: true });
     const handles = (n: number) => facts(doc(...Array.from({ length: n }, () => mention(randomUUID()))), true);
-    assert.ok(checkWhole(handles(500), []).ok);
-    assert.deepEqual(checkWhole(handles(250), [handles(251)]), { ok: false, why: "invalid" }, "counted across the document");
+    assert.ok(checkWhole(handles(500), [], null, null).ok);
+    assert.deepEqual(checkWhole(handles(250), [handles(251)], null, null), { ok: false, why: "invalid" }, "counted across the document");
     const images = (n: number) => facts(doc(...Array.from({ length: n }, () => image(randomUUID()))));
-    assert.deepEqual(checkWhole(body, [images(50), images(51)]), { ok: false, why: "invalid" });
+    assert.deepEqual(checkWhole(body, [images(50), images(51)], null, null), { ok: false, why: "invalid" });
     const h = randomUUID();
-    assert.deepEqual(checkWhole(facts(doc(mention(h)), true), [facts(doc(linked(h)))]), { ok: false, why: "invalid" }, "mixed across parts");
-    assert.deepEqual(checkWhole(body, [facts(doc(mention(h))), facts(doc(mention(h)))]), { ok: false, why: "invalid" }, "two secrets");
-    assert.ok(checkWhole(facts(doc(mention(h)), true), [facts(doc(mention(h), mention(h)))]).ok, "the body and one secret, and twice in one secret");
+    assert.deepEqual(checkWhole(facts(doc(mention(h)), true), [facts(doc(linked(h)))], null, null), { ok: false, why: "invalid" }, "mixed across parts");
+    assert.deepEqual(checkWhole(body, [facts(doc(mention(h))), facts(doc(mention(h)))], null, null), { ok: false, why: "invalid" }, "two secrets");
+    assert.ok(checkWhole(facts(doc(mention(h)), true), [facts(doc(mention(h), mention(h)))], null, null).ok, "the body and one secret, and twice in one secret");
   });
 });
 
@@ -140,11 +143,11 @@ describe("a part past its bound (D-261225-28, M4C-ALIAS-CYCLE)", () => {
     const blocks = filler(BODY_MAX_BYTES + 3000);
     const before = measured(doc(...blocks));
     assert.ok(before.bytes > BODY_MAX_BYTES);
-    const refused = checkPart(doc(...blocks), true);
+    const refused = checkPart(doc(...blocks), true, null, null);
     assert.ok(!refused.ok && refused.why === "too_big" && refused.part === "body");
-    assert.ok(checkPart(doc(...blocks.slice(1)), true, before).ok, "a cut");
-    assert.ok(checkPart(doc(...blocks), true, before).ok, "nothing raised");
-    const grown = checkPart(doc(...blocks, p("y")), true, before);
+    assert.ok(checkPart(doc(...blocks.slice(1)), true, before, null).ok, "a cut");
+    assert.ok(checkPart(doc(...blocks), true, before, null).ok, "nothing raised");
+    const grown = checkPart(doc(...blocks, p("y")), true, before, null);
     assert.ok(!grown.ok && grown.why === "too_big");
   });
 
@@ -154,14 +157,14 @@ describe("a part past its bound (D-261225-28, M4C-ALIAS-CYCLE)", () => {
     // A paragraph swapped for one 110 characters shorter that ends in a mention: a few bytes fewer, and 316 more of reach.
     const swapped = doc(...blocks.slice(1), { type: "paragraph", content: [{ type: "text", text: "x".repeat(880) }, { type: "pageMention", attrs: { link: randomUUID(), text: "Mira" } }] });
     assert.ok(measured(swapped).bytes < before.bytes && measured(swapped).reach > before.reach);
-    assert.ok(!checkPart(swapped, true, before).ok, "a mention raised its reach");
+    assert.ok(!checkPart(swapped, true, before, null).ok, "a mention raised its reach");
     // Long labels, then an alias that shortens them: the JSON falls, the reach stays, and a mention added back is refused.
     const long = doc(...blocks, ...Array.from({ length: 5 }, () => named("M".repeat(80))));
     const aliased = JSON.parse(JSON.stringify(long).replaceAll("M".repeat(80), "M")) as BodyJson;
     const atLong = measured(long);
     assert.equal(measured(aliased).reach, atLong.reach);
-    assert.ok(checkPart(aliased, true, atLong).ok);
-    assert.ok(!checkPart(doc(...(aliased.content as unknown[]), named("M")), true, measured(aliased)).ok, "a sixth mention");
+    assert.ok(checkPart(aliased, true, atLong, null).ok);
+    assert.ok(!checkPart(doc(...(aliased.content as unknown[]), named("M")), true, measured(aliased), null).ok, "a sixth mention");
   });
 
   test("holds the whole document to the same rule", () => {
@@ -170,9 +173,98 @@ describe("a part past its bound (D-261225-28, M4C-ALIAS-CYCLE)", () => {
     const secrets = [big, big, big];
     const whole = measureWhole(body, secrets);
     assert.ok(whole.bytes > DOCUMENT_MAX_BYTES);
-    assert.ok(!checkWhole(body, secrets).ok);
-    assert.ok(checkWhole(body, secrets, whole).ok);
-    assert.ok(!checkWhole(body, secrets, { bytes: whole.bytes, reach: whole.reach - 1 }).ok);
-    assert.ok(!checkWhole(body, secrets, { bytes: whole.bytes - 1, reach: whole.reach }).ok);
+    assert.ok(!checkWhole(body, secrets, null, null).ok);
+    assert.ok(checkWhole(body, secrets, whole, null).ok);
+    assert.ok(!checkWhole(body, secrets, { bytes: whole.bytes, reach: whole.reach - 1 }, null).ok);
+    assert.ok(!checkWhole(body, secrets, { bytes: whole.bytes - 1, reach: whole.reach }, null).ok);
   });
 });
+
+describe("the count before the corrections (EDIT-OPUS-27, ruling 78)", () => {
+  /** A plain handle of its own for each number. */
+  const handle = (i: number) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+  /** Runs `work` with `JSON.stringify()` throwing, so a step that wrote its JSON out would fail. */
+  const unwritten = <T>(work: () => T): T => {
+    const stringify = JSON.stringify;
+    JSON.stringify = () => {
+      throw new Error("written out");
+    };
+    try {
+      return work();
+    } finally {
+      JSON.stringify = stringify;
+    }
+  };
+
+  test("stops a part whose JSON would write out past twice its bound, one href over a thousand texts, where it passes the limit and with nothing written", () => {
+    // Inside the walk's bound for an href, 1,000 one-letter texts under it, split by bold on and off: 2 MB written out.
+    const href = hrefOf(LINK_MAX - 10);
+    const scratch = scratchFrom((f) => {
+      const paragraph = new Y.XmlElement("paragraph");
+      f.insert(0, [paragraph]);
+      const text = new Y.XmlText();
+      paragraph.insert(0, [text]);
+      for (let i = 0; i < 1_000; i++) text.insert(i, "a", { link: { href }, bold: i % 2 === 0 ? {} : null });
+    });
+    assert.ok(walkPasses(scratch.ydoc, null), "the walk takes each value");
+    const json = convertPart(scratch)!.json;
+    const weighed = unwritten(() => weighPart(json, true, null, null));
+    assert.ok(weighed !== null && !weighed.ok && weighed.why === "too_big" && weighed.part === "body" && weighed.max === BODY_MAX_BYTES, JSON.stringify(weighed));
+    assert.ok(weighed.bytes > 2 * BODY_MAX_BYTES && weighed.bytes <= 2 * BODY_MAX_BYTES + href.length + 2, `stopped at ${weighed.bytes} bytes, within one href of the limit`);
+    const checked = unwritten(() => checkPart(json, true, null, null));
+    assert.ok(!checked.ok && checked.why === "too_big", "checkBody() measures it without writing it out");
+    const written = byteLength(JSON.stringify(json));
+    assert.ok(written > 1_900_000, `${written} bytes written out`);
+    assert.equal(checked.bytes, written, "and to the byte");
+  });
+
+  test("refuses past 40,000 nodes and past 1,000 handles as invalid, as checkPart() answers its own, and passes a part at each", () => {
+    const paragraphs = (n: number) => doc(...Array.from({ length: n }, () => ({ type: "paragraph" })));
+    // Its bytes past a body's bound but inside twice what the room measured, so only the nodes count.
+    const wide = { bytes: BODY_MAX_BYTES * 2, reach: 0 };
+    assert.equal(weighPart(paragraphs(WEIGH_NODES_MAX - 1), true, wide, null), null, "40,000 with the document");
+    assert.deepEqual(weighPart(paragraphs(WEIGH_NODES_MAX), true, wide, null), { ok: false, why: "invalid" });
+    const linkedText = (n: number, kind: "mention" | "pageLink") =>
+      doc(...Array.from({ length: n }, (_, i) => (kind === "mention" ? mention(handle(i)) : linked(handle(i)))));
+    for (const kind of ["mention", "pageLink"] as const) {
+      assert.equal(weighPart(linkedText(WEIGH_HANDLES_MAX, kind), true, null, null), null, `1,000 by ${kind}`);
+      assert.deepEqual(weighPart(linkedText(WEIGH_HANDLES_MAX + 1, kind), true, null, null), { ok: false, why: "invalid" }, `1,001 by ${kind}`);
+    }
+    assert.equal(weighPart(doc(...Array.from({ length: 3_000 }, () => mention(handle(1)))), true, null, null), null, "one handle many times is one");
+  });
+
+  test("lets a part weigh twice its bound, or twice what the room measured for a part already past it, a secret's 64 KiB included", () => {
+    // 1,000 bytes a block with its comma, and 26 for the document around them.
+    const blocks = (n: number) => doc(...Array.from({ length: n }, () => p("x".repeat(941))));
+    const sized = (limit: number) => {
+      const [under, over] = [blocks(Math.floor((limit - 100) / 1000)), blocks(Math.ceil(limit / 1000) + 1)];
+      assert.ok(byteLength(JSON.stringify(under)) <= limit && byteLength(JSON.stringify(over)) > limit);
+      return [under, over] as const;
+    };
+    const [bodyUnder, bodyOver] = sized(2 * BODY_MAX_BYTES);
+    assert.equal(weighPart(bodyUnder, true, null, null), null);
+    assert.ok(weighPart(bodyOver, true, null, null)?.ok === false);
+    assert.equal(weighPart(bodyOver, true, { bytes: BODY_MAX_BYTES + 2_000, reach: 0 }, null), null, "twice what the room measured");
+    const [secretUnder, secretOver] = sized(2 * SECRET_MAX_BYTES);
+    const secret = weighPart(secretOver, false, null, null);
+    assert.ok(secret !== null && !secret.ok && secret.why === "too_big" && secret.part === "secret" && secret.max === SECRET_MAX_BYTES);
+    assert.equal(weighPart(secretUnder, false, null, null), null);
+  });
+
+  test("runs the count, the part's bounds and the whole document's on the clock it is given, each looking at it in its loops (ruling 77)", () => {
+    const json = doc(...Array.from({ length: 200 }, (_, i) => p(`line ${i}`)));
+    assert.equal(weighPart(json, true, null, 5_000), null, "a clock with time left");
+    assert.throws(() => weighPart(json, true, null, new ApplyClock(0)), ApplyPastClock);
+    assert.ok(checkPart(json, true, null, 5_000).ok);
+    assert.throws(() => checkPart(json, true, null, new ApplyClock(0)), ApplyPastClock);
+    const one = facts(doc(p("a")));
+    assert.ok(checkWhole(facts(json, true), Array.from({ length: 100 }, () => one), null, 5_000).ok);
+    assert.throws(() => checkWhole(facts(json, true), Array.from({ length: 100 }, () => one), null, new ApplyClock(0)), ApplyPastClock);
+  });
+});
+
+/** An https address of `length` UTF-16 units. */
+function hrefOf(length: number): string {
+  const head = "https://example.com/";
+  return head + "a".repeat(length - head.length);
+}

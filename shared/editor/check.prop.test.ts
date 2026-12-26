@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import fc from "fast-check";
 import { holds } from "#core/testing/property.ts";
-import { BODY_MAX_DEPTH, BODY_MAX_IMAGES, checkBody } from "./check.ts";
+import { BODY_MAX_DEPTH, BODY_MAX_IMAGES, byteLength, checkBody, jsonBytes } from "./check.ts";
 import { documents, type Json } from "./generated.ts";
 import { markdownBlocks } from "./markdown.ts";
 
@@ -12,7 +12,9 @@ import { markdownBlocks } from "./markdown.ts";
  * documents inside the schema pass and round-trip through the canonical
  * form, which passes again unchanged, adjacent text with the same marks
  * included, every mutation outside it is refused, and nothing makes the
- * check throw. Pasted Markdown yields only schema content.
+ * check throw. Pasted Markdown yields only schema content. The size's
+ * count gives the bytes `JSON.stringify()` writes, and with a limit stops
+ * past it.
  */
 
 
@@ -141,6 +143,37 @@ test("pasted Markdown, of any text, yields only schema content", () => {
       if (content.length === 0) return;
       const r = checkBody({ type: "doc", content });
       assert.ok(r.ok, r.ok ? "" : r.problem === "invalid" ? r.why : r.problem);
+    }),
+    1_000,
+  );
+});
+
+test("jsonBytes() counts the bytes JSON.stringify() writes, half a surrogate pair and every escape included, and with a limit stops past it, never past the whole", () => {
+  // Any UTF-16 units, weighted toward the ones JSON writes in more than one byte.
+  const text = fc
+    .array(fc.oneof(fc.integer({ min: 0, max: 0x7f }), fc.integer({ min: 0, max: 0xffff }), fc.constantFrom(0x00, 0x08, 0x09, 0x0a, 0x0c, 0x0d, 0x1f, 0x22, 0x5c, 0x7f, 0x7ff, 0x800, 0x2028, 0xd83d, 0xde00, 0xdbff, 0xdc00, 0xffff)), { maxLength: 24 })
+    .map((units) => String.fromCharCode(...units));
+  const { value } = fc.letrec((tie) => ({
+    value: fc.oneof(
+      { depthSize: "small" },
+      text,
+      fc.double(),
+      fc.integer(),
+      fc.boolean(),
+      fc.constant(null),
+      fc.constant(undefined),
+      fc.array(tie("value"), { maxLength: 5 }),
+      fc.dictionary(text, tie("value"), { maxKeys: 5 }),
+    ),
+  }));
+  holds(
+    fc.property(value, fc.nat({ max: 400 }), (v, limit) => {
+      const written = JSON.stringify(v) as string | undefined;
+      const exact = written === undefined ? 0 : byteLength(written);
+      assert.equal(jsonBytes(v), exact);
+      const counted = jsonBytes(v, limit);
+      if (exact <= limit) assert.equal(counted, exact);
+      else assert.ok(counted > limit && counted <= exact, `${counted} of ${exact} at ${limit}`);
     }),
     1_000,
   );

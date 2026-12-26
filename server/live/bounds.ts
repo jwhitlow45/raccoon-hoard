@@ -1,7 +1,8 @@
 import { initProseMirrorDoc } from "y-prosemirror";
-import { BODY_MAX_BYTES, BODY_MAX_HANDLES, BODY_MAX_IMAGES, byteLength, checkBody, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, SECRETS_MAX, type BodyJson } from "#shared/editor/check.ts";
+import { BODY_MAX_BYTES, BODY_MAX_HANDLES, BODY_MAX_IMAGES, BODY_MAX_NODES, byteLength, checkBody, DOCUMENT_MAX_BYTES, jsonBytes, SECRET_MAX_BYTES, SECRETS_MAX, type BodyJson } from "#shared/editor/check.ts";
 import { linkBlocks } from "#shared/editor/handles.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
+import { type ApplyClock, clocked, lookAtClock } from "./conflicts.ts";
 import { ROOM_ORIGIN, type Scratch } from "./scratch.ts";
 
 /*
@@ -9,7 +10,9 @@ import { ROOM_ORIGIN, type Scratch } from "./scratch.ts";
  * they hold (docs/design/m5-coediting.md, section 5.5 step 5 and Appendix
  * L step 7). Each part converts on its own and keeps only the few numbers
  * and handles the whole document's bounds read, so one document's JSON is
- * held at a time.
+ * held at a time. Each converted part is weighed before the corrections
+ * read it (`weighPart()`), and every step here runs on the edit's clock
+ * and looks at it in each loop of its own (ruling 77).
  */
 
 /** A part converted: its ProseMirror JSON, and y-prosemirror's map of the scratch's types to the nodes it made, which a correction writes through. */
@@ -45,6 +48,61 @@ export function convertPart(scratch: Scratch): Converted | null {
  */
 export type PartFacts = { bytes: number; reach: number; mentions: ReadonlySet<string>; pageLinks: ReadonlySet<string>; images: number };
 
+/** The most nodes a part's converted JSON may hold before the corrections, twice a part's bound, as its bytes may be twice theirs. */
+export const WEIGH_NODES_MAX = 2 * BODY_MAX_NODES;
+/** The most distinct handles a part's converted JSON may hold before the corrections, twice the whole document's bound. */
+export const WEIGH_HANDLES_MAX = 1_000;
+
+/**
+ * A part's converted JSON weighed before the corrections read it
+ * (EDIT-OPUS-27, ruling 78): its nodes, its distinct handles and its
+ * bytes, each count stopping at its limit, so the JSON is never written
+ * out. ProseMirror's JSON holds a mark's attributes for every text under
+ * it, so a JSON of a few hundred KB of objects can write out to hundreds
+ * of MB, which the corrections, then `checkPart()`, would read whole. The
+ * limits are twice a part's own bounds, the bytes twice `before`'s for a
+ * part already past its bound, and 1,000 handles, so an honest edit the
+ * corrections would bring back inside its bounds is never stopped here.
+ * Past a limit it answers what `checkPart()` answers past the bound:
+ * `too_big` for the bytes, naming the count where it stopped, and
+ * `invalid` for nodes or handles. Null passes. It runs on `clock` and
+ * looks at it for each node and each object it counts.
+ */
+export function weighPart(json: BodyJson, body: boolean, before: Measured | null, clock: ApplyClock | number | null): BoundsRefusal | null {
+  const max = body ? BODY_MAX_BYTES : SECRET_MAX_BYTES;
+  return clocked(clock, (): BoundsRefusal | null => {
+    let nodes = 0;
+    const handles = new Set<string>();
+    const stack: unknown[] = [json];
+    while (stack.length > 0) {
+      lookAtClock();
+      const node = stack.pop();
+      if (typeof node !== "object" || node === null) continue;
+      if (++nodes > WEIGH_NODES_MAX) return { ok: false, why: "invalid" };
+      const { attrs, marks, content } = node as { attrs?: unknown; marks?: unknown; content?: unknown };
+      const own = linkOf(attrs);
+      if (own !== null) handles.add(own);
+      if (Array.isArray(marks)) {
+        for (const mark of marks) {
+          const link = typeof mark === "object" && mark !== null ? linkOf((mark as { attrs?: unknown }).attrs) : null;
+          if (link !== null) handles.add(link);
+        }
+      }
+      if (handles.size > WEIGH_HANDLES_MAX) return { ok: false, why: "invalid" };
+      if (Array.isArray(content)) for (const child of content) stack.push(child);
+    }
+    const limit = 2 * Math.max(max, before?.bytes ?? 0);
+    const bytes = jsonBytes(json, limit, lookAtClock);
+    return bytes > limit ? { ok: false, why: "too_big", part: body ? "body" : "secret", bytes, max } : null;
+  });
+}
+
+/** A node's or a mark's handle, its attributes' `link`, as `checkBody()` counts handles. */
+function linkOf(attrs: unknown): string | null {
+  const link = typeof attrs === "object" && attrs !== null ? (attrs as { link?: unknown }).link : undefined;
+  return typeof link === "string" ? link : null;
+}
+
 /** The most bytes a label takes in JSON: 80 code points of 4 bytes, and a title holds no character JSON writes longer but a quotation mark and a backslash. */
 const LABEL_REACH = 320;
 
@@ -63,21 +121,25 @@ export type BoundsRefusal = { ok: false; why: "invalid" | "too_many_secrets" } |
  * bound by longer labels alone, and an edit that only cuts it, or moves
  * nothing, is not refused for that, while an edit that adds a mention
  * there raises the reach, so no turn of aliases and mentions grows a part
- * without end (M4C-ALIAS-CYCLE).
+ * without end (M4C-ALIAS-CYCLE). It runs on `clock`, which `checkBody()`
+ * and the facts' loops look at, and throws `ApplyPastClock` once it is
+ * spent.
  */
-export function checkPart(json: unknown, body: boolean, before: Measured | null = null): { ok: true; json: BodyJson; facts: PartFacts } | BoundsRefusal {
-  const max = body ? BODY_MAX_BYTES : SECRET_MAX_BYTES;
-  const checked = checkBody(json, { maxBytes: before === null ? max : Math.max(max, before.bytes) });
-  if (!checked.ok) return checked.problem === "too_big" ? { ok: false, why: "too_big", part: body ? "body" : "secret", bytes: checked.bytes, max } : { ok: false, why: "invalid" };
-  const facts = factsOf(checked.doc, checked.bytes);
-  if (facts.bytes > max && (before === null || facts.reach > before.reach)) return { ok: false, why: "too_big", part: body ? "body" : "secret", bytes: facts.bytes, max };
-  return { ok: true, json: checked.doc, facts };
+export function checkPart(json: unknown, body: boolean, before: Measured | null, clock: ApplyClock | number | null): { ok: true; json: BodyJson; facts: PartFacts } | BoundsRefusal {
+  return clocked(clock, (): { ok: true; json: BodyJson; facts: PartFacts } | BoundsRefusal => {
+    const max = body ? BODY_MAX_BYTES : SECRET_MAX_BYTES;
+    const checked = checkBody(json, { maxBytes: before === null ? max : Math.max(max, before.bytes), look: lookAtClock });
+    if (!checked.ok) return checked.problem === "too_big" ? { ok: false, why: "too_big", part: body ? "body" : "secret", bytes: checked.bytes, max } : { ok: false, why: "invalid" };
+    const facts = factsOf(checked.doc, checked.bytes);
+    if (facts.bytes > max && (before === null || facts.reach > before.reach)) return { ok: false, why: "too_big", part: body ? "body" : "secret", bytes: facts.bytes, max };
+    return { ok: true, json: checked.doc, facts };
+  });
 }
 
 function factsOf(doc: BodyJson, bytes: number): PartFacts {
   const mentions = new Set<string>();
   const pageLinks = new Set<string>();
-  for (const block of linkBlocks(doc)) for (const link of block.links) (link.kind === "mention" ? mentions : pageLinks).add(link.handle);
+  for (const block of linkBlocks(doc, lookAtClock)) for (const link of block.links) (link.kind === "mention" ? mentions : pageLinks).add(link.handle);
   return { bytes, reach: bytes + mentionReach(doc), mentions, pageLinks, images: imagesIn(doc) };
 }
 
@@ -91,6 +153,7 @@ function mentionReach(doc: BodyJson): number {
   let reach = 0;
   const stack: unknown[] = [doc];
   while (stack.length > 0) {
+    lookAtClock();
     const node = stack.pop() as { type?: unknown; attrs?: { text?: unknown }; content?: unknown };
     if (node.type === "pageMention") reach += Math.max(0, LABEL_REACH - (byteLength(JSON.stringify(typeof node.attrs?.text === "string" ? node.attrs.text : "")) - 2));
     if (Array.isArray(node.content)) stack.push(...node.content);
@@ -103,6 +166,7 @@ function imagesIn(doc: BodyJson): number {
   let n = 0;
   const stack: unknown[] = [doc];
   while (stack.length > 0) {
+    lookAtClock();
     const node = stack.pop() as { type?: unknown; content?: unknown };
     if (node.type === "image") n++;
     if (Array.isArray(node.content)) stack.push(...node.content);
@@ -138,9 +202,14 @@ export function measureWhole(body: PartFacts, secrets: readonly PartFacts[]): Me
  * corrections renew before this runs. The whole document's size is the
  * body's and each secret's with its wrapping, the bytes of the document a
  * DM's next read gives. A document past 512 KiB is refused only when the
- * edit raised its bytes or its reach above `before`, as a part is.
+ * edit raised its bytes or its reach above `before`, as a part is. It
+ * runs on `clock` and looks at it for each part.
  */
-export function checkWhole(body: PartFacts, secrets: readonly PartFacts[], before: Measured | null = null): { ok: true } | BoundsRefusal {
+export function checkWhole(body: PartFacts, secrets: readonly PartFacts[], before: Measured | null, clock: ApplyClock | number | null): { ok: true } | BoundsRefusal {
+  return clocked(clock, () => wholeBounds(body, secrets, before));
+}
+
+function wholeBounds(body: PartFacts, secrets: readonly PartFacts[], before: Measured | null): { ok: true } | BoundsRefusal {
   const whole = measureWhole(body, secrets);
   if (whole.bytes > DOCUMENT_MAX_BYTES && (before === null || whole.bytes > Math.max(DOCUMENT_MAX_BYTES, before.bytes) || whole.reach > before.reach)) return { ok: false, why: "too_big", part: "document", bytes: whole.bytes, max: DOCUMENT_MAX_BYTES };
   if (secrets.length > SECRETS_MAX) return { ok: false, why: "too_many_secrets" };
@@ -149,6 +218,7 @@ export function checkWhole(body: PartFacts, secrets: readonly PartFacts[], befor
   const inSecrets = new Set<string>();
   let images = body.images;
   for (const s of secrets) {
+    lookAtClock();
     const own = new Set([...s.mentions, ...s.pageLinks]);
     for (const h of own) {
       if (inSecrets.has(h)) return { ok: false, why: "invalid" };
