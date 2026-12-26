@@ -84,6 +84,24 @@ export class ApplyPastClock extends Error {
 let budget: { left: number } | null = null;
 
 /**
+ * Where the clocks read the thread's CPU time and the time that passes,
+ * in milliseconds. On Linux the thread's CPU time moves in steps of one
+ * scheduler tick, 4 ms at 250 Hz, as it stood at the thread's last tick
+ * or switch, so a span shorter than a step mostly reads 0. The tests
+ * count on readings of their own (`useReadings()`), which prove the
+ * counting whatever the machine's speed or its reading's step.
+ */
+export type Readings = { cpu: () => number; wall: () => number };
+
+const THREAD_READINGS: Readings = { cpu: threadMs, wall: () => performance.now() };
+let readings = THREAD_READINGS;
+
+/** The clocks read `next` in place of the thread's readings, or the thread's again for null. */
+export function useReadings(next: Readings | null): void {
+  readings = next ?? THREAD_READINGS;
+}
+
+/**
  * Adds up the thread's CPU time over the spans it runs and nothing between
  * them, so a wait, an `await` or another task's work in between counts
  * nowhere (LIVE-ASTRA-17). An edit's clock is one with a limit, and each
@@ -97,7 +115,7 @@ export class CpuMeter {
 
   /** Milliseconds of the thread's CPU time spent in its spans, the running one included. */
   get used(): number {
-    return this.#since === null ? this.#spent : this.#spent + threadMs() - this.#since;
+    return this.#since === null ? this.#spent : this.#spent + readings.cpu() - this.#since;
   }
 
   get running(): boolean {
@@ -106,12 +124,12 @@ export class CpuMeter {
 
   start(): void {
     if (this.#since !== null) throw new Error("a meter's span started while one runs");
-    this.#since = threadMs();
+    this.#since = readings.cpu();
   }
 
   stop(): void {
     if (this.#since === null) return;
-    this.#spent += threadMs() - this.#since;
+    this.#spent += readings.cpu() - this.#since;
     this.#since = null;
   }
 
@@ -149,7 +167,7 @@ export class ApplyClock extends CpuMeter {
 
   override start(): void {
     super.start();
-    this.until = performance.now() + (this.ms - this.used);
+    this.until = readings.wall() + (this.ms - this.used);
   }
 }
 
@@ -235,13 +253,15 @@ function threadMs(): number {
  * Throws once the apply has spent its CPU time. A thread spends no more
  * CPU time than passes on the clock, so the CPU time is read only once the
  * clock says it could be up, and a machine too busy to give the apply its
- * time refuses nothing: it only waits longer for the next look.
+ * time refuses nothing: it only waits longer for the next look. A clock
+ * spent before it starts, its limit 0 or used up, throws at its first
+ * look, though the reading may not have moved since its last step.
  */
 function look(w: ApplyClock): void {
-  if (performance.now() < w.until) return;
+  if (readings.wall() < w.until) return;
   const used = w.used;
-  if (used > w.ms) throw new ApplyPastClock();
-  w.until = performance.now() + (w.ms - used);
+  if (used >= w.ms) throw new ApplyPastClock();
+  w.until = readings.wall() + (w.ms - used);
 }
 
 /**
