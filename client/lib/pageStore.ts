@@ -12,7 +12,7 @@ import { dropTyped, keepTyped, pageKey, typedLeft } from "./keptTyped.ts";
 import { CopyEnded, editable, heldNameOf, initialPage, movedOn, nextToSend, partsOf, reducePage, requestOf, shownPage, supersededBy, TakenOut, textsLeft, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
-import { editsIn, keysOf, latestOf, newEdit, seenIn, takenFrom, upTo, withoutEdits, withoutTyped, type Edit, type Edits, type Held, type Typed } from "./typedEdits.ts";
+import { editsIn, keysOf, latestOf, newEdit, seenIn, takenFrom, textsIn, upTo, withoutEdits, withoutTyped, type Edit, type Edits, type Held, type Typed } from "./typedEdits.ts";
 import { linkCalls, type LinkCalls } from "./linkCalls.ts";
 import { onTakenOver, screenSession, signInTakenOver, type ScreenSession } from "./pageSession.ts";
 import { held, onPreviewChange, onReleased, viewerRead } from "./preview.ts";
@@ -181,8 +181,8 @@ export class PageStore {
   constructor(membership: Membership, deps: PageStoreDeps) {
     this.#deps = deps;
     this.#since = deps.generation();
-    this.#state = initialPage(membership);
     this.#keptSeen = deps.kept?.() ?? null;
+    this.#state = initialPage(membership, textsIn(this.#keptSeen?.props ?? {}));
     this.#stopReleased = deps.onReleased?.(() => this.#pump()) ?? null;
     const before = deps.after;
     if (before && !before.snapshot().ended) {

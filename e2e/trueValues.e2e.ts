@@ -1756,6 +1756,45 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
     }
   });
 
+  test("a DM who loads the page again with a save on its way, and types on before that one is stored, is asked nothing about their own text (SAY-OPUS-10)", async () => {
+    const w = await shared(LAPTOP);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
+    try {
+      await editorReady(page);
+      const waiting: Array<() => void> = [];
+      await page.route("**/properties", async (route) => {
+        await new Promise<void>((go) => waiting.push(go));
+        // The one from before the page was loaded again has no page left to answer.
+        await route.continue().catch(() => undefined);
+      });
+      const [title, field] = [page.getByRole("textbox", { name: "Title", exact: true }), page.getByRole("complementary", { name: "Properties" }).getByLabel("Class and level, only you")];
+      const types = async (text: string) => {
+        await title.fill(`Lio ${text}`);
+        await title.press("Enter");
+        await field.fill(`Duelist ${text}`);
+        await field.press("Enter");
+      };
+      const goes = async () => (await waitFor("a request", () => waiting.shift()))();
+      await types("Two");
+      await waitFor("a request", () => waiting.shift());
+      await waitFor("the copy on the device", () => page.evaluate(() => JSON.stringify((globalThis as unknown as { localStorage: object }).localStorage).includes("Duelist Two")));
+      await page.reload();
+      // The device sends both again, and the page still shows what stood before them.
+      const again = await waitFor("a request", () => waiting.shift());
+      assert.deepEqual([await title.inputValue(), await field.inputValue()], ["Lio Vell", "Duelist 3"]);
+      await types("Three");
+      again();
+      await waitFor("the device's stored", async () => (await w.stored()).class === "Duelist Two" || null);
+      await goes();
+      await goes();
+      await waitFor("both stored", async () => JSON.stringify(await w.stored()) === JSON.stringify({ title: "Lio Three", class: "Duelist Three" }) || null);
+      await says(page, "Saved");
+      assert.equal(await page.getByRole("group", { name: ANY }).count(), 0);
+    } finally {
+      await done(context);
+    }
+  });
+
   test("a DM alone on two devices is asked only over what they shared on the other one while they typed", async () => {
     const w = await shared(LAPTOP);
     const [one, two] = [await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm), await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm)];

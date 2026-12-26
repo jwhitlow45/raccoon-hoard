@@ -98,6 +98,11 @@ export function textIn(props: CopyProps, key: string): string {
   return typeof value === "string" || typeof value === "number" ? String(value) : "";
 }
 
+/** The texts of the title and the fields `props` holds, by key. */
+export function textsIn(props: CopyProps): Record<string, string> {
+  return Object.fromEntries(keysOf(props).map((key) => [key, textIn(props, key)]));
+}
+
 /** What `held` says the screen showed that its text of `key` was typed on. */
 export function seenIn(held: Pick<CopyDrafts, "sawAlias" | "saw" | "base">, key: string): Seen {
   const [saw, base] = [held.saw?.[key], held.base?.[key]];

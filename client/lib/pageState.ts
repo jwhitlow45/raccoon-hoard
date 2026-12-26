@@ -299,6 +299,12 @@ export type PageState = {
    */
   titleOver: string;
   titlesSent: readonly TitleSent[];
+  /**
+   * The texts this device held of the page to send as the screen opened, by
+   * key: its person's own, which this tab's sender may store before the
+   * screen has read them (SAY-OPUS-10), until one saved here goes over them.
+   */
+  deviceTexts: Readonly<Record<string, string>>;
   /** The last title of this screen's the server stored, which a later one of the device's goes over, typed in another tab before it read this one (TYP-OPUS-7). */
   titleStored: { title: string; edit: Edit | undefined } | null;
   /** Whether this tab keeps the page's copy on the device, so a write that meets no answer waits rather than being refused. */
@@ -439,7 +445,7 @@ export class CopyEnded extends Error {
 /** A write of the page's copy that never went, since another tab of this device took an edit of it out of the copy. Neither held nor said. */
 export class TakenOut extends CopyEnded {}
 
-export function initialPage(membership: Membership): PageState {
+export function initialPage(membership: Membership, deviceTexts: PageState["deviceTexts"] = {}): PageState {
   return {
     next: 1,
     epoch: 0,
@@ -468,6 +474,7 @@ export function initialPage(membership: Membership): PageState {
     owedDrafts: null,
     titleOver: "",
     titlesSent: [],
+    deviceTexts,
     titleStored: null,
     keeps: false,
     paused: false,
@@ -585,10 +592,16 @@ function seenNow(state: PageState, key: string): Seen {
   return { saw: draft === undefined ? idsOf((partNow(state, key) ?? NOBODYS).audience) : (draft.saw ?? DMS_ALONE), base: andSent(state, key, draft?.base ?? [serverText(state.server, key)]) };
 }
 
-/** `base`, and each text of the value of `key` this screen still has on its way, which may be stored by the time one typed over it goes (SAY-OPUS-9). */
+/** `over`, and the text of `key` the device had to send as the screen opened (`deviceTexts`). */
+function andDevices(state: PageState, key: string, over: readonly string[]): string[] {
+  const text = state.deviceTexts[key];
+  return text === undefined ? [...over] : withTitle(over, text);
+}
+
+/** `base`, the device's own, and each text of the value of `key` this screen still has on its way, which may be stored by the time one typed over it goes (SAY-OPUS-9). */
 function andSent(state: PageState, key: string, base: readonly string[]): string[] {
   const sent = pending(state).flatMap((op) => (op.kind === "set" && op.key === key ? [asText(op.value)] : op.kind === "props" && op.input.fields?.[key] !== undefined ? [asText(op.input.fields[key] as string | number | null)] : []));
-  return sent.reduce(withTitle, [...base]);
+  return sent.reduce(withTitle, andDevices(state, key, base));
 }
 
 /** What a draft or a write says its screen showed. */
@@ -688,7 +701,7 @@ function titleEdit(op: Op): Edit | undefined {
 
 /** The titles a title of this screen's may go over, as its page's copy keeps them. */
 function knownTitles(state: PageState): string[] {
-  return state.titlesSent.reduce<string[]>((titles, sent) => withTitle(titles, sent.title), [state.titleOver]);
+  return state.titlesSent.reduce<string[]>((titles, sent) => withTitle(titles, sent.title), andDevices(state, TITLE, [state.titleOver]));
 }
 
 /** The writes not yet answered, oldest first: those held for the connection, then those out and queued. */
@@ -1384,7 +1397,7 @@ function oweNames(state: PageState): PageState {
 
 /** Nothing is owed any more, as the copy it was kept in goes too: the words are no longer this reader's to see. */
 function forgetOwed(state: PageState): PageState {
-  return { ...state, owed: null, owedDrafts: null, namesWait: null, titleOver: "", titlesSent: [], titleStored: null };
+  return { ...state, owed: null, owedDrafts: null, namesWait: null, titleOver: "", titlesSent: [], deviceTexts: {}, titleStored: null };
 }
 
 /** The refusals the page's own lines say, and that may pass: a write that met one waits in the copy for the page to take writes again. */
@@ -1603,8 +1616,10 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   const title = titleOf(op);
   if (title !== undefined && next.server !== null) next = { ...next, titleOver: serverText(next.server, TITLE), titlesSent: [], titleStored: { title, edit: titleEdit(op) } };
   for (const key of submittedAs(next, op)) if (next.server !== null) next = setDraft(next, key, storedDraft(next.server, key, next.drafts[key]!));
-  // One typed on since goes over what this write stored.
-  for (const key of Object.keys(typedOf(op))) {
+  // One typed on since goes over what this write stored, which went over the device's.
+  const typed = Object.keys(typedOf(op));
+  next = { ...next, deviceTexts: Object.fromEntries(Object.entries(next.deviceTexts).filter(([key]) => !typed.includes(key))) };
+  for (const key of typed) {
     const draft = next.drafts[key];
     if (draft?.base !== undefined && draft.state !== "saved" && next.server !== null) next = setDraft(next, key, { ...draft, base: andSent(next, key, [serverText(next.server, key)]) });
   }
@@ -1806,7 +1821,7 @@ function readAnswered(state: PageState, op: Op, read: Page): PageState {
  * may now be another account's (M3B-ASTRA-18, M3B-SEC-11).
  */
 function sessionEnded(state: PageState): PageState {
-  return { ...state, sessionChanged: true, ended: true, queue: [], sent: [], held: [], owed: null, owedDrafts: null, titleOver: "", titlesSent: [], titleStored: null, server: null, drafts: {}, nameDraft: null, names: null, namesOut: null, namesOutBase: null, namesUnsure: false, notice: null, checks: [], readError: null, typeError: null, namesError: null, error: null };
+  return { ...state, sessionChanged: true, ended: true, queue: [], sent: [], held: [], owed: null, owedDrafts: null, titleOver: "", titlesSent: [], deviceTexts: {}, titleStored: null, server: null, drafts: {}, nameDraft: null, names: null, namesOut: null, namesOutBase: null, namesUnsure: false, notice: null, checks: [], readError: null, typeError: null, namesError: null, error: null };
 }
 
 /** A refusal that means the page or the campaign moved on, so the page is read again. */

@@ -94,6 +94,8 @@ type Opts = {
   lost?: () => boolean;
   /** Holds each write until its turn here is run, which answers it. */
   held?: Array<() => void>;
+  /** What the device holds of the page's properties as the screen opens. */
+  kept?: CopyProps;
   /** The page's key in this tab, whose memory and closing screen the store then follows, as a screen does. */
   key?: string;
   /** The timers it asks for, by how long each waits. */
@@ -101,7 +103,7 @@ type Opts = {
 };
 
 /** One screen of the page. */
-function screen(server: Server, { online, lost, held, key, timers }: Opts = {}) {
+function screen(server: Server, { online, lost, held, kept, key, timers }: Opts = {}) {
   const writes: PropertiesInput[] = [];
   const store = new PageStore(
     { role: "dm", archived: false },
@@ -126,6 +128,7 @@ function screen(server: Server, { online, lost, held, key, timers }: Opts = {}) 
       },
       signedOut: () => undefined,
       retry: () => undefined,
+      ...(kept === undefined ? {} : { kept: () => ({ props: kept }) as never }),
       ...(key === undefined ? {} : { after: drainingStore(key), typed: { left: () => typedLeft(key), keep: (drafts, title, ended) => keepTyped(key, { ...NAMED, title }, drafts, ended) } }),
     },
   );
@@ -993,6 +996,25 @@ test("a text typed while two of its screen's own are on their way names both, th
       assert.deepEqual([s.server.refused, s.server.stored[part], s.text(part), s.asks(part)], [[], texts.at(-1), texts.at(-1), null]);
       assert.equal(textWaits(s.store.snapshot()), false);
     }
+  }
+});
+
+test("a text typed over a value the device sends again as the page opens goes without a question, and asks about that text once one of its own was stored since (SAY-OPUS-10)", async () => {
+  for (const part of PARTS) {
+    const s = await opened(new Server(), { kept: part === "title" ? { title: "alive" } : { fields: { [keyOf(part)]: "alive" } } });
+    const stands = s.server.stored[part];
+    s.type(part, "missing");
+    // The tab's sender, before this screen has read it.
+    s.server.wrote(part, "alive");
+    s.save(part);
+    await settled();
+    assert.deepEqual([s.server.refused, s.server.stored[part], s.writes[0]?.base?.[part]], [[], "missing", [stands, "alive"]]);
+    // Another DM puts it back.
+    s.server.wrote(part, "alive");
+    s.type(part, "retired");
+    s.save(part);
+    await settled();
+    assert.deepEqual([s.server.stored[part], s.asks(part)?.stored, s.text(part)], ["alive", "alive", "retired"]);
   }
 });
 
