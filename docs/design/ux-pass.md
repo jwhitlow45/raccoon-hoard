@@ -263,7 +263,9 @@ something that can't be taken back. So:
   counts (WORDS-OPUS-12). Where a step, a card or a menu goes without a
   press here, as once another DM took away what it asks about, a press is
   held back where it stood and on what has moved since. What stood still
-  takes one at once (`useGuardAsTaken()`, D-261223-624).
+  takes one at once, but where the same change shifted the step before it
+  went, which holds back every press on the page (`useGuardAsTaken()`,
+  D-261223-624).
 - A press leaves the field that had the focus as it goes down, and what the
   field does then can move the rows under it, as a new name does that goes on
   its list. The press would come up beside the button it went down on, and do

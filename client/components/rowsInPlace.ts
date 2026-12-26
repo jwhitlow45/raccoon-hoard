@@ -58,6 +58,10 @@ function useMoves(): { guard: Guard; moved: () => void } {
   return { guard: { onClickCapture }, moved };
 }
 
+/** How far apart two places of one thing still pass for the same, in px, as near as a line's height is rounded to another at some interface sizes. */
+const STILL = 2;
+const near = (was: number, now: number): boolean => Math.abs(was - now) <= STILL;
+
 /**
  * Hears when an element has been moved by what stands above it on the page,
  * as by a line that comes in there, which its own rows say nothing of. What
@@ -67,15 +71,21 @@ function useMoves(): { guard: Guard; moved: () => void } {
  * scrolls to keep the text in view still, only the second changes. It
  * looks after every scroll too, or the scroll would count with the next
  * change above: one that the browser hid would pass for a move, and a real
- * move could pass for none.
+ * move could pass for none. `shifted()` says whether the element stands
+ * elsewhere on the page, up, down or sideways, than when it last looked,
+ * as in the middle of a change that it hasn't heard of yet.
  */
-function watchPlace(el: Element, moved: () => void): () => void {
+function watchPlace(el: Element, moved: () => void): { stop(): void; shifted(): boolean } {
   const read = () => {
-    const screen = layoutBox(el.getBoundingClientRect()).top;
-    let page = screen;
-    // The page counts what it scrolls in the screen's pixels, and a box in the app's root in the root's own.
-    for (let box = el.parentElement; box; box = box.parentElement) page += box === document.scrollingElement ? inLayout(box.scrollTop) : box.scrollTop;
-    return { screen, page };
+    const { top: screen, left } = layoutBox(el.getBoundingClientRect());
+    let [page, side] = [screen, left];
+    for (let box = el.parentElement; box; box = box.parentElement) {
+      // The page counts what it scrolls in the screen's pixels, and a box in the app's root in the root's own.
+      const own = box === document.scrollingElement ? inLayout : (px: number) => px;
+      page += own(box.scrollTop);
+      side += own(box.scrollLeft);
+    }
+    return { screen, page, side };
   };
   let was = read();
   const look = () => {
@@ -99,10 +109,16 @@ function watchPlace(el: Element, moved: () => void): () => void {
   for (let box = el.parentElement; box; box = box.parentElement) children.observe(box, { childList: true });
   // At the window, which hears whatever box around the element scrolls.
   window.addEventListener("scroll", look, { capture: true, passive: true });
-  return () => {
-    sizes.disconnect();
-    children.disconnect();
-    window.removeEventListener("scroll", look, { capture: true });
+  return {
+    stop() {
+      sizes.disconnect();
+      children.disconnect();
+      window.removeEventListener("scroll", look, { capture: true });
+    },
+    shifted() {
+      const now = read();
+      return !near(was.page, now.page) || !near(was.side, now.side);
+    },
   };
 }
 
@@ -149,7 +165,7 @@ function useRowMoves(rows: readonly string[], hangs: boolean, moved: () => void)
 export function usePressGuard(rows: readonly string[], hangs = false): PlacedGuard {
   const { guard, moved } = useMoves();
   useRowMoves(rows, hangs, moved);
-  const ref = useCallback((el: HTMLElement | null) => (el ? watchPlace(el, moved) : undefined), [moved]);
+  const ref = useCallback((el: HTMLElement | null) => (el ? watchPlace(el, moved).stop : undefined), [moved]);
   return { ...guard, ref };
 }
 
@@ -356,9 +372,7 @@ type Taken = { at: number; place: DOMRect; stood: ReadonlyMap<Element, DOMRect> 
 let taken: Taken[] = [];
 const forget = (at: number) => (taken = taken.filter((one) => at - one.at < PRESS_AGAIN_MS));
 
-/** As near as a line's height is rounded to another at some interface sizes. */
-const STILL = 2;
-const stoodStill = (was: DOMRect | undefined, now: DOMRect): boolean => was !== undefined && (["top", "right", "bottom", "left"] as const).every((side) => Math.abs(was[side] - now[side]) <= STILL);
+const stoodStill = (was: DOMRect | undefined, now: DOMRect): boolean => was !== undefined && (["top", "right", "bottom", "left"] as const).every((side) => near(was[side], now[side]));
 
 /**
  * Whether a finger or the mouse may have been on its way to something else
@@ -380,6 +394,16 @@ function meantForTaken(e: globalThis.MouseEvent): boolean {
  * What stood still takes a press at once, and a key always presses, as it
  * is aimed at no place.
  *
+ * React changes the page from its top down, and calls this as it comes to
+ * the element, which still stands. What it changed before that stands
+ * where it will already, so nobody can tell what moved there. Where any of
+ * that has shifted the element, the whole page waits for a moment
+ * (`guardPage()`), and so it does where the element's place isn't known.
+ * One thing passes for still that isn't: what the same change moves
+ * elsewhere without shifting the element, such as the lines of the index
+ * under one that goes, since the parts above have changed by then. The
+ * index and the header only link and open.
+ *
  * One that the person here closes guards nothing, and neither does one
  * whose own button waited for the answer that took it away, one that goes
  * with its page, nor one behind a sheet. `box` finds the element, once as
@@ -390,11 +414,13 @@ export function useGuardAsTaken(box: () => HTMLElement | null, open = true): voi
     if (!open) return;
     const el = box();
     const on = location.pathname;
+    const place = el && watchPlace(el, () => {});
     return () => {
-      if (el === null || acting || location.pathname !== on || el.querySelector("[aria-busy='true']")) return;
+      place?.stop();
+      if (acting || location.pathname !== on || el?.querySelector("[aria-busy='true']")) return;
       // A sheet over it hid its going, and guards the page itself as it closes.
-      if (underSheet() && el.closest("dialog") === null) return;
-      // React takes the element out after this, but may have made other changes already. What those moved passes for still.
+      if (underSheet() && !el?.closest("dialog")) return;
+      if (el === null || place?.shifted() !== false) return guardPage();
       const stood = new Map(Array.from(document.querySelectorAll(AIMED_AT), (one) => [one, one.getBoundingClientRect()]));
       const at = performance.now();
       forget(at).push({ at, place: el.getBoundingClientRect(), stood });
