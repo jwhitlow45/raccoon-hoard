@@ -17,7 +17,7 @@ import type { MenuLine } from "../lib/menuPlace.ts";
 import { PageMenu, rememberType, type Current } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { LinkView, mentionText } from "./linkView.ts";
-import { inOwnTurn, onceComposed } from "./composing.ts";
+import { inOwnTurn, MAKES_PLACE, onceComposed } from "./composing.ts";
 import { followRange, insertMention } from "./content.ts";
 import { ShownLinks } from "./shownLinks.ts";
 
@@ -216,8 +216,8 @@ type Drawing = { set: DecorationSet; moved: boolean };
 
 const LINKS_KEY = new PluginKey<Drawing>("hoardPageLinks");
 
-/** Whether a step puts in letters of a word an input method composes, or follows from one that does. */
-const composes = (tr: Transaction): boolean => [tr, tr.getMeta("appendedTransaction") as Transaction | undefined].some((step) => step?.getMeta("composition") !== undefined);
+/** Whether a step puts in letters of a word an input method composes, or follows from one that does. What goes to make place for the word goes before its first letter, so the links are drawn anew for that. */
+const composes = (tr: Transaction): boolean => [tr, tr.getMeta("appendedTransaction") as Transaction | undefined].some((step) => step?.getMeta("composition") !== undefined && step.getMeta(MAKES_PLACE) !== true);
 
 
 /**

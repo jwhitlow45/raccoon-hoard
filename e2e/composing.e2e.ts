@@ -353,6 +353,37 @@ describe("a word composed around links and names", { skip: NO_COMPOSING }, () =>
     }
   });
 
+  test("one Undo brings back what it took the place of, however late its first letter came and also where it was given up", async () => {
+    const hello = letters("Hello there");
+    const undone = async (line: readonly Unit[], what: string) => {
+      await page.keyboard.press("ControlOrMeta+z");
+      await comesTo(line, what);
+    };
+    for (const [where, line, from, to] of [["over words up to a name", gate(), 7, 12], ["over a link's last word", gate(), 13, 17], ["over plain words", hello, 0, 5]] as const) {
+      await open();
+      await setLine(line);
+      await select(from, to);
+      // The page is busy as the word begins, so its first letter comes after the half second that starts another step to undo.
+      await page.evaluate(() => {
+        const busy = () => {
+          for (const start = Date.now(); Date.now() - start < 600; );
+        };
+        ((globalThis as unknown as Dom).document.querySelector(".hoard-editor")! as unknown as { addEventListener(type: string, run: () => void, how: object): void }).addEventListener("compositionstart", busy, { once: true });
+      });
+      await compose(KANA);
+      await comesTo(typed(line, from, to, KANA.leaves), `${where}, late`);
+      await undone(line, `${where}, late and undone`);
+      await open();
+      await setLine(line);
+      await select(from, to);
+      await begin(KANA.shows[0]!);
+      await sleep(30);
+      await begin("");
+      await comesTo(deleted(line, from, to, true), `${where}, given up`);
+      await undone(line, `${where}, given up and undone`);
+    }
+  });
+
   test("over all of a text with a secret in it the page stays as it was, and the line that says why shows once", async () => {
     const secret = { type: "secret", attrs: { id: randomUUID() }, content: [paragraphOf(letters("Under the mill"))] };
     const named = paragraphOf([...letters("At dusk "), name(handles.mira)]);

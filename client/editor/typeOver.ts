@@ -1,6 +1,7 @@
 import { Mark, type ResolvedPos } from "@tiptap/pm/model";
 import { AllSelection, Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
+import { MAKES_PLACE } from "./composing.ts";
 import { APART, linkAround, linkOver } from "./linkRange.ts";
 
 /*
@@ -192,7 +193,9 @@ export function typeOver(): Plugin {
             // In place of a name in a link it is one of the link's words (`typedInLink()`).
             const link = linkAround(selection);
             marks = link?.addToSet(across) ?? across;
-            tr.deleteSelection();
+            // One **Undo** brings the selection back with the word gone, however late its first letter comes, and after a word
+            // given up too: Chrome takes a plain selection away for good as well.
+            tr.deleteSelection().setMeta("composition", inner(view).input.compositionID).setMeta(MAKES_PLACE, true);
             const around = linkAround(tr.selection);
             if (link === null && around !== null && !around.isInSet(marks)) tr.setMeta(APART, tr.selection.from);
           }

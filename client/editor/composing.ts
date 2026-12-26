@@ -6,6 +6,9 @@
  * letters away.
  */
 
+/** The meta of a step that takes a selection away for a word to come in its place (`typeOver()`), before the word's first letter. */
+export const MAKES_PLACE = "hoardMakesPlace";
+
 /** The parts of the editor's view this reads. */
 export type Composing = { readonly composing: boolean; readonly isDestroyed: boolean; readonly dom: Pick<EventTarget, "addEventListener" | "removeEventListener"> };
 
