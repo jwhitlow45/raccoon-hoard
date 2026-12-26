@@ -7,21 +7,24 @@ import { liveDoc } from "./liveDoc.ts";
 
 /**
  * `liveDoc()`'s cleanup of marks against Yjs's own (D-261225-38): three
- * tabs type, delete, format and add or remove blocks, and now and then one
- * sends what it holds to two documents, one made by `liveDoc()` and one a
- * plain `Y.Doc`, which must then hold the same items alive and deleted,
- * and the same state byte for byte, so the sorted joins of EDIT-FABLE-31
- * leave the structs as Yjs's own leave them. An update of Yjs that changes
- * its cleanup fails here.
+ * tabs type, delete, format, set a block's attribute and add or remove
+ * blocks, and now and then one sends what it holds to two documents, one
+ * made by `liveDoc()` and one a plain `Y.Doc`, which must then hold the
+ * same content, equal snapshots, the same items alive and deleted, and
+ * have sent the same updates. Their states' bytes can differ: the sorted
+ * joins of EDIT-FABLE-31 can join neighbors Yjs leaves apart, 3 sessions
+ * in 14,000, and an overwritten attribute leaves structs that encode
+ * apart, so no code compares states by their bytes (EDIT-OPUS-39,
+ * EDIT-FABLE-44). An update of Yjs that changes its cleanup fails here.
  */
 
 const KEYS = ["bold", "italic", "link"] as const;
 
-type Op = { kind: "insert" | "delete" | "format" | "block"; text: number; at: number; len: number; key: (typeof KEYS)[number]; value: number | null };
+type Op = { kind: "insert" | "delete" | "format" | "block" | "attribute"; text: number; at: number; len: number; key: (typeof KEYS)[number]; value: number | null };
 type Step = { tab: number; ops: Op[]; send: boolean; back: number | null };
 
 const op = fc.record({
-  kind: fc.constantFrom("insert", "delete", "format", "format", "block"),
+  kind: fc.constantFrom("insert", "delete", "format", "format", "block", "attribute"),
   text: fc.nat(7),
   at: fc.nat(40),
   len: fc.integer({ min: 1, max: 5 }),
@@ -56,6 +59,9 @@ function session(gc: boolean, steps: readonly Step[]): number {
   const first = Y.encodeStateAsUpdate(tabs[0]!);
   for (const d of [tabs[1]!, tabs[2]!, plain, live]) Y.applyUpdate(d, first);
   let cleaned = 0;
+  const sent = { plain: [] as Uint8Array[], live: [] as Uint8Array[] };
+  plain.on("update", (update: Uint8Array) => sent.plain.push(update));
+  live.on("update", (update: Uint8Array) => sent.live.push(update));
   plain.on("afterTransaction", (tr: Y.Transaction) => {
     if (tr.local) Y.iterateDeletedStructs(tr, tr.deleteSet, () => void cleaned++);
   });
@@ -68,6 +74,15 @@ function session(gc: boolean, steps: readonly Step[]): number {
         if (o.kind === "block") {
           if (fragment.length > 1 && o.value === null) fragment.delete(o.at % fragment.length, 1);
           else fragment.insert(0, [paragraph("qrst")]);
+          continue;
+        }
+        if (o.kind === "attribute") {
+          // Tabs that set one block's attribute without seeing each other overwrite it, the later value standing.
+          const block = fragment.get(o.at % fragment.length);
+          if (block instanceof Y.XmlElement) {
+            if (o.value === null) block.removeAttribute(o.key);
+            else block.setAttribute(o.key, String(o.value));
+          }
           continue;
         }
         const t = all[o.text % Math.max(1, all.length)];
@@ -85,7 +100,7 @@ function session(gc: boolean, steps: readonly Step[]): number {
     Y.applyUpdate(live, update);
     assert.ok(Y.equalSnapshots(Y.snapshot(plain), Y.snapshot(live)), "the two documents hold other items");
     assert.equal(live.getXmlFragment("f").toString(), plain.getXmlFragment("f").toString());
-    assert.deepEqual(Y.encodeStateAsUpdate(live), Y.encodeStateAsUpdate(plain), "the two states differ");
+    assert.deepEqual(sent.live, sent.plain, "the two documents sent other updates");
     if (s.back !== null) Y.applyUpdate(tabs[s.back]!, Y.encodeStateAsUpdate(plain));
   }
   return cleaned;

@@ -28,8 +28,11 @@ import * as Y from "yjs";
  * It reads fields Yjs does not publish (`_needFormattingCleanup`,
  * `_hasFormatting`, `_mergeStructs`, a transaction's `beforeState` and
  * `afterState`), so package.json pins yjs to 13.6.33, and a property test
- * holds this document to Yjs's own over generated sessions, its state
- * byte for byte, which an update of Yjs that changes its cleanup fails.
+ * holds this document to Yjs's own over generated sessions, its content,
+ * its snapshots and every update it sends, which an update of Yjs that
+ * changes its cleanup fails. Its state's bytes can differ from Yjs's own,
+ * since the sort can join neighbors Yjs leaves apart, so no code compares
+ * states by their bytes (EDIT-OPUS-39, EDIT-FABLE-44).
  */
 
 /** A transaction's fields the cleanup reads, which Yjs keeps out of its types. */
