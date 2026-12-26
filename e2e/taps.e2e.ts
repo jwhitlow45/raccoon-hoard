@@ -11,6 +11,7 @@ import { addMember, askedOf, detailsOf, invitePanel, newCampaign, newInvite, REV
 import { DOUBLE_TAP_PX } from "../client/lib/doubleTap.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, homeStep, hurried, launchChrome, openLine, pastDoubleTap, sleep, spotOf, standsAt, startServer, waitFor, type Server } from "./harness.ts";
+import { doubleLetters } from "./layout.ts";
 import { lookFromAnotherTab } from "./lookScreens.ts";
 
 /**
@@ -1241,6 +1242,45 @@ describe("the text bar", () => {
         await pressSpot(page, size, again);
         await sleep(200);
         assert.equal(await text.locator("table").count(), 2);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  // What a phone's keyboard leaves of the window: held upright, on the smallest one with letters twice as large, and on its side.
+  for (const [width, height, twice, line] of [[375, 330, false, "Delete column"], [320, 380, true, "Delete table"], [568, 180, false, "Add row above"]] as const) {
+    test(`a double tap on the table's three dots opens their list and presses none of its lines, which come up over the dots, at ${width} by ${height} px${twice ? " with letters twice as large" : ""}`, async () => {
+      const { context, page, bar, text } = await writing({ width, height, phone: true }, [words("Kept by Mira.")]);
+      try {
+        await press(PHONE, bar.getByRole("button", { name: "Table", exact: true }));
+        await bar.getByRole("group", { name: "Table", exact: true }).waitFor();
+        if (twice) {
+          await page.evaluate(doubleLetters);
+          // The list is drawn once it opens, and its letters are larger before it shows.
+          await page.evaluate(() => {
+            type El = { style: { fontSize: string }; querySelectorAll?(s: string): ArrayLike<El> };
+            const w = globalThis as unknown as { document: { body: unknown }; getComputedStyle(el: El): { fontSize: string }; MutationObserver: new (run: (all: Array<{ addedNodes: ArrayLike<El> }>) => void) => { observe(el: unknown, how: object): void } };
+            new w.MutationObserver((all) => {
+              for (const { addedNodes } of all) for (const el of Array.from(addedNodes)) for (const one of Array.from(el.querySelectorAll?.("[data-opens-over] button") ?? [])) one.style.fontSize = `${Number.parseFloat(w.getComputedStyle(one).fontSize) * 2}px`;
+            }).observe(w.document.body, { childList: true, subtree: true });
+          });
+        }
+        const cells = text.locator("td, th");
+        const made = await cells.count();
+        const spot = await spotOf(bar.getByRole("button", { name: "More for this table", exact: true }));
+        await holdClock(page);
+        await pressSpot(page, PHONE, spot);
+        const list = bar.getByRole("group", { name: "More for this table", exact: true });
+        await list.waitFor();
+        const under = await page.evaluate(({ x, y }) => (globalThis as unknown as { document: { elementFromPoint(x: number, y: number): { closest(s: string): { textContent: string } | null } | null } }).document.elementFromPoint(x, y)?.closest("[data-opens-over] button")?.textContent, spot);
+        assert.equal(under, line, "what lies over the dots");
+        await pressSpot(page, PHONE, spot);
+        await sleep(200);
+        assert.deepEqual([await cells.count(), await list.count()], [made, 1]);
+        await pastDoubleTap(page);
+        await pressSpot(page, PHONE, spot);
+        await waitFor("a tap that counts", async () => (await cells.count()) !== made || null);
       } finally {
         await context.close();
       }
