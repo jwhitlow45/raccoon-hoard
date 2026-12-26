@@ -3133,7 +3133,9 @@ describe("the bar's icons and their names", () => {
           const got = await room(scale);
           assert.ok(got.words <= got.room + 0.5, `the longest style fits: ${JSON.stringify(got)}`);
         }
-        assert.deepEqual(await barOverflow(page), [], "and the bar wraps");
+        // Beside letters twice as large the icons of a phone would take three rows, so they are one that scrolls (D-261223-625).
+        await waitFor(`the bar laid out anew at ${size.width} px`, async () => (await style.evaluate((el) => (el as unknown as { parentElement: { hasAttribute(name: string): boolean } }).parentElement.hasAttribute("data-scrolls-sideways"))) === size.phone || null);
+        if (!size.phone) assert.deepEqual(await barOverflow(page), [], "and the bar wraps");
         await clean(page);
       } finally {
         await done(context);
