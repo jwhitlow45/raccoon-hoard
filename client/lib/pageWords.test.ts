@@ -64,8 +64,6 @@ test("the server's refusals carry its numbers into Appendix G's words", () => {
   assert.equal(pageRefusal(refusal(409, "secret_limit", { max: 50_000 }), { change: false }), "A copy of this page would take the campaign past 50,000 secrets, the most this server allows. Delete secrets you no longer need. Secrets on pages in the trash count until you delete those pages for good.");
   assert.equal(pageRefusal(refusal(409, "secret_limit", { max: 20_000 }), { change: true }), "This change would take the campaign past 20,000 secrets, the most this server allows, so it isn't saved. Delete secrets you no longer need. Secrets on pages in the trash count until you delete those pages for good.");
   assert.equal(pageRefusal(refusal(507, "storage_full", {}), { change: false }), "The server is short of space, so pages can't be made right now. Try again later.");
-  assert.equal(pageRefusal(new ApiError(0, "network", null), { change: false }), "Connect to the internet to make a page.");
-  assert.equal(pageRefusal(new ApiError(0, "network", null), { change: true }), "Can't reach the server. Check your connection and try again.");
   const taken = "Another sign-in took over this device, so this page stopped. Reload to carry on.";
   assert.equal(pageRefusal(refusal(409, "session_changed", {}), { change: true }), taken);
   assert.equal(pageReadWords(refusal(409, "session_changed", {})), taken);
@@ -81,4 +79,20 @@ test("an empty list tells nobody to add a page who can't, and a Player that noth
   assert.equal(emptyListWords(goesHere, "player", { archived: false, adds: false }), "Nothing in this section is shared with you yet.", "a preview's");
   assert.equal(emptyListWords(goesHere, "viewer", { archived: false, adds: false }), "Nothing in this section is shared with you yet.");
   for (const role of ["player", "viewer"] as const) assert.equal(emptyListWords(goesHere, role, { archived: true, adds: false }), "Nothing in this section is shared with you.");
+});
+
+test("a page that couldn't be made says to connect to the internet only while the browser is offline, and that the server can't be reached while it is online", () => {
+  const met = new ApiError(0, "network", null);
+  const away = "Can't reach the server. Check your connection and try again.";
+  const before = Object.getOwnPropertyDescriptor(globalThis, "navigator")!;
+  const said = (onLine: boolean) => {
+    Object.defineProperty(globalThis, "navigator", { value: { onLine }, configurable: true });
+    return [pageRefusal(met, { change: false }), pageRefusal(met, { change: true })];
+  };
+  try {
+    assert.deepEqual(said(false), ["Connect to the internet to make a page.", away]);
+    assert.deepEqual(said(true), [away, away]);
+  } finally {
+    Object.defineProperty(globalThis, "navigator", before);
+  }
 });

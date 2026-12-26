@@ -238,8 +238,8 @@ export function pageReadWords(err: unknown): string {
 export function pageRefusal(err: unknown, opts: { change: boolean }): string {
   if (!(err instanceof ApiError)) return commonWords(err);
   if (err.code === "session_changed") return PAGE_WORDS.sessionChanged;
-  // "Connect to the internet to make a page." fits only New page and Day one. A change to a page made offline gets the shared words.
-  if (err.code === "network") return opts.change ? commonWords(err) : PAGE_WORDS.offline;
+  // "Connect to the internet to make a page." fits only a page being made while the browser is offline. With the server away, or a change to a page, the shared words do.
+  if (err.code === "network") return opts.change || navigator.onLine ? commonWords(err) : PAGE_WORDS.offline;
   if (err.code === "page_limit") {
     if (err.detail.cap === "player") return `You have ${maxOf(err, 100).toLocaleString("en-US")} pages only you can read in this campaign, the most this server allows. Delete some you no longer need, and delete them for good from the trash.`;
     return `This campaign has ${maxOf(err, 5_000).toLocaleString("en-US")} DM pages, the most this server allows. Delete pages you no longer need, and delete them for good from the trash.`;
