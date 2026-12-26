@@ -111,7 +111,7 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
 
           <FoldCard>
             <Fold label="Step 1: Invite your players" title="Invite your players" {...step(1, invited, joinedWords(campaign.memberCount - 1))}>
-              {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} session={session} current={main === 1} retry={retry} />}
+              {archived ? <Hint>{CAMPAIGN_WORDS.inviteArchived}</Hint> : <InviteStep campaign={campaign} session={session} current={main === 1} narrow={narrow} retry={retry} />}
             </Fold>
             <Fold label="Step 2: Add who and what they'll meet first" title="Add who and what they'll meet first" {...step(2, paged, pageCountWords(pages))}>
               <AddPageStep campaign={campaign} began={session} dmCount={dmCount} current={main === 2} retry={retry} />
@@ -135,7 +135,7 @@ export function DayOne({ campaign, pages, dmCount, narrow, retry }: { campaign: 
  * confirmation made in another tab, and the server's refusal of an
  * unconfirmed one gives the words, as New campaign's does.
  */
-function InviteStep({ campaign, session, current, retry }: { campaign: Pick<Campaign, "id" | "name">; session: ScreenSession; current: boolean; retry: () => void }) {
+function InviteStep({ campaign, session, current, narrow, retry }: { campaign: Pick<Campaign, "id" | "name">; session: ScreenSession; current: boolean; narrow: boolean; retry: () => void }) {
   const held = useMadeInvites(campaign.id);
   // Day one shows the tab's last invite only when it is the kind Day one makes.
   const shown = held.made?.invite.role === "player" ? held.made : null;
@@ -170,25 +170,30 @@ function InviteStep({ campaign, session, current, retry }: { campaign: Pick<Camp
     <div {...guard} style={{ ...stepParts, gap: gap.between }}>
       {/* A non-breaking hyphen, so a narrow card never ends a line on "co-". */}
       <Hint>Players sign up or sign in, then join as players. You can make someone a co&#8209;DM later.</Hint>
-      {shown ? (
-        <InviteLink
-          made={shown}
-          code={held.code}
-          label={inviteLinkLabel(shown.invite.expiresAt)}
-          campaignName={campaign.name}
-          primaryCopy={current}
-          below={held.code !== null && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{codeLine(held.code)}</p>}
-        />
-      ) : (
-        <Foot>
-          <Button kind={current ? "main" : "act"} aria-busy={busy || undefined} onClick={() => void makeLink()}>
-            Make invite link
-          </Button>
-        </Foot>
-      )}
-      <Link href={sectionPath(campaign.id, MEMBERS)} line={INVITE_LINE} style={linkAlone}>
-        {INVITE_WORDS.moreChoices}
-      </Link>
+      {/* The button and the other choices share a line where it has the room for both, on a phone with the button as wide as the choices leave. */}
+      <div style={{ display: "flex", flexDirection: shown ? "column" : "row", flexWrap: shown ? "nowrap" : "wrap", alignItems: shown ? "stretch" : "center", gap: gap.between, minWidth: 0 }}>
+        <div style={{ flex: narrow && current ? "1 1 auto" : "0 1 auto", minWidth: 0 }}>
+          {shown ? (
+            <InviteLink
+              made={shown}
+              code={held.code}
+              label={inviteLinkLabel(shown.invite.expiresAt)}
+              campaignName={campaign.name}
+              primaryCopy={current}
+              below={held.code !== null && <p style={{ margin: 0, lineHeight: leading.body, ...breaksAnywhere }}>{codeLine(held.code)}</p>}
+            />
+          ) : (
+            <Foot>
+              <Button kind={current ? "main" : "act"} aria-busy={busy || undefined} onClick={() => void makeLink()}>
+                Make invite link
+              </Button>
+            </Foot>
+          )}
+        </div>
+        <Link href={sectionPath(campaign.id, MEMBERS)} line={INVITE_LINE} style={shown ? linkAlone : { ...linkAlone, alignSelf: "center" }}>
+          {INVITE_WORDS.moreChoices}
+        </Link>
+      </div>
       <StatusLine message={error} drawn={error !== null} statusRef={statusRef} />
     </div>
   );
