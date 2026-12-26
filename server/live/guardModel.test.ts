@@ -382,24 +382,28 @@ describe("a relay the room wrote into is news to its sender (EDIT-FABLE-18)", ()
 });
 
 describe("the typed flag", () => {
-  /** Which edits a lone tab sends say `typed`, after `act` on a page of two blocks. */
-  function flags(act: (w: World) => void): boolean[] {
-    const w = new World({ guard: newGuard, tabs: 1, body: ["abcd", "efgh"] });
+  /** Which edits a lone tab sends say `typed`, after `act` on a page of `body`. */
+  function flags(act: (w: World) => void, body = ["abcd", "efgh"]): boolean[] {
+    const w = new World({ guard: newGuard, tabs: 1, body });
     act(w);
     w.send(A);
     return w.tabs[A]!.outbox.flatMap((m) => (m.t === "edit" ? [m.typed === true] : []));
   }
 
-  test("says typed only for typing a word, deleting inside a block and Enter at a block's edge, and only when every change of the edit is (ruling 32)", () => {
+  test("says typed when no change came from a paste, a drop, undo or redo and each put at most one word into Yjs, and only when every change of the edit is (D-261225-37)", () => {
+    const words = ["ab cd ef", "gh ij"];
     assert.deepEqual(flags((w) => assert.ok(w.type(A, "body", 0, 1, "x"))), [true], "a key");
-    assert.deepEqual(flags((w) => assert.ok(w.del(A, "body", 0, 1, 3))), [true], "a deletion");
+    assert.deepEqual(flags((w) => assert.ok(w.del(A, "body", 0, 1, 3)), words), [true], "a deletion, whatever it takes");
     assert.deepEqual(flags((w) => assert.ok(w.cut(A, "body", 0, 1, 3))), [true], "a cut, which deletes");
     assert.deepEqual(flags((w) => assert.ok(w.split(A, "body", 0, 4))), [true], "Enter at a block's end");
-    assert.deepEqual(flags((w) => assert.ok(w.split(A, "body", 0, 0))), [true], "Enter at a block's start");
-    assert.deepEqual(flags((w) => assert.ok(w.split(A, "body", 0, 2))), [false], "Enter inside a block, whose words y-prosemirror writes anew");
-    assert.deepEqual(flags((w) => (w.copy(A, "body", 0, 0, 2), assert.ok(w.paste(A, "body", 1, 0)))), [false], "a paste");
-    assert.deepEqual(flags((w) => assert.ok(w.heading(A, "body", 0))), [false], "a change of type");
-    assert.deepEqual(flags((w) => assert.ok(w.join(A, "body", 0))), [false], "a join");
+    assert.deepEqual(flags((w) => assert.ok(w.split(A, "body", 0, 0)), words), [true], "Enter at a block's start");
+    assert.deepEqual(flags((w) => assert.ok(w.split(A, "body", 0, 2))), [true], "Enter inside a word, whose rest y-prosemirror writes anew as one word");
+    assert.deepEqual(flags((w) => assert.ok(w.split(A, "body", 0, 2)), words), [false], "Enter inside a line, whose rest it writes anew as several");
+    assert.deepEqual(flags((w) => assert.ok(w.join(A, "body", 0))), [true], "a join of a one-word block");
+    assert.deepEqual(flags((w) => assert.ok(w.join(A, "body", 0)), words), [false], "a join of a line");
+    assert.deepEqual(flags((w) => assert.ok(w.heading(A, "body", 0))), [true], "a change of type of a one-word block");
+    assert.deepEqual(flags((w) => assert.ok(w.heading(A, "body", 0)), words), [false], "a change of type of a line, whose words it writes anew");
+    assert.deepEqual(flags((w) => (w.copy(A, "body", 0, 0, 1), assert.ok(w.paste(A, "body", 1, 0)))), [false], "a paste, even of one letter");
     assert.deepEqual(flags((w) => assert.ok(w.drag(A, "body", 0, 1))), [false], "a drag");
     assert.deepEqual(
       flags((w) => {
@@ -452,11 +456,19 @@ describe("an evening of two people on one page", () => {
    * second sets the mark. Then B types a letter every 200 ms in another
    * paragraph for a minute, one live edit each, while A makes 20 blocks
    * secret, one every 3 s, every message `late` ms on its way each way.
-   * With `pastes`, B also pastes words it copied every 10 s. Counts the
-   * times each tab met the conflict words.
+   * With `pastes`, B also pastes words it copied every 10 s. With `lines`,
+   * B types at the start of a line of words below A's blocks instead, and
+   * every 10 s presses Enter inside it, before its last four words, and
+   * joins the two halves again 5 s later, each of which writes several
+   * words anew (D-261225-37). Counts the times each tab met the conflict
+   * words.
    */
-  function evening(late: number, holder: number, pastes = false): { a: number; b: number; secrets: number } {
-    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cd", ...Array.from({ length: 20 }, (_, i) => `${String.fromCharCode(65 + i)}${String.fromCharCode(97 + i)}`)] });
+  function evening(late: number, holder: number, pastes = false, lines = false): { a: number; b: number; secrets: number } {
+    const line = "the sunken temple of the drowned king";
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cd", ...Array.from({ length: 20 }, (_, i) => `${String.fromCharCode(65 + i)}${String.fromCharCode(97 + i)}`), ...(lines ? [line] : [])] });
+    let split = false;
+    /** The block B types into: the line's first half with `lines`. */
+    const typing = () => (lines ? w.blocks(B, "body") - (split ? 2 : 1) : 1);
     // When each message entered its queue, so it moves on only `late` ms after.
     const sent: number[][] = [[], []];
     const got: number[][] = [[], []];
@@ -480,7 +492,12 @@ describe("an evening of two people on one page", () => {
     let actions = 0;
     if (pastes) w.copy(B, "body", 1, 0, 2);
     for (now = 10; now <= 62_000; now += 10) {
-      if (now >= 500 && now <= 60_500 && now % 200 === 0) w.type(B, "body", 1, 0, "x");
+      if (now >= 500 && now <= 60_500 && now % 200 === 0) w.type(B, "body", typing(), 0, "x");
+      if (lines && now % 10_000 === 2_500) {
+        const at = typing();
+        split = w.split(B, "body", at, w.blockText(B, "body", at)!.length - "of the drowned king".length);
+      }
+      if (lines && split && now % 10_000 === 7_500) split = !w.join(B, "body", typing());
       if (pastes && now % 10_000 === 5_000) assert.ok(w.paste(B, "body", 1, 0));
       if (now >= 1_000 && (now - 1_000) % 3_000 === 0 && actions++ < 20) assert.ok(w.makeSecret(A, 2, 0, null));
       for (const t of [A, B]) w.send(t);
@@ -512,6 +529,13 @@ describe("an evening of two people on one page", () => {
     for (const holder of [B, A]) {
       const met = evening(250, holder, true);
       assert.ok(met.a + met.b <= 6 && met.secrets === 20 - met.a, `tab ${holder}'s cut set the mark: ${JSON.stringify(met)}`);
+    }
+  });
+  test("meet them at most once for each Enter or join inside a line, which writes words anew and is not typed: for an action that had not seen it, or for the Enter itself once an action crossed it (D-261225-37)", () => {
+    // At 250 ms when this was written, either way: A 8 times, 12 of 20 blocks made secret, and B 4. At 100 ms B 4, at 50 ms none.
+    for (const holder of [B, A]) {
+      const met = evening(250, holder, false, true);
+      assert.ok(met.a + met.b <= 12 && met.secrets === 20 - met.a, `tab ${holder}'s cut set the mark: ${JSON.stringify(met)}`);
     }
   });
 });

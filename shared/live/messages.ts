@@ -158,11 +158,15 @@ export const EditSecrets = z.strictObject({
  * `base`, each document's state vector and delete set just before its
  * oldest change the room does not hold, and `own`, the delete set of the
  * IDs its changes since then deleted, each an encoded Yjs snapshot, the
- * second with no state vector. `typed`, on either, says every change in it
- * came from typing or deleting in the editor, so a tab that holds the
- * guard's mark leaves it where it is (ruling 32). It is never `false`:
- * an edit without it counts as one that may bring words back, and a device
- * copy keeps the flag of each change beside `base` and `own`. The socket
+ * second with no state vector. `typed`, on either, says no change in it
+ * came from a paste, a drop, undo, redo, **Keep my version** or device
+ * text without the flag, and each put at most one word into Yjs, a run
+ * with no white space of at most 40 letters, or 10 in a script written
+ * without spaces, whatever it deleted, formatted or added empty
+ * (D-261225-37). Such an edit leaves the guard's mark where it is. It is
+ * never `false`: an edit without it counts as one that may bring words
+ * back, and a device copy keeps the flag of each change beside `base` and
+ * `own`. The socket
  * takes it with part C's last piece: until then `edit` is outside the
  * union and closes `4003`.
  */
@@ -295,7 +299,8 @@ export type UpdateMessage = {
 /**
  * The page's links, images or labels changed for this viewer, projected
  * for it, as a store that added handles or images, or a rename, changes
- * them. Only what changed comes.
+ * them. Each field present comes whole, as in `opened`, and an absent
+ * field did not change.
  */
 export type FactsMessage = { t: "facts"; page: string; links?: LinkMap; images?: PageImage[]; labels?: Record<string, string> };
 
