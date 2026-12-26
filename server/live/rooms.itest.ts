@@ -21,6 +21,7 @@ import { LogCapture } from "../testing.ts";
 import { asOneRequest, workDoneInRequest } from "../auth/tx.ts";
 import { liveOf } from "./socket.ts";
 import { loadRoom } from "./rooms.ts";
+import { boundedApply, ConflictsPastBound } from "./conflicts.ts";
 
 /**
  * Rooms that load and serve (docs/design/m5-coediting.md, sections 1, 5.3
@@ -120,6 +121,17 @@ type Doc = { history: string | null; sv: string; storedSv?: string; state: strin
 type SecretDoc = Doc & { id: string; anchor?: string };
 
 /** A page's stored body: its state, history, counts and counted bytes. */
+/** lib0's varuint, for an update written by hand. */
+function lebOf(n: number): number[] {
+  const out: number[] = [];
+  while (n > 0x7f) {
+    out.push(0x80 | n % 0x80);
+    n = Math.floor(n / 0x80);
+  }
+  out.push(n);
+  return out;
+}
+
 async function storedPage(page: string) {
   const { rows } = await owner.query<{ body_ydoc: Buffer | null; ydoc_id: string | null; ydoc_structs: number | null; ydoc_build_structs: number | null; text_bytes: number; counted: number; body_rev: number }>(
     "select body_ydoc, ydoc_id::text as ydoc_id, ydoc_structs, ydoc_build_structs, text_bytes, hoard_page_bytes(id) as counted, body_rev from pages where id = $1",
@@ -406,6 +418,48 @@ describe("a writer's open", () => {
     const again = (await answer(dm, dm.open(page))).body as Doc;
     assert.equal(again.history, body.history);
     assert.equal(log.entries().filter((l) => l.msg === "document state differs from its JSON").length, 2);
+  });
+
+  test("builds again from its JSON a stored state whose apply walks past the bound on Yjs's conflict loop, with a line naming the document alone (D-261225-34)", async () => {
+    const w = await world();
+    const dm = await connect(w, w.dm);
+    const n = 600;
+    const json = doc(paragraph(text("a" + "b".repeat(n + 1))));
+    const page = await insertPage(owner, { campaign: w.campaign, body: json });
+    // A crafted item for each of 600 writers after the paragraph's first letter, each right origin nearer than the last, which a
+    // whole state applies in an order that walks every earlier one: 360,000 steps (conflicts.test.ts).
+    const base = buildDocument(json as BodyJson, 7);
+    const first = [...base.store.clients.get(7)!].find((s): s is Y.Item => s instanceof Y.Item && s.content instanceof Y.ContentString)!.id.clock;
+    const bytes: number[] = [...lebOf(n)];
+    for (let j = 0; j < n; j++) {
+      const enc = new Y.UpdateEncoderV1();
+      new Y.Item(Y.createID(1_000 + j, 0), null, Y.createID(7, first), null, Y.createID(7, first + n + 1 - j), null, null, new Y.ContentString("x")).write(enc, 0);
+      bytes.push(1, ...lebOf(1_000 + j), 0, ...enc.toUint8Array());
+    }
+    bytes.push(0);
+    const held = new Y.Doc();
+    Y.applyUpdate(held, Y.encodeStateAsUpdate(base));
+    Y.applyUpdate(held, Uint8Array.from(bytes));
+    const costly = Buffer.from(Y.encodeStateAsUpdate(held));
+    base.destroy();
+    held.destroy();
+    assert.throws(() => boundedApply(new Y.Doc(), costly), ConflictsPastBound, "the state walks past the bound");
+    const history = randomUUID();
+    await owner.query("update pages set body_ydoc = $2, ydoc_id = $3, ydoc_structs = $4, ydoc_build_structs = $4 where id = $1", [page, costly, history, structCount(costly)]);
+    await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
+    const from = log.lines.length;
+
+    const started = performance.now();
+    const body = (await answer(dm, dm.open(page))).body as Doc;
+    assert.ok(performance.now() - started < 5_000, "the load stops at the bound");
+    assert.ok(contentOf(body.state!).includes("abbb") && !contentOf(body.state!).includes("x"), "the JSON's text");
+    assert.notEqual(body.history, history, "under a new history");
+    const row = await storedPage(page);
+    assert.equal(row.ydoc_id, body.history);
+    assert.ok(!row.body_ydoc!.equals(costly), "the build's store replaced the bytes");
+    const lines = log.entries().filter((l) => l.msg === "document state past the conflict bound");
+    assert.deepEqual(lines.map((l) => [l.pageId, l.secretId, l.code, l.level]), [[page, undefined, "conflicts", 40]]);
+    assert.ok(!log.lines.slice(from).join("").includes("abbb"), "no line holds the text");
   });
 
   test("takes the campaign's lock in shared mode before the page's row, so a leave's reader cleanup, which takes it alone and a secret's row before its page's, never deadlocks with it (ROOMS-OPUS-4)", async () => {

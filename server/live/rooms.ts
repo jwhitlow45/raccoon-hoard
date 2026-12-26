@@ -7,6 +7,7 @@ import { lockCampaignShared, withScope } from "../campaigns/scope.ts";
 import { projectDocuments, type StoredDocument } from "../pages/project.ts";
 import { anchorsIn, buildDocument, documentHolds } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
+import { boundedApply, ConflictsPastBound } from "./conflicts.ts";
 import { SYSTEM, type Executors } from "./executor.ts";
 
 /**
@@ -275,8 +276,12 @@ function b64(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64");
 }
 
-/** A document a load took or built, whether its store must write it, and whether it was built over a stored state that held other text. */
-type Taken = { ydoc: Y.Doc; history: string; built: boolean; structs: number; differed: boolean };
+/**
+ * A document a load took or built, whether its store must write it, and
+ * whether it was built over a stored state that held other text, or that
+ * walked past the bound on Yjs's conflict loop.
+ */
+type Taken = { ydoc: Y.Doc; history: string; built: boolean; structs: number; differed: boolean; costly: boolean };
 
 /** Why a document could not be built, for its log line. */
 class Unbuildable extends Error {
@@ -292,8 +297,9 @@ class StoreRefused extends Error {}
 
 /**
  * Takes or builds one document by Appendix J's rule. A stored state that
- * applies but holds other text than its JSON is built again from the
- * JSON, by the same path as one the counting step marked unreadable.
+ * applies but holds other text than its JSON, or that walks past the
+ * bound on Yjs's conflict loop, is built again from the JSON, by the same
+ * path as one the counting step marked unreadable.
  * A stored state with no history is never taken: 4c's saves, Duplicate
  * and a restore leave such states, and the first two built theirs as the
  * fixed client 1, which only pages that hold or held a secret have, so a
@@ -303,16 +309,19 @@ class StoreRefused extends Error {}
 function take(doc: string, stored: StoredDocument, draw: () => number): Taken {
   const count = stored.state === null || stored.history === null ? null : stored.structs ?? countOf(stored.state);
   let differed = false;
+  let costly = false;
   if (stored.state !== null && stored.history !== null && count !== null && count >= 0) {
     const ydoc = new Y.Doc({ gc: true });
     let applied = false;
     try {
-      Y.applyUpdate(ydoc, stored.state);
+      boundedApply(ydoc, stored.state);
       applied = true;
-    } catch {
-      // Bytes that counted and then failed to apply are built again from the JSON, as unreadable ones are.
+    } catch (err) {
+      // Bytes that counted and then failed to apply, or walked past the bound on Yjs's conflict loop, are built again
+      // from the JSON, as unreadable ones are (D-261225-34).
+      costly = err instanceof ConflictsPastBound;
     }
-    if (applied && (stored.json === null || documentHolds(ydoc, stored.json))) return { ydoc, history: stored.history, built: false, structs: count, differed };
+    if (applied && (stored.json === null || documentHolds(ydoc, stored.json))) return { ydoc, history: stored.history, built: false, structs: count, differed, costly };
     differed = applied;
     ydoc.destroy();
   }
@@ -323,7 +332,7 @@ function take(doc: string, stored: StoredDocument, draw: () => number): Taken {
   } catch (err) {
     throw new Unbuildable(doc, err);
   }
-  return { ydoc, history: randomUUID(), built: true, structs: structCount(Y.encodeStateAsUpdate(ydoc)), differed };
+  return { ydoc, history: randomUUID(), built: true, structs: structCount(Y.encodeStateAsUpdate(ydoc)), differed, costly };
 }
 
 function countOf(state: Uint8Array): number | null {
@@ -378,6 +387,7 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
         }
         for (const [doc, t] of taken) {
           if (t.differed) log.warn({ pageId: page, ...(doc === "body" ? {} : { secretId: doc }), code: "differs" }, "document state differs from its JSON");
+          if (t.costly) log.warn({ pageId: page, ...(doc === "body" ? {} : { secretId: doc }), code: "conflicts" }, "document state past the conflict bound");
         }
         const body = taken[0]![1];
         const anchors = new Map<string, string>();

@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import * as Y from "yjs";
+import { boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
+import { makeScratch } from "./scratch.ts";
+
+/**
+ * The bound on Yjs's conflict loop (docs/design/m5-coediting.md, section
+ * 5.5 step 2, D-261225-34), against the constructions that made Yjs apply
+ * a small update in seconds (EDIT-OPUS-3), and against writers who wrote
+ * at one spot together, which must pass.
+ */
+
+function varuint(n: number): number[] {
+  const out: number[] = [];
+  while (n > 0x7f) {
+    out.push((n & 0x7f) | 0x80);
+    n = Math.floor(n / 128);
+  }
+  out.push(n);
+  return out;
+}
+
+/** An update of the given clients' structs, each client's from clock 0, and no deletions, in Yjs's first format. */
+function structsUpdate(clients: ReadonlyArray<readonly [number, readonly Y.Item[]]>): Uint8Array {
+  const bytes: number[] = varuint(clients.length);
+  for (const [client, items] of clients) {
+    const enc = new Y.UpdateEncoderV1();
+    for (const item of items) item.write(enc, 0);
+    bytes.push(...varuint(items.length), ...varuint(client), ...varuint(0), ...enc.toUint8Array());
+  }
+  bytes.push(0);
+  return new Uint8Array(bytes);
+}
+
+function textDoc(text: string): Uint8Array {
+  const doc = new Y.Doc();
+  doc.clientID = 1;
+  doc.getText("t").insert(0, text);
+  return Y.encodeStateAsUpdate(doc);
+}
+
+/** Applies `base`, then `update` under the bound: the steps it counted, or "past" and the milliseconds it took. */
+function applyBounded(base: Uint8Array, update: Uint8Array, steps?: number): { steps: number | "past"; ms: number; doc: Y.Doc } {
+  const doc = new Y.Doc({ gc: false });
+  Y.applyUpdate(doc, base);
+  const t0 = performance.now();
+  try {
+    return { steps: boundedApply(doc, update, steps), ms: performance.now() - t0, doc };
+  } catch (err) {
+    assert.ok(err instanceof ConflictsPastBound, String(err));
+    return { steps: "past", ms: performance.now() - t0, doc };
+  }
+}
+
+describe("the bound on Yjs's conflict loop", () => {
+  test("stops many writers' one-letter items at one origin, each right origin nearer than the last, at its budget in time (Yjs alone took 110 s for 16,000)", () => {
+    const n = 16_000;
+    const update = structsUpdate(
+      Array.from({ length: n }, (_, j) => [1000 + j, [new Y.Item(Y.createID(1000 + j, 0), null, Y.createID(1, 0), null, Y.createID(1, n + 1 - j), null, null, new Y.ContentString("x"))]] as const),
+    );
+    assert.ok(update.length < 200_000);
+    const got = applyBounded(textDoc("a" + "b".repeat(n + 1)), update);
+    assert.equal(got.steps, "past");
+    assert.ok(got.ms < 2_000, `${got.ms} ms`);
+  });
+
+  test("stops one writer's chain and then items at the chain's origin with right origins along it, at its budget in time (Yjs alone took 4 s for 8,000)", () => {
+    const n = 8_000;
+    const items: Y.Item[] = [];
+    for (let k = 0; k < n; k++) items.push(new Y.Item(Y.createID(7, k), null, k === 0 ? Y.createID(1, 0) : Y.createID(7, k - 1), null, null, null, null, new Y.ContentString("c")));
+    for (let i = 0; i < n; i++) items.push(new Y.Item(Y.createID(7, n + i), null, Y.createID(1, 0), null, Y.createID(7, i), null, null, new Y.ContentString("x")));
+    const got = applyBounded(textDoc("a"), structsUpdate([[7, items]]));
+    assert.equal(got.steps, "past");
+    assert.ok(got.ms < 2_000, `${got.ms} ms`);
+  });
+
+  test("counts the walk to a key's first value, for writers who set one key of a map at once with no origin (Yjs alone took 1.7 s for 16,000)", () => {
+    const base = new Y.Doc();
+    base.clientID = 1;
+    const map = base.getMap("m");
+    map.set("k", 0);
+    const n = 16_000;
+    const update = structsUpdate(Array.from({ length: n }, (_, j) => [1000 + j, [new Y.Item(Y.createID(1000 + j, 0), null, null, null, null, map, "k", new Y.ContentAny([j]))]] as const));
+    const got = applyBounded(Y.encodeStateAsUpdate(base), update);
+    assert.equal(got.steps, "past");
+    assert.ok(got.ms < 2_000, `${got.ms} ms`);
+  });
+
+  test("passes writers who wrote at one spot together, counting Yjs's own walk, and leaves the document as Yjs alone does", () => {
+    // Five tabs that mostly type at the end of one text and add blocks at the end of one list, each seeing the others only now and then.
+    let seed = 7;
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    const tabs = Array.from({ length: 5 }, (_, i) => {
+      const doc = new Y.Doc();
+      doc.clientID = 100 + i;
+      return doc;
+    });
+    const updates: Uint8Array[] = [];
+    for (let op = 0; op < 6_000; op++) {
+      const tab = tabs[Math.floor(random() * tabs.length)]!;
+      const text = tab.getText("t");
+      const list = tab.getArray<string>("l");
+      const at = random() < 0.8 ? text.length : Math.floor(random() * (text.length + 1));
+      if (random() < 0.7) text.insert(at, "ab".slice(0, 1 + Math.floor(random() * 2)), random() < 0.2 ? { bold: true } : undefined);
+      else list.insert(random() < 0.8 ? list.length : Math.floor(random() * (list.length + 1)), ["b"]);
+      if (op % 300 === 0) {
+        const to = tabs[Math.floor(random() * tabs.length)]!;
+        for (const from of tabs) if (from !== to) Y.applyUpdate(to, Y.encodeStateAsUpdate(from, Y.encodeStateVector(to)));
+      }
+    }
+    for (const tab of tabs) updates.push(Y.encodeStateAsUpdate(tab));
+    const merged = Y.mergeUpdates(updates);
+    const bounded = applyBounded(new Uint8Array([0, 0]), merged);
+    assert.equal(typeof bounded.steps, "number");
+    // Counting every item between an origin and its right origin counted over a million here: Yjs's loop stops at the first item placed after its own.
+    assert.ok((bounded.steps as number) < CONFLICT_STEPS / 10, `${bounded.steps} steps`);
+    const alone = new Y.Doc({ gc: false });
+    Y.applyUpdate(alone, merged);
+    assert.deepEqual(Y.encodeStateAsUpdate(bounded.doc), Y.encodeStateAsUpdate(alone));
+    assert.equal(bounded.doc.getText("t").toString(), alone.getText("t").toString());
+  });
+
+  test("counts nothing for an item whose writer saw everything between its origin and right origin, and answers past for a budget of one step under a walk", () => {
+    const doc = new Y.Doc();
+    doc.clientID = 1;
+    doc.getText("t").insert(0, "ab");
+    const base = Y.encodeStateAsUpdate(doc);
+    const one = (client: number) => {
+      const tab = new Y.Doc();
+      tab.clientID = client;
+      Y.applyUpdate(tab, base);
+      tab.getText("t").insert(1, "x");
+      return Y.encodeStateAsUpdate(tab, Y.encodeStateVector(doc));
+    };
+    assert.equal(applyBounded(base, one(5)).steps, 0);
+    // Two writers at one spot: the second Yjs integrates walks over the first, one step.
+    const both = Y.mergeUpdates([one(5), one(6)]);
+    assert.equal(applyBounded(base, both).steps, 1);
+    assert.equal(applyBounded(base, both, 0).steps, "past");
+  });
+
+  test("leaves every other apply unbounded, after a bounded one threw and inside none", () => {
+    const n = 600;
+    const update = structsUpdate(
+      Array.from({ length: n }, (_, j) => [1000 + j, [new Y.Item(Y.createID(1000 + j, 0), null, Y.createID(1, 0), null, Y.createID(1, n + 1 - j), null, null, new Y.ContentString("x"))]] as const),
+    );
+    const base = textDoc("a" + "b".repeat(n + 1));
+    assert.equal(applyBounded(base, update, 1_000).steps, "past");
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, base);
+    Y.applyUpdate(doc, update);
+    assert.equal(doc.getText("t").length, 2 * n + 2);
+  });
+
+  test("refuses as invalid an edit whose scratch walks past the bound, and answers rebuild for a room's state that does, before the edit is read", () => {
+    // 600 such items walk 360,000 steps, and Yjs alone builds the costly state below in well under a second.
+    const n = 600;
+    const room = textDoc("a" + "b".repeat(n + 1));
+    const attack = structsUpdate(
+      Array.from({ length: n }, (_, j) => [1000 + j, [new Y.Item(Y.createID(1000 + j, 0), null, Y.createID(1, 0), null, Y.createID(1, n + 1 - j), null, null, new Y.ContentString("x"))]] as const),
+    );
+    let t0 = performance.now();
+    assert.deepEqual(makeScratch(room, attack, 2 ** 30), { ok: false, why: "invalid" });
+    assert.ok(performance.now() - t0 < 2_000);
+    // The room's state once it holds the same structs, taken by some way the bound did not see, then any edit.
+    const held = new Y.Doc();
+    Y.applyUpdate(held, room);
+    Y.applyUpdate(held, attack);
+    const costly = Y.encodeStateAsUpdate(held);
+    const tab = new Y.Doc();
+    tab.clientID = 5;
+    Y.applyUpdate(tab, room);
+    tab.getText("t").insert(0, "q");
+    t0 = performance.now();
+    assert.deepEqual(makeScratch(costly, Y.encodeStateAsUpdate(tab, Y.encodeStateVectorFromUpdate(room)), 2 ** 30), { ok: false, why: "rebuild" });
+    assert.ok(performance.now() - t0 < 2_000);
+    const made = makeScratch(room, Y.encodeStateAsUpdate(tab, Y.encodeStateVectorFromUpdate(room)), 2 ** 30);
+    assert.ok(made.ok, "the same edit on an honest state");
+  });
+});

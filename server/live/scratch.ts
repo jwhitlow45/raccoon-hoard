@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
+import { boundedApply, ConflictsPastBound } from "./conflicts.ts";
 
 /*
  * An edit's scratch (docs/design/m5-coediting.md, section 5.5 step 2 and
@@ -30,11 +31,15 @@ export type Scratch = { ydoc: Y.Doc; fragment: Y.XmlFragment };
  * A scratch, or why the edit stops: `invalid` for an update that does not
  * apply, as for a string that is not UTF-8 or a format that is not JSON,
  * which the preflight never decodes, or a chain of types deep enough to
- * overflow Yjs's recursion, and `stale` for structs or deletions left
- * waiting on others, the waiting kind, after which the tab sends its
- * changes again as a copy's edit.
+ * overflow Yjs's recursion, or that walks past the bound on Yjs's conflict
+ * loop, `stale` for structs or deletions left waiting on others, the
+ * waiting kind, after which the tab sends its changes again as a copy's
+ * edit, and `rebuild` for a room's state that walks past that bound
+ * itself before the edit's update is read: the edit is not at fault, and
+ * the room builds the document again from its JSON, as a load does
+ * (D-261225-34).
  */
-export type ScratchMade = { ok: true; scratch: Scratch } | { ok: false; why: "invalid" | "stale" };
+export type ScratchMade = { ok: true; scratch: Scratch } | { ok: false; why: "invalid" | "stale" | "rebuild" };
 
 /**
  * Makes a scratch as `clientId`, the room's own client, so a correction
@@ -47,10 +52,19 @@ export function makeScratch(state: Uint8Array | null, update: Uint8Array, client
   const ydoc = new Y.Doc({ gc: false });
   // Defined first, so an update naming the fragment by its root name finds this type.
   const fragment = ydoc.getXmlFragment(BODY_FRAGMENT);
-  if (state !== null) Y.applyUpdate(ydoc, state);
+  if (state !== null) {
+    try {
+      // A state applied whole takes an order of its own, so it can walk further than the edits that built it did.
+      boundedApply(ydoc, state);
+    } catch (err) {
+      ydoc.destroy();
+      if (err instanceof ConflictsPastBound) return { ok: false, why: "rebuild" };
+      throw err;
+    }
+  }
   const roomHeld = Y.getState(ydoc.store, clientId);
   try {
-    Y.applyUpdate(ydoc, update);
+    boundedApply(ydoc, update);
   } catch {
     ydoc.destroy();
     return { ok: false, why: "invalid" };
