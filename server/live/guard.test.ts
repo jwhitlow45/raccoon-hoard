@@ -189,7 +189,7 @@ describe("a live edit", () => {
   test("that is a secret action is stale when a relay it had not seen touched a secret it draws from", () => {
     const p = page();
     p.records.record({ from: B, numbers: [[A, 1]], blocks: new Map([[SECRET, [{ client: 99, clock: 0 }]]]) });
-    const action = { blocks: new Map(), secrets: [SECRET] };
+    const action = { taken: new Map(), blocks: new Map(), secrets: [SECRET] };
     assert.equal(p.records.checkLive({ sub: A, seen: 0, last: 1, from: A, names: new Map(), action }), "stale");
     assert.equal(p.records.checkLive({ sub: A, seen: 0, last: 1, from: A, names: new Map(), action: { ...action, secrets: [] } }), "pass");
   });
@@ -258,12 +258,50 @@ describe("a copy's edit", () => {
     }
   });
 
+  test("holding a secret action is stale when another tab moved the block it takes since its base, which would leave the text public (LIVE-ASTRA-01)", () => {
+    const o = offline();
+    const secretRoom = seeded();
+    const secretCopy = tabOf(secretRoom, 22);
+    // Another tab drags "three" to the end: its block goes, and a new one holds the same words.
+    Y.applyUpdate(
+      o.room,
+      change(o.a, () => {
+        const words = textOf(o.a, 2).toString();
+        fragmentOf(o.a).delete(2, 1);
+        fragmentOf(o.a).insert(fragmentOf(o.a).length, [para(words)]);
+      }),
+    );
+    // Offline, the copy makes "three" secret.
+    const words = textOf(o.copy, 2).toString();
+    fragmentOf(o.copy).delete(2, 1);
+    fragmentOf(secretCopy).insert(0, [para(words)]);
+    const update = sendCopy(o);
+    const secretUpdate = Y.encodeStateAsUpdate(secretCopy, Y.encodeStateVector(secretRoom));
+    const body = scratchOf(o.room, update);
+    const secret = scratchOf(secretRoom, secretUpdate);
+    const action = secretAction(
+      [
+        { doc: "body", fragment: body.fragment, deletions: o.own(), gains: false },
+        { doc: SECRET, fragment: secret.fragment, deletions: Y.decodeUpdate(secretUpdate).ds, gains: true },
+      ],
+      [],
+      [],
+    );
+    assert.ok(action !== null && action.takes.get("body")?.length === 1);
+    // Were it let through, the merge would keep the moved words in the body, public, as well as in the secret.
+    const merged = new Y.Doc();
+    Y.applyUpdate(merged, Y.encodeStateAsUpdate(o.room));
+    Y.applyUpdate(merged, update);
+    assert.ok(fragmentOf(merged).toString().includes(words));
+    assert.equal(checkCopy([{ doc: "body", room: o.room, update, base: o.base, own: o.own(), secretRev: 0 }], 4, actionBlocks(action)), "stale");
+  });
+
   test("holding a secret action is stale when a secret it draws from holds an item it had not seen", () => {
     const o = offline();
     Y.applyUpdate(o.room, change(o.a, () => textOf(o.a, 4).insert(1, "X")));
     const part = { doc: SECRET, room: o.room, update: sendCopy(o), base: o.base, own: o.own(), secretRev: 0 };
-    assert.equal(checkCopy([part], 4, { blocks: new Map(), secrets: [SECRET] }), "stale");
-    assert.equal(checkCopy([part], 4, { blocks: new Map(), secrets: [] }), "pass");
+    assert.equal(checkCopy([part], 4, { taken: new Map(), blocks: new Map(), secrets: [SECRET] }), "stale");
+    assert.equal(checkCopy([part], 4, { taken: new Map(), blocks: new Map(), secrets: [] }), "pass");
   });
 });
 
@@ -320,7 +358,7 @@ test("a copy's own deletion of a block stands for what the block held, where the
   // The copy's deletion reached the room once, but its answer did not reach the tab, which sends it again.
   Y.applyUpdate(room, change(copy, () => fragmentOf(copy).delete(1, 1)));
   const part = (own: DeleteSet) => ({ doc: SECRET, room, update: Y.encodeStateAsUpdate(copy, Y.encodeStateVector(room)), base, own, secretRev: 0 });
-  const drawn = { blocks: new Map(), secrets: [SECRET] };
+  const drawn = { taken: new Map(), blocks: new Map(), secrets: [SECRET] };
   assert.equal(checkCopy([part(deleteSetOf([{ client: block.client, clock: block.clock, len: 1 }]))], 4, drawn), "pass");
   assert.equal(checkCopy([part(deleteSetOf([]))], 4, drawn), "stale", "a deletion it never named");
 });

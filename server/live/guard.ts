@@ -69,8 +69,12 @@ export type LiveFacts = {
   action: ActionBlocks | null;
 };
 
-/** A secret action as the edit-first check reads it (`actionBlocks()`). */
-export type ActionBlocks = { blocks: ReadonlyMap<string, readonly BlockId[]>; secrets: readonly string[] };
+/**
+ * A secret action as the guard reads it (`actionBlocks()`): by document, the
+ * blocks it takes, and those with their nearest live neighbors, and the
+ * secrets it deletes or draws from.
+ */
+export type ActionBlocks = { taken: ReadonlyMap<string, readonly BlockId[]>; blocks: ReadonlyMap<string, readonly BlockId[]>; secrets: readonly string[] };
 
 // A record's header, in words: its length, its charge, its time's high and low halves, its tab, whether it is an
 // action, and how many numbers, documents, ranges and secrets follow.
@@ -387,7 +391,12 @@ function neighbors(item: Y.Item): Y.Item[] {
  */
 export function actionBlocks(action: SecretAction): ActionBlocks {
   const blocks = new Map<string, BlockId[]>();
+  const takenIds = new Map<string, BlockId[]>();
   for (const [doc, taken] of action.takes) {
+    takenIds.set(
+      doc,
+      taken.map((item) => ({ client: item.id.client, clock: item.id.clock })),
+    );
     const all = new Set<Y.Item>();
     for (const item of taken) {
       all.add(item);
@@ -399,7 +408,7 @@ export function actionBlocks(action: SecretAction): ActionBlocks {
     );
   }
   const secrets = [...new Set([...action.deletes, ...[...action.takes.keys()].filter((doc) => doc !== "body")])];
-  return { blocks, secrets };
+  return { taken: takenIds, blocks, secrets };
 }
 
 /** A secret action's record of what it took: every struct of each block, by document, read before the scratch is collected. */
@@ -455,6 +464,13 @@ export type CopyPart = {
 export function checkCopy(parts: readonly CopyPart[], rev: number, action: ActionBlocks | null): GuardAnswer {
   for (const part of parts) {
     const view = copyView(part);
+    // A block the action takes that somebody else deleted since `base` was moved or deleted meanwhile, and its new
+    // copy, if any, is a block the guard cannot trace: `own` covers the deletion, and a collected block keeps no
+    // children to read. Sending again an edit the room already took, after losing its answer, meets this too.
+    for (const block of action?.taken.get(part.doc) ?? []) {
+      const item = structAt(part.room, Y.createID(block.client, block.clock));
+      if (item !== null && isGone(item) && !view.baseGone(item)) return "stale";
+    }
     const blocks = action?.blocks.get(part.doc);
     if (action?.secrets.includes(part.doc)) {
       for (const structs of part.room.store.clients.values()) for (const s of structs) if (view.unseen(s as Y.Item | Y.GC)) return "stale";
@@ -483,16 +499,20 @@ export function checkCopy(parts: readonly CopyPart[], rev: number, action: Actio
 }
 
 /** What a copy had seen of one document. */
-function copyView(part: CopyPart): { unseen: (s: Y.Item | Y.GC) => boolean; seenGone: (s: Y.Item | Y.GC) => boolean } {
+function copyView(part: CopyPart): { unseen: (s: Y.Item | Y.GC) => boolean; seenGone: (s: Y.Item | Y.GC) => boolean; baseGone: (s: Y.Item | Y.GC) => boolean } {
   const made = namedBy(part.update).structs;
+  const base = mergeRanges(rangesOf(part.base.ds));
   const seenDeleted = mergeRanges([...rangesOf(part.base.ds), ...rangesOf(part.own)]);
   const covered = (ranges: readonly IdRange[], client: number, clock: number, len: number) => ranges.some((r) => r.client === client && r.clock <= clock && clock + len <= r.clock + r.len);
-  const seenGone = (s: Y.Item | Y.GC): boolean => {
+  // A struct, or a deleted block it went with, that `ranges` holds.
+  const heldBy = (ranges: readonly IdRange[], s: Y.Item | Y.GC): boolean => {
     for (let at: Y.Item | Y.GC | null = s; at !== null; at = at instanceof Y.Item && at.parent instanceof Y.AbstractType ? at.parent._item : null) {
-      if (covered(seenDeleted, at.id.client, at.id.clock, at.length)) return true;
+      if (covered(ranges, at.id.client, at.id.clock, at.length)) return true;
     }
     return false;
   };
+  const seenGone = (s: Y.Item | Y.GC) => heldBy(seenDeleted, s);
+  const baseGone = (s: Y.Item | Y.GC) => heldBy(base, s);
   const unseen = (s: Y.Item | Y.GC): boolean => {
     const known = part.base.sv.get(s.id.client) ?? 0;
     const end = s.id.clock + s.length;
@@ -502,7 +522,7 @@ function copyView(part: CopyPart): { unseen: (s: Y.Item | Y.GC) => boolean; seen
     }
     return isGone(s) && !seenGone(s);
   };
-  return { unseen, seenGone };
+  return { unseen, seenGone, baseGone };
 }
 
 function isGone(s: Y.Item | Y.GC): boolean {
