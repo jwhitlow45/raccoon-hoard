@@ -288,6 +288,38 @@ describe("the typed flag", () => {
   });
 });
 
+describe("the relay numbers (D-261225-36)", () => {
+  /** A and B each type a word into their own paragraph, one live edit each, `rounds` times, the room answering each in turn. */
+  function typing(skip: boolean, rounds: number): World {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cd"], skip });
+    for (let i = 0; i < rounds; i++) {
+      for (const t of [A, B]) {
+        assert.ok(w.type(t, "body", t, 0));
+        w.send(t);
+        w.process(t);
+      }
+      for (const t of [A, B]) catchUp(w, t);
+    }
+    return w;
+  }
+
+  test("count each subscription's relays from 1 after its opened, so a tab with every relay never opens again", () => {
+    const w = typing(false, 4);
+    holds(w, []);
+    assert.equal(w.skipped, 0);
+    for (const t of [A, B]) assert.equal(w.tabText(t, "body"), w.text("body"));
+  });
+
+  test("let a tab catch a relay the room numbered and never sent, open again with what it holds, and lose nothing typed", () => {
+    const w = typing(true, 4);
+    holds(w, []);
+    for (const t of [A, B]) assert.equal(w.tabText(t, "body"), w.text("body"), `tab ${t} holds the room's words`);
+    assert.equal([...w.text("body")].length, 4 + 8, "every word either tab typed stands");
+    assert.ok(w.skipped >= 2, `${w.skipped} relays skipped`);
+    assert.ok(w.log.some((line) => /takes relay 4 after 2: a relay never came/.test(line)), w.log.join("\n"));
+  });
+});
+
 describe("an evening of two people on one page", () => {
   /**
    * A and B delete the same words at once, so whichever reaches the room

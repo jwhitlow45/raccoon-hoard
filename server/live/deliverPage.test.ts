@@ -87,6 +87,13 @@ describe("the subscription guard", () => {
     assert.equal(send(o, { t: "update", page: "p1", secrets: { add: [secret("s2")], order: ["s2", "s1"] }, facts }), true);
   });
 
+  test("a relay whose parts name a secret the subscription does not read throws, and one of the body and its secrets goes (D-261225-36)", () => {
+    const o = subscriber({ p1: ["s1"] });
+    assert.throws(() => send(o, { t: "update", page: "p1", no: 1, parts: [{ doc: "body", update: "AAA=" }, { doc: "s2", update: "AAA=" }] }), /names a secret the subscription does not read/);
+    assert.deepEqual(o.ws.sent, []);
+    assert.equal(send(o, { t: "update", page: "p1", no: 1, parts: [{ doc: "body", update: "AAA=" }, { doc: "s1", update: "AAA=" }] }), true);
+  });
+
   test("an update's removal may name a secret no longer read", () => {
     const o = subscriber({ p1: ["s1"] });
     assert.equal(send(o, { t: "update", page: "p1", secrets: { remove: ["s2"], order: ["s1"] }, facts }), true);

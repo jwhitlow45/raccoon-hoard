@@ -368,22 +368,22 @@ describe("a copy's edit", () => {
   test("holding a secret action is stale when the document's mark is past its base, and passes once its base holds it", () => {
     const o = offline();
     Y.applyUpdate(o.room, change(o.a, () => textOf(o.a, 0).insert(1, "X")));
-    const mark: DocMark = { sv: svOf(o.room), relay: 3, holders: new Set([A]) };
+    const mark: DocMark = { sv: svOf(o.room), relay: new Map([[B, 3]]), holders: new Set([A]) };
     const action = takeBlock(o, 2);
     assert.equal(checkCopy([partOf(o, { mark })], 4, action), "stale");
     const p = offline();
-    const held: DocMark = { sv: svOf(p.room), relay: 3, holders: new Set([A]) };
+    const held: DocMark = { sv: svOf(p.room), relay: new Map([[B, 3]]), holders: new Set([A]) };
     assert.equal(checkCopy([partOf(p, { mark: held })], 4, takeBlock(p, 2)), "pass");
     const q = offline();
     Y.applyUpdate(q.room, change(q.a, () => textOf(q.a, 0).insert(1, "X")));
     textOf(q.copy, 4).insert(1, "Y");
-    assert.equal(checkCopy([partOf(q, { mark: { sv: svOf(q.room), relay: 3, holders: new Set() } })], 4, null), "pass", "an edit that takes nothing never reads the mark");
+    assert.equal(checkCopy([partOf(q, { mark: { sv: svOf(q.room), relay: new Map([[B, 3]]), holders: new Set() } })], 4, null), "pass", "an edit that takes nothing never reads the mark");
   });
 
   test("that would move the mark is stale in a document a secret action took from since its rev: the second copy of words moved twice, after the action took the first", () => {
     const o = offline();
     textOf(o.copy, 4).insert(1, "pasted");
-    const mark: DocMark = { sv: svOf(o.room), relay: 3, holders: new Set([B]) };
+    const mark: DocMark = { sv: svOf(o.room), relay: new Map([[B, 3]]), holders: new Set([B]) };
     assert.equal(checkCopy([partOf(o, { mark, secretRev: 5 })], 4, null), "stale", "from a holder");
     assert.equal(checkCopy([partOf(o, { mark, secretRev: 4 })], 4, null), "pass", "no action since its rev");
     assert.equal(checkCopy([partOf(o, { mark: { ...mark, holders: new Set([A]) }, secretRev: 5 })], 4, null), "pass", "its base holds the mark, and its tab holds no words");
@@ -391,7 +391,7 @@ describe("a copy's edit", () => {
     const p = offline();
     Y.applyUpdate(p.room, change(p.a, () => textOf(p.a, 0).insert(1, "X")));
     textOf(p.copy, 4).insert(1, "pasted");
-    assert.equal(checkCopy([partOf(p, { mark: { sv: svOf(p.room), relay: 3, holders: new Set() }, secretRev: 5 })], 4, null), "stale", "its base had not seen the mark");
+    assert.equal(checkCopy([partOf(p, { mark: { sv: svOf(p.room), relay: new Map([[B, 3]]), holders: new Set() }, secretRev: 5 })], 4, null), "stale", "its base had not seen the mark");
   });
 
   test("reads a large history in time, each range found by a binary search (LIVE-ASTRA-04)", () => {
@@ -427,7 +427,7 @@ describe("the mark", () => {
     deletions: Y.decodeUpdate(update).ds,
     gains: Y.decodeUpdate(update).structs.length > 0,
     from: more.from ?? B,
-    sawMark: more.mark === undefined || more.mark === null || (more.seen ?? 0) >= more.mark.relay,
+    sawMark: more.mark === undefined || more.mark === null || (more.seen ?? 0) >= (more.mark.relay.get(B) ?? 0),
     update,
     base: null,
     mark: more.mark ?? null,
@@ -450,7 +450,7 @@ describe("the mark", () => {
 
   test("moves for structs added by a tab that had not seen the mark, typed or not, and for any a holder adds in an edit that does not say it was typed (ruling 32)", () => {
     const room = seeded("one", "two");
-    const mark: DocMark = { sv: svOf(room), relay: 4, holders: new Set([A]) };
+    const mark: DocMark = { sv: svOf(room), relay: new Map([[B, 4]]), holders: new Set([A]) };
     const tab = (client: number) => tabOf(room, client);
     const typed = (text: string) => {
       const t = tab(21);
@@ -481,11 +481,11 @@ describe("the mark", () => {
     const p = offline();
     Y.applyUpdate(p.room, change(p.a, () => textOf(p.a, 0).insert(1, "X")));
     textOf(p.copy, 3).insert(1, "Y");
-    assert.equal(markAfter(copyFacts(p, { sv: svOf(p.room), relay: 2, holders: new Set() })), "move", "its base had not seen the mark");
-    assert.equal(markAfter(copyFacts(p, { sv: p.base.sv, relay: 1, holders: new Set() })), null, "its base holds the mark");
-    assert.equal(markAfter(copyFacts(p, { sv: p.base.sv, relay: 1, holders: new Set([B]) })), "move", "a holder's copy not said to be typed");
-    assert.equal(markAfter(copyFacts(p, { sv: p.base.sv, relay: 1, holders: new Set([B]) }, true)), null, "a holder's copy that says it was typed");
-    assert.equal(markAfter(copyFacts(p, { sv: svOf(p.room), relay: 2, holders: new Set([B]) }, true)), "move", "typed, when its base had not seen the mark");
+    assert.equal(markAfter(copyFacts(p, { sv: svOf(p.room), relay: new Map([[B, 2]]), holders: new Set() })), "move", "its base had not seen the mark");
+    assert.equal(markAfter(copyFacts(p, { sv: p.base.sv, relay: new Map([[B, 1]]), holders: new Set() })), null, "its base holds the mark");
+    assert.equal(markAfter(copyFacts(p, { sv: p.base.sv, relay: new Map([[B, 1]]), holders: new Set([B]) })), "move", "a holder's copy not said to be typed");
+    assert.equal(markAfter(copyFacts(p, { sv: p.base.sv, relay: new Map([[B, 1]]), holders: new Set([B]) }, true)), null, "a holder's copy that says it was typed");
+    assert.equal(markAfter(copyFacts(p, { sv: svOf(p.room), relay: new Map([[B, 2]]), holders: new Set([B]) }, true)), "move", "typed, when its base had not seen the mark");
   });
 });
 
