@@ -15,6 +15,7 @@ import { visuallyHidden } from "./Index.tsx";
 import { Link } from "./Link.tsx";
 import { MarkedName } from "./MarkedName.tsx";
 import type { Guard } from "./rowsInPlace.ts";
+import { MARK } from "./sectionIcons.ts";
 import { Words } from "./Words.tsx";
 
 /** The rows of a list of pages, a type's or the one on a DM's Home, whose rows name their `types` too. `guard` holds back a press on rows that have just come up. */
@@ -32,12 +33,12 @@ export function PageRows({ campaignId, dmCount, rows, types = false, narrow, gua
 }
 
 /** What stands in a row before its words: its edge, then its type's mark, or a cover in a list that has any. */
-const ROW = { mark: 8, side: space(4), coverSide: space(2), gap: space(3) } as const;
+const ROW = { side: space(3), gap: space(2), coverSide: space(2), coverGap: space(3) } as const;
 
 const hasCovers = (rows: readonly PageListRow[]) => rows.some((row) => row.cover !== null);
 
 /** Where the words of the rows start, from their edge: past their types' marks, or past the covers in a list that has any. */
-export const wordsStart = (rows: readonly PageListRow[]) => (hasCovers(rows) ? ROW.coverSide + AVATAR.list : ROW.side + ROW.mark) + ROW.gap;
+export const wordsStart = (rows: readonly PageListRow[]) => (hasCovers(rows) ? ROW.coverSide + AVATAR.list + ROW.coverGap : ROW.side + MARK + ROW.gap);
 
 /**
  * A row, the whole of which goes to the page: its cover or its type's
@@ -55,9 +56,9 @@ function Row({ campaignId, dmCount, row, covers, types, narrow }: { campaignId: 
   const status = types ? null : statusWords(row.type, row.status);
   const also = types ? PAGE_TYPES[row.type].label : row.otherName === null ? null : `also ${row.otherName}`;
   const changed = <span style={{ flex: narrow ? "1 0 100%" : "0 0 auto", ...(narrow ? {} : { whiteSpace: "nowrap" }), fontSize: font.small, color: color.textMuted }}>{changedWords(row.updatedAt)}</span>;
-  const size = covers ? AVATAR.list : ROW.mark;
+  const size = covers ? AVATAR.list : MARK;
   return (
-    <Link href={pagePath(campaignId, row.id)} {...goRow({ gap: ROW.gap, minHeight: types ? typesRowHeight(narrow) : touch + space(3), paddingBlock: covers ? space(1.5) : space(2), paddingInlineStart: (covers ? ROW.coverSide : ROW.side) - 1 })}>
+    <Link href={pagePath(campaignId, row.id)} {...goRow({ gap: covers ? ROW.coverGap : ROW.gap, minHeight: types ? typesRowHeight(narrow) : touch + space(3), paddingBlock: covers ? space(1.5) : space(2), paddingInlineStart: (covers ? ROW.coverSide : ROW.side) - 1 })}>
       {/* Level with the title, or a cover's middle with the middle of the row's first two lines. */}
       <span style={{ flex: "0 0 auto", display: "flex", alignSelf: "flex-start", marginTop: covers ? 0 : (TITLE_LINE - size) / 2 }}>
         <CoverAvatar campaignId={campaignId} type={row.type} cover={row.cover} size={size} />

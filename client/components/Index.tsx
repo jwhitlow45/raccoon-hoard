@@ -3,6 +3,7 @@ import { initials, memberCountWords } from "../lib/campaignWords.ts";
 import { HOME, MEMBERS, PAGE_TYPES, SETTINGS, sectionPath, TRASH, WHO_KNOWS, type Section } from "../lib/sections.ts";
 import { color, font, leading, radius, space, touch, weight } from "../lib/theme.ts";
 import { Link } from "./Link.tsx";
+import { sectionIcon } from "./sectionIcons.ts";
 import { Words } from "./Words.tsx";
 
 /** What the index shows of its campaign. */
@@ -69,16 +70,16 @@ function IndexRow({ href, section, current, height, count }: { href: string; sec
       style={{
         display: "flex",
         alignItems: "center",
-        gap: space(2.5),
+        gap: space(1.5),
         minHeight: height,
-        padding: `0 ${space(2.5)}px`,
+        padding: `0 ${space(2.5)}px 0 ${space(1.5)}px`,
         borderRadius: radius.md,
         color: color.text,
         textDecoration: "none",
         ...(current ? { background: color.surfaceRaised, fontWeight: weight.strong, boxShadow: `inset 0 0 0 1px ${color.crest}` } : {}),
       }}
     >
-      <span aria-hidden="true" style={{ flex: "0 0 auto", width: 8, height: 8, borderRadius: 2, background: section.mark }} />
+      {sectionIcon(section)}
       <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{section.label}</span>
       {counted && (
         <span style={{ flex: "0 0 auto", fontFamily: font.mono, fontSize: 12, color: color.textMuted, fontWeight: weight.regular }}>

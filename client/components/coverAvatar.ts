@@ -5,6 +5,7 @@ import { avatarCorners, avatarImage, objectPosition } from "../lib/coverView.ts"
 import { previewQuery } from "../lib/imageAddress.ts";
 import { sectionOfType } from "../lib/sections.ts";
 import { color } from "../lib/theme.ts";
+import { MARK, sectionIcon } from "./sectionIcons.ts";
 
 /*
  * A page's cover as lists draw it (docs/design/m4b-covers.md, section 5.3,
@@ -18,9 +19,9 @@ import { color } from "../lib/theme.ts";
  * load this without a JSX step.
  */
 
-/** The type's mark, its colored square, as the index draws it, centered in a slot of the avatar's size, or alone in a list without covers, whose slot is the mark's own. */
+/** The type's mark, as the index draws it, centered in a slot of the avatar's size, half as wide as that in the larger ones, or alone in a list without covers, whose slot is the mark's own. */
 function markSlot(type: PageType, size: number, style: CSSProperties): ReactNode {
-  return createElement("span", { "aria-hidden": true, "data-cover-slot": "", style: { ...style, borderRadius: 0 } }, createElement("span", { style: { width: Math.min(8, size), height: Math.min(8, size), borderRadius: 2, background: sectionOfType(type).mark } }));
+  return createElement("span", { "aria-hidden": true, "data-cover-slot": "", style: { ...style, borderRadius: 0 } }, sectionIcon(sectionOfType(type), Math.max(MARK, size / 2)));
 }
 
 /**

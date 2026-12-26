@@ -239,9 +239,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ## Interface icons
 
-The icons in `client/components/Icon.tsx` are path data copied from [Lucide](https://github.com/lucide-icons/lucide) ([lucide.dev](https://lucide.dev)), version 0.525.0, used under the ISC License. The app does not ship the Lucide package. The icons copied, by Lucide's names:
+The icons in `client/components/Icon.tsx`, `client/components/markIcons.ts` and `client/components/sectionIcons.ts` are path data copied from [Lucide](https://github.com/lucide-icons/lucide) ([lucide.dev](https://lucide.dev)), version 0.525.0, used under the ISC License. The app does not ship the Lucide package. The icons copied, by Lucide's names:
 
-`bold`, `book-open`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `circle-question-mark`, `copy`, `ellipsis`, `eye`, `id-card`, `image`, `italic`, `link`, `list`, `list-ordered`, `list-todo`, `loader-circle`, `lock`, `log-out`, `menu`, `minus`, `move`, `pencil`, `plus`, `quote`, `redo-2`, `shapes`, `shield-off`, `skull`, `table`, `text`, `trash-2`, `undo-2`, `unlink`, `user`, `venetian-mask`, `x`.
+`bold`, `book-open`, `calendar-days`, `castle`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `circle-question-mark`, `copy`, `crown`, `ellipsis`, `eye`, `flag`, `gem`, `house`, `id-card`, `image`, `italic`, `library-big`, `lightbulb`, `link`, `list`, `list-ordered`, `list-todo`, `loader-circle`, `lock`, `log-out`, `mail-open`, `map`, `menu`, `minus`, `move`, `paw-print`, `pencil`, `plus`, `quote`, `redo-2`, `settings`, `shapes`, `shield-off`, `skull`, `speech`, `swords`, `table`, `text`, `trash-2`, `undo-2`, `unlink`, `user`, `users`, `venetian-mask`, `x`.
 
 ```
 ISC License
@@ -261,7 +261,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-Lucide's license credits the icons it derived from Feather to Feather's own MIT License. Of the icons copied here, `bold`, `book-open`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `circle-question-mark`, `copy`, `ellipsis`, `image`, `italic`, `link`, `list`, `lock`, `log-out`, `minus`, `move`, `pencil`, `plus`, `shield-off`, `trash-2`, `user` and `x` are derived from Feather.
+Lucide's license credits the icons it derived from Feather to Feather's own MIT License. Of the icons copied here, `bold`, `book-open`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `circle-question-mark`, `copy`, `ellipsis`, `flag`, `house`, `image`, `italic`, `link`, `list`, `lock`, `log-out`, `map`, `minus`, `move`, `pencil`, `plus`, `settings`, `shield-off`, `trash-2`, `user`, `users` and `x` are derived from Feather.
 
 ```
 The MIT License (MIT)

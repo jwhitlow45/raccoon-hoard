@@ -18,6 +18,7 @@ import { Button } from "./Button.tsx";
 import { Icon } from "./Icon.tsx";
 import { Menu, MenuDivider, MenuLine, MenuWords } from "./Menu.tsx";
 import { usePressGuard } from "./rowsInPlace.ts";
+import { sectionIcon } from "./sectionIcons.ts";
 
 /*
  * A page's cover in its header (docs/design/m4b-covers.md, sections 5.3
@@ -122,7 +123,7 @@ export function HeaderCover({ campaignId, page, wide, menu }: { campaignId: stri
   const lost = failed === cover.id;
   const picture = lost ? (
     <span aria-hidden="true" data-cover-lost="" style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
-      <span style={{ width: 12, height: 12, borderRadius: 3, background: sectionOfType(page.type).mark }} />
+      {sectionIcon(sectionOfType(page.type), 24)}
     </span>
   ) : (
     <img

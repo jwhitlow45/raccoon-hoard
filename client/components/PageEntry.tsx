@@ -9,12 +9,10 @@ import { CoverAvatar } from "./coverAvatar.ts";
 import { GoArrow, goRow } from "./GoRow.tsx";
 import { Link } from "./Link.tsx";
 import { MarkedName } from "./MarkedName.tsx";
+import { MARK } from "./sectionIcons.ts";
 
 /** The height of the name and one line under it, a little less than the target, which holds it in its middle. */
 const TWO_LINES = 2 * lineHeight;
-
-/** The side of a type's mark. */
-export const MARK = 8;
 
 /**
  * A page in a list that says something of it, as **Trash**, **Who knows
@@ -38,11 +36,11 @@ export function PageEntry({ campaignId, pageId, type, cover, size, title, mark =
   // Beside a cover and the arrow, a word of twelve letters is too long for the line at a larger size there.
   const roomy = useLayoutFrom(layout.smallestPhone);
   const slot = covers ? size : MARK;
-  const between = go === undefined ? gap.within : space(3);
+  const between = go === undefined ? gap.within : covers ? space(3) : space(2);
   const own: CSSProperties = { gap: between, minWidth: 0, ...style };
   const look =
     go === "row"
-      ? goRow({ ...own, paddingInlineStart: (covers ? space(2) : space(4)) - 1 })
+      ? goRow({ ...own, paddingInlineStart: (covers ? space(2) : space(3)) - 1 })
       : go === "line"
         ? drawn(kinds.goLine, "rest", { ...own, display: "flex", justifyContent: "flex-start", whiteSpace: "normal", fontSize: "inherit", fontWeight: "inherit" })
         : { style: { display: "flex", alignItems: "flex-start", boxSizing: "border-box", minHeight: touch, padding: `${(touch - TWO_LINES) / 2}px 0`, color: color.text, textDecoration: "none", ...own } satisfies CSSProperties };

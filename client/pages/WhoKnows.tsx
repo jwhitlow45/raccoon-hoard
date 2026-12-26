@@ -8,8 +8,9 @@ import { StatusLine } from "../components/Form.tsx";
 import { HeldRoom } from "../components/HeldRoom.tsx";
 import { ShowMore } from "../components/OpenButton.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
-import { MARK, PageEntry } from "../components/PageEntry.tsx";
+import { PageEntry } from "../components/PageEntry.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
+import { MARK } from "../components/sectionIcons.ts";
 import { AudiencePicker, ChangeHeard, ChangeRefused, ChangeUndo, useDms } from "../components/Sharing.tsx";
 import { ApiError, changeAudience, getPage, getPageHistory, listKnowsMembers, listMembers, listWhoKnows } from "../lib/api.ts";
 import { audienceChangedWords } from "../lib/audienceWords.ts";
@@ -612,7 +613,7 @@ function noState(): null {
 /** The room over and under an entry, beside its link's own. */
 const ROW = space(1.5);
 /** How far in the entries' words start, past their covers or, while no row has one, their types' marks. */
-const wordsStart = (covers: boolean) => (covers ? AVATAR.whoKnows : MARK) + space(3);
+const wordsStart = (covers: boolean) => (covers ? AVATAR.whoKnows + space(3) : MARK + space(2));
 
 const muted: CSSProperties = { margin: 0, color: color.textMuted, lineHeight: leading.body };
 const sub: CSSProperties = { margin: 0, fontSize: font.small, fontWeight: weight.bold, color: color.textMuted, lineHeight: wholeLine(font.small, leading.tight) };

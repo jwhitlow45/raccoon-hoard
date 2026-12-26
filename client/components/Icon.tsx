@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { createElement, type ReactNode } from "react";
 import { MARK_SHAPES, type Shape } from "./markIcons.ts";
+import { SECTION_SHAPES } from "./sectionIcons.ts";
 
 /**
  * The few icons the app draws. They are Lucide's, path data copied from
@@ -8,7 +9,8 @@ import { MARK_SHAPES, type Shape } from "./markIcons.ts";
  * keeps Lucide's name, except close, which is Lucide's `x`. A new icon comes
  * from the same set, in its 24 unit box and 2 px round stroke, so they read
  * as one. Each takes the color of the text around it, and none is the only
- * way a meaning is shown: each sits beside its words.
+ * way a meaning is shown: each sits beside its words. The index's, one for
+ * each page type in the type's color, are in sectionIcons.ts.
  *
  * Two places are the exception: the formatting bar (D-261207-1), which stays
  * short above a phone's keyboard that way, and an icon that is a control by
@@ -22,11 +24,12 @@ export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off
 /**
  * The signs that say what a control does before it is tapped
  * (docs/design/ux-pass.md, section 6). Each has one meaning wherever it
- * stands: a plus puts in an empty place, a bin deletes, a door is where a
- * person or a device leaves, a broken chain unlinks a way to sign in, a
- * person is "as one person sees it", a mask is
- * the name players see in place of the real one, and an arrow points down at
- * what opens here, right at what goes elsewhere and left at the way back.
+ * stands: a plus puts in an empty place, a bin deletes, and in the index
+ * holds what was deleted, a door is where a person or a device leaves, a
+ * broken chain unlinks a way to sign in, a person is "as one person sees
+ * it", a mask is the name players see in place of the real one, and an
+ * arrow points down at what opens here, right at what goes elsewhere and
+ * left at the way back.
  */
 export type SignName = "plus" | "trash-2" | "log-out" | "unlink" | "user" | "venetian-mask" | "chevron-down" | "chevron-up" | "chevron-right" | "chevron-left";
 
@@ -36,13 +39,9 @@ export type MenuSignName = "copy" | "shapes" | "move" | "text" | "book-open" | "
 /** The formatting bar's icons, one for each of its buttons. */
 export type BarIconName = "undo-2" | "redo-2" | "bold" | "italic" | "list" | "list-ordered" | "list-todo" | "quote" | "link" | "table" | "image" | "minus" | "lock";
 
-/** The Status marks' shapes as elements, from markIcons.ts, which the editor's links draw from too. */
+/** Shapes kept as data, as elements: the Status marks' (markIcons.ts), which the editor's links draw from too, and the index's bin (sectionIcons.ts). */
 function shapes(list: readonly Shape[]): ReactNode {
-  return (
-    <>
-      {list.map(([tag, attrs], i) => (tag === "path" ? <path key={i} {...attrs} /> : <circle key={i} {...attrs} />))}
-    </>
-  );
+  return <>{list.map(([tag, attrs], i) => createElement(tag, { key: i, ...attrs }))}</>;
 }
 
 /** A drawing whose square leaves half a unit more room over it than under it, moved to the middle, where the words beside it stand. Its path data stay Lucide's. */
@@ -86,15 +85,7 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M12 5v14" />
     </>
   ),
-  "trash-2": (
-    <>
-      <path d="M3 6h18" />
-      <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
-      <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
-      <line x1="10" x2="10" y1="11" y2="17" />
-      <line x1="14" x2="14" y1="11" y2="17" />
-    </>
-  ),
+  "trash-2": shapes(SECTION_SHAPES["trash-2"]),
   "log-out": (
     <>
       <path d="m16 17 5-5-5-5" />

@@ -72,6 +72,17 @@ describe("the theme's contrast (WCAG 2.2 AA)", () => {
     assert.equal(new Set(marks).size, marks.length);
   });
 
+  test("a mark's color stands out at 3:1 as a line of its icon too, where a plain screen splits the line over two pixels", () => {
+    // Lucide's 2 px line is 1.33 px wide at 16 px, so each of the two pixels takes two thirds of the color at the worst.
+    for (const section of [HOME, ...PAGE_TYPES]) {
+      const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(section.mark.slice(i, i + 2), 16));
+      for (const [name, ground] of Object.entries(GROUNDS)) {
+        const line = contrast(over(`rgba(${r}, ${g}, ${b}, ${2 / 3})`, ground), ground);
+        assert.ok(line >= 3, `${section.label} on ${name}: ${line.toFixed(2)}`);
+      }
+    }
+  });
+
   test("a field's outline stands out at 3:1 from the page, a card and a raised card (WCAG 1.4.11)", () => {
     const outline = fieldColor("border");
     for (const [name, ground] of Object.entries(GROUNDS)) assert.ok(contrast(outline, ground) >= 3, `field outline on ${name}: ${contrast(outline, ground).toFixed(2)}`);

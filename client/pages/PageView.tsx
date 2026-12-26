@@ -26,6 +26,7 @@ import { AudienceControl, ChangeHeard, ChangeRefused, useSharing } from "../comp
 import { ItemHeard, RevealingContext, RevealPicker, useItemReveals, usePicking, type Revealing } from "../components/Reveals.tsx";
 import { guardPage, usePressGuard } from "../components/rowsInPlace.ts";
 import { MoreSeeStep } from "../components/MoreSee.tsx";
+import { sectionIcon } from "../components/sectionIcons.ts";
 import { guardDoubleTap } from "../components/doubleTap.ts";
 import { ALIAS_NAME, AliasBox, AliasCard, aliasWords, useTrueValues, writesValues } from "../components/TrueValues.tsx";
 import { TryAgain } from "../components/TryAgain.tsx";
@@ -524,7 +525,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: `${gap.line}px ${gap.between}px`, marginTop: gap.within - gap.between, color: color.textMuted, fontSize: font.small }}>
           {/* A word, since the path above already goes to the type's list. */}
           <span style={{ display: "inline-flex", alignItems: "center", gap: space(1.5) }}>
-            <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: section.mark }} />
+            {sectionIcon(section, 14)}
             <Words>{PAGE_TYPES[page.type].label}</Words>
           </span>
           {status !== null && (

@@ -11,6 +11,7 @@ import { sectionOfType } from "../lib/sections.ts";
 import { color, font, gap, leading, radius, space, weight } from "../lib/theme.ts";
 import { CoverAvatar } from "./coverAvatar.ts";
 import { MarkedName } from "./MarkedName.tsx";
+import { sectionIcon } from "./sectionIcons.ts";
 
 /** A banner's, a Map's or a Handout's cover across the card's top at 3:1, gone when its picture cannot load. */
 function PreviewBanner({ campaignId, cover }: { campaignId: string; cover: ListCover }) {
@@ -97,7 +98,7 @@ export function LinkPreviewCard({ previews, campaignId }: { previews: LinkPrevie
         <>
           {answer.preview.cover !== null && previewAcross(answer.preview.type) && <PreviewBanner campaignId={campaignId} cover={answer.preview.cover} />}
           <span style={{ display: "flex", alignItems: "center", gap: space(1.5), color: color.textMuted, fontSize: font.small }}>
-            <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: sectionOfType(answer.preview.type).mark }} />
+            {sectionIcon(sectionOfType(answer.preview.type), 14)}
             {PAGE_TYPES[answer.preview.type].label}
           </span>
           {answer.preview.cover !== null && !previewAcross(answer.preview.type) ? (

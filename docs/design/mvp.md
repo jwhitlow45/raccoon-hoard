@@ -98,7 +98,7 @@ Tiers:
   - A creature's or NPC's cover is its portrait, the one **Send to RaccoonVTT** carries with its stat block (section 20).
 - Tabs under the title hold the parts of a page. A Person has Overview, Stat block and Notes, and Relations and History join them in v1. A tab appears to a reader only when it holds something they may read, and editors add one from the **+** beside the tabs. **Notes** is the exception: it shows on every page to every DM and Player, so it never tells anyone that notes they cannot read exist.
 - The properties panel on the right holds the fields, the page's audience, **Linked from** and **Mentioned without a link**. On a phone they follow the page's text.
-- The sidebar index lists the types, each with its colored mark beside its name and a count of the pages the reader can see.
+- The sidebar index lists the types, each with its icon in the type's color beside its name and a count of the pages the reader can see.
 - **Pin** (DMs only) puts a page in the pinned list on the home of everyone who can read it, as a start page for new players (World Anvil's Primer). **Favorite** adds a page to your own list.
 - **Duplicate** copies a page's text and fields into a new page that starts as only you, with no reveals and no notes.
 - **Delete** moves a page to the trash for 30 days, and **Restore** brings it back with its links. Links to a page in the trash read as plain text meanwhile.
