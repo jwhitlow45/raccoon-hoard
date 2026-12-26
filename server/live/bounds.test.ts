@@ -9,7 +9,7 @@ import { editorSchema } from "#shared/editor/schema.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
 import { RICH_BODY } from "../fixtures/richBody.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
-import { checkPart, checkWhole, convertPart, measureWhole, type PartFacts, WEIGH_HANDLES_MAX, WEIGH_NODES_MAX, weighPart } from "./bounds.ts";
+import { checkPart, checkWhole, convertPart, measureWhole, type PartFacts, WEIGH_HANDLES_MAX, WEIGH_IMAGES_MAX, WEIGH_NODES_MAX, weighPart } from "./bounds.ts";
 import { ApplyClock, ApplyPastClock } from "./conflicts.ts";
 import { makeScratch, type Scratch } from "./scratch.ts";
 import { walkPasses } from "./walk.ts";
@@ -231,6 +231,14 @@ describe("the count before the corrections (EDIT-OPUS-27, ruling 78)", () => {
       assert.deepEqual(weighPart(linkedText(WEIGH_HANDLES_MAX + 1, kind), true, null, null), { ok: false, why: "invalid" }, `1,001 by ${kind}`);
     }
     assert.equal(weighPart(doc(...Array.from({ length: 3_000 }, () => mention(handle(1)))), true, null, null), null, "one handle many times is one");
+  });
+
+  test("refuses past 200 images as invalid, as it does past 1,000 handles, and passes a part at 200 (EDIT-FABLE-40)", () => {
+    const images = (n: number) => doc(...Array.from({ length: n }, (_, i) => image(handle(i))));
+    assert.equal(WEIGH_IMAGES_MAX, 200);
+    assert.equal(weighPart(images(WEIGH_IMAGES_MAX), true, null, null), null, "200 images");
+    assert.deepEqual(weighPart(images(WEIGH_IMAGES_MAX + 1), true, null, null), { ok: false, why: "invalid" }, "201 images");
+    assert.deepEqual(weighPart(images(WEIGH_IMAGES_MAX + 1), false, null, null), { ok: false, why: "invalid" }, "201 images in a secret");
   });
 
   test("lets a part weigh twice its bound, or twice what the room measured for a part already past it, a secret's 64 KiB included", () => {

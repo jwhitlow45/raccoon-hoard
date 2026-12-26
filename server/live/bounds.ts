@@ -52,26 +52,29 @@ export type PartFacts = { bytes: number; reach: number; mentions: ReadonlySet<st
 export const WEIGH_NODES_MAX = 2 * BODY_MAX_NODES;
 /** The most distinct handles a part's converted JSON may hold before the corrections, twice the whole document's bound. */
 export const WEIGH_HANDLES_MAX = 1_000;
+/** The most images a part's converted JSON may hold before the corrections, twice a body's bound, since each image is a row the renewal reads (EDIT-FABLE-40). */
+export const WEIGH_IMAGES_MAX = 2 * BODY_MAX_IMAGES;
 
 /**
  * A part's converted JSON weighed before the corrections read it
- * (EDIT-OPUS-27, ruling 78): its nodes, its distinct handles and its
- * bytes, each count stopping at its limit, so the JSON is never written
+ * (EDIT-OPUS-27, ruling 78): its nodes, its distinct handles, its images
+ * and its bytes, each count stopping at its limit, so the JSON is never written
  * out. ProseMirror's JSON holds a mark's attributes for every text under
  * it, so a JSON of a few hundred KB of objects can write out to hundreds
  * of MB, which the corrections, then `checkPart()`, would read whole. The
  * limits are twice a part's own bounds, the bytes twice `before`'s for a
- * part already past its bound, and 1,000 handles, so an honest edit the
- * corrections would bring back inside its bounds is never stopped here.
- * Past a limit it answers what `checkPart()` answers past the bound:
+ * part already past its bound, 1,000 handles and 200 images, so an honest
+ * edit the corrections would bring back inside its bounds is never stopped
+ * here. Past a limit it answers what `checkPart()` answers past the bound:
  * `too_big` for the bytes, naming the count where it stopped, and
- * `invalid` for nodes or handles. Null passes. It runs on `clock` and
+ * `invalid` for nodes, handles or images. Null passes. It runs on `clock` and
  * looks at it for each node and each object it counts.
  */
 export function weighPart(json: BodyJson, body: boolean, before: Measured | null, clock: ApplyClock | number | null): BoundsRefusal | null {
   const max = body ? BODY_MAX_BYTES : SECRET_MAX_BYTES;
   return clocked(clock, (): BoundsRefusal | null => {
     let nodes = 0;
+    let images = 0;
     const handles = new Set<string>();
     const stack: unknown[] = [json];
     while (stack.length > 0) {
@@ -79,7 +82,8 @@ export function weighPart(json: BodyJson, body: boolean, before: Measured | null
       const node = stack.pop();
       if (typeof node !== "object" || node === null) continue;
       if (++nodes > WEIGH_NODES_MAX) return { ok: false, why: "invalid" };
-      const { attrs, marks, content } = node as { attrs?: unknown; marks?: unknown; content?: unknown };
+      const { type, attrs, marks, content } = node as { type?: unknown; attrs?: unknown; marks?: unknown; content?: unknown };
+      if (type === "image" && ++images > WEIGH_IMAGES_MAX) return { ok: false, why: "invalid" };
       const own = linkOf(attrs);
       if (own !== null) handles.add(own);
       if (Array.isArray(marks)) {
