@@ -44,7 +44,7 @@ const faults: string[] = [];
 const handles: Handles = { one: randomUUID(), two: randomUUID(), mira: randomUUID(), port: randomUUID() };
 
 type Editor = {
-  state: { schema: { nodeFromJSON(json: unknown): { content: unknown } }; doc: { child(i: number): { textContent: string; forEach(run: (node: InDoc) => void): void }; childCount: number; content: { size: number } }; tr: { replaceWith(from: number, to: number, content: unknown): { setMeta(key: string, value: unknown): unknown } } };
+  state: { schema: { nodeFromJSON(json: unknown): { content: unknown } }; doc: { child(i: number): { textContent: string; forEach(run: (node: InDoc) => void): void }; forEach(run: (node: InDoc) => void): void; childCount: number; content: { size: number } }; tr: { replaceWith(from: number, to: number, content: unknown): { setMeta(key: string, value: unknown): unknown } } };
   view: { dispatch(tr: unknown): void; focus(): void; composing: boolean };
   commands: { setTextSelection(at: { from: number; to: number }): void };
 };
@@ -736,6 +736,41 @@ describe("what the app changes in the text while a word is put together", { skip
     } finally {
       await api("POST", `/pages/${miraId}/properties`, { title: MIRA, fields: { status: "dead" } });
     }
+  });
+
+  test("an image that lands in the middle of a word composed in a page link goes in after the word, and the link and the word are whole", async () => {
+    await setLine(gate());
+    await select(6, 6);
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    await page.route("**/images", async (route) => {
+      await held;
+      await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ image: { id: randomUUID(), width: 1, height: 1, phone: false, still: false } }) });
+    });
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    await page.evaluate((bytes) => {
+      const dom = globalThis as unknown as Moved & { File: new (parts: unknown[], name: string, init: object) => unknown; atob(text: string): string };
+      const data = new dom.DataTransfer() as unknown as { items: { add(file: unknown): void } };
+      data.items.add(new dom.File([Uint8Array.from(dom.atob(bytes), (c) => c.charCodeAt(0))], "gate.png", { type: "image/png" }));
+      (dom.document.querySelector(".hoard-editor p")! as unknown as Target).dispatchEvent(new dom.ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    }, png);
+    await page.locator(".hoard-image-adding").waitFor();
+    const images = () => page.evaluate(() => {
+      let count = 0;
+      (globalThis as unknown as Dom).document.querySelector(".hoard-editor")!.editor.state.doc.forEach((node) => void (count += node.type.name === "image" ? 1 : 0));
+      return count;
+    });
+    const [first, second, ...rest] = KANA.shows;
+    const landed = page.waitForResponse((res) => res.url().endsWith("/images"));
+    for (const text of [first!, second!]) await begin(text);
+    answer();
+    await landed;
+    await sleep(400);
+    assert.deepEqual([await images(), await page.locator(".hoard-image-adding").count()], [0, 1], "on its way while the word goes on");
+    assert.equal(spelled((await read()).held), spelled(typed(gate(), 6, 6, second!)));
+    await compose({ shows: rest, leaves: KANA.leaves });
+    await waitFor("the image", async () => (await images()) === 1);
+    await comesTo(typed(gate(), 6, 6, KANA.leaves), "and then it stands under the line", `\n${BELOW}`);
   });
 
   test("a page link the server refuses becomes plain text once the word in it is done, every word of it there", async () => {

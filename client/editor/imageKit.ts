@@ -5,6 +5,7 @@ import { ImageAdds, type ImageSource } from "../lib/imageAdds.ts";
 import { sendImage, type ImageCalls } from "../lib/imageCalls.ts";
 import { PickError } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS, imageRefusalWords } from "../lib/imageWords.ts";
+import { onceComposed } from "./composing.ts";
 import { dropAdding, placeAdded, withAdding } from "./imageAdding.ts";
 import type { ImageFacts } from "./imageFacts.ts";
 import type { ImageViewDeps } from "./imageNode.tsx";
@@ -25,7 +26,7 @@ export type SurfaceImages = { facts: ImageFacts; calls: ImageCalls | null; campa
 
 /** What the kit reads of its editor: its view, while it has one, and whether this tab edits the page now. */
 export type KitEditor = {
-  view(): Pick<EditorView, "state" | "dispatch" | "hasFocus"> | null;
+  view(): Pick<EditorView, "state" | "dispatch" | "hasFocus" | "composing" | "isDestroyed" | "dom"> | null;
   /** Whether the page is open for editing in this tab, with its save session live (D-261211-23). */
   editing(): boolean;
 };
@@ -64,10 +65,23 @@ export function imageKit(first: SurfaceImages, current: () => SurfaceImages, edi
   const pasted = new PastedImages({ campaign: first.campaignId, budget: () => current().budget });
   const items = new Map<number, { alt: string; picture: { url: string; blob: boolean } | null }>();
   const listeners = new Set<() => void>();
+  /** Once no input method is putting a word together in the editor. */
+  const wordDone = () =>
+    new Promise<void>((done) => {
+      const pm = editor.view();
+      if (pm === null) done();
+      else onceComposed(pm, done);
+    });
   const adds = new ImageAdds({
-    send: (source, signal) => {
+    send: async (source, signal) => {
       const calls = current().calls;
-      return calls === null ? Promise.reject(new PickError(IMAGE_WORDS.interrupted)) : send(source, signal, calls);
+      if (calls === null) throw new PickError(IMAGE_WORDS.interrupted);
+      try {
+        return await send(source, signal, calls);
+      } finally {
+        // Until then the image still counts as on its way, so a page that closes meanwhile says it was interrupted.
+        await wordDone();
+      }
     },
     ended: (id, end) => {
       const item = items.get(id);

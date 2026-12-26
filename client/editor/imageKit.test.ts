@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
-import { setImmediate as settled } from "node:timers/promises";
+import { setImmediate as settled, setTimeout as sleep } from "node:timers/promises";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { DecorationSet } from "@tiptap/pm/view";
@@ -110,6 +110,9 @@ function kitOf(editing: () => boolean) {
       state = state.apply(tr);
     },
     hasFocus: () => true,
+    composing: false,
+    isDestroyed: false,
+    dom: new EventTarget() as HTMLElement,
   };
   const answers: Array<(f: Facts) => void> = [];
   const notes: Array<string | null> = [];
@@ -140,6 +143,28 @@ test("an answer that lands while the tab edits places the image, and a picked on
   assert.equal(run.placed(), 1);
   assert.deepEqual(run.kit.deps.asks.get(ID), { focus: true });
   assert.deepEqual(run.notes, []);
+});
+
+test("an image that lands while a word is put together waits for the word's end, counts as on its way until then, and asks then whether the tab still edits", async () => {
+  for (const ends of ["editing", "not editing", "closed", "canceled"] as const) {
+    let editing = true;
+    const run = kitOf(() => editing);
+    run.view.composing = true;
+    run.answers[0]!(facts);
+    await settled();
+    assert.equal(run.placed(), 0, "the word goes on");
+    assert.deepEqual([addingIds(run.view.state), run.kit.adds.pending()], [[1], 1]);
+    if (ends === "not editing") editing = false;
+    if (ends === "closed") run.kit.adds.close();
+    if (ends === "canceled") run.kit.adds.cancel(1);
+    run.view.composing = false;
+    run.view.dom.dispatchEvent(new Event("compositionend"));
+    // The 20 ms ProseMirror takes to put a word away, and then some.
+    await sleep(60);
+    assert.equal(run.placed(), ends === "editing" ? 1 : 0, ends);
+    assert.equal(run.kit.adds.pending(), 0, ends);
+    assert.deepEqual(run.notes, ends === "not editing" ? [IMAGE_WORDS.interrupted] : [], ends);
+  }
 });
 
 /**
@@ -208,6 +233,9 @@ test("an image added from its address shows no picture while the server fetches 
       state = state.apply(tr);
     },
     hasFocus: () => true,
+    composing: false,
+    isDestroyed: false,
+    dom: new EventTarget() as HTMLElement,
   };
   const sent: unknown[] = [];
   const refusals: Array<(err: unknown) => void> = [];
