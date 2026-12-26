@@ -154,38 +154,49 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
   if (applied(page, save)) return page.bodyRev;
   if (archived) throw new HttpError(409, "campaign_archived");
   if (page.trashed) throw new HttpError(409, "page_in_trash");
-  const locked = await tx.query<{ body_rev: number }>("select p.body_rev from pages p where p.campaign_id = $1 and p.id = $2 for no key update", [actor.campaign, pageId]);
+  return storePage(tx, deps, actor.campaign, pageId, page, save);
+}
+
+/**
+ * The store of a page's body and secrets, once its caller has settled the
+ * write right, the archive, the trash and a save sent again: from the
+ * page's row lock and its revision to its counted bytes, in the order
+ * `saveBody()` gives. Returns the revision the body now has. The edit
+ * check names it `storePage()` (docs/design/m5-coediting.md, section 5.8).
+ */
+export async function storePage(tx: Queryable, deps: PageDeps, campaignId: string, pageId: string, page: SavedPage, save: BodySave): Promise<number> {
+  const locked = await tx.query<{ body_rev: number }>("select p.body_rev from pages p where p.campaign_id = $1 and p.id = $2 for no key update", [campaignId, pageId]);
   // A save from an older revision answers `409 page_changed` before the state it would leave is checked, since the
   // secrets stored since can put that state past a bound no edit of this save's document fixes.
-  if (locked.rowCount !== 1 || locked.rows[0]?.body_rev !== save.baseRev) return whyNotSaved(tx, actor.campaign, pageId, save);
+  if (locked.rowCount !== 1 || locked.rows[0]?.body_rev !== save.baseRev) return whyNotSaved(tx, campaignId, pageId, save);
   // The save's one content time, read now that it holds the page, after any write it waited for (M4C4-SOL-03).
   const at = await contentTime(tx);
-  const { plan: secrets, renamed } = await planSave(tx, actor.campaign, pageId, page, save);
+  const { plan: secrets, renamed } = await planSave(tx, campaignId, pageId, page, save);
   const held = { kept: new Set(secrets.kept), removed: new Set(secrets.removed) };
   // Who read the secrets the save deletes, read before they go, so their page time moves and no one else's does
   // (docs/design/m4-audiences.md, section 5.3, M4C2-SEC-05).
-  const stamps = await deletionStamps(tx, actor.campaign, pageId, secrets.removed);
+  const stamps = await deletionStamps(tx, campaignId, pageId, secrets.removed);
   // Every generated label is the server's (docs/design/m4-audiences.md, section 5.11, D-261206-46): set in the public
   // body and each secret the save sends before anything else is checked or stored, and the state's bounds checked
   // again, since a label can be longer than the text sent (M4-SEC-15, D-261206-47).
-  const rows = await linkRowsOf(tx, actor.campaign, pageId);
-  const named = await planLabels(tx, actor.campaign, rows, documentSources(secrets.body, secrets.secrets), save.newLinks, held.kept);
+  const rows = await linkRowsOf(tx, campaignId, pageId);
+  const named = await planLabels(tx, campaignId, rows, documentSources(secrets.body, secrets.secrets), save.newLinks, held.kept);
   if (named.refused.length > 0) throw linksRefused(named.refused);
   setLabels(secrets, named.labels);
   checkState(secrets);
-  const renewed = await renewedLinks(tx, actor.campaign, pageId, renamed, rows);
+  const renewed = await renewedLinks(tx, campaignId, pageId, renamed, rows);
   // The links follow every secret the state holds, a kept one from its stored body, so a public occurrence can take a
   // kept secret's row. A kept secret's uses stay as stored, so the images' sources are the public body and the secrets
   // the document sends.
-  const plan = await planLinks(tx, actor.campaign, pageId, documentSources(secrets.body, secrets.secrets), save.newLinks, { ...held, renewed: renewed.targets }, { rows, labels: new Map([...named.labels, ...renewed.labels]) });
-  const refused = await refusedTargets(tx, actor.campaign, plan, renewed.targets);
+  const plan = await planLinks(tx, campaignId, pageId, documentSources(secrets.body, secrets.secrets), save.newLinks, { ...held, renewed: renewed.targets }, { rows, labels: new Map([...named.labels, ...renewed.labels]) });
+  const refused = await refusedTargets(tx, campaignId, plan, renewed.targets);
   if (refused.length > 0) throw linksRefused(refused);
   const sources: LinkSource[] = documentSources(secrets.body, secrets.secrets.filter((s) => s.sent));
-  const images = await planImages(tx, actor.campaign, pageId, page.ownerId, sources, held);
+  const images = await planImages(tx, campaignId, pageId, page.ownerId, sources, held);
   const doc = JSON.stringify(secrets.body);
   // Each secret's anchor is built for a page that holds or held a secret (D-261206-19), from the state checked above.
-  const anchors = secrets.secrets.length > 0 || secrets.removed.length > 0 ? await saveAnchors(tx, actor.campaign, pageId, doc, secrets) : null;
-  if (!(await deps.disk.free()) && (await grows(tx, actor.campaign, pageId, doc, secrets, plan, images))) throw new HttpError(507, "storage_full");
+  const anchors = secrets.secrets.length > 0 || secrets.removed.length > 0 ? await saveAnchors(tx, campaignId, pageId, doc, secrets) : null;
+  if (!(await deps.disk.free()) && (await grows(tx, campaignId, pageId, doc, secrets, plan, images))) throw new HttpError(507, "storage_full");
   // `updated_at` moves only when the public body changed, since a reader who reads none of the secrets reads nothing
   // else of the save (section 5.9). The comparisons read the row as it was. A body the save changes loses its state and
   // counts and takes a new history in the statement that writes its JSON, so no load takes a state older than its JSON
@@ -199,20 +210,20 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
                       updated_at = case when body = $3::jsonb then updated_at else $6::timestamptz end
       where campaign_id = $1 and id = $2 and body_rev = $5 and trashed_at is null
       returning body_rev, text_bytes`,
-    [actor.campaign, pageId, doc, save.saveId, save.baseRev, at],
+    [campaignId, pageId, doc, save.saveId, save.baseRev, at],
   );
   const row = saved.rows[0];
-  if (saved.rowCount !== 1 || !row) return whyNotSaved(tx, actor.campaign, pageId, save);
-  if (anchors !== null) await writeSecrets(tx, actor.campaign, pageId, secrets, anchors, at);
-  await applyLinks(tx, actor.campaign, pageId, plan);
-  await applyImages(tx, actor.campaign, pageId, images, () => deleteSecrets(tx, actor.campaign, pageId, secrets.removed));
+  if (saved.rowCount !== 1 || !row) return whyNotSaved(tx, campaignId, pageId, save);
+  if (anchors !== null) await writeSecrets(tx, campaignId, pageId, secrets, anchors, at);
+  await applyLinks(tx, campaignId, pageId, plan);
+  await applyImages(tx, campaignId, pageId, images, () => deleteSecrets(tx, campaignId, pageId, secrets.removed));
   // The campaign's count once the save's deletions are done, so a swap at the cap passes (D-261223-43).
   await holdSecretsCap(tx, secrets.added.length, secrets.removed.length);
   // A save that deletes secrets is never refused for the stamps it writes (the owner's decision, B4-FABLE-18), so the
   // budget leaves out those it newly wrote, while they still count in the page's bytes and any other growth meets it.
-  const stamped = stamps === null ? 0 : await writeDeletionStamps(tx, actor.campaign, pageId, stamps, at);
-  if (anchors !== null) await writeOrderChanges(tx, actor.campaign, pageId, secrets, at);
-  await storeBytes(tx, deps, actor.campaign, { id: pageId, ownerId: page.ownerId, textBytes: row.text_bytes }, { allowance: stamped * STAMP_BYTES });
+  const stamped = stamps === null ? 0 : await writeDeletionStamps(tx, campaignId, pageId, stamps, at);
+  if (anchors !== null) await writeOrderChanges(tx, campaignId, pageId, secrets, at);
+  await storeBytes(tx, deps, campaignId, { id: pageId, ownerId: page.ownerId, textBytes: row.text_bytes }, { allowance: stamped * STAMP_BYTES });
   return row.body_rev;
 }
 
