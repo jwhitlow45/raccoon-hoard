@@ -301,6 +301,48 @@ export type ClosedWhy = "gone" | "busy" | "too_many_pages";
 /** Carries the number of the open it refuses, or of the open whose subscription it ends. */
 export type ClosedMessage = { t: "closed"; page: string; o: number; why: ClosedWhy; retry?: number };
 
+/**
+ * An edit applied, by its number, and for a secret action once its store
+ * committed. With `refused`, `stored` and `unstored` it goes out with part
+ * C's last piece, which puts `edit` in the socket's union too.
+ */
+export type AcceptedMessage = { t: "accepted"; page: string; n: number };
+
+/** The parts a `too_big` or `gone` refusal names (Appendix B). */
+export type RefusedPart = "body" | "secret" | "document" | "history";
+
+/**
+ * Why an edit was refused (Appendix B): the edit's own refusals, and for a
+ * secret action the store's. Every one but `busy` drops the subscription's
+ * later edits until the tab opens the page again.
+ */
+export type EditRefusal = "invalid" | "too_big" | "too_many_secrets" | "stale" | "gone" | "read_only" | "busy" | "page_space" | "storage_full" | "page_too_big" | "campaign_archived" | "page_in_trash";
+
+/**
+ * An edit refused, by its number. `part` comes with `too_big` and `gone`,
+ * and `retry` with `busy`, in seconds. `waiting` comes only with a `stale`
+ * of the waiting kind, a structure or deletion waiting on another or a
+ * relay above `seen` whose record is gone, after which the tab keeps its
+ * documents and stamps, opens the page again and sends its changes once
+ * more as a copy's edit. Any other `stale` drops the change.
+ */
+export type RefusedMessage = { t: "refused"; page: string; n: number; why: EditRefusal; part?: RefusedPart; retry?: number; waiting?: true };
+
+/**
+ * A store committed: the page's revision and, for each document it wrote,
+ * its state vector and the tab's watermark, its highest edit number such
+ * that the store holds that document's changes from every edit of the tab
+ * up to it. It goes to each edit-mode subscription holding a document the
+ * store wrote, with only those documents.
+ */
+export type StoredMessage = { t: "stored"; page: string; rev: number; docs: Record<string, { sv: string; n?: number }> };
+
+/** Why a document's store is refused while its writer may still write it (section 6). */
+export type UnstoredWhy = "page_space" | "storage_full" | "page_too_big";
+
+/** A document's store refused, sent to each edit-mode subscription holding it until its `stored`. */
+export type UnstoredMessage = { t: "unstored"; page: string; doc: string; why: UnstoredWhy };
+
 export type ServerMessage = WelcomeMessage | PongMessage | OpenedMessage | UpdateMessage | ModeMessage | ResetMessage | ClosedMessage;
 
 /**
