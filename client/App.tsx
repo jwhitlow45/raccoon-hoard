@@ -16,7 +16,7 @@ import { SignedOutShell } from "./components/SignedOutShell.tsx";
 import { SignOutFailed } from "./components/SignOutFailed.tsx";
 import { commonWords } from "./lib/accountWords.ts";
 import { ApiError, getCampaign, getSignedIn } from "./lib/api.ts";
-import { fenceNow, forgetCopies } from "./lib/fence.ts";
+import { campaignAsk, campaignTold } from "./lib/fence.ts";
 import { forgetCampaign, lastCampaign } from "./lib/lastCampaign.ts";
 import { navigate, useLocation } from "./lib/navigation.ts";
 import { useLayoutFrom } from "./lib/scale.ts";
@@ -214,23 +214,21 @@ function OpenLast() {
     }
     let live = true;
     const since = sessionGeneration();
-    const fence = fenceNow();
+    const asking = campaignAsk();
     getCampaign(id).then(
       () => {
         if (live) navigate(`/c/${id}`, { replace: true });
       },
       (err: unknown) => {
+        // Its pages' copies go with it, as every campaign read answering `404` takes them (M3D-SEC-05), those of the
+        // sign-in that asked, while its fence stands (M3D-SEC-08, M3D-ASTRA-18).
+        if (err instanceof ApiError && err.code === "not_found") campaignTold(id, null, asking);
         if (!live) return;
         if (err instanceof ApiError && err.code === "no_session") {
           signedOut(since);
           return;
         }
-        if (err instanceof ApiError && err.code === "not_found") {
-          forgetCampaign(id);
-          // Its pages' copies go with it, as every campaign read answering `404` takes them (M3D-SEC-05), those of the
-          // sign-in that asked, while its fence stands (M3D-SEC-08, M3D-ASTRA-18).
-          forgetCopies({ campaign: id }, fence);
-        }
+        if (err instanceof ApiError && err.code === "not_found") forgetCampaign(id);
         navigate("/campaigns", { replace: true });
       },
     );

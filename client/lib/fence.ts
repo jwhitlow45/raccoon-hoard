@@ -1,5 +1,6 @@
 import { copyForgotten, device } from "./device.ts";
 import { parseEpoch } from "./deviceStore.ts";
+import type { Role } from "#shared/campaigns.ts";
 import type { Page } from "#shared/pages.ts";
 import { Hold } from "./hold.ts";
 import { forgetTabDeletes } from "./keptText.ts";
@@ -106,13 +107,48 @@ export function stands(fence: Fence): boolean {
  * M3D-ASTRA-18).
  */
 export function forgetCopies(which: { page: string } | { campaign: string }, fence: Fence): void {
-  if (!stands(fence)) return;
-  // What this tab's memory keeps of a campaign left goes too, on a device that keeps no copy as well.
-  if ("campaign" in which) typedAs(which.campaign, null);
-  if (fence.epoch === null || fence.account === null) return;
+  if (!stands(fence) || fence.epoch === null || fence.account === null) return;
   const { store } = device();
   for (const { page, edits } of store.copies(fence.account)) if ("page" in which ? page === which.page : edits.campaign === which.campaign) copyForgotten(page);
   void store.forget(fence.account, fence.epoch, which);
+}
+
+/** A request about a campaign: its fence, and its number among those this tab began. */
+export type CampaignAsk = { readonly fence: Fence; readonly n: number };
+
+let asks = 0;
+/** The number of the newest request that told what this account is, by campaign. */
+const told = new Map<string, number>();
+
+/** A request about a campaign that starts now. */
+export function campaignAsk(): CampaignAsk {
+  return { fence: fenceNow(), n: ++asks };
+}
+
+/**
+ * The answer to `ask` says that this account is `role` in the campaign, or
+ * with null that it can no longer read it, and what the device and this
+ * tab's memory keep of its pages follows. That holds once its screen is
+ * gone too, since the sender of kept copies passes over one that waits on
+ * the person (`waitsOnPerson()`), so nothing else might take it (NL-11).
+ * Answers come in any order, so one changes nothing once a request begun
+ * later was answered (NL-09).
+ */
+export function campaignTold(campaign: string, role: Role | null, { fence, n }: CampaignAsk): void {
+  if (!stands(fence) || n < (told.get(campaign) ?? 0)) return;
+  told.set(campaign, n);
+  typedAs(campaign, role);
+  if (role === null) forgetCopies({ campaign }, fence);
+  else if (role !== "dm") forgetDmCopies(campaign, fence);
+}
+
+/**
+ * This account left the campaign or deleted it, as the answer to a request
+ * of `fence` just said: what a request begun before that answer may still
+ * say of it is older.
+ */
+export function campaignEnded(campaign: string, fence: Fence): void {
+  campaignTold(campaign, null, { fence, n: ++asks });
 }
 
 /**

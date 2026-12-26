@@ -1618,6 +1618,41 @@ describe("unsaved edits kept on the device", () => {
     });
   }
 
+  for (const what of ["demotion", "404"] as const) {
+    test(`a ${what} answered once the campaign's page was left takes a copy of its pages that waits on the person (NL-11)`, async () => {
+      const dm = await signedUpAccount(server, { displayName: "Bree" });
+      const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+      const made = await newPage(dm, campaign.id, "character", "Corin Ash");
+      const context = await newContext(LAPTOP, dm);
+      try {
+        const page = await openPage(context, `/c/${campaign.id}`);
+        await adopted(page);
+        await seedCopy(page, made.id, campaign.id, { props: { title: "Kept apart" }, stuck: "conflict", dm: true });
+        const hold = Promise.withResolvers<void>();
+        const asked = Promise.withResolvers<void>();
+        await page.route(
+          `**/api/campaigns/${campaign.id}`,
+          async (route) => {
+            const response = await route.fetch();
+            asked.resolve();
+            await hold.promise;
+            await route.fulfill(what === "404" ? { status: 404, json: { error: "not_found" } } : { response, json: { ...((await response.json()) as object), role: "player" } });
+          },
+          { times: 1 },
+        );
+        await shownAgain(page);
+        await asked.promise;
+        await goWithin(page, "/campaigns");
+        await page.getByRole("heading", { name: "Your campaigns" }).waitFor();
+        assert.equal(await copyHolds(page, "Kept apart"), true);
+        hold.resolve();
+        await waitFor("the copy gone", async () => !(await copyHolds(page, "Kept apart")) || null);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   test("copies that wait on the person, on a conflict or a refusal, load no sending code (M3D-R2-OPUS-3)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");

@@ -12,7 +12,7 @@ import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, archiveCampaign, deleteCampaign, leaveCampaign, listMembers, renameCampaign, reopenCampaign } from "../lib/api.ts";
 import { campaignDeleted, campaignLeft } from "../lib/campaignNotice.ts";
 import { CAMPAIGN_WORDS, deleteCampaignQuestion, deleteWarning, nameProblemWords } from "../lib/campaignWords.ts";
-import { fenceNow, forgetCopies } from "../lib/fence.ts";
+import { campaignEnded, fenceNow } from "../lib/fence.ts";
 import { forgetCampaign } from "../lib/lastCampaign.ts";
 import { leavePagesWords, leaveWords, MEMBER_WORDS } from "../lib/memberWords.ts";
 import { navigate } from "../lib/navigation.ts";
@@ -352,7 +352,7 @@ function LeaveCard({ campaign, session, dm, onlyMePages, retry }: { campaign: Ca
     forgetCampaign(campaign.id);
     // The account can no longer read the campaign, so its pages' copies on this device go now, as a `404` takes them
     // (M3D-SEC-05): the copies of the sign-in that left, and only while its fence stands (M3D-SEC-08).
-    forgetCopies({ campaign: campaign.id }, fence);
+    campaignEnded(campaign.id, fence);
     if (since !== sessionGeneration() || !stillOn(campaign.id)) return;
     campaignLeft(campaign.name);
     outcomeReplacesControl();
@@ -516,7 +516,7 @@ function DeleteCard({ campaign, session, retry }: { campaign: Campaign; session:
       return;
     }
     forgetCampaign(campaign.id);
-    forgetCopies({ campaign: campaign.id }, fence);
+    campaignEnded(campaign.id, fence);
     if (since !== sessionGeneration() || !stillOn(campaign.id)) return;
     campaignDeleted(campaign.name);
     outcomeReplacesControl();

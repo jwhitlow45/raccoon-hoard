@@ -7,7 +7,7 @@ import { idsOf, sameAudience } from "./audienceIds.ts";
 import { followProps, type PropsCopy } from "./copyProps.ts";
 import type { CopyDrafts, CopyProps, KeptField } from "./deviceStore.ts";
 import { guardTyped } from "../live/tabReload.ts";
-import { fenceNow, forgetCopies } from "./fence.ts";
+import { campaignAsk, campaignEnded, campaignTold, fenceNow } from "./fence.ts";
 import { dropTyped, keepTyped, pageKey, recordedTyped, typedAs, typedLeft, typedUnsaved, unsavedPages } from "./keptTyped.ts";
 import { DMS_ALONE, moreSee, withoutMore } from "./moreSee.ts";
 import { askedOf, asksWords, saveWords } from "./moreSeeWords.ts";
@@ -1406,7 +1406,7 @@ test("texts this tab keeps of a campaign go once its read says the account is no
   held[0]!();
   await settled();
   assert.equal(typedLeft(pageKey("c1", "p4")), null);
-  forgetCopies({ campaign: "c1" }, fenceNow());
+  campaignTold("c1", null, campaignAsk());
   assert.deepEqual(left(), [[], [], all]);
   keep();
   assert.deepEqual(left(), [[], [], all]);
@@ -1415,6 +1415,36 @@ test("texts this tab keeps of a campaign go once its read says the account is no
   keep();
   assert.deepEqual(left(), [all, all, all]);
   for (const key of [dms, own, other]) dropTyped(key);
+});
+
+test("answers about a campaign change what this tab keeps in the order their requests began, whichever comes first, and none begun before it was left does (NL-09, NL-11)", () => {
+  const key = pageKey("c9", "p1");
+  const keep = () => keepTyped(key, { ...NAMED, campaign: "c9" }, { fields: { [TITLE]: "Vesper" }, sawAlias: true }, true);
+  const [first, second, third, fourth] = [campaignAsk(), campaignAsk(), campaignAsk(), campaignAsk()];
+  campaignTold("c9", "dm", second);
+  keep();
+  for (const older of ["player", null] as const) campaignTold("c9", older, first);
+  assert.equal(typedUnsaved(), true);
+  // Another campaign's answers have an order of their own.
+  campaignTold("c8", null, fourth);
+  campaignTold("c9", "player", third);
+  assert.equal(typedUnsaved(), false);
+  campaignTold("c9", "dm", second);
+  keep();
+  assert.equal(typedUnsaved(), false);
+  campaignTold("c9", "dm", fourth);
+  keep();
+  assert.equal(typedUnsaved(), true);
+  const [leaves, reads] = [fenceNow(), campaignAsk()];
+  campaignEnded("c9", leaves);
+  campaignTold("c9", "dm", reads);
+  keep();
+  assert.equal(typedUnsaved(), false);
+  // In again.
+  campaignTold("c9", "dm", campaignAsk());
+  keep();
+  assert.equal(typedUnsaved(), true);
+  dropTyped(key);
 });
 
 test("a DM alone on two devices is never asked, unless they shared the value on the other one since the typing began, and shows nobody a text they did not say yes to", async () => {
