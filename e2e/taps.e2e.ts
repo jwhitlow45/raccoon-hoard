@@ -2018,10 +2018,10 @@ describe("what a press brings", () => {
   }
 });
 
-test("no page logged an error or a warning but the refused type's, page's and list's", () => {
+test("no page logged an error or a warning but the refused type's, page's and list's, and the reads cut off", () => {
   assert.ok(consoles.length > 0, "the suite watched its pages");
-  // Chrome logs every answer of 400 or more as a failed resource, such as the type's, the page's and the list's that this suite refuses.
-  const refused = [/^Failed to load resource: the server responded with a status of 507 \(Insufficient Storage\) \(\S+\/(?:type|pages)\)$/, /^Failed to load resource: the server responded with a status of 503 \(Service Unavailable\) \(\S+\/pages\?type=place\S*\)$/];
+  // Chrome logs every answer of 400 or more as a failed resource, such as the type's, the page's and the list's that this suite refuses, and a read that met none, such as the list's and the members' it cuts off.
+  const refused = [/^Failed to load resource: the server responded with a status of 507 \(Insufficient Storage\) \(\S+\/(?:type|pages)\)$/, /^Failed to load resource: the server responded with a status of 503 \(Service Unavailable\) \(\S+\/pages\?type=place\S*\)$/, /^Failed to load resource: net::ERR_FAILED \(\S+\/(?:pages\?type=place\S*|members)\)$/];
   for (const watch of consoles) {
     assert.deepEqual(watch.errors.filter((e) => !refused.some((known) => known.test(e))), []);
     assert.deepEqual(watch.warnings, []);
