@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
+import type { Page } from "#shared/pages.ts";
 import { ANSWER_MS, ApiError, changeAudience, changePageType, getConfig, getPage, savePageBody, setPageCover, setPageProperties } from "./api.ts";
+import { PageStore } from "./pageStore.ts";
 
 /**
  * What a request makes of an answer's body (client/lib/api.ts): one that
@@ -39,7 +41,7 @@ test("a refusal whose body stalls until the deadline counts as no answer (NL-05)
   assert.deepEqual(await outcome, [0, "network"]);
 });
 
-test("a write of a page that gets no answer in 30 seconds counts as one that met none, and a read waits on (WYS-SOL-13)", async (t) => {
+test("a write of a page that gets no answer in 30 seconds counts as one that met none, and a page's first read waits on (WYS-SOL-13)", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const ended: string[] = [];
   globalThis.fetch = ((path: string, init?: RequestInit) =>
@@ -78,4 +80,34 @@ test("a write of a page that gets no answer in 30 seconds counts as one that met
   }
   await settled();
   assert.deepEqual([ended.length, outcomes.length], [7, 7]);
+});
+
+test("a read that never answers holds back the writes behind it for 30 seconds and no longer, on a page that shows already (NEVER-OPUS-5)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = { id: "p", type: "person", title: "Mira", audience: { kind: "party", readers: [] }, fields: {}, body: null, bodyRev: 0, links: {}, labels: {}, images: {}, secrets: [], cover: null, updatedAt: "", canEdit: true, trashed: false } as unknown as Page;
+  const asked: string[] = [];
+  let hangs = false;
+  globalThis.fetch = ((path: string, init?: RequestInit) => {
+    asked.push(`${init?.method} ${path.split("/").at(-1)}`);
+    if (!hangs) return Promise.resolve(Response.json({ page }));
+    return new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+  }) as typeof fetch;
+  const at = ["s", "c", "p"] as const;
+  const transport = { read: (shown: boolean) => getPage(...at, null, shown), write: (body: object) => setPageProperties(...at, body), retype: () => Promise.reject(new Error("not asked")), saveBody: () => Promise.reject(new Error("not asked")) };
+  const settled = async () => {
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+  };
+  const store = new PageStore({ role: "dm", archived: false }, { transport: transport as never, generation: () => 0, schedule: () => () => undefined, signedOut: () => undefined, retry: () => undefined });
+  while (store.snapshot().view !== "ready") await new Promise((next) => setImmediate(next));
+  hangs = true;
+  store.dispatch({ type: "read" });
+  store.dispatch({ type: "type", key: "title", value: "Mira Vell" });
+  store.dispatch({ type: "submit", key: "title" });
+  t.mock.timers.tick(ANSWER_MS - 1);
+  await settled();
+  assert.deepEqual(asked, ["GET p", "GET p"]);
+  t.mock.timers.tick(1);
+  await settled();
+  assert.deepEqual([asked, store.snapshot().view, store.snapshot().drafts.title?.value], [["GET p", "GET p", "POST properties"], "ready", "Mira Vell"]);
+  store.end();
 });

@@ -125,10 +125,10 @@ export function changesWaitsNow(): number {
   return changesListeners.size;
 }
 
-/** How long a write of a page waits for its answer before it counts as one that met none. */
+/** How long a write of a page, or a read of one that shows already, waits for its answer before it counts as one that met none. */
 export const ANSWER_MS = 30_000;
 
-/** `send` with a signal that aborts as `signal` does, or after `ANSWER_MS`, so a write whose answer never comes holds back none behind it for good (WYS-SOL-13). */
+/** `send` with a signal that aborts as `signal` does, or after `ANSWER_MS`, so a request whose answer never comes holds back no write behind it for good (WYS-SOL-13, NEVER-OPUS-5). */
 async function inTime<T>(send: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
   const abort = new AbortController();
   const stop = () => abort.abort();
@@ -509,9 +509,15 @@ export async function duplicatePage(session: string, campaignId: string, pageId:
   return asDocument((await request<{ page: Page }>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/duplicate`, {}, bound(session))).page);
 }
 
-/** One page as this account may read it. One it cannot read answers `404 not_found`, as a missing one does. */
-export async function getPage(session: string, campaignId: string, pageId: string, as: string | null = null): Promise<Page> {
-  return asDocument((await request<{ page: Page }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}`, undefined, { ...bound(session), ...previewHeaders(as) })).page);
+/**
+ * One page as this account may read it. One it cannot read answers
+ * `404 not_found`, as a missing one does. A page `shown` already takes an
+ * answer within `ANSWER_MS`, and its first read waits as long as it takes,
+ * so it opens on a slow line too.
+ */
+export async function getPage(session: string, campaignId: string, pageId: string, as: string | null = null, shown = false): Promise<Page> {
+  const read = (signal?: AbortSignal) => request<{ page: Page }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}`, undefined, { ...bound(session), ...previewHeaders(as) }, signal);
+  return asDocument((await (shown ? inTime(read) : read())).page);
 }
 
 /** A writer's change to the title, Other names or fields, which answers the properties and the link map. */

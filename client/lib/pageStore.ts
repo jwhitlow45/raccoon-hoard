@@ -29,7 +29,8 @@ export const CLOSE_BOUND_MS = 10_000;
 
 /** The page's four routes, as the store calls them. The model test gives its own. */
 export type PageTransport = {
-  read(): Promise<Page>;
+  /** `shown` says the page shows already, so an answer that never comes is given up as a write's is, for the writes behind it. */
+  read(shown: boolean): Promise<Page>;
   /** `signal` aborts a copy's properties sent again once the copy is let go, before or while the request goes. */
   write(body: PropertiesInput, signal?: AbortSignal): Promise<PropertiesAnswer>;
   retype(to: PageType): Promise<PropertiesAnswer>;
@@ -950,7 +951,7 @@ export class PageStore {
       const { transport } = this.#deps;
       const sent: Promise<Outcome> =
         request.kind === "read"
-          ? transport.read().then((page) => ({ page }))
+          ? transport.read(this.#state.server !== null).then((page) => ({ page }))
           : request.kind === "write"
             ? this.#settled(request.ask, request.ask === undefined && request.copy !== true ? transport.write(request.body) : this.#copyWrite(op, request.body, request.ask !== undefined))
             : request.kind === "body"
@@ -1312,12 +1313,12 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
     // acts on the device only once `viewerRead()` has kept the answer: one it drops, sent before a preview started or
     // ended, changes nothing, and a read that went with the header says only that the viewer cannot read the page
     // (D-261207-12). The header and the fence are those of the read as it began.
-    const read = () => {
+    const read = (shown: boolean) => {
       const fence = fenceNow();
       let previewed = false;
       return viewerRead(campaignId, (as) => {
         previewed = as !== null;
-        return session.run((id) => getPage(id, campaignId, pageId, as));
+        return session.run((id) => getPage(id, campaignId, pageId, as, shown));
       }).then(
         (page) => {
           // An answer not made for a DM says the account is no DM here any more, so its copies of the campaign's DM pages
