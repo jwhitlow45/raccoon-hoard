@@ -1800,7 +1800,9 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
     const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
     try {
       await editorReady(page);
+      // The page's clock stands from here, so its 30 seconds pass only as they are said to.
       await page.clock.install();
+      await page.clock.pauseAt(Date.now() + 10_000);
       let sent = 0;
       await page.route("**/properties", async (route) => {
         if (++sent > 1) await route.continue();
@@ -1814,7 +1816,7 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
       await page.clock.fastForward(29_000);
       await says(page, "Saving…");
       assert.deepEqual([sent, await w.stored()], [1, { title: "Lio Vell", class: "Duelist 3" }]);
-      await page.clock.fastForward(2_000);
+      await page.clock.fastForward(1_000);
       await waitFor("both stored", async () => JSON.stringify(await w.stored()) === JSON.stringify({ title: "Lio Two", class: "Duelist Two" }) || null);
       await says(page, "Saved");
       assert.equal(sent, 3);
