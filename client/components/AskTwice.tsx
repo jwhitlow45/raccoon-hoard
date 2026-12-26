@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
-import { ICON_ALONE, kinds } from "../lib/kinds.ts";
+import { kinds } from "../lib/kinds.ts";
 import { askWords, SecondTap, type TapClock } from "../lib/secondTap.ts";
 import { color, space, touch } from "../lib/theme.ts";
-import { EMPTY, IconButton } from "./IconButton.tsx";
+import { IconButton, pastEdge } from "./IconButton.tsx";
 import { visuallyHidden } from "./Index.tsx";
 
 const BROWSER_CLOCK: TapClock = { set: (run, ms) => setTimeout(run, ms), clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
@@ -53,10 +53,10 @@ function useSecondTap(act: () => void): { armed: boolean; button: RefObject<HTML
   };
 }
 
-/** The question for a screen reader, since not every one reads out a change of the words on the button it stands on. */
+/** The question for a screen reader, since not every one reads out a change of the words on the button it stands on. At the start of its box, since the end stands at a phone's edge, where 1 px more would let the page scroll sideways. */
 function Said({ words }: { words: string }) {
   return (
-    <span role="status" style={visuallyHidden}>
+    <span role="status" style={{ ...visuallyHidden, left: 0 }}>
       {words}
     </span>
   );
@@ -82,7 +82,7 @@ export function AskTwiceIcon({ label, word = "Remove", of, onAct, onAsk, busy = 
   latest.current = onAsk;
   useLayoutEffect(() => latest.current?.(armed ? button.current : null), [armed, button]);
   const icon = staysOn ? "close" : "trash-2";
-  const past = kinds.removeIcon.hang + ((EMPTY[icon] ?? 0) / 24) * ICON_ALONE;
+  const past = pastEdge(icon, kinds.removeIcon.hang);
   return (
     <span data-hangs="" style={{ position: "relative", flex: "0 0 auto", minWidth: touch, height: touch, marginRight: -past }}>
       <IconButton {...on} {...(armed ? { "data-opens-over": "" } : {})} ref={button} icon={icon} label={label} kind={staysOn ? "leave" : "remove"} hangs={false} disabled={disabled} aria-busy={busy || undefined} asks={armed ? `${word}?` : null} style={armed ? { ...(staysOn ? asked : askedInRed), right: past } : {}}>

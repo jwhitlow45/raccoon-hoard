@@ -1,12 +1,20 @@
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { useTooltip } from "../editor/useTooltip.tsx";
 import { clicks, drawn, ICON_ALONE, kindName, kinds, stateOf } from "../lib/kinds.ts";
-import { touch } from "../lib/theme.ts";
+import { space, touch } from "../lib/theme.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { Words } from "./Words.tsx";
 
 /** How much of an icon's 24 unit square is empty at its sides, for those that stand alone at the end of a line. */
-export const EMPTY: Partial<Record<IconName, number>> = { "trash-2": 3, ellipsis: 3, close: 5 };
+const EMPTY: Partial<Record<IconName, number>> = { "trash-2": 3, ellipsis: 3, close: 5 };
+
+/**
+ * How far the target of an icon alone hangs past its column's edge, so that
+ * its drawing ends there. Never further than a phone's page has room at its
+ * side, or the page would move sideways under a thumb. A cross, the
+ * narrowest drawing, ends 0.75 px inside the edge for that.
+ */
+export const pastEdge = (icon: IconName, hang: number): number => Math.min(space(4), hang + ((EMPTY[icon] ?? 0) / 24) * ICON_ALONE);
 
 /**
  * An icon alone, for a meaning everyone knows: a bin, a cross, three dots.
@@ -50,7 +58,7 @@ export function IconButton({
           onBlur?.(e);
         }}
         onClick={clicks(disabled || busy, onClick)}
-        {...drawn(look, stateOf({ off: disabled, busy, armed: asks !== null, chosen: rest["aria-expanded"] === true }), { width: touch, marginRight: hangs ? -look.hang - ((EMPTY[icon] ?? 0) / 24) * ICON_ALONE : 0, ...style })}
+        {...drawn(look, stateOf({ off: disabled, busy, armed: asks !== null, chosen: rest["aria-expanded"] === true }), { width: touch, marginRight: hangs ? -pastEdge(icon, look.hang) : 0, ...style })}
         // Its own name also while it asks as an Act, whose words wrap in a layout under 320 px (globals.css), here into the icon's 44 px.
         data-kind={kindName(own)}
       >

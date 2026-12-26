@@ -637,6 +637,8 @@ describe("links, mentions and stubs", () => {
         const types = await list.getByRole("option").getByText("Place", { exact: true }).evaluateAll((all) => all.map((el) => Math.round((el as unknown as { getBoundingClientRect(): { right: number } }).getBoundingClientRect().right)));
         assert.ok(types.length >= 2 && new Set(types).size === 1, `one column of types: ${types}`);
         await layoutOk(page, size, "one-page-list");
+        const cross = await boxOf(panel.getByRole("button", { name: "Remove Tide Wardens from Factions", exact: true }));
+        assert.ok(cross.x + cross.width <= size.width, `the cross's target ends in the window, at ${cross.x + cross.width} px`);
         // Nor does a tap beside it, which would move the page under the finger.
         await panel.getByRole("heading").first().click();
         assert.equal(await list.count(), 1);
