@@ -6,6 +6,7 @@ import { Button } from "./Button.tsx";
 import { Field, fieldLook } from "./Field.tsx";
 import { HeldRoom } from "./HeldRoom.tsx";
 import { visuallyHidden } from "./Index.tsx";
+import { TickBox } from "./OnOff.tsx";
 import { Words } from "./Words.tsx";
 
 /**
@@ -174,31 +175,11 @@ export function StatusLine({ message, drawn, tone = "error", statusRef }: { mess
   );
 }
 
-/**
- * A checkbox whose whole 44 px square takes the tap, drawn as a smaller
- * box inside it, since the browser's own box is a few pixels wide. The
- * input itself is the square, with no look of its own, so the focus ring
- * goes around the whole target.
- */
+/** A box to tick with its words beside it, all of which take the tap. */
 export function Checkbox({ id, checked, onChange, children }: { id: string; checked: boolean; onChange: (checked: boolean) => void; children: ReactNode }) {
   return (
     <label htmlFor={id} style={{ display: "flex", alignItems: "flex-start", gap: space(2), cursor: "pointer" }}>
-      <span style={{ position: "relative", flex: "0 0 auto", width: touch, height: touch, display: "grid", placeItems: "center" }}>
-        <span aria-hidden="true" style={{ boxSizing: "border-box", width: 22, height: 22, borderRadius: radius.xs, border: `2px solid ${checked ? color.crest : color.controlBorder}`, background: checked ? color.crest : color.bg, display: "grid", placeItems: "center" }}>
-          {checked && (
-            <svg width={14} height={14} viewBox="0 0 14 14" aria-hidden="true">
-              <path d="M2.5 7.5l3 3 6-7" fill="none" stroke={color.ink} strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          )}
-        </span>
-        <input
-          id={id}
-          type="checkbox"
-          checked={checked}
-          onChange={(e) => onChange(e.target.checked)}
-          style={{ appearance: "none", WebkitAppearance: "none", position: "absolute", inset: 0, width: touch, height: touch, margin: 0, border: 0, borderRadius: radius.md, background: "transparent", cursor: "pointer", fontSize: font.input }}
-        />
-      </span>
+      <TickBox id={id} checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span style={{ minWidth: 0, paddingTop: (touch - 21) / 2, display: "grid", lineHeight: leading.body, ...breaksAnywhere }}>
         <Words>{children}</Words>
       </span>

@@ -434,7 +434,7 @@ dialog[data-hoard-sheet="index"]::backdrop {
     outline-color: ButtonText !important;
   }
 
-  /* The dot of a picked radio and the tick of a ticked box (components/Sharing.tsx, components/Form.tsx). */
+  /* The dot of a picked radio and the tick of a ticked box (components/OnOff.tsx). */
   span:has(+ input[type="radio"]:checked) > span {
     background-color: ButtonText !important;
   }

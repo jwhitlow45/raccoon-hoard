@@ -384,38 +384,38 @@ function typed(c: KindColors): StateLook {
   return { backgroundColor: c.ground, borderColor: c.edge, color: c.words, outlineColor: c.accent.fill };
 }
 
-/** One of a frame's two states, or one of the four of a switch or a tick box. */
+/** A frame, or one of the two states of a switch, a tick box or a circle. None of them is ever off alone: where a line of circles is, all of the line is dimmed. */
 export type PartLook = { backgroundColor: string; borderColor: string };
-export type OnOff = "rest" | "chosen" | "off" | "offChosen";
+export type OnOff = "rest" | "chosen";
 
 /**
  * The parts that belong to a kind and are no control of their own.
  *
- * `frame` is the one outline around a Choose one or a Step, and `frameOff`
- * the same while none of it can change. `wrong` is a Type whose value cannot
- * be, with an edge as red as the words below that say why. The switch's `knob` stands at its start while off
- * and at its end while on, in every state. `tick` is the box of a form that
- * waits for its button, with a check in it once ticked.
+ * `frame` is the one outline around a Choose one or a Step. `wrong` is a
+ * Type whose value cannot be, with an edge as red as the words below that say
+ * why. The switch's `knob` stands at its start while off and at its end while
+ * on. `tick` is the box of a form that waits for its button, with a check in
+ * it once ticked. `circle` is the sign of a Choose one whose choices take a
+ * line each, too long for one frame, with a dot in the picked one.
  */
 export function kindParts(c: KindColors) {
-  const { accent, off } = c;
+  const { accent } = c;
   return {
     frame: { backgroundColor: c.ground, borderColor: c.edge },
-    frameOff: { backgroundColor: c.ground, borderColor: off.edge },
     wrong: { ...typed(c), borderColor: c.danger.words },
     track: {
-      rest: { backgroundColor: c.fill, borderColor: c.edge, knob: c.wordsQuiet },
+      rest: { backgroundColor: c.ground, borderColor: c.edge, knob: c.wordsQuiet },
       chosen: { backgroundColor: accent.fill, borderColor: accent.fill, knob: accent.words },
-      off: { backgroundColor: c.fill, borderColor: off.edge, knob: off.words },
-      offChosen: { backgroundColor: c.fill, borderColor: off.edge, knob: off.words },
     },
     tick: {
       rest: { backgroundColor: c.ground, borderColor: c.edge, check: CLEAR },
       chosen: { backgroundColor: accent.fill, borderColor: accent.fill, check: accent.words },
-      off: { backgroundColor: c.fill, borderColor: off.edge, check: CLEAR },
-      offChosen: { backgroundColor: c.fill, borderColor: off.edge, check: off.words },
     },
-  } as const satisfies { frame: PartLook; frameOff: PartLook; wrong: StateLook; track: Record<OnOff, PartLook & { knob: string }>; tick: Record<OnOff, PartLook & { check: string }> };
+    circle: {
+      rest: { backgroundColor: c.ground, borderColor: c.edge, dot: CLEAR },
+      chosen: { backgroundColor: c.ground, borderColor: accent.fill, dot: accent.fill },
+    },
+  } as const satisfies { frame: PartLook; wrong: StateLook; track: Record<OnOff, PartLook & { knob: string }>; tick: Record<OnOff, PartLook & { check: string }>; circle: Record<OnOff, PartLook & { dot: string }> };
 }
 
 /** A box at rest, off, under a mouse and under a press. Off keeps its shape. */

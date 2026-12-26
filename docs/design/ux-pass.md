@@ -298,8 +298,8 @@ same kinds and signs, so someone who uses both apps learns them once.
 | **Add** | puts in an empty place to fill, and saves nothing yet | A plus before quiet words, no box | `Add` in an `AddLine` |
 | **Open** | shows or hides more, right here | An arrow down, turned up while open | `OpenButton`, `ShowMore` |
 | **Go** | takes you somewhere else | An underline in a sentence, an arrow right at the end of a row | `Link`, `GoRow` |
-| **Choose** | picks one of a few | One frame around all of them, a yellow ring on the one picked | `Choose` |
-| **Turn on** | turns one thing on or off | A box with a check, a switch at the end of its line, or an icon with a yellow ring | a checkbox, a button of the formatting bar |
+| **Choose** | picks one of a few | One frame around all of them, a yellow ring on the one picked, or, where each takes a line, a circle on each and a yellow one with a dot on the one picked | `Choose`, `Circle` in `OnOff.tsx` |
+| **Turn on** | turns one thing on or off | A box with a check, a switch at the end of its line, or an icon with a yellow ring | `TickBox` and `Switch` in `OnOff.tsx`, a button of the formatting bar |
 | **Type** | takes words | A dark field with a bright edge | `Field.tsx` |
 | **Fill in** | types a ready value into the field above it, and saves nothing | A flat gray patch with no edge | `NewPasswordField` in `Form.tsx` |
 
