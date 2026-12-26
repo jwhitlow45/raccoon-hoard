@@ -88,6 +88,39 @@ describe("a part's corrections", () => {
     assert.deepEqual(again.json, expected.json);
   });
 
+  test("keep the page link of a text two writers' honest edits left holding a link too, which the bounds take once written into the scratch", () => {
+    // One writer links "the sunken" outside the campaign while another links "sunken temple" to a page.
+    const base = new Y.Doc();
+    base.clientID = 41;
+    prosemirrorJSONToYXmlFragment(editorSchema, { type: "doc", content: [p(text("the sunken temple"))] }, base.getXmlFragment(BODY_FRAGMENT));
+    const writer = (client: number, from: number, length: number, mark: Record<string, unknown>) => {
+      const tab = new Y.Doc();
+      tab.clientID = client;
+      Y.applyUpdate(tab, Y.encodeStateAsUpdate(base));
+      ((tab.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).format(from, length, mark);
+      return Y.encodeStateAsUpdate(tab, Y.encodeStateVector(base));
+    };
+    const outside = writer(42, 0, 10, { link: { href: "https://example.com/" } });
+    const page = writer(43, 4, 13, { pageLink: { link: PAGE_LINK } });
+    const room = new Y.Doc();
+    Y.applyUpdate(room, Y.encodeStateAsUpdate(base));
+    Y.applyUpdate(room, outside);
+    const made = makeScratch(Y.encodeStateAsUpdate(room), page, ROOM_CLIENT);
+    assert.ok(made.ok);
+    const scratch = made.scratch;
+    const converted = convertPart(scratch)!;
+    assert.equal(checkPart(converted.json, true).ok, false, "merged, the bounds refuse it");
+    const corrected = correctJson(converted.json, {});
+    assert.equal(corrected.changed, true);
+    writeCorrected(scratch, converted.meta, corrected.json);
+    assert.ok(walkPasses(scratch.ydoc));
+    const again = checkPart(convertPart(scratch)?.json, true);
+    assert.ok(again.ok, "written, the bounds take it");
+    assert.deepEqual(JSON.parse(JSON.stringify(again.json.content)), [
+      p(text("the ", [{ type: "link", attrs: { href: "https://example.com/" } }]), text("sunken temple", [linkMark(PAGE_LINK)])),
+    ]);
+  });
+
   test("written for an empty body, leave the scratch one paragraph", () => {
     const scratch = scratchOf({ type: "doc", content: [p(text("gone"))] });
     scratch.fragment.delete(0, 1);

@@ -4,6 +4,7 @@ import type { BodyJson } from "#shared/editor/check.ts";
 import { linkBlocks, type BlockLink } from "#shared/editor/handles.ts";
 import { renewalPlan } from "#shared/editor/renewal.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
+import { foldMarks } from "#shared/live/marks.ts";
 import { LiveId } from "#shared/live/messages.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { bodyImages, usableImages } from "../pages/images.ts";
@@ -56,7 +57,9 @@ function needsBlock(type: unknown): boolean {
 }
 
 /**
- * A part's JSON with a plan's corrections, and then, in each node left
+ * A part's JSON with a plan's corrections, each text's marks folded as
+ * ProseMirror folds them, since two writers' honest edits can merge a link
+ * and a page link onto one text, and then, in each node left
  * with no block where it needs one, the empty paragraph, since removing
  * the only image of a quote, a table cell or a secret's top level would
  * otherwise leave JSON the bounds refuse (EDIT-FABLE-6). The JSON passed
@@ -106,7 +109,9 @@ export function correctJson(json: BodyJson, plan: CorrectionPlan): Corrected {
     }
     let out = node;
     if (Array.isArray(node.marks)) {
-      const marks = node.marks.map(relink).filter((m) => m !== null);
+      const folded = foldMarks(node.marks);
+      if (folded !== node.marks) changed = true;
+      const marks = folded.map(relink).filter((m) => m !== null);
       if (marks.some((m, i) => m !== node.marks![i]) || marks.length !== node.marks.length) {
         out = { ...out, marks };
         if (marks.length === 0) delete out.marks;
