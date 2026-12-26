@@ -369,11 +369,11 @@ export class Rooms {
         if (due.size > 0) await this.#store(held, due);
       })
       .then((ran) => {
-        if ("refused" in ran) this.#retry(held, docs);
+        if ("refused" in ran) this.#retry(held);
       })
       .catch((err: unknown) => {
         this.#d.log.error({ err, campaignId: campaign, pageId: page }, "room store failed");
-        this.#retry(held, docs);
+        this.#retry(held);
       });
   }
 
@@ -402,7 +402,7 @@ export class Rooms {
       outcome = await store({ room: held.room, rev: held.rev, docs, times, authors: [...authors].sort((a, b) => b[1] - a[1]).map(([account]) => account) });
     } catch (err) {
       this.#d.log.error({ err, campaignId: held.room.campaign, pageId: held.room.page }, "room store failed");
-      this.#retry(held, docs);
+      this.#retry(held);
       return;
     }
     if (this.#rooms.get(key(held.room.campaign, held.room.page)) !== held) return;
@@ -428,7 +428,7 @@ export class Rooms {
         u.refused = outcome.refused;
         this.#d.told?.unstored(held.room, doc, outcome.refused);
       }
-      this.#retry(held, docs);
+      this.#retry(held);
       return;
     }
     if ("changed" in outcome) {
@@ -439,15 +439,19 @@ export class Rooms {
     this.#lose(held);
   }
 
-  /** Tries `docs` again after the room's retry, which doubles with each failure up to `STORE_RETRY_MAX_MS`. */
-  #retry(held: Held, docs: ReadonlySet<string>): void {
+  /**
+   * Tries again after the room's retry, which doubles with each failure up to `STORE_RETRY_MAX_MS`, every unstored
+   * document with no timer of its own, whatever stopped its store: a refusal, a throw or a full executor. The room
+   * keeps one retry timer, so a second document's failure before it fires must not leave the first's out
+   * (LIVE-ASTRA-13).
+   */
+  #retry(held: Held): void {
     if (this.#rooms.get(key(held.room.campaign, held.room.page)) !== held || this.#stopped) return;
     held.retry = held.retry === 0 ? (this.#d.retryMs ?? STORE_RETRY_MS) : Math.min(held.retry * 2, STORE_RETRY_MAX_MS);
     if (held.retryTimer !== null) clearTimeout(held.retryTimer);
     const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
       if (held.retryTimer === timer) held.retryTimer = null;
-      // Every document still unstored goes, since a refused one waits for this retry alone.
-      this.#storeLater(held, new Set([...docs, ...[...held.unstored].filter(([, u]) => u.refused !== null).map(([doc]) => doc)]));
+      this.#storeLater(held, new Set([...held.unstored].filter(([, u]) => u.timer === null).map(([doc]) => doc)));
     }, held.retry);
     timer.unref();
     held.retryTimer = timer;
