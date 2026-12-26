@@ -1947,7 +1947,11 @@ describe("without a sign-in provider", () => {
 test("no page logged an error of its own, a refusal by its policy included", () => {
   // Signed out, the account's route answers 401, another account's sign-in 409, a cancelled trip to the provider 400, and two tests 503. The test provider, at an address of its own, has no icon. One test takes the network away, which each browser says in its own words.
   const asked = /Failed to load resource: (the server responded with a status of (401|409|503|400 \(Bad Request\) \(\S+\/api\/sso\/finish|404 \(Not Found\) \(http:\/\/127\.0\.0\.1:\d+\/favicon\.ico)|net::ERR_INTERNET_DISCONNECTED|WebKit encountered an internal error)/;
-  const lines = consoles.flatMap((c) => [...c.errors, ...c.warnings]).filter((line) => !asked.test(line));
+  // WebKit counts these seconds from the window's load, not from when a file was asked for. An editor asked for just before
+  // they are over, by a press within the app or on a slow machine, has its files named, though they run once they are in.
+  const namedTooSoon = (line: string) =>
+    process.env.E2E_WEBKIT_PATH !== undefined && line.startsWith(`The resource ${server.origin}/assets/`) && line.includes(" was preloaded using link preload but not used within a few seconds ");
+  const lines = consoles.flatMap((c) => [...c.errors, ...c.warnings]).filter((line) => !asked.test(line) && !namedTooSoon(line));
   // One line for each, so a refusal by the server itself still counts, on the same page too.
   for (const url of refusedHere) {
     const at = lines.indexOf(`Failed to load resource: the server responded with a status of 400 (Bad Request) (${url})`);
