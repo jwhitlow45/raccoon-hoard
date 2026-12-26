@@ -19,9 +19,18 @@ import * as Y from "yjs";
  * throw leaves the document half applied, so only documents thrown away
  * after it are applied under the bound: an edit's scratch and a load's
  * first try. A room applies what its scratch already applied, and a tab's
- * walk is the tab's own time. Rejected: a worker with a time limit, which
- * would copy the room's state into the worker at every edit and still
- * spend up to the limit again on the server's own thread.
+ * walk is the tab's own time.
+ *
+ * The same applies also run against a clock (D-261225-38): each item Yjs
+ * integrates or deletes first looks at it, and the apply throws
+ * `ApplyPastClock` once it has spent its share of the thread's CPU time.
+ * The count above stops the shapes known to be costly early and exactly,
+ * the clock any shape not known yet, as every new look at Yjs's inside
+ * found another (EDIT-OPUS-13 to -20). Rejected: a worker with a time
+ * limit, which would copy the room's state into the worker at every edit
+ * and still spend up to the limit again on the server's own thread, and a
+ * measure of which edits are small enough to skip it, since one deleted
+ * item of 15 bytes cost the room 5 seconds (EDIT-OPUS-19).
  */
 
 /**
@@ -35,6 +44,20 @@ import * as Y from "yjs";
  */
 export const CONFLICT_STEPS = 100_000;
 
+/**
+ * The thread CPU time one apply may spend, in milliseconds: ten times the
+ * largest honest document's, rounded up, since the limit follows honest
+ * pages. In the image with one CPU, a body at its 256 KiB of JSON in 4,227
+ * paragraphs of one short word each, with a history of three tabs written
+ * up to its compaction bound, 1.06 MB in 104,450 structs, applied in at
+ * most 476 ms as a load's first try and 380 ms as a scratch's state. The
+ * same body in 1,617 paragraphs of marked words took 188 ms, a paste of
+ * 100 KB into it 18 ms, and a deletion of a third of its paragraphs 57 ms.
+ * A page's other documents are secrets of at most 64 KiB, each applied on
+ * its own clock.
+ */
+export const APPLY_CPU_MS = 5_000;
+
 /** An apply that walked past its budget in Yjs's conflict loop. */
 export class ConflictsPastBound extends Error {
   constructor() {
@@ -42,30 +65,69 @@ export class ConflictsPastBound extends Error {
   }
 }
 
+/** An apply that spent more of the thread's CPU time than its clock allows. */
+export class ApplyPastClock extends Error {
+  constructor() {
+    super("apply past its clock");
+  }
+}
+
 let budget: { left: number } | null = null;
+
+/** The running apply's clock: the thread's CPU time at its start, its limit, and the time on `performance.now()` before which the limit cannot have passed. */
+let watch: { from: number; ms: number; until: number } | null = null;
 
 const integrate = Y.Item.prototype.integrate;
 Y.Item.prototype.integrate = function (this: Y.Item, transaction: Y.Transaction, offset: number): void {
+  if (watch !== null) look(watch);
   if (budget !== null) countWalk(this, transaction, offset, budget);
   integrate.call(this, transaction, offset);
 };
 
+const deleteItem = Y.Item.prototype.delete;
+Y.Item.prototype.delete = function (this: Y.Item, transaction: Y.Transaction): void {
+  if (watch !== null) look(watch);
+  deleteItem.call(this, transaction);
+};
+
 /**
  * Applies an update with at most `steps` items walked in Yjs's conflict
- * loop, and answers how many it counted. Throws `ConflictsPastBound` past
- * it, the document then half applied and fit only to be thrown away, and
- * whatever Yjs throws.
+ * loop and at most `ms` of the thread's CPU time, or no clock for null,
+ * and answers how many steps it counted. Throws `ConflictsPastBound` or
+ * `ApplyPastClock` past them, the document then half applied and fit only
+ * to be thrown away, and whatever Yjs throws.
  */
-export function boundedApply(ydoc: Y.Doc, update: Uint8Array, steps: number = CONFLICT_STEPS): number {
-  const outer = budget;
+export function boundedApply(ydoc: Y.Doc, update: Uint8Array, steps: number = CONFLICT_STEPS, ms: number | null = APPLY_CPU_MS): number {
+  const outerBudget = budget;
+  const outerWatch = watch;
   const mine = { left: steps };
   budget = mine;
+  watch = ms === null ? null : { from: threadMs(), ms, until: performance.now() + ms };
   try {
     Y.applyUpdate(ydoc, update);
   } finally {
-    budget = outer;
+    budget = outerBudget;
+    watch = outerWatch;
   }
   return steps - mine.left;
+}
+
+function threadMs(): number {
+  const used = process.threadCpuUsage();
+  return (used.user + used.system) / 1000;
+}
+
+/**
+ * Throws once the apply has spent its CPU time. A thread spends no more
+ * CPU time than passes on the clock, so the CPU time is read only once the
+ * clock says it could be up, and a machine too busy to give the apply its
+ * time refuses nothing: it only waits longer for the next look.
+ */
+function look(w: { from: number; ms: number; until: number }): void {
+  if (performance.now() < w.until) return;
+  const used = threadMs() - w.from;
+  if (used > w.ms) throw new ApplyPastClock();
+  w.until = performance.now() + (w.ms - used);
 }
 
 /**

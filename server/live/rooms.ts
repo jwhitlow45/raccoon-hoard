@@ -8,7 +8,7 @@ import { lockCampaignShared, withScope } from "../campaigns/scope.ts";
 import { projectDocuments, type StoredDocument } from "../pages/project.ts";
 import { anchorsIn, buildDocument, documentHolds } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
-import { boundedApply, ConflictsPastBound } from "./conflicts.ts";
+import { APPLY_CPU_MS, ApplyPastClock, boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
 import { SYSTEM, type Executors } from "./executor.ts";
 
 /**
@@ -541,9 +541,9 @@ function b64(bytes: Uint8Array): string {
 /**
  * A document a load took or built, whether its store must write it, and
  * whether it was built over a stored state that held other text, or that
- * walked past the bound on Yjs's conflict loop.
+ * walked past the bound on Yjs's conflict loop or the apply's clock.
  */
-type Taken = { ydoc: Y.Doc; history: string; built: boolean; structs: number; differed: boolean; costly: boolean };
+type Taken = { ydoc: Y.Doc; history: string; built: boolean; structs: number; differed: boolean; costly: "conflicts" | "clock" | null };
 
 /** Why a document could not be built, for its log line. */
 class Unbuildable extends Error {
@@ -560,28 +560,29 @@ class StoreRefused extends Error {}
 /**
  * Takes or builds one document by Appendix J's rule. A stored state that
  * applies but holds other text than its JSON, or that walks past the
- * bound on Yjs's conflict loop, is built again from the JSON, by the same
- * path as one the counting step marked unreadable.
+ * bound on Yjs's conflict loop or the apply's clock of `ms`, is built
+ * again from the JSON, by the same path as one the counting step marked
+ * unreadable. The build itself runs without the clock (D-261225-38).
  * A stored state with no history is never taken: 4c's saves, Duplicate
  * and a restore leave such states, and the first two built theirs as the
  * fixed client 1, which only pages that hold or held a secret have, so a
  * reader would learn that from its number and its size (ROOMS-FABLE-11).
  * Throws Unbuildable for JSON the schema refuses.
  */
-function take(doc: string, stored: StoredDocument, draw: () => number): Taken {
+function take(doc: string, stored: StoredDocument, draw: () => number, ms: number): Taken {
   const count = stored.state === null || stored.history === null ? null : stored.structs ?? countOf(stored.state);
   let differed = false;
-  let costly = false;
+  let costly: Taken["costly"] = null;
   if (stored.state !== null && stored.history !== null && count !== null && count >= 0) {
     const ydoc = liveDoc({ gc: true });
     let applied = false;
     try {
-      boundedApply(ydoc, stored.state);
+      boundedApply(ydoc, stored.state, CONFLICT_STEPS, ms);
       applied = true;
     } catch (err) {
-      // Bytes that counted and then failed to apply, or walked past the bound on Yjs's conflict loop, are built again
-      // from the JSON, as unreadable ones are (D-261225-34).
-      costly = err instanceof ConflictsPastBound;
+      // Bytes that counted and then failed to apply, or walked past the bound on Yjs's conflict loop or the clock, are
+      // built again from the JSON, as unreadable ones are (D-261225-34, D-261225-38).
+      costly = err instanceof ConflictsPastBound ? "conflicts" : err instanceof ApplyPastClock ? "clock" : null;
     }
     if (applied && (stored.json === null || documentHolds(ydoc, stored.json))) return { ydoc, history: stored.history, built: false, structs: count, differed, costly };
     differed = applied;
@@ -616,9 +617,10 @@ function countOf(state: Uint8Array): number | null {
  * page's, the order opposite a load's, so without it the two deadlock
  * (ROOMS-OPUS-4). Each build's client comes from `draw`, which a test
  * records to hold that every client a reader meets is one it gave out
- * (ROOMS-FABLE-14).
+ * (ROOMS-FABLE-14). `applyMs` is the clock on a stored state's apply, for
+ * tests.
  */
-export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.now, draw: () => number = drawClient): RoomLoad {
+export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.now, draw: () => number = drawClient, applyMs: number = APPLY_CPU_MS): RoomLoad {
   const unbuildable = new Map<string, number>();
   /** Whether an unbuildable page's line is due: once a while a page, since its tabs retry each open after `busy`. */
   const due = (campaign: string, page: string): boolean => {
@@ -641,15 +643,16 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
         if (stored === null) return { refused: "gone" } as const;
         const taken: Array<[string, Taken]> = [];
         try {
-          taken.push(["body", take("body", stored.body, draw)]);
-          for (const [id, doc] of stored.secrets) taken.push([id, take(id, doc, draw)]);
+          taken.push(["body", take("body", stored.body, draw, applyMs)]);
+          for (const [id, doc] of stored.secrets) taken.push([id, take(id, doc, draw, applyMs)]);
         } catch (err) {
           for (const [, t] of taken) t.ydoc.destroy();
           throw err;
         }
         for (const [doc, t] of taken) {
           if (t.differed) log.warn({ pageId: page, ...(doc === "body" ? {} : { secretId: doc }), code: "differs" }, "document state differs from its JSON");
-          if (t.costly) log.warn({ pageId: page, ...(doc === "body" ? {} : { secretId: doc }), code: "conflicts" }, "document state past the conflict bound");
+          if (t.costly === "conflicts") log.warn({ pageId: page, ...(doc === "body" ? {} : { secretId: doc }), code: "conflicts" }, "document state past the conflict bound");
+          if (t.costly === "clock") log.warn({ pageId: page, ...(doc === "body" ? {} : { secretId: doc }), code: "clock" }, "document state past the apply clock");
         }
         const body = taken[0]![1];
         const anchors = new Map<string, string>();
