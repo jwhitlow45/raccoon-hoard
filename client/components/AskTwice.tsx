@@ -63,8 +63,8 @@ function Said({ words }: { words: string }) {
 }
 
 /**
- * A bin at the end of a line in a list that asks on its own spot: it turns
- * into "Remove?", and the next tap acts. For what takes little to make
+ * A bin at the end of a line in a list that asks on its own spot: "Remove?"
+ * comes up after it, and the next tap acts. For what takes little to make
  * again. What is lost for good opens a step that says so instead. The words
  * open over the line's end, so the line keeps its height and the second tap
  * finds the button under the same finger. A line with something else to tap before the bin hears by `onAsk` which

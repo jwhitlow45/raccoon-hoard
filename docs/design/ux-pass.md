@@ -480,8 +480,9 @@ one somebody came for.
   (D-261225-15, D-261225-21). The focus stays where the person types, a
   screen reader hears it as a status, and it takes no press for its first
   half second either.
-- **A Remove that asks on its own spot** says "Revoke?" with a red edge, as
-  wide as before. The next tap acts, though not within the first half second,
+- **A Remove that asks on its own spot** keeps its bin and says "Revoke?"
+  after it, with a red edge, over the end of its line, so nothing in the line
+  moves. The next tap acts, though not within the first half second,
   so a double tap never answers its own question. A tap elsewhere, Escape and
   the focus leaving put it back. After a finger's tap or a mouse's click so do
   10 seconds without an answer. One the keyboard or a screen reader opened has

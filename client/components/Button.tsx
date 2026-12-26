@@ -1,5 +1,5 @@
 import { useEffect, useRef, type AnchorHTMLAttributes, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, type Ref } from "react";
-import { clicks, drawn, kinds, stateOf } from "../lib/kinds.ts";
+import { clicks, drawn, kinds, SIGN, stateOf } from "../lib/kinds.ts";
 import { space } from "../lib/theme.ts";
 import { working, WORKING_AFTER_MS } from "../lib/working.ts";
 import { Icon, type IconName } from "./Icon.tsx";
@@ -97,7 +97,6 @@ export function ButtonLink({ kind = "act", style, children, ...rest }: AnchorHTM
 /** One of two sets of words on the same spot. */
 const stacked: CSSProperties = { gridArea: "1 / 1", display: "inline-flex", alignItems: "center", gap: space(2) };
 
-const SIGN = 16;
 /** The spinner of a button without a sign, and its space to the words. */
 const TURNS = 14;
 const BESIDE = 6;
