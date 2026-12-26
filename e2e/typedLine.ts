@@ -91,12 +91,17 @@ export function spelled(line: readonly Unit[]): string {
 /** A word an input method composes, by what it shows key by key, and what it leaves. */
 export type Composed = { shows: readonly string[]; leaves: string };
 
-/** No letter of these stands in a line `lines()` makes, or in another of them, so each step's letters are its own. */
+/**
+ * No letter of these stands in a line `lines()` makes, or in another of
+ * them, so each step's letters are its own. Every other one grows letter
+ * by letter as on a phone, each state with the one before in it, which a
+ * browser puts in another way than one that replaces it.
+ */
 export const WORDS: readonly Composed[] = [
   { shows: ["k", "か", "かな"], leaves: "仮名" },
-  { shows: ["h", "は", "はな"], leaves: "花" },
+  { shows: ["G", "GH", "GHI"], leaves: "GHI" },
   { shows: ["s", "そ", "そら"], leaves: "空" },
-  { shows: ["y", "や", "やま"], leaves: "山" },
+  { shows: ["N", "NO", "NOT"], leaves: "NOT" },
 ];
 const TYPED: readonly string[] = ["XYZ", "PQR", "UVW", "KLM"];
 

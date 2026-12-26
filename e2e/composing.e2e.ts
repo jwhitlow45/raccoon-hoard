@@ -236,7 +236,7 @@ async function press(key: Key | (string & {})): Promise<void> {
 /** Begins a word as an input method does with its first key, and answers once the page has it. */
 const begin = (text: string) => cdp!.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
 
-const [KANA, FLOWER] = [WORDS[0]!, WORDS[1]!];
+const [KANA, PHONE] = [WORDS[0]!, WORDS[1]!];
 /** "At the old <Port Ash> gate, at dusk", all of "the old <Port Ash> gate" one page link to a dead person's page. */
 const gate = (): Unit[] => [...letters("At "), ...letters("the old ", { page: handles.one }), name(handles.port), ...letters(" gate", { page: handles.one }), ...letters(", at dusk")];
 /** Places in and around that link, from where to where. */
@@ -296,8 +296,8 @@ describe("a word composed around links and names", { skip: NO_COMPOSING }, () =>
       const one = typed(gate(), from, to, KANA.leaves);
       await comesTo(one, where);
       // Another word right after it, as a sentence goes on.
-      await compose(FLOWER);
-      await comesTo(typed(one, from + 2, from + 2, FLOWER.leaves), `${where}, and another after it`);
+      await compose(PHONE);
+      await comesTo(typed(one, from + 2, from + 2, PHONE.leaves), `${where}, and another after it`);
     }
   });
 
@@ -525,6 +525,38 @@ test("Backspace and Delete take a letter each time, right after a selection besi
   }
 });
 
+test("letters typed or composed where Backspace or Delete just took the text beside a bold link leave that link and all other words as they were", async () => {
+  const bold = { bold: true } as const;
+  const [mira, port, outside] = [letters("old", { page: handles.one, ...bold }), letters("inn", { page: handles.two, ...bold }), letters("web", { web: ADDRESS, ...bold })];
+  const before: ReadonlyArray<Unit[]> = [[], letters("At "), [{ is: "\n" }], [name(handles.port)], letters("so ", bold), port, outside];
+  const after: ReadonlyArray<Unit[]> = [mira, [...mira, ...letters("er", { page: handles.one })], [...mira, name(handles.mira), ...letters(" end")], outside, letters("end", bold), []];
+  for (const head of before) {
+    for (const tail of after) {
+      const at = head.length;
+      const line = [...head, ...letters("a"), ...tail];
+      await setLine(line);
+      await select(at + 1, at + 1);
+      await press("Backspace");
+      await comesTo([...head, ...tail], `Backspace in ${spelled(line)}`);
+      await type("PQR");
+      // Letters typed at once look as the text did that went, and between two runs of one link they join it.
+      await comesTo([...head, ...letters("PQR", head === outside && tail === outside ? { web: ADDRESS } : {}), ...tail], `Backspace in ${spelled(line)}, then letters`);
+      for (const word of WEBKIT ? [null] : [null, KANA, PHONE]) {
+        await setLine(line);
+        await select(at, at);
+        await press("Delete");
+        await comesTo([...head, ...tail], `Delete in ${spelled(line)}`);
+        // With the cursor put there again they look as the text beside it does. The browser goes on with the other look by itself.
+        await select(at, at);
+        if (word === null) await type("PQR");
+        else await compose(word, () => sleep(15));
+        await comesTo(typed([...head, ...tail], at, at, word?.leaves ?? "PQR"), `Delete in ${spelled(line)}, the cursor put there again, then ${word === null ? "letters" : `the word ${word.leaves}`}`);
+        if (word !== null) await sleep(30);
+      }
+    }
+  }
+});
+
 /** What a browser does to the page for a word an input method composes, by hand, for WebKit, where nothing composes one. */
 async function composeByHand({ shows, leaves }: Composed): Promise<void> {
   const event = (kind: string, data: string) =>
@@ -611,9 +643,9 @@ test("over all of a text with a secret in it a composed word changes nothing, wh
           dom.getSelection().collapse(line.childNodes[0], line.childNodes[0]!.data!.indexOf(" dusk"));
         });
         await sleep(60);
-        await compose(FLOWER);
+        await compose(PHONE);
         await waitFor(`${what}, the next word`, async () => (await shows()).words !== words, 3_000).catch(() => undefined);
-        assert.equal((await shows()).words, words.replace("At dusk", `At${FLOWER.leaves} dusk`), `${what}, and a word where the cursor went`);
+        assert.equal((await shows()).words, words.replace("At dusk", `At${PHONE.leaves} dusk`), `${what}, and a word where the cursor went`);
       }
       assert.deepEqual(faults, [], what);
     }

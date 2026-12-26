@@ -1,5 +1,5 @@
-import { Mark, type ResolvedPos } from "@tiptap/pm/model";
-import { AllSelection, Plugin, PluginKey, type SelectionBookmark, TextSelection } from "@tiptap/pm/state";
+import { Mark, type Node as ProseMirrorNode, type ResolvedPos } from "@tiptap/pm/model";
+import { AllSelection, Plugin, PluginKey, type Selection, type SelectionBookmark, TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { MAKES_PLACE } from "./composing.ts";
 import { APART, linkAround, linkOver } from "./linkRange.ts";
@@ -14,10 +14,13 @@ import { APART, linkAround, linkOver } from "./linkRange.ts";
 /** Whether a name stands right beside a position, on either side. */
 const atName = ({ nodeBefore, nodeAfter }: ResolvedPos): boolean => [nodeBefore, nodeAfter].some((node) => node?.type.name === "pageMention");
 
+/** Whether a mark is a link, to a page or outside. */
+const isLink = (mark: Mark): boolean => mark.type.name === "pageLink" || mark.type.name === "link";
+
 /** Whether a selection holds the end of a link's words and nothing before them, a page link's or an outside one's. */
 function endsLink({ $from, $to }: TextSelection | AllSelection): boolean {
   const words = $to.textOffset === 0 ? $to.nodeBefore : null;
-  return words !== null && words.marks.some((mark) => mark.type.name === "pageLink" || mark.type.name === "link") && $from.sameParent($to) && $from.pos >= $to.pos - words.nodeSize;
+  return words !== null && words.marks.some(isLink) && $from.sameParent($to) && $from.pos >= $to.pos - words.nodeSize;
 }
 
 /**
@@ -53,6 +56,22 @@ function takesMore(selection: TextSelection | AllSelection): boolean {
   const start = $from.pos - $from.textOffset;
   const end = start + first.nodeSize;
   return !first.isText || $to.pos > end || ($from.pos === start && $to.pos === end);
+}
+
+/** Whether a text is bold or has another look of its own, a link or not. */
+const hasLook = (node: ProseMirrorNode | null): boolean => node?.isText === true && node.marks.some((mark) => !isLink(mark));
+
+/**
+ * Whether a browser can take a link beside a cursor apart as it puts a
+ * letter in: right before bold text, after no letter or a bold one, with
+ * a link on either side. A browser gives the next letter the look of what
+ * **Backspace** or **Delete** just took there. It takes the text beside
+ * the cursor out of its bold for that, and a link's own element goes too.
+ */
+function besideBoldLink({ $from, empty }: Selection): boolean {
+  const { nodeBefore, nodeAfter } = $from;
+  if (!empty || $from.textOffset > 0 || !hasLook(nodeAfter) || (nodeBefore?.isText === true && !hasLook(nodeBefore))) return false;
+  return [nodeBefore, nodeAfter].some((node) => node?.marks.some(isLink));
 }
 
 /** What reads the page for ProseMirror and what it knows of a word being composed, which its types leave out. */
@@ -146,11 +165,11 @@ function correct(view: EditorView, event: InputEvent): boolean {
   return true;
 }
 
-/** Types over a selection that takes more than some letters of one text, as ProseMirror does by a letter's key over several lines, and answers whether it did. */
-function typeOverMore(view: EditorView, event: InputEvent): boolean {
+/** Types over a selection that takes more than some letters of one text, as ProseMirror does by a letter's key over several lines, or where a browser would take a link beside the cursor apart, and answers whether it did. */
+function typeItself(view: EditorView, event: InputEvent): boolean {
   const text = event.data ?? "";
   const { selection } = view.state;
-  if (text === "" || /[\r\n]/.test(text) || !(selection instanceof TextSelection || selection instanceof AllSelection) || !takesMore(selection)) return false;
+  if (text === "" || /[\r\n]/.test(text) || !(selection instanceof TextSelection || selection instanceof AllSelection) || !(takesMore(selection) || besideBoldLink(selection))) return false;
   if (!shownSelected(view, event.getTargetRanges()[0])) return false;
   const typed = () => view.state.tr.insertText(text).scrollIntoView();
   if (!view.someProp("handleTextInput", (handle) => handle(view, selection.from, selection.to, text, typed))) view.dispatch(typed());
@@ -192,8 +211,9 @@ export function typeOver(): Plugin {
             // words typed over that one start plain text.
             event.inputType === "insertReplacementText"
               ? correct(view, event)
-              : // Chrome takes what is left of a bold link out of it as the text before it goes with its first words.
-                event.inputType === "insertText" && typeOverMore(view, event);
+              : // Chrome takes what is left of a bold link out of it as the text before it goes with its first words. A
+                // letter where plain text went beside a bold link takes that link apart in any browser.
+                event.inputType === "insertText" && typeItself(view, event);
           if (done) event.preventDefault();
           return done;
         },
@@ -243,9 +263,12 @@ export function typeOver(): Plugin {
           const { $from: $at } = tr.selection;
           marks = besideLink($at, marks);
           // Before a name with no letter in front of it, where the cursor came a moment ago, Chrome can put the word's second
-          // letter after the name. Stored marks have ProseMirror hold a place for the word, as it does there on Windows.
+          // letter after the name. Stored marks have ProseMirror hold a place for the word, as it does there on Windows. Beside a
+          // bold link a word that stays out of it takes the link apart without such a place, and in a link's own element it
+          // needs none.
           const beforeName = $at.nodeAfter?.type.name === "pageMention" && $at.nodeBefore?.isText !== true;
-          tr.setStoredMarks(Mark.sameSet(marks, $at.marks()) && !beforeName ? null : marks);
+          const holdsPlace = beforeName || (besideBoldLink(tr.selection) && !marks.some(isLink));
+          tr.setStoredMarks(Mark.sameSet(marks, $at.marks()) && !holdsPlace ? null : marks);
           if (tr.docChanged || tr.storedMarks !== storedMarks) view.dispatch(tr);
           if (tr.docChanged && view.state.doc === doc) view.dispatch(view.state.tr.setMeta(REFUSED, { word: inner(view).input.compositionID, over: selection.getBookmark() }));
           return false;
