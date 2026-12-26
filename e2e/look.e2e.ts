@@ -1504,6 +1504,39 @@ describe("the controls at every interface size", () => {
     }
   });
 
+  test("a long press on three dots shows their name and opens nothing, and a tap opens their list", { skip: process.env.E2E_WEBKIT_PATH !== undefined && "Playwright holds a finger down in Chrome alone" }, async () => {
+    const { context, page } = await openContext(PHONE);
+    try {
+      await opened(page, "page-plain", 100);
+      const cdp = await context.newCDPSession(page);
+      const tip = page.getByRole("tooltip");
+      const held = async (dots: Locator, name: string) => {
+        const { x, y, width, height } = await box(dots);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: x + width / 2, y: y + height / 2 }] });
+        await tip.waitFor();
+        assert.equal(await tip.textContent(), name);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await sleep(300);
+        assert.equal(await dots.getAttribute("aria-expanded"), "false", `${name}: the name alone`);
+        await tip.waitFor({ state: "detached" });
+        await dots.tap();
+        await waitFor(`${name}'s list`, async () => (await dots.getAttribute("aria-expanded")) === "true" || null);
+        await page.keyboard.press("Escape");
+      };
+      await held(page.getByRole("button", { name: "Page actions", exact: true }), "Page actions");
+      await newLine(page);
+      const bar = page.getByRole("toolbar", { name: "Formatting" });
+      await bar.getByRole("button", { name: "Table", exact: true }).tap();
+      const dots = bar.getByRole("button", { name: "More for this table", exact: true });
+      await dots.waitFor();
+      await sleep(600);
+      await held(dots, "More for this table");
+    } finally {
+      await context.close();
+      await plainAgain();
+    }
+  });
+
   test("a button of the text's bar that is off says why as it is pressed, also far down a page, where the line over the text is out of sight", async () => {
     const pages = `/api/campaigns/${world.campaign}/pages`;
     const { page: made } = await post<{ page: { id: string } }>(server, world.dm, pages, { type: "lore", title: "Every berth" });

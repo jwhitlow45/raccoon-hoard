@@ -38,6 +38,7 @@ export function IconButton({
   asks = null,
   onClick,
   onBlur,
+  onClickCapture,
   style,
   children,
   ...rest
@@ -59,6 +60,11 @@ export function IconButton({
         onBlur={(e) => {
           tooltip.anchor.onBlur();
           onBlur?.(e);
+        }}
+        onClickCapture={(e) => {
+          // The lift of a long press that showed the name is no press.
+          tooltip.anchor.onClickCapture(e);
+          if (!e.isPropagationStopped()) onClickCapture?.(e);
         }}
         onClick={clicks(disabled || busy, onClick)}
         {...drawn(look, stateOf({ off: disabled, busy, armed: asks !== null, chosen: rest["aria-expanded"] === true }), { width: touch, gap: space(2), marginRight: hangs ? -pastEdge(icon, look.hang) : 0, ...style })}
