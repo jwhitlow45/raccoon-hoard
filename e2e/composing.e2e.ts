@@ -697,7 +697,10 @@ test("a word the browser corrects stays in its link, the link's last word too", 
         const dom = globalThis as unknown as Dom & Correcting;
         const link = Array.from(dom.document.querySelectorAll(".hoard-editor a.hoard-page-link")).find((a) => a.childNodes[0]?.data === words)!;
         const range = new dom.StaticRange({ startContainer: link.childNodes[0], startOffset: at, endContainer: link.childNodes[0], endOffset: at + length });
-        (link as unknown as { dispatchEvent(e: unknown): void }).dispatchEvent(new dom.InputEvent("beforeinput", { inputType: "insertReplacementText", data: "Gates", targetRanges: [range], bubbles: true, cancelable: true }));
+        const event = new dom.InputEvent("beforeinput", { inputType: "insertReplacementText", data: "Gates", targetRanges: [range], bubbles: true, cancelable: true }) as { getTargetRanges(): unknown[] };
+        // WebKit 2388, CI's, leaves them out of an event a page makes, while its own events have theirs.
+        if (event.getTargetRanges().length === 0) event.getTargetRanges = () => [range];
+        (link as unknown as Target).dispatchEvent(event);
       },
       [node, start, to - from] as const,
     );
