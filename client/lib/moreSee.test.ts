@@ -41,6 +41,8 @@ class Server {
   readonly plain: Record<string, unknown> = {};
   /** What another DM's **Change type** makes it. A Lore page has no Status. */
   type: "character" | "lore" = "character";
+  /** Whether it is a Player's own page, whose answer names no values only some read. */
+  own = false;
   /** The texts it refused, each over another than its write named, or for more to see. */
   readonly refused: string[] = [];
   /** Hears each text stored, before it is. */
@@ -51,7 +53,7 @@ class Server {
   page(): Page {
     const has = (part: Part) => part === "title" || this.type === "character";
     const parts = PARTS.filter(has).map((part) => ({ part, audience: this.set[part].kind, readers: this.set[part].readers ?? [], valueAt: `${this.#valueAt[part]}.000001` }));
-    return { id: "p1", type: this.type, title: this.stored.title, audience: party, fields: has("status") ? { ...this.plain, status: this.stored.status } : {}, body: null, bodyRev: 0, links: {}, labels: {}, images: {}, secrets: [], cover: null, updatedAt: "", canEdit: true, trashed: false, values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } } as unknown as Page;
+    return { id: "p1", type: this.type, title: this.stored.title, audience: party, fields: has("status") ? { ...this.plain, status: this.stored.status } : {}, body: null, bodyRev: 0, links: {}, labels: {}, images: {}, secrets: [], cover: null, updatedAt: "", canEdit: true, trashed: false, ...(this.own ? {} : { values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } }) } as unknown as Page;
   }
 
   /** Another DM writes `text` on a screen of their own. */
@@ -583,6 +585,35 @@ test("a text whose field another DM's Change type takes away waits apart, asking
     assert.deepEqual([waiting(), textWaits(s.store.snapshot()), s.device?.held.drafts ?? null, typedUnsaved()], [[], false, null, false]);
     s.store.end();
   }
+});
+
+test("a text whose field is gone from a Player's own page stays with a tab that keeps no copy once the page is left, and what a DM alone may write does not (WYS-SOL-10)", async () => {
+  const server = new Server();
+  server.own = true;
+  const key = pageKey("c1", "own");
+  const s = await opened(server, { key });
+  s.store.dispatch({ type: "type", key: "class", value: "Rogue 3" });
+  assert.equal(typedLeft(key), null, "one the page has a field for goes as the page is left");
+  server.type = "lore";
+  s.read();
+  await settled();
+  assert.deepEqual(strays(s.store.snapshot()), [["class", "Rogue 3"]]);
+  closeStore(key, s.store);
+  await settled();
+  // The next screen's first read, which is not made for a DM.
+  dropTyped(key, true);
+  const next = await opened(server, { key });
+  assert.deepEqual([strays(next.store.snapshot()), typedUnsaved()], [[["class", "Rogue 3"]], true]);
+  next.store.dispatch({ type: "drop", key: "class" });
+  assert.equal(typedUnsaved(), false);
+  next.store.end();
+  const texts = { [TITLE]: "Mira", [keyOf("status")]: "alive" };
+  keepTyped(key, NAMED, { fields: { ...texts, class: "Rogue 3" }, sawAlias: true }, true);
+  dropTyped(key, true);
+  assert.deepEqual(typedLeft(key), { fields: { class: "Rogue 3" } });
+  keepTyped(key, NAMED, { fields: texts, sawAlias: true }, true);
+  dropTyped(key, true);
+  assert.equal(typedUnsaved(), false);
 });
 
 test("a text whose write finds its field gone stands in its line alone, and a value stored or a field emptied by then leaves none (SOL-10)", async () => {

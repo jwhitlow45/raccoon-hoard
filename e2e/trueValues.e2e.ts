@@ -1405,19 +1405,24 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
     }
   });
 
+  /** From the page's next load on, the device takes no copy of a page. */
+  const keepsNone = async (context: BrowserContext, page: Page) => {
+    await context.addInitScript(`
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (String(key).startsWith("hoard.draft.")) throw new DOMException("full", "QuotaExceededError");
+        return setItem.call(this, key, value);
+      };
+    `);
+    await page.reload();
+    await editorReady(page);
+  };
+
   test("a value typed in a tab that can keep no copy waits in the tab: the header, Sign out and its page's next screen have it", async () => {
     const w = await shared(LAPTOP);
     const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
     try {
-      await context.addInitScript(`
-        const setItem = Storage.prototype.setItem;
-        Storage.prototype.setItem = function (key, value) {
-          if (String(key).startsWith("hoard.draft.")) throw new DOMException("full", "QuotaExceededError");
-          return setItem.call(this, key, value);
-        };
-      `);
-      await page.reload();
-      await editorReady(page);
+      await keepsNone(context, page);
       const field = page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only you|shared with)/);
       await field.fill("Duelist 4");
       await w.setFor(w.cass, "class", "party");
@@ -1436,6 +1441,32 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
       await button(asks(page, PARTY), "Hide it and save").click();
       await waitFor("the value stored", async () => (await w.stored()).class === "Duelist 4" || null);
       assert.equal((await w.breeReads()).class, null);
+    } finally {
+      await done(context);
+    }
+  });
+
+  test("a text whose field is gone from a Player's own page is there once the page is left and opened again, in a tab that can keep no copy (WYS-SOL-10)", async () => {
+    const w = await shared(LAPTOP);
+    const own = await newPage(w.bree, w.id, "character", "Bree's Wren");
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${own.id}`, w.bree);
+    try {
+      await keepsNone(context, page);
+      const panel = page.getByRole("complementary", { name: "Properties" });
+      await panel.getByRole("button", { name: "Add Class and level", exact: true }).click();
+      await panel.getByLabel("Class and level", { exact: true }).fill("Fighter 2");
+      await ok(await api(w.bree, "POST", `/api/campaigns/${w.id}/pages/${own.id}/type`, { type: "lore" }));
+      await comesBack(page);
+      const gone = page.getByText("Class and level isn't part of a Lore page any more, so your change to it wasn't saved. It's still in this tab.", { exact: true });
+      await gone.waitFor();
+      await page.getByRole("navigation").getByRole("link", { name: "Characters" }).first().click();
+      await gone.waitFor({ state: "detached" });
+      await page.getByRole("link", { name: "1 page not saved" }).click();
+      await gone.waitFor();
+      await button(page.getByRole("main"), "Discard").click();
+      await button(page.getByRole("group", { name: "Discard this change to Class and level? This can't be undone.", exact: true }), "Discard").click();
+      await gone.waitFor({ state: "detached" });
+      await says(page, "Saved");
     } finally {
       await done(context);
     }

@@ -1323,7 +1323,7 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
           // is the viewer's, and changes nothing on the device (OPUS-27).
           if (!previewed && !dmAnswer(page)) {
             forgetDmCopies(campaignId, fence);
-            dropTyped(key);
+            dropTyped(key, page.canEdit);
           }
           const stored = dmReadOf(page, previewed);
           if (stored !== null) made.heardDmRead(stored);

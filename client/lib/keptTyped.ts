@@ -3,6 +3,7 @@ import { useCopies, type CopyListing } from "./device.ts";
 import type { CopyDrafts } from "./deviceStore.ts";
 import { onTakenOver, signInTakenOver } from "./pageSession.ts";
 import { onNewSignIn, sessionGeneration } from "./session.ts";
+import { draftsWithout, onlyOf, TITLE } from "./typedEdits.ts";
 
 /*
  * What a DM typed into a real name or a value only some read, or into a
@@ -62,9 +63,12 @@ export function typedLeft(key: string): CopyDrafts | null {
   return current(key) ? (kept.get(key)?.drafts ?? null) : null;
 }
 
-/** Drops what is kept for the page, as once it is gone or its reader is no DM of it any more. */
-export function dropTyped(key: string): void {
-  kept.delete(key);
+/** Drops what is kept for the page, as once it is gone, or with `guarded` only what a DM alone may write there, once its writer is no DM of it any more. */
+export function dropTyped(key: string, guarded = false): void {
+  const before = kept.get(key);
+  const drafts = before === undefined || !guarded ? null : draftsWithout(before.drafts, Object.keys(before.drafts.fields ?? {}).filter((field) => field === TITLE || onlyOf(field) !== null));
+  if (before === undefined || drafts === null) kept.delete(key);
+  else kept.set(key, { ...before, drafts });
   changed();
 }
 
