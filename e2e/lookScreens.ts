@@ -45,7 +45,7 @@ async function sessionOf(server: Server, account: TestAccount): Promise<string> 
   return ((await res.json()) as { sessionId: string }).sessionId;
 }
 
-async function post<T>(server: Server, account: TestAccount, path: string, body?: unknown, method = "POST"): Promise<T> {
+export async function post<T>(server: Server, account: TestAccount, path: string, body?: unknown, method = "POST"): Promise<T> {
   const res = await fetch(`${server.origin}${path}`, {
     method,
     headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), origin: server.origin, cookie: `hoard=${account.cookie}`, [PAGE_SESSION_HEADER]: await sessionOf(server, account) },

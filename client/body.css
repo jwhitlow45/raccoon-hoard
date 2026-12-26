@@ -160,27 +160,55 @@
 
 /* Mentions and page links whose page the reader may read (section 5.7): a
    link in cream, its name struck through for Dead or Destroyed, with the
-   Status icon after it and the mark in words for a screen reader. A link
-   the reader cannot follow is plain text, with no class of its own. */
+   Status icon after it and the mark in words for a screen reader. Both
+   break between lines like any other words, so a long name starts where
+   its sentence is (D-261223-622), and the line stands under the words
+   alone. A link the reader cannot follow is plain text, with no class of
+   its own. */
 :is(.hoard-editor, .hoard-body) :is(.hoard-mention-link, .hoard-page-link) {
   color: #ffe8a3;
   text-decoration: none;
-  border-bottom: 1px solid rgba(255, 232, 163, 0.55);
   cursor: pointer;
 }
 
-:is(.hoard-editor, .hoard-body) .hoard-mention-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  vertical-align: bottom;
-  /* Its underline hangs below the line it stands in, which it would otherwise make a pixel taller than the lines around it. */
-  margin-bottom: -1px;
+:is(.hoard-editor, .hoard-body) :is(.hoard-mention-link .hoard-link-name, .hoard-page-link) {
+  border-bottom: 1px solid rgba(255, 232, 163, 0.55);
 }
 
 :is(.hoard-editor, .hoard-body) .hoard-mention-link .hoard-link-name {
   overflow-wrap: anywhere;
+}
+
+/* A line may break on either side of a picture, whatever joins it to a word. So the cover and the icon stand out of the
+   line, over room that goes with the name's first and last word. A word joiner after the icon's room keeps it on the last
+   word's line, and with it the space after, which would else start the next. No copy of the text holds what CSS writes. */
+:is(.hoard-editor, .hoard-body) .hoard-mention-link:has(> .hoard-mention-cover) {
+  padding-left: calc(1.25em + 4px);
+}
+
+:is(.hoard-editor, .hoard-body) .hoard-mention-link > .hoard-mention-cover {
+  position: absolute;
+  margin: calc((1lh - 1.25em) / 2) 0 0 calc(-1.25em - 4px);
+}
+
+:is(.hoard-editor, .hoard-body) .hoard-mention-link[data-mark],
+:is(.hoard-editor, .hoard-body) .hoard-link-mark::before {
+  padding-right: 18px;
+}
+
+:is(.hoard-editor, .hoard-body) :is(.hoard-mention-link, .hoard-link-mark) > svg {
+  position: absolute;
+  margin: calc((1lh - 14px) / 2) 0 0 4px;
+}
+
+/* A page link's words end before its icon's room, which so comes first. */
+:is(.hoard-editor, .hoard-body) .hoard-link-mark > svg {
+  margin-left: -14px;
+}
+
+:is(.hoard-editor, .hoard-body) :is(.hoard-mention:has(> [data-mark]), .hoard-link-mark)::after,
+:is(.hoard-editor, .hoard-body) .hoard-link-mark::before {
+  content: "\2060";
 }
 
 :is(.hoard-editor, .hoard-body) :is(.hoard-mention-link[data-mark="dead"], .hoard-mention-link[data-mark="destroyed"]) .hoard-link-name,
@@ -189,11 +217,7 @@
 }
 
 :is(.hoard-editor, .hoard-body) .hoard-link-mark {
-  display: inline-flex;
-  align-items: center;
-  margin-left: 2px;
   color: #ffe8a3;
-  vertical-align: middle;
 }
 
 /* "Write here", on the one line of a page without text. It takes no room, so the first letter stands where the line began. */

@@ -8,7 +8,7 @@ import { clearLoopbackLimits, PASSWORD, signedUpAccount, signInCookie, useSessio
 import { askedOf } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, launchBrowser, openLine, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { buttonsPast, checkCrumbs, checkOverlaps, checkSideways, checkTargets, checkWords, doubleLetters } from "./layout.ts";
-import { devicesCounted, LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, newLine, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, updatedBanner, type LookWorld } from "./lookScreens.ts";
+import { devicesCounted, LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, newLine, post, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, updatedBanner, type LookWorld } from "./lookScreens.ts";
 
 /**
  * The account's interface size and easy-read font in the browser
@@ -199,6 +199,53 @@ describe("every screen at every interface size, in both fonts", () => {
   }
 });
 
+/**
+ * What breaks badly where a page is named in `text`: a cover apart from the
+ * name's first word, an icon apart from its last, words after either that a
+ * line starts with a space, and a line not as tall as the rest. `ran` says
+ * whether the name went over a line's end from the line of the words before
+ * it.
+ */
+function nameBreaks(text: unknown): { wrong: string[]; ran: boolean } {
+  type Rect = { left: number; right: number; top: number; bottom: number };
+  type Node = { textContent: string; className: string; previousSibling: Node | null; nextSibling: Node | null; getBoundingClientRect(): Rect; querySelector(s: string): Node | null; querySelectorAll(s: string): ArrayLike<Node>; closest(s: string): Node | null };
+  type Range = { setStart(n: Node, i: number): void; setEnd(n: Node, i: number): void; getClientRects(): ArrayLike<Rect> };
+  const w = globalThis as unknown as { document: { createRange(): Range; createTreeWalker(root: Node, what: number): { nextNode(): Node | null } }; getComputedStyle(el: Node): { lineHeight: string } };
+  const root = text as Node;
+  const zoom = (text as { currentCSSZoom?: number }).currentCSSZoom ?? 1;
+  const wrong: string[] = [];
+  let ran = false;
+  const sameLine = (a: Rect, b: Rect) => Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.bottom - a.top, b.bottom - b.top) / 2;
+  for (const line of Array.from(root.querySelectorAll("p"))) {
+    const letters: { is: string; at: Rect; named: boolean }[] = [];
+    const walker = w.document.createTreeWalker(line, 4);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const parent = (node as unknown as { parentElement: Node }).parentElement;
+      if (parent.closest(".hoard-sr") !== null) continue;
+      for (let i = 0; i < node.textContent.length; i++) {
+        const range = w.document.createRange();
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        const at = range.getClientRects()[0];
+        if (at !== undefined) letters.push({ is: node.textContent[i]!, at, named: parent.closest(".hoard-mention-link, .hoard-page-link") !== null });
+      }
+    }
+    const named = letters.filter((letter) => letter.named);
+    const [first, last] = [named[0]!, named.at(-1)!];
+    const before = letters[letters.indexOf(first) - 2]!;
+    const after = letters[letters.indexOf(last) + 2]!;
+    ran ||= sameLine(before.at, first.at) && !sameLine(first.at, last.at);
+    const cover = line.querySelector(".hoard-mention-cover")?.getBoundingClientRect();
+    if (cover !== undefined && !sameLine(cover, first.at)) wrong.push("the cover stands apart from the name");
+    const icon = line.querySelector("svg")?.getBoundingClientRect();
+    if (icon === undefined || !sameLine(icon, last.at)) wrong.push("the icon stands apart from the name");
+    const edge = line.getBoundingClientRect();
+    if (!sameLine(after.at, icon ?? last.at) && after.at.left - edge.left > 1) wrong.push(`a line starts with a space before "${after.is}"`);
+    const lines = (edge.bottom - edge.top) / zoom / Number.parseFloat(w.getComputedStyle(line).lineHeight);
+    if (Math.abs(lines - Math.round(lines)) > 0.03) wrong.push(`${lines.toFixed(2)} lines tall`);
+  }
+  return { wrong, ran };
+}
 
 /** Puts back the text of the page that tests write in, whose next line would else stand under theirs: a tap at the end of a "/" opens its menu again. */
 async function plainAgain(): Promise<void> {
@@ -1315,6 +1362,54 @@ test("a 320 px phone at 130% shows whole what a new page is named and who sees i
   }
 });
 
+test("a page named in the text breaks between lines as its sentence does, its cover at its first word and its mark at its last", async () => {
+  const pages = `/api/campaigns/${world.campaign}/pages`;
+  const { page: made } = await post<{ page: { id: string } }>(server, world.dm, pages, { type: "lore", title: "Road notes" });
+  const [mention, linked] = [crypto.randomUUID(), crypto.randomUUID()];
+  const line = (...content: unknown[]) => ({ type: "paragraph", content });
+  const words = (text: string, ...marks: unknown[]) => ({ type: "text", text, marks });
+  const doc = {
+    type: "doc",
+    content: [
+      line(words("They met "), { type: "pageMention", attrs: { link: mention, text: "Mira" } }, words(" by the docks.")),
+      line(words("They met "), words("the harbormaster of Saltmere and its bells", { type: "pageLink", attrs: { link: linked } }), words(" by the docks.")),
+    ],
+  };
+  await post(server, world.dm, `${pages}/${made.id}/body`, { baseRev: 0, saveId: crypto.randomUUID(), doc, newLinks: { [mention]: world.person, [linked]: world.person } });
+  await post(server, world.dm, `${pages}/${made.id}/audience`, { audience: "party" });
+  try {
+    for (const [account, body] of [[world.dm, ".hoard-editor"], [world.player, ".hoard-body"]] as const) {
+      const { context, page } = await openContext(SIZES[0]!);
+      try {
+        await useSession(context, server, account);
+        // The body drawn without the editor stays while the editor's code never comes.
+        if (body === ".hoard-body") await context.route("**/assets/PageEditor-*", () => undefined);
+        await page.goto(`${server.origin}/c/${world.campaign}/pages/${made.id}`);
+        const text = page.locator(body);
+        await text.locator(".hoard-mention-cover").waitFor();
+        const problems: string[] = [];
+        let ran = 0;
+        for (const scale of [100, 130] as const) {
+          await lookFromAnotherTab(page, { scale, easyFont: false });
+          // Each width breaks the lines at another word.
+          for (let width = 200; width <= 284; width++) {
+            await text.evaluate((el, px) => ((el as unknown as { parentElement: { style: Record<string, string> } }).parentElement.style.width = `${px}px`), width / (scale / 100));
+            const found = await text.evaluate(nameBreaks);
+            problems.push(...found.wrong.map((problem) => `${width} px at ${scale}%: ${problem}`));
+            if (found.ran) ran++;
+          }
+          await shots.take(page, `look-named-in-text-${body.slice(7)}-320-${scale}`, { fullPage: false });
+        }
+        assert.deepEqual(problems, [], body);
+        assert.ok(ran > 0, `${body} never broke a name between lines`);
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    await db.query("delete from pages where id = $1", [made.id]);
+  }
+});
 
 /** The three screens the provider's button is part of, on a server that has none, at the narrowest layout there is. */
 describe("without a sign-in provider", () => {
