@@ -6,6 +6,9 @@ const begins = (e: Event) => e.type === "mousedown" && (e as MouseEvent).button 
 /** What ends a press: the button coming up, the end of a drag, and all that takes the press away without either: the system's menu, a key, a cancelled press and a window that loses the focus. */
 const ENDS = ["mouseup", "dragend", "contextmenu", "pointercancel", "keydown", "blur"] as const;
 
+/** An object and not a bare `true`, with which Node 24's own `EventTarget`, which the tests press on, takes no listener off. Browsers take both. */
+const FIRST = { capture: true };
+
 /** Calls back at each start and end of a press in the window, before anything there hears of it. Returns what stops that. */
 export function hearPresses(window: EventTarget, heard: (down: boolean) => void): () => void {
   const hear = (e: Event) => {
@@ -13,9 +16,9 @@ export function hearPresses(window: EventTarget, heard: (down: boolean) => void)
     if (e.type === "blur" && e.target !== window) return;
     heard(begins(e));
   };
-  for (const type of ["mousedown", ...ENDS]) window.addEventListener(type, hear, true);
+  for (const type of ["mousedown", ...ENDS]) window.addEventListener(type, hear, FIRST);
   return () => {
-    for (const type of ["mousedown", ...ENDS]) window.removeEventListener(type, hear, true);
+    for (const type of ["mousedown", ...ENDS]) window.removeEventListener(type, hear, FIRST);
   };
 }
 
