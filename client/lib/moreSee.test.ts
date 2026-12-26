@@ -1018,6 +1018,36 @@ test("a text typed over a value the device sends again as the page opens goes wi
   }
 });
 
+test("a text the device held as the page opened is asked about like any other once the page was read with it, or with another DM's, and one typed before that read still goes over it (NEVER-OPUS-1)", async () => {
+  const held = (part: Part) => ({ kept: part === "title" ? { title: "alive" } : { fields: { [keyOf(part)]: "alive" } } });
+  for (const part of PARTS) {
+    for (const lands of [true, false]) {
+      const s = await opened(new Server(), held(part));
+      // Its save comes through, or another DM's came first and it never does.
+      if (lands) s.server.wrote(part, "alive");
+      s.read();
+      await settled();
+      s.server.wrote(part, "missing");
+      s.read();
+      await settled();
+      s.type(part, "retired");
+      s.server.wrote(part, "alive");
+      s.save(part);
+      await settled();
+      assert.deepEqual([s.writes.at(-1)?.base?.[part], s.server.stored[part], s.asks(part)?.stored, s.text(part)], [["missing"], "alive", "alive", "retired"], `${part} ${lands}`);
+    }
+    const s = await opened(new Server(), held(part));
+    const stands = s.server.stored[part];
+    s.type(part, "missing");
+    s.server.wrote(part, "alive");
+    s.read();
+    await settled();
+    s.save(part);
+    await settled();
+    assert.deepEqual([s.writes[0]?.base?.[part], s.server.stored[part], s.asks(part)], [[stands, "alive"], "missing", null], part);
+  }
+});
+
 test("a DM alone on one screen is never asked, however fast they type and whatever becomes of the answers, and their last text is stored", async () => {
   const step = fc.record({ part: fc.constantFrom<Part>(...PARTS), do: fc.constantFrom("type", "type", "save", "save", "answer", "answer", "offline", "lost", "online", "read") });
   await fc.assert(

@@ -302,7 +302,8 @@ export type PageState = {
   /**
    * The texts this device held of the page to send as the screen opened, by
    * key: its person's own, which this tab's sender may store before the
-   * screen has read them (SAY-OPUS-10), until one saved here goes over them.
+   * screen has read them (SAY-OPUS-10), until one saved here goes over them
+   * or an answer tells of them (`devicesUntold()`).
    */
   deviceTexts: Readonly<Record<string, string>>;
   /** The last title of this screen's the server stored, which a later one of the device's goes over, typed in another tab before it read this one (TYP-OPUS-7). */
@@ -1506,6 +1507,22 @@ function storedDraft(page: Page, key: string, draft: Draft): Draft | null {
 }
 
 /**
+ * The device's texts an answer `page` leaves untold: of one it shows, or
+ * shows gone over by another than the last answer did, nothing is left to
+ * land unseen. From then on the same text stored is another DM's, to be
+ * asked about (NEVER-OPUS-1). A title typed since before that answer goes
+ * over it all the same, as a value's draft says itself.
+ */
+function devicesUntold(state: PageState, page: Page): Pick<PageState, "deviceTexts" | "titlesSent"> {
+  const { server, deviceTexts, titlesSent } = state;
+  const untold = ([key, text]: [string, string]) => serverText(page, key) !== text && (server === null || serverText(page, key) === serverText(server, key));
+  const left = Object.fromEntries(Object.entries(deviceTexts).filter(untold));
+  const title = deviceTexts[TITLE];
+  const typedOver = title !== undefined && left[TITLE] === undefined && begun(state, TITLE);
+  return { deviceTexts: left, titlesSent: typedOver ? [...titlesSent, { title, edit: undefined, unheard: true }] : titlesSent };
+}
+
+/**
  * The last answer is `page`: drafts of fields its type lacks wait apart
  * (`strays()`), a refused one it holds is saved, as one whose answer was
  * lost, and kept drafts whose stored value changed go. An answer
@@ -1542,6 +1559,7 @@ function withServer(state: PageState, answer: Page, names = true): PageState {
   // A name being added closes once the server holds the list it joined (M3D-ASTRA-14).
   return {
     ...state,
+    ...devicesUntold(state, page),
     server: page,
     drafts,
     namesUnsure: false,
