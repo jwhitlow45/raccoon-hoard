@@ -22,6 +22,7 @@ type El = {
   clientWidth: number;
   scrollHeight: number;
   clientHeight: number;
+  style: { display: string };
   getBoundingClientRect(): Rect;
   hasAttribute(name: string): boolean;
   getAttribute(name: string): string | null;
@@ -140,9 +141,12 @@ export function buttonsPast(): string[] {
     const box = el.getBoundingClientRect();
     if (box.width === 0 || w.getComputedStyle(el).visibility === "hidden" || el.closest(".ProseMirror, [data-scrolls-sideways]")) return [];
     const said = `"${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 50)}"`;
-    // What a finger finds past an asked question's words, up to where its icon stood, holds none of them.
-    const beyond = Math.max(0, ...Array.from(el.querySelectorAll("[data-hangs]")).map((h) => (h.getBoundingClientRect().right - box.right) / scale + (Number.parseFloat(w.getComputedStyle(el).borderRightWidth) || 0)));
-    const past = [el.scrollWidth - el.clientWidth - beyond > 1 ? `${said} holds ${el.scrollWidth} px of words in ${el.clientWidth} px` : ""];
+    // The strip that a finger finds past an asked question's words, up to where its icon stood, counts for as much as words that reach past the button.
+    const strips = Array.from(el.querySelectorAll("[data-hangs]:empty"));
+    for (const strip of strips) strip.style.display = "none";
+    const wide = el.scrollWidth;
+    for (const strip of strips) strip.style.display = "";
+    const past = [wide - el.clientWidth > 1 ? `${said} holds ${wide} px of words in ${el.clientWidth} px` : ""];
     // Its gaps stand between its parts, so a sign written among the words has none.
     // The mark that ends a name keeps its own room (client/components/MarkedName.tsx).
     if (el.querySelectorAll("[data-words] svg:not([data-ends-name] svg)").length > 0) past.push(`${said} has a sign among its words`);

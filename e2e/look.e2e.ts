@@ -1325,6 +1325,22 @@ describe("the controls at every interface size", () => {
   });
 });
 
+test("a button's words are measured without the strip that a finger finds past them, which hides none that reach past it", async () => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const button = (words: number) => `<button data-kind="act" style="position: relative; display: block; width: 100px; height: 44px; margin: 0; border: 0; padding: 0; text-align: left"><span style="display: inline-block; width: ${words}px">Remove?</span><span data-hangs="" style="position: absolute; top: 0; bottom: 0; left: 100%; width: 16px"></span></button>`;
+    const found: string[][] = [];
+    for (const words of [80, 110]) {
+      await page.setContent(`<div id="root" style="width: 300px">${button(words)}</div>`);
+      found.push(await page.evaluate(buttonsPast));
+    }
+    assert.deepEqual(found, [[], ['"Remove?" holds 110 px of words in 100 px']]);
+  } finally {
+    await context.close();
+  }
+});
+
 test("every button keeps its words inside it and itself inside its place, on a 320 px phone whose reader's letters are twice as large", async () => {
   const size = SIZES[0]!;
   const problems: string[] = [];
