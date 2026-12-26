@@ -58,10 +58,23 @@ export type PartFacts = { bytes: number; reach: number; mentions: ReadonlySet<st
 
 /** The most nodes a part's converted JSON may hold before the corrections, twice a part's bound, as its bytes may be twice theirs. */
 export const WEIGH_NODES_MAX = 2 * BODY_MAX_NODES;
-/** The most distinct handles a part's converted JSON may hold before the corrections, twice the whole document's bound. */
+/**
+ * The most handles an edit's parts may hold together before the
+ * corrections, each counted once in each part it stands in (ruling 126).
+ * No two parts share a handle after the corrections, so a document holds
+ * at most 500 such pairs, and the room and the edit together twice that.
+ */
 export const WEIGH_HANDLES_MAX = 1_000;
-/** The most images a part's converted JSON may hold before the corrections, twice a body's bound, since each image is a row the renewal reads (EDIT-FABLE-40). */
+/** The most images an edit's parts may hold together before the corrections, twice a body's bound (EDIT-FABLE-40, ruling 126). */
 export const WEIGH_IMAGES_MAX = 2 * BODY_MAX_IMAGES;
+
+/** What an edit's parts weighed so far have counted: one count for the whole edit, each part added to it (ruling 126). */
+export type EditCount = { handles: number; images: number };
+
+/** The count an edit's first part starts from. */
+export function editCount(): EditCount {
+  return { handles: 0, images: 0 };
+}
 
 /**
  * A part's converted JSON weighed before the corrections read it
@@ -71,19 +84,29 @@ export const WEIGH_IMAGES_MAX = 2 * BODY_MAX_IMAGES;
  * it, so a JSON of a few hundred KB of objects can write out to hundreds
  * of MB, which the corrections, then `checkPart()`, would read whole. The
  * limits are twice a part's own bounds, the bytes twice `before`'s for a
- * part already past its bound, 1,000 handles and 200 images, so an honest
- * edit the corrections would bring back inside its bounds is never stopped
- * here. Past a limit it answers what `checkPart()` answers past the bound:
+ * part already past its bound. Its handles and images go into `count`,
+ * the edit's own, which the caller gives each part of the edit in turn,
+ * with no default: 1,000 handles and 200 images for the whole edit, each
+ * handle counted once in each part it stands in. A renewal that reaches
+ * every secret then reads 1,000 handles at most, where a count of each
+ * part alone let 101 parts bring 101,000 (EDIT-FABLE-40, ruling 126). An
+ * honest edit the corrections would bring back inside its bounds is never
+ * stopped here. Past a limit it answers what `checkPart()` answers past the bound:
  * `too_big` for the bytes, naming the count where it stopped, and
  * `invalid` for nodes, handles or images. Null passes. It runs on `clock` and
  * looks at it for each node and each object it counts.
  */
-export function weighPart(json: BodyJson, body: boolean, before: Measured | null, clock: ApplyClock | number | null): BoundsRefusal | null {
+export function weighPart(json: BodyJson, body: boolean, before: Measured | null, count: EditCount, clock: ApplyClock | number | null): BoundsRefusal | null {
   const max = body ? BODY_MAX_BYTES : SECRET_MAX_BYTES;
   return clocked(clock, (): BoundsRefusal | null => {
     let nodes = 0;
-    let images = 0;
     const handles = new Set<string>();
+    // A handle counts once in this part, however often it stands in it.
+    const add = (handle: string | null): boolean => {
+      if (handle === null || handles.has(handle)) return true;
+      handles.add(handle);
+      return ++count.handles <= WEIGH_HANDLES_MAX;
+    };
     const stack: unknown[] = [json];
     while (stack.length > 0) {
       lookAtClock();
@@ -91,16 +114,13 @@ export function weighPart(json: BodyJson, body: boolean, before: Measured | null
       if (typeof node !== "object" || node === null) continue;
       if (++nodes > WEIGH_NODES_MAX) return { ok: false, why: "invalid" };
       const { type, attrs, marks, content } = node as { type?: unknown; attrs?: unknown; marks?: unknown; content?: unknown };
-      if (type === "image" && ++images > WEIGH_IMAGES_MAX) return { ok: false, why: "invalid" };
-      const own = linkOf(attrs);
-      if (own !== null) handles.add(own);
+      if (type === "image" && ++count.images > WEIGH_IMAGES_MAX) return { ok: false, why: "invalid" };
+      if (!add(linkOf(attrs))) return { ok: false, why: "invalid" };
       if (Array.isArray(marks)) {
         for (const mark of marks) {
-          const link = typeof mark === "object" && mark !== null ? linkOf((mark as { attrs?: unknown }).attrs) : null;
-          if (link !== null) handles.add(link);
+          if (!add(typeof mark === "object" && mark !== null ? linkOf((mark as { attrs?: unknown }).attrs) : null)) return { ok: false, why: "invalid" };
         }
       }
-      if (handles.size > WEIGH_HANDLES_MAX) return { ok: false, why: "invalid" };
       if (Array.isArray(content)) for (const child of content) stack.push(child);
     }
     const limit = 2 * Math.max(max, before?.bytes ?? 0);

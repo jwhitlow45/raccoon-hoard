@@ -9,7 +9,7 @@ import { editorSchema } from "#shared/editor/schema.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
 import { RICH_BODY } from "../fixtures/richBody.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
-import { checkPart, checkWhole, convertPart, measureWhole, type PartFacts, WEIGH_HANDLES_MAX, WEIGH_IMAGES_MAX, WEIGH_NODES_MAX, weighPart } from "./bounds.ts";
+import { checkPart, checkWhole, convertPart, measureWhole, type PartFacts, editCount, WEIGH_HANDLES_MAX, WEIGH_IMAGES_MAX, WEIGH_NODES_MAX, weighPart } from "./bounds.ts";
 import { ApplyClock, ApplyPastClock } from "./conflicts.ts";
 import { makeScratch, type Scratch } from "./scratch.ts";
 import { walkPasses } from "./walk.ts";
@@ -215,7 +215,7 @@ describe("the count before the corrections (EDIT-OPUS-27, ruling 78)", () => {
     });
     assert.ok(walkPasses(scratch.ydoc, null), "the walk takes each value");
     const json = convertPart(scratch, null)!.json;
-    const weighed = unwritten(() => weighPart(json, true, null, null));
+    const weighed = unwritten(() => weighPart(json, true, null, editCount(), null));
     assert.ok(weighed !== null && !weighed.ok && weighed.why === "too_big" && weighed.part === "body" && weighed.max === BODY_MAX_BYTES, JSON.stringify(weighed));
     assert.ok(weighed.bytes > 2 * BODY_MAX_BYTES && weighed.bytes <= 2 * BODY_MAX_BYTES + href.length + 2, `stopped at ${weighed.bytes} bytes, within one href of the limit`);
     const checked = unwritten(() => checkPart(json, true, null, null));
@@ -229,23 +229,37 @@ describe("the count before the corrections (EDIT-OPUS-27, ruling 78)", () => {
     const paragraphs = (n: number) => doc(...Array.from({ length: n }, () => ({ type: "paragraph" })));
     // Its bytes past a body's bound but inside twice what the room measured, so only the nodes count.
     const wide = { bytes: BODY_MAX_BYTES * 2, reach: 0 };
-    assert.equal(weighPart(paragraphs(WEIGH_NODES_MAX - 1), true, wide, null), null, "40,000 with the document");
-    assert.deepEqual(weighPart(paragraphs(WEIGH_NODES_MAX), true, wide, null), { ok: false, why: "invalid" });
+    assert.equal(weighPart(paragraphs(WEIGH_NODES_MAX - 1), true, wide, editCount(), null), null, "40,000 with the document");
+    assert.deepEqual(weighPart(paragraphs(WEIGH_NODES_MAX), true, wide, editCount(), null), { ok: false, why: "invalid" });
     const linkedText = (n: number, kind: "mention" | "pageLink") =>
       doc(...Array.from({ length: n }, (_, i) => (kind === "mention" ? mention(handle(i)) : linked(handle(i)))));
     for (const kind of ["mention", "pageLink"] as const) {
-      assert.equal(weighPart(linkedText(WEIGH_HANDLES_MAX, kind), true, null, null), null, `1,000 by ${kind}`);
-      assert.deepEqual(weighPart(linkedText(WEIGH_HANDLES_MAX + 1, kind), true, null, null), { ok: false, why: "invalid" }, `1,001 by ${kind}`);
+      assert.equal(weighPart(linkedText(WEIGH_HANDLES_MAX, kind), true, null, editCount(), null), null, `1,000 by ${kind}`);
+      assert.deepEqual(weighPart(linkedText(WEIGH_HANDLES_MAX + 1, kind), true, null, editCount(), null), { ok: false, why: "invalid" }, `1,001 by ${kind}`);
     }
-    assert.equal(weighPart(doc(...Array.from({ length: 3_000 }, () => mention(handle(1)))), true, null, null), null, "one handle many times is one");
+    assert.equal(weighPart(doc(...Array.from({ length: 3_000 }, () => mention(handle(1)))), true, null, editCount(), null), null, "one handle many times is one");
+  });
+
+  test("counts handles and images once for the whole edit, a handle once in each part it stands in (ruling 126)", () => {
+    const linkedFrom = (from: number, n: number) => doc(...Array.from({ length: n }, (_, i) => mention(handle(from + i))));
+    const images = (n: number) => doc(...Array.from({ length: n }, (_, i) => image(handle(10_000 + i))));
+    const twoParts = (a: BodyJson, b: BodyJson) => {
+      const count = editCount();
+      return [weighPart(a, true, null, count, null), weighPart(b, false, null, count, null)] as const;
+    };
+    assert.deepEqual(twoParts(linkedFrom(0, 500), linkedFrom(500, 500)), [null, null], "1,000 over two parts");
+    assert.deepEqual(twoParts(linkedFrom(0, 500), linkedFrom(500, 501)), [null, { ok: false, why: "invalid" }], "1,001 over two parts");
+    assert.deepEqual(twoParts(linkedFrom(0, 500), linkedFrom(0, 501)), [null, { ok: false, why: "invalid" }], "one handle in two parts counts twice");
+    assert.deepEqual(twoParts(images(100), images(100)), [null, null], "200 images over two parts");
+    assert.deepEqual(twoParts(images(100), images(101)), [null, { ok: false, why: "invalid" }], "201 images over two parts");
   });
 
   test("refuses past 200 images as invalid, as it does past 1,000 handles, and passes a part at 200 (EDIT-FABLE-40)", () => {
     const images = (n: number) => doc(...Array.from({ length: n }, (_, i) => image(handle(i))));
     assert.equal(WEIGH_IMAGES_MAX, 200);
-    assert.equal(weighPart(images(WEIGH_IMAGES_MAX), true, null, null), null, "200 images");
-    assert.deepEqual(weighPart(images(WEIGH_IMAGES_MAX + 1), true, null, null), { ok: false, why: "invalid" }, "201 images");
-    assert.deepEqual(weighPart(images(WEIGH_IMAGES_MAX + 1), false, null, null), { ok: false, why: "invalid" }, "201 images in a secret");
+    assert.equal(weighPart(images(WEIGH_IMAGES_MAX), true, null, editCount(), null), null, "200 images");
+    assert.deepEqual(weighPart(images(WEIGH_IMAGES_MAX + 1), true, null, editCount(), null), { ok: false, why: "invalid" }, "201 images");
+    assert.deepEqual(weighPart(images(WEIGH_IMAGES_MAX + 1), false, null, editCount(), null), { ok: false, why: "invalid" }, "201 images in a secret");
   });
 
   test("lets a part weigh twice its bound, or twice what the room measured for a part already past it, a secret's 64 KiB included", () => {
@@ -257,19 +271,19 @@ describe("the count before the corrections (EDIT-OPUS-27, ruling 78)", () => {
       return [under, over] as const;
     };
     const [bodyUnder, bodyOver] = sized(2 * BODY_MAX_BYTES);
-    assert.equal(weighPart(bodyUnder, true, null, null), null);
-    assert.ok(weighPart(bodyOver, true, null, null)?.ok === false);
-    assert.equal(weighPart(bodyOver, true, { bytes: BODY_MAX_BYTES + 2_000, reach: 0 }, null), null, "twice what the room measured");
+    assert.equal(weighPart(bodyUnder, true, null, editCount(), null), null);
+    assert.ok(weighPart(bodyOver, true, null, editCount(), null)?.ok === false);
+    assert.equal(weighPart(bodyOver, true, { bytes: BODY_MAX_BYTES + 2_000, reach: 0 }, editCount(), null), null, "twice what the room measured");
     const [secretUnder, secretOver] = sized(2 * SECRET_MAX_BYTES);
-    const secret = weighPart(secretOver, false, null, null);
+    const secret = weighPart(secretOver, false, null, editCount(), null);
     assert.ok(secret !== null && !secret.ok && secret.why === "too_big" && secret.part === "secret" && secret.max === SECRET_MAX_BYTES);
-    assert.equal(weighPart(secretUnder, false, null, null), null);
+    assert.equal(weighPart(secretUnder, false, null, editCount(), null), null);
   });
 
   test("runs the count, the part's bounds and the whole document's on the clock it is given, each looking at it in its loops (ruling 77)", () => {
     const json = doc(...Array.from({ length: 200 }, (_, i) => p(`line ${i}`)));
-    assert.equal(weighPart(json, true, null, 5_000), null, "a clock with time left");
-    assert.throws(() => weighPart(json, true, null, new ApplyClock(0)), ApplyPastClock);
+    assert.equal(weighPart(json, true, null, editCount(), 5_000), null, "a clock with time left");
+    assert.throws(() => weighPart(json, true, null, editCount(), new ApplyClock(0)), ApplyPastClock);
     assert.ok(checkPart(json, true, null, 5_000).ok);
     assert.throws(() => checkPart(json, true, null, new ApplyClock(0)), ApplyPastClock);
     const one = facts(doc(p("a")));
