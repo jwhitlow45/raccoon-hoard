@@ -189,12 +189,12 @@ test("with reloads, a word made secret stands in public only where a reload forg
  * Two tabs that only type, make blocks secret, send, take what the room
  * sends and reload: nobody deletes a word, so a word that stands nowhere
  * at the end went silently, unless a refusal that met the conflict words
- * showed it: the refused edit put it in, or the copy left on the device
- * holds it (EDIT-OPUS-32, EDIT-FABLE-34). Excusing every word of a tab
- * refused once hid a word a later relay took (LIVE-ASTRA-19), and only a
- * refusal shown after a word was typed can show it: a word typed after a
- * refusal, before the fresh opened, is shown by the copy that opened
- * keeps or by nothing (LIVE-ASTRA-22). Several
+ * showed it, on the screen or in the kept text, which a person reads,
+ * never because bytes hold it (EDIT-OPUS-32, EDIT-FABLE-34, EDIT-FABLE-48).
+ * Excusing every word of a tab refused once hid a word a later relay took
+ * (LIVE-ASTRA-19), and only a refusal shown after a word was typed can
+ * show it: a word typed after a refusal, before the fresh opened, is shown
+ * by the copy that opened keeps or by nothing (LIVE-ASTRA-22). Several
  * relays can take a tab's waiting words before it reloads, and half the
  * runs play ruling 89's order, so they reach that often.
  */
@@ -264,6 +264,7 @@ test("tabs that only type, make secrets and reload never lose a word with nobody
         else step(w, { ...op, tab: t });
       }
       assert.ok(w.drain(), "the room settles");
+      assert.deepEqual(w.keptMisjudged, [], w.log.join("\n"));
       const shown = (word: string, t: number) => (w.told.get(t) ?? []).slice(toldBefore.get(word)).some((s) => s.includes(word));
       const text = w.docs.map((d) => w.text(d)).join("");
       assert.deepEqual(

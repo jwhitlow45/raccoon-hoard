@@ -27,6 +27,7 @@ function secrets(w: World): string[] {
 function holds(w: World, answers: readonly RegExp[]): void {
   assert.ok(w.drain(), "the room settles");
   assert.deepEqual(w.bad, [], w.log.join("\n"));
+  assert.deepEqual(w.keptMisjudged, [], w.log.join("\n"));
   for (const answer of answers) assert.ok(w.log.some((line) => answer.test(line)), `${answer} in\n${w.log.join("\n")}`);
 }
 
@@ -220,6 +221,35 @@ describe("the guard refuses", () => {
       (w.told.get(B) ?? []).slice(refused).some((shown) => shown.includes("z")),
       `a copy kept after z was typed shows it\n${w.log.join("\n")}`,
     );
+  });
+
+  test("two actions take two letters of a waiting change, with reloads between: the kept text holds both blocks as they read, so the refusal shows both letters (EDIT-FABLE-48)", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh", "ij"] });
+    assert.ok(w.type(B, "body", 2, 1, "x"));
+    assert.ok(w.makeSecret(A, 2, 0, null));
+    w.send(A);
+    w.process(A);
+    // The relay takes x in B's tab with its block, which the kept text holds as it read.
+    w.deliver(B);
+    assert.ok(w.type(B, "body", 0, 2, "y"));
+    for (let i = 0; i < 2; i++) {
+      w.reloadTab(B);
+      w.process(B);
+      w.deliver(B);
+    }
+    catchUp(w, A);
+    assert.equal(w.blockText(A, "body", 0), "ab");
+    assert.ok(w.makeSecret(A, 0, 0, null));
+    w.send(A);
+    w.process(A);
+    // The second relay takes y. Kept text replaced here held "aby" alone, and x stood nowhere a person reads.
+    catchUp(w, B);
+    w.reloadTab(B);
+    holds(w, []);
+    const shown = (w.told.get(B) ?? []).join("\n");
+    for (const word of ["x", "y"]) {
+      assert.ok(w.docs.some((d) => w.text(d).includes(word)) || shown.includes(word), `${word} stands, or B's refusal shows it\n${w.log.join("\n")}`);
+    }
   });
 
   test("an action whose tab reloads after another tab's letter in its block reached it: the copy sends only what the room lacks, so the letter counts as unseen (EDIT-OPUS-32)", () => {
