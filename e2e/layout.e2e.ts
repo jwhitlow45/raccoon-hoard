@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { Browser } from "playwright-core";
 import { launchChrome } from "./harness.ts";
-import { checkCrumbs, checkSideways } from "./layout.ts";
+import { checkCrumbs, checkOverlaps, checkSideways } from "./layout.ts";
 
 /**
  * The layout checks on pages made for them, since a check that passes
@@ -105,6 +105,24 @@ test("the window never scrolls sideways, whoever hangs", async () => {
     const page = await context.newPage();
     await page.setContent(`<body style="margin:0"><main style="display:flex">${button("Close", "margin-left:auto;margin-right:-12px")}</main></body>`);
     assert.ok((await checkSideways(page)).some((problem) => problem.startsWith("the page scrolls sideways")));
+  } finally {
+    await context.close();
+  }
+});
+
+test("words without a box that reach over the control before them share its taps, and the parts of a choice and what lies over the page do not", async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 400 } });
+  const box = (words: string, style = "") => `<button style="height:44px;width:80px;padding:0;border:0;${style}">${words}</button>`;
+  const found = async (inside: string) => {
+    const page = await context.newPage();
+    await page.setContent(`<body style="margin:0"><main style="display:flex;position:relative">${inside}</main></body>`);
+    return checkOverlaps(page);
+  };
+  try {
+    assert.deepEqual(await found(box("More") + box("Not now", "margin-left:-4px")), ['<button> "More" and <button> "Not now" overlap by 4 by 44 px']);
+    assert.deepEqual(await found(box("More") + box("Not now", "margin-left:4px")), []);
+    assert.deepEqual(await found(`<div role="radiogroup" style="display:flex">${box("Name")}${box("Last changed", "margin-left:-2px")}</div>`), []);
+    assert.deepEqual(await found(box("New page") + `<div style="position:absolute;z-index:10;left:0;top:20px">${box("Sign out")}</div>`), []);
   } finally {
     await context.close();
   }

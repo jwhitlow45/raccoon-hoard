@@ -103,6 +103,7 @@ export function PagesField({
   setAdding,
   write,
   lastStep = null,
+  addFollows = false,
 }: {
   field: Extract<Field, { kind: "pages" }>;
   value: FieldValue | undefined;
@@ -119,6 +120,8 @@ export function PagesField({
   write?: (value: PagesFieldEntry[] | null) => Promise<boolean>;
   /** What a step under the field asks before `write` takes its last page away, in place of its cross's own question. */
   lastStep?: string | null;
+  /** Another line of Adds stands right under the field, so its own keeps the room below it that a finger hits. */
+  addFollows?: boolean;
 }) {
   const named = pagesEntries(value, field.key, links, labels);
   const [text, setText] = useState("");
@@ -388,7 +391,7 @@ export function PagesField({
           !single &&
           named.length > 0 &&
           named.length < field.max && (
-            <AddLine under="control">
+            <AddLine under="control" style={addFollows ? { marginBottom: 0 } : undefined}>
               <Add ref={opener} onClick={() => setAdding(true)} aria-label={`Add ${field.label}`}>
                 Add
               </Add>

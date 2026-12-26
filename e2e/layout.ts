@@ -28,7 +28,7 @@ type El = {
   closest(selector: string): El | null;
   querySelectorAll(selector: string): ArrayLike<El>;
 };
-type Style = { display: string; visibility: string; position: string; overflowX: string; textOverflow: string; fontSize: string; paddingLeft: string; paddingRight: string; borderRightWidth: string; getPropertyValue(name: string): string };
+type Style = { display: string; visibility: string; position: string; zIndex: string; overflowX: string; textOverflow: string; fontSize: string; paddingLeft: string; paddingRight: string; borderRightWidth: string; getPropertyValue(name: string): string };
 type Doc = {
   documentElement: { scrollWidth: number; clientWidth: number };
   querySelectorAll(selector: string): ArrayLike<El>;
@@ -228,11 +228,26 @@ export function smallTargets(): string[] {
 /**
  * Two controls whose targets overlap, where a tap near the edge of one
  * lands on the other. A target can reach past the line it is drawn on
- * (docs/design/ux-pass.md, section 5), which `smallTargets()` cannot see.
+ * (docs/design/ux-pass.md, section 5), which `smallTargets()` cannot see,
+ * and words without a box reach 12 px past their letters, over a control
+ * that stands right before them. No row here starts so. In RaccoonVTT the
+ * target of such words ends 8 px before them (`follows` of its `Line`).
  * A link inside a page's text is as tall as its line, as WCAG 2.5.8 allows.
+ * The parts of one choice share the edge between them, and what lies over
+ * the page or stays while it scrolls hides what is under it.
  */
 export function overlappingTargets(): string[] {
   const w = globalThis as unknown as Win;
+  const layers = new Map<El, El | null>();
+  /** What an element lies in that stands apart from the page's flow: a menu, a sheet, or a foot that stays. */
+  const layer = (el: El): El | null => {
+    if (!layers.has(el)) {
+      const { position, zIndex } = w.getComputedStyle(el);
+      const apart = position === "fixed" || position === "sticky" || (position === "absolute" && zIndex !== "auto");
+      layers.set(el, apart || el.parentElement === null ? el : layer(el.parentElement));
+    }
+    return layers.get(el)!;
+  };
   const targets = Array.from(w.document.querySelectorAll("a[href], button, input, select, textarea, [role=button], [role=tab]")).filter((el) => {
     const box = el.getBoundingClientRect();
     return w.getComputedStyle(el).visibility !== "hidden" && box.width > 1 && box.height > 1 && !(el.tagName === "A" && el.closest(".hoard-editor, .hoard-body") !== null);
@@ -241,6 +256,8 @@ export function overlappingTargets(): string[] {
   return targets.flatMap((el, i) => {
     const a = el.getBoundingClientRect();
     return targets.slice(i + 1).flatMap((other) => {
+      const choice = el.closest('[role="radiogroup"]');
+      if (layer(el) !== layer(other) || (choice !== null && choice === other.closest('[role="radiogroup"]'))) return [];
       const b = other.getBoundingClientRect();
       const wide = Math.min(a.right, b.right) - Math.max(a.left, b.left);
       const tall = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);

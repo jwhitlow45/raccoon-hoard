@@ -7,7 +7,7 @@ import { startOidcProvider } from "../server/fixtures/oidcProvider.ts";
 import { clearLoopbackLimits, PASSWORD, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { askedOf } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, launchBrowser, openLine, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
-import { buttonsPast, checkCrumbs, checkSideways, checkTargets, checkTitle, doubleLetters } from "./layout.ts";
+import { buttonsPast, checkCrumbs, checkOverlaps, checkSideways, checkTargets, checkTitle, doubleLetters } from "./layout.ts";
 import { devicesCounted, LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, newLine, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, type LookWorld } from "./lookScreens.ts";
 
 /**
@@ -141,7 +141,7 @@ function keptLook(page: Page): Promise<(Look & { chosenAt?: number; knownAt?: nu
 /** What a screen's layout breaks. A link inside a page's text is as tall as its line, as WCAG 2.5.8 allows. */
 async function layoutProblems(page: Page, size: Size, inText: string): Promise<string[]> {
   const targets = size.phone ? (await checkTargets(page)).filter((p) => !p.startsWith(`<a> "${inText}"`)) : [];
-  return [...(await checkSideways(page)), ...(await checkCrumbs(page)), ...(await checkTitle(page)), ...targets];
+  return [...(await checkSideways(page)), ...(await checkCrumbs(page)), ...(await checkTitle(page)), ...(await checkOverlaps(page)), ...targets];
 }
 
 describe("every screen at every interface size, in both fonts", () => {
