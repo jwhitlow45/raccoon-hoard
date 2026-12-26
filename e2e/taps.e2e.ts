@@ -2006,6 +2006,28 @@ describe("what a press brings", () => {
       }
     });
 
+    test(`a double tap on New page's Cancel goes back to the list and opens no page of it, at ${size.width} px`, async () => {
+      const w = await table();
+      for (const title of ["Old Tam", "Hesper Vane", "Reeve Finch", "Sabine Korr", "Tobben Lusk", "Maren Vosk", "Ilse Corrow", "Ferryman Doole"]) await newPage(w.dm, w.id, "person", title);
+      const { context, page } = await open(size, `/c/${w.id}/people`, w.dm);
+      try {
+        await press(size, page.getByRole("link", { name: "New person", exact: true }));
+        const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+        const spot = await spotOf(cancel);
+        await holdClock(page);
+        await pressSpot(page, size, spot);
+        const row = page.getByRole("main").getByRole("listitem");
+        await row.nth(7).waitFor();
+        const under = (await row.evaluateAll((rows) => (rows as unknown as Array<{ getBoundingClientRect(): { top: number; bottom: number } }>).map((el) => el.getBoundingClientRect()).map(({ top, bottom }) => [top, bottom] as const))).some(([top, bottom]) => top < spot.y && spot.y < bottom);
+        assert.ok(under, "a row came up under the tap");
+        await pressSpot(page, size, spot);
+        await sleep(300);
+        assert.equal(new URL(page.url()).pathname, `/c/${w.id}/people`);
+      } finally {
+        await context.close();
+      }
+    });
+
     test(`a second tap where Try again brought the list opens no page of it, at ${size.width} px`, async () => {
       const w = await table();
       for (const title of ["Heron Tower", "The Docks", "Old Mill"]) await newPage(w.dm, w.id, "place", title);
