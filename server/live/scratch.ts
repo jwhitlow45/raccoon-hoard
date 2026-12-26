@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { liveDoc } from "#shared/live/liveDoc.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
 import { boundedApply, ConflictsPastBound } from "./conflicts.ts";
 
@@ -49,7 +50,7 @@ export type ScratchMade = { ok: true; scratch: Scratch } | { ok: false; why: "in
  * room writes as it, and a tab's struct there would pass for a correction.
  */
 export function makeScratch(state: Uint8Array | null, update: Uint8Array, clientId: number): ScratchMade {
-  const ydoc = new Y.Doc({ gc: false });
+  const ydoc = liveDoc({ gc: false });
   // Defined first, so an update naming the fragment by its root name finds this type.
   const fragment = ydoc.getXmlFragment(BODY_FRAGMENT);
   if (state !== null) {
