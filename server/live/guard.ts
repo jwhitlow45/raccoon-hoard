@@ -81,6 +81,7 @@ export type ActionBlocks = { taken: ReadonlyMap<string, readonly BlockId[]>; blo
 const HEAD = 10;
 const [LEN, CHARGE, TIME_HI, TIME_LO, FROM, ACTION, NUMBERS, DOCS, RANGES, SECRETS] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 const TWO_32 = 2 ** 32;
+const WORD_MAX = TWO_32 - 1;
 const MIN_WORDS = 256;
 
 /** One room's records, packed. */
@@ -121,12 +122,17 @@ export class GuardRecords {
     this.#lost.delete(sub);
   }
 
-  /** Keeps a relay's record, the oldest going first past the bound. A record past the bound alone is lost at once, and the others stay. */
+  /**
+   * Keeps a relay's record, the oldest going first past the bound. A record
+   * past the bound alone is lost at once, and the others stay. So is one
+   * holding a value past 32 bits, a tab, a number or an ID, which a packed
+   * word would wrap into another (LIVE-ASTRA-02).
+   */
   record(relay: RelayRecord): void {
     this.#age();
     const words = this.#pack(relay);
-    const charge = words[CHARGE]!;
-    if (charge > RECORDS_MAX_BYTES) {
+    const charge = words?.[CHARGE] ?? Number.POSITIVE_INFINITY;
+    if (words === null || charge > RECORDS_MAX_BYTES) {
       for (const [sub, n] of relay.numbers) this.#lose(sub, n);
       return;
     }
@@ -209,7 +215,7 @@ export class GuardRecords {
     return i;
   }
 
-  #pack(relay: RelayRecord): Uint32Array {
+  #pack(relay: RelayRecord): Uint32Array | null {
     const out: number[] = new Array(HEAD).fill(0);
     let charge = RECORD_BYTES;
     const time = this.#now();
@@ -241,7 +247,7 @@ export class GuardRecords {
     }
     out[LEN] = out.length;
     out[CHARGE] = charge;
-    return Uint32Array.from(out);
+    return out.every((v) => Number.isInteger(v) && v >= 0 && v <= WORD_MAX) ? Uint32Array.from(out) : null;
   }
 
   #numberAt(at: number, sub: number): number | null {

@@ -14,8 +14,14 @@
  * that does not parse answer `invalid`, as do bytes left at the end. A
  * varuint past 53 bits and a length past the bytes left answer `invalid`
  * too, and no loop turns more often than the bytes it reads allow, so
- * hostile bytes can neither hang the reader nor make it allocate.
+ * hostile bytes can neither hang the reader nor make it allocate. A
+ * client, a clock or a range's end past 32 bits answers `invalid`, since
+ * Yjs draws 32-bit clients and the guard packs IDs in 32-bit words
+ * (LIVE-ASTRA-02).
  */
+
+/** The largest client or clock an ID may hold, and one past it the furthest a range or a client's structs may end. */
+const ID_MAX = 2 ** 32 - 1;
 
 /** What a preflight found: the counts, or why it stopped. */
 export type Counted = { ok: true; structs: number; ranges: number } | { ok: false; why: "invalid" | "past" };
@@ -191,28 +197,30 @@ class Reader {
   }
 }
 
-/** For each client: its struct count, the client, its first clock, then each struct (lazyStructReaderGenerator in yjs's utils/updates.js). */
+/**
+ * For each client: its struct count, the client, its first clock, then
+ * each struct (lazyStructReaderGenerator in yjs's utils/updates.js). A
+ * string's length is counted by its bytes, which no UTF-16 length passes.
+ */
 function readStructs(r: Reader, tally: Tally): void {
   const clients = r.uint();
   for (let c = 0; c < clients; c++) {
     const structs = r.uint();
-    r.uint();
-    r.uint();
+    readId(r);
+    let end = readId(r);
     for (let s = 0; s < structs; s++) {
       tally.struct();
-      readStruct(r);
+      end += readStruct(r);
+      if (end > ID_MAX + 1) throw INVALID;
     }
   }
 }
 
-/** One struct, read as yjs's readClientsStructRefs and readItemContent read it with UpdateDecoderV1. */
-function readStruct(r: Reader): void {
+/** One struct, read as yjs's readClientsStructRefs and readItemContent read it with UpdateDecoderV1, and its length, at most. */
+function readStruct(r: Reader): number {
   const info = r.byte();
   const ref = info & 0x1f;
-  if (ref === GC_REF) {
-    r.uint();
-    return;
-  }
+  if (ref === GC_REF) return r.uint();
   if (ref !== DELETED_REF && ref !== STRING_REF && ref !== FORMAT_REF && ref !== TYPE_REF && ref !== ANY_REF) throw INVALID;
   // The origin's ID, then the right origin's, each a client and a clock.
   if ((info & 0x80) !== 0) skipId(r);
@@ -225,31 +233,41 @@ function readStruct(r: Reader): void {
   }
   switch (ref) {
     case DELETED_REF:
-      r.uint();
-      break;
-    case STRING_REF:
-      r.skipBytes();
-      break;
+      return r.uint();
+    case STRING_REF: {
+      const bytes = r.uint();
+      r.skip(bytes);
+      return bytes;
+    }
     case FORMAT_REF:
       // A key, then a value yjs parses as JSON. Bytes that are not JSON pass here and fail at the apply.
       r.skipBytes();
       r.skipBytes();
-      break;
+      return 1;
     case TYPE_REF: {
       const type = r.uint();
       if (type === XML_ELEMENT_TYPE) r.skipBytes();
       else if (type !== XML_TEXT_TYPE) throw INVALID;
-      break;
+      return 1;
     }
-    case ANY_REF:
-      skipAnys(r, r.uint());
-      break;
+    default: {
+      const count = r.uint();
+      skipAnys(r, count);
+      return count;
+    }
   }
 }
 
+/** A client or a clock, at most 32 bits. */
+function readId(r: Reader): number {
+  const value = r.uint();
+  if (value > ID_MAX) throw INVALID;
+  return value;
+}
+
 function skipId(r: Reader): void {
-  r.uint();
-  r.uint();
+  readId(r);
+  readId(r);
 }
 
 /**
@@ -318,12 +336,11 @@ function skipAnys(r: Reader, count: number): void {
 function readDeleteSet(r: Reader, tally: Tally): void {
   const clients = r.uint();
   for (let c = 0; c < clients; c++) {
-    r.uint();
+    readId(r);
     const ranges = r.uint();
     for (let i = 0; i < ranges; i++) {
       tally.range();
-      r.uint();
-      r.uint();
+      if (readId(r) + r.uint() > ID_MAX + 1) throw INVALID;
     }
   }
 }
@@ -331,5 +348,8 @@ function readDeleteSet(r: Reader, tally: Tally): void {
 /** A state vector: its client count, then each client and its clock (readStateVector in yjs's utils/encoding.js). It counts nothing. */
 function readStateVector(r: Reader): void {
   const clients = r.uint();
-  for (let c = 0; c < clients; c++) skipId(r);
+  for (let c = 0; c < clients; c++) {
+    readId(r);
+    if (r.uint() > ID_MAX + 1) throw INVALID;
+  }
 }
