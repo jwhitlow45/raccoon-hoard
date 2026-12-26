@@ -47,6 +47,23 @@ describe("the guard refuses", () => {
     assert.deepEqual(secrets(w), ["cdef"]);
   });
 
+  test("D1 with typing: a letter typed into a block an action took, whose relay reaches the typing tab before the answer, is refused and never goes silently (EDIT-OPUS-18, D-261225-39)", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh"] });
+    assert.ok(w.type(B, "body", 1, 2, "x"));
+    assert.ok(w.makeSecret(A, 1, 0, null));
+    w.send(A);
+    w.process(A);
+    w.send(B);
+    w.process(B);
+    // A's relay comes first, deletes the block in B's tab and collects the letter, then the room's answer.
+    w.deliver(B);
+    assert.equal(w.tabText(B, "body"), "abgh");
+    w.deliver(B);
+    holds(w, [/room waiting tab 1's edit 1 of body/, /room stale tab 1's copy edit/, /tab 1 answered stale \(copy\)/]);
+    assert.equal(w.text("body"), "abgh");
+    assert.deepEqual(secrets(w), ["cdef"]);
+  });
+
   test("D2: an action on a block whose words a second move it had not seen put back in public", () => {
     const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh", "ij"] });
     w.cut(A, "body", 1, 0, 4);

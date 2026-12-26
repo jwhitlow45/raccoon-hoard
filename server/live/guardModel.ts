@@ -1075,7 +1075,12 @@ export class World {
         }
         const touching = changes.filter((c) => c.docs.has(doc));
         if (touching.length === 0) continue;
-        parts.push({ doc, update: Y.encodeStateAsUpdate(ydoc, Y.encodeStateVector(held.get(doc)! as unknown as Y.Doc)), base: touching[0]!.docs.get(doc)!.pre, own: Y.mergeDeleteSets(touching.map((c) => c.docs.get(doc)!.own)) });
+        const updates = touching.map((c) => c.docs.get(doc)!.update);
+        const own = Y.mergeDeleteSets(touching.map((c) => c.docs.get(doc)!.own));
+        // The room's difference only while the document holds all the changes put in: a relay that took a block away
+        // leaves their words collected, and the difference would carry nothing the guard can refuse (D-261225-39).
+        const update = whole(ydoc, updates, own) ? Y.encodeStateAsUpdate(ydoc, Y.encodeStateVector(held.get(doc)! as unknown as Y.Doc)) : Y.mergeUpdates(updates);
+        parts.push({ doc, update, base: touching[0]!.docs.get(doc)!.pre, own });
       }
       if (parts.length === 0 && added.length === 0 && deleted.length === 0) continue;
       // A device copy keeps each change's flag beside `base` and `own`, and the edit is typed only if all of them are.
@@ -1131,6 +1136,26 @@ function viewCounts(tab: Tab): Map<string, number> {
   const counts = new Map<string, number>();
   for (const doc of tab.docs.values()) for (const c of textOf(doc.getXmlFragment(BODY_FRAGMENT))) counts.set(c, (counts.get(c) ?? 0) + 1);
   return counts;
+}
+
+/**
+ * Whether a document still holds everything `updates` put in, but for what
+ * `own`, the tab's own deletions since, took out (D-261225-39), as the
+ * tab's `whole()` asks it. Words another relay took away are gone from it,
+ * so the tab sends the changes' own bytes and the room sees them.
+ */
+function whole(doc: Y.Doc, updates: readonly Uint8Array[], own: DeleteSet): boolean {
+  const gone = Y.createDeleteSetFromStructStore(doc.store);
+  return updates.every((update) =>
+    Y.decodeUpdate(update).structs.every((s) => {
+      if (s instanceof Y.Skip) return true;
+      for (let clock = s.id.clock; clock < s.id.clock + s.length; clock++) {
+        const id = Y.createID(s.id.client, clock);
+        if (Y.isDeleted(gone, id) && !Y.isDeleted(own, id)) return false;
+      }
+      return true;
+    }),
+  );
 }
 
 /**

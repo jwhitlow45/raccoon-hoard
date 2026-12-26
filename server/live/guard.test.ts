@@ -218,6 +218,26 @@ describe("a live edit", () => {
     gone.meet(A, 1);
     assert.ok(!gone.saw(A, A, 0, 2), "a relay from before the room met it");
   });
+
+  test("has not seen a relay whose record went by age or past the bound, though every record left is its own tab's (ruling 54)", () => {
+    let now = 0;
+    const r = new GuardRecords(() => now);
+    r.meet(A, 0);
+    r.meet(B, 0);
+    r.record({ from: B, numbers: [[A, 1], [B, 1]], changed: ["body"], took: [] });
+    now = RECORD_MS / 2;
+    r.record({ from: A, numbers: [[A, 2], [B, 2]], changed: ["body"], took: [] });
+    assert.ok(!r.saw(A, A, 0, 2), "another tab's relay, kept");
+    now = RECORD_MS + 1;
+    assert.ok(!r.saw(A, A, 0, 2), "the same relay once its record went by age");
+    assert.ok(r.saw(A, A, 1, 2), "above it, its own relay alone");
+    // A record past the bound alone is lost at once, and its tab's own next relay is all that is left.
+    const names = Math.ceil((RECORDS_MAX_BYTES - RECORD_BYTES) / NAME_BYTES);
+    r.record({ from: B, numbers: [[A, 3], [B, 3]], changed: Array.from({ length: names }, (_, i) => `d${i}`), took: [] });
+    r.record({ from: A, numbers: [[A, 4], [B, 4]], changed: ["body"], took: [] });
+    assert.ok(!r.saw(A, A, 2, 4), "a relay whose record the bound lost");
+    assert.ok(r.saw(A, A, 3, 4), "above it, its own relay alone");
+  });
 });
 
 describe("the readers of a move", () => {
