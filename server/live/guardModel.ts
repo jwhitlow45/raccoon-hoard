@@ -630,7 +630,7 @@ export class World {
           tab.rev = Math.max(tab.rev, msg.rev);
           for (const doc of msg.took) tab.undo.get(doc)?.clear();
         }
-        this.#render(tab);
+        this.#render(tab, true);
         return;
       case "accepted": {
         const sent = tab.edits.get(msg.n);
@@ -1123,7 +1123,7 @@ export class World {
     tab.rev = Math.max(tab.rev, msg.rev);
     tab.last = msg.last;
     tab.waitingAction = null;
-    this.#render(tab);
+    this.#render(tab, true);
   }
 
   /**
@@ -1132,12 +1132,15 @@ export class World {
    * into the text before it and deletes it (y-prosemirror's issue 160). Those writes are the tab's own local
    * transactions, so they are kept as a change, as every local transaction is (Appendix K): left out, the moved
    * letters stood under IDs no waiting change named, and bytes that took them kept no copy, which the silent property
-   * found once its sessions held an empty block (EDIT-OPUS-43).
+   * found once its sessions held an empty block (EDIT-OPUS-43). The change is typed by what it wrote, as every change
+   * is (D-261225-37): untyped, a moved letter made an honest action elsewhere meet the conflict words, and the move
+   * deletes what it copies in the same change, so the guard still sees that deletion meet another's (LIVE-ASTRA-26).
+   * `typing` is false for a drawing right after an undo, a redo or a paste, since those changes are never typed.
    */
-  #render(tab: Tab): void {
+  #render(tab: Tab, typing: boolean): void {
     const t = this.tabs.indexOf(tab);
     for (const id of [...tab.docs.keys()]) {
-      if (this.#capture(tab, [id], () => void pmOf(tab, id), null)) this.log.push(`tab ${t} binding moves its own text in ${id}: ${this.tabText(t, id)}`);
+      if (this.#capture(tab, [id], () => void pmOf(tab, id), null, typing)) this.log.push(`tab ${t} binding moves its own text in ${id}: ${this.tabText(t, id)}`);
     }
   }
 

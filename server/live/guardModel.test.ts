@@ -727,6 +727,35 @@ describe("the binding's drawing", () => {
     assert.ok((w.told.get(B) ?? []).some((shown) => shown.split("\n").includes("cy")), `B's refusal shows y's block\n${w.log.join("\n")}`);
     assert.ok(w.log.includes("tab 1 binding moves its own text in body: xabcygh"), w.log.join("\n"));
   });
+
+  test("is typed by what it wrote: a moved letter leaves the mark, so an action elsewhere that had not seen it passes once it is a copy, and two moved words move it (LIVE-ASTRA-26, ruling 142)", () => {
+    for (const [words, answer] of [["y", /^room pass tab 2's copy edit 2 \(action\)/], ["y z", /^room stale tab 2's copy edit 2 \(action\)/]] as const) {
+      const w = new World({ guard: newGuard, tabs: 3, body: ["ab", "c", "de", "fghi"] });
+      const up = (t: number) => {
+        w.send(t);
+        while (w.tabs[t]!.outbox.length > 0) w.process(t);
+      };
+      // A and B cut the same words at once, which sets the mark, and every tab sees it.
+      assert.ok(w.cut(A, "body", 3, 0, 2));
+      assert.ok(w.cut(B, "body", 3, 0, 2));
+      up(A);
+      up(B);
+      for (const t of [A, B, C]) catchUp(w, t);
+      assert.ok(w.addText(B, "body", 1, words));
+      up(B);
+      catchUp(w, A);
+      catchUp(w, C);
+      assert.ok(w.makeSecret(C, 2, 0, null));
+      w.send(C);
+      // B draws, and its drawing reaches the room before C's action, which had not seen it.
+      catchUp(w, B);
+      assert.deepEqual(w.tabs[B]!.pending.map((change) => change.typed), [words === "y"], words);
+      up(B);
+      while (w.tabs[C]!.outbox.length > 0) w.process(C);
+      holds(w, [/^room waiting tab 2's edit 1 \(action\)/, answer]);
+      assert.equal((w.told.get(C) ?? []).length, words === "y" ? 0 : 2, `the conflict words for C\n${w.log.join("\n")}`);
+    }
+  });
 });
 
 describe("the typed flag", () => {
