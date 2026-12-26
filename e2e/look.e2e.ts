@@ -204,13 +204,13 @@ describe("every screen at every interface size, in both fonts", () => {
 /**
  * What breaks badly where a page is named in `text`: a cover apart from the
  * name's first word, an icon apart from its last, words after either that a
- * line starts with a space, and a line not as tall as the rest. `ran` says
- * whether the name went over a line's end from the line of the words before
- * it.
+ * line starts with a space, a line under the name that runs past its words,
+ * and a line not as tall as the rest. `ran` says whether the name went over
+ * a line's end from the line of the words before it.
  */
 function nameBreaks(text: unknown): { wrong: string[]; ran: boolean } {
   type Rect = { left: number; right: number; top: number; bottom: number };
-  type Node = { textContent: string; className: string; previousSibling: Node | null; nextSibling: Node | null; getBoundingClientRect(): Rect; querySelector(s: string): Node | null; querySelectorAll(s: string): ArrayLike<Node>; closest(s: string): Node | null };
+  type Node = { textContent: string; className: string; previousSibling: Node | null; nextSibling: Node | null; getBoundingClientRect(): Rect; getClientRects(): ArrayLike<Rect>; querySelector(s: string): Node | null; querySelectorAll(s: string): ArrayLike<Node>; closest(s: string): Node | null };
   type Range = { setStart(n: Node, i: number): void; setEnd(n: Node, i: number): void; getClientRects(): ArrayLike<Rect> };
   const w = globalThis as unknown as { document: { createRange(): Range; createTreeWalker(root: Node, what: number): { nextNode(): Node | null } }; getComputedStyle(el: Node): { lineHeight: string; getPropertyValue(name: string): string } };
   const root = text as Node;
@@ -242,6 +242,10 @@ function nameBreaks(text: unknown): { wrong: string[]; ran: boolean } {
     if (cover !== undefined && !sameLine(cover, first.at)) wrong.push("the cover stands apart from the name");
     const icon = line.querySelector("svg")?.getBoundingClientRect();
     if (icon === undefined || !sameLine(icon, last.at)) wrong.push("the icon stands apart from the name");
+    for (const part of Array.from(line.querySelector(".hoard-link-name")?.getClientRects() ?? [])) {
+      const words = named.filter((letter) => letter.is !== " " && sameLine(letter.at, part)).map((letter) => letter.at.right);
+      if (words.length > 0 && part.right - Math.max(...words) > 1) wrong.push("the line under the name runs past its words");
+    }
     const edge = line.getBoundingClientRect();
     if (!sameLine(after.at, icon ?? last.at) && after.at.left - edge.left > 1) wrong.push(`a line starts with a space before "${after.is}"`);
     const lines = (edge.bottom - edge.top) / zoom / Number.parseFloat(w.getComputedStyle(line).lineHeight);
