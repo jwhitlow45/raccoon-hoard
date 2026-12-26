@@ -382,7 +382,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
     }
   };
   const status = pageStatus(page, dmCount);
-  const waits = textWaits(state);
+  const waits = textWaits(state) || saveStatus?.keeps === true;
   const autosave = pageStatusLine(saveStatus, { writes: writing(state), waits });
   const namesValues = archived || preview ? null : values;
   const panel = (part: "all" | "fields" | "links") => <PropertiesPanel store={store} state={state} dmCount={dmCount} calls={calls} role={role} part={part} sharing={shared} values={namesValues} valuesState={valuesState} />;

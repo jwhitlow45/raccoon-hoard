@@ -1634,11 +1634,12 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
       try {
         await editorReady(page);
         // Each write waits until it is let go, and then the server has no room for it.
-        let refuse = () => {};
+        const held: Array<() => void> = [];
         await page.route("**/properties", async (route) => {
-          await new Promise<void>((go) => (refuse = go));
+          await new Promise<void>((go) => held.push(go));
           await route.fulfill({ status: 409, json: { error: "page_space" } });
         });
+        const refuse = async () => (await waitFor("a write", () => held.shift()))();
         const heights = async (words: string) => {
           await says(page, words);
           const read: number[] = [];
@@ -1665,12 +1666,21 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
           });
         };
         await check("Saved", () => save(page.getByRole("textbox", { name: "Title", exact: true }), `${made.title} II`));
-        refuse();
-        // The title waits, refused, while another name is on its way.
-        await check("Not saved yet", async () => {
+        await refuse();
+        const adds = async () => {
           await page.getByRole("button", { name: "Add a name", exact: true }).click();
           await save(page.getByRole("textbox", { name: "Other name" }), "The Ferrier");
-        });
+        };
+        // The title waits, refused, while another name is on its way.
+        await check("Not saved yet", adds);
+        await refuse();
+        // Refused again as the page opens anew, the title is kept in a line over the page's words.
+        await page.setViewportSize({ width: LAPTOP.width, height: LAPTOP.height });
+        await page.reload();
+        await editorReady(page);
+        await refuse();
+        await page.getByRole("button", { name: "Copy my text", exact: true }).waitFor();
+        await check("Not saved yet", adds);
       } finally {
         await done(context);
       }
