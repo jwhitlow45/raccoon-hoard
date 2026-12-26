@@ -737,6 +737,9 @@ describe("narrow screens", () => {
         await page.locator("#day-one-name").waitFor();
         const type = page.locator("#day-one-type");
         assert.deepEqual([await type.isDisabled(), await type.getAttribute("data-off")], [true, ""], "a list that can't be opened is drawn as off");
+        const first = page.locator("#day-one-name");
+        await first.focus();
+        assert.deepEqual([await first.isDisabled(), await first.isEditable(), await first.getAttribute("data-off")], [false, false, ""], "a name that can't be typed is drawn as off beside it, and keeps the focus");
         await layoutOk(page, size, "day-one-archived");
 
         // A campaign made for this width and deleted, with the longest name.

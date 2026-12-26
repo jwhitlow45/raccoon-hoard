@@ -65,8 +65,13 @@ export const breaksAnywhere: CSSProperties = { overflowWrap: "anywhere", minWidt
 
 type InputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "id" | "style">;
 
-/** A text field with its label above, and its error below, which the field names as its description. */
-export function TextField({ id, label, error, after, inputRef, ...input }: InputProps & { id: string; label: string; error?: FormError | null; after?: ReactNode; inputRef?: Ref<HTMLInputElement> }) {
+/**
+ * A text field with its label above, and its error below, which the field
+ * names as its description. One nobody can type in now is drawn as `off`.
+ * With `readOnly` beside it, rather than `disabled`, it keeps the focus, so
+ * its value can still be read.
+ */
+export function TextField({ id, label, error, off = false, after, inputRef, ...input }: InputProps & { id: string; label: string; error?: FormError | null; off?: boolean; after?: ReactNode; inputRef?: Ref<HTMLInputElement> }) {
   const mine = error && error.field === id ? error : null;
   const errorId = `${id}-error`;
   return (
@@ -77,7 +82,7 @@ export function TextField({ id, label, error, after, inputRef, ...input }: Input
         aria-invalid={mine ? true : undefined}
         aria-describedby={mine ? errorId : undefined}
         {...input}
-        {...fieldLook({ wrong: mine !== null })}
+        {...fieldLook({ wrong: mine !== null, off })}
       />
       {after}
       {mine && (

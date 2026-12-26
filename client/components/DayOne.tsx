@@ -275,7 +275,7 @@ function AddPageStep({ campaign, began, dmCount, current, retry }: { campaign: P
     <form {...guard} onSubmit={(e) => void add(e)} noValidate style={{ ...stepParts, gap: gap.between }}>
       <Row align="flex-end">
         <div style={{ flex: "1 1 200px", minWidth: 0 }}>
-          <TextField id="day-one-name" label="Name" placeholder="Maren Vosk" autoComplete="off" readOnly={archived} value={title} onChange={(e) => setTitle(e.target.value)} error={error} inputRef={titleRef} />
+          <TextField id="day-one-name" label="Name" placeholder="Maren Vosk" autoComplete="off" readOnly={archived} off={archived} value={title} onChange={(e) => setTitle(e.target.value)} error={error} inputRef={titleRef} />
         </div>
         <Field id="day-one-type" label="Type" style={{ flex: "0 1 160px" }}>
           <select id="day-one-type" disabled={archived} value={type} onChange={(e) => setType(e.target.value as PageType)} {...selectLook({ off: archived })}>
