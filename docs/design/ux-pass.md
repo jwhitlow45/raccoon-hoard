@@ -529,8 +529,10 @@ one somebody came for.
 - **Words and icons without a box hang.** Their letters or their drawing stand
   on the column's edge, and the target reaches past it. `data-hangs` marks
   them for the layout checks (`e2e/layout.ts`).
-- **A row's arrow comes last,** with the value or the count right before it.
-  Other buttons of the row stand on a line of their own under it.
+- **An arrow comes last in what it goes with,** with the value or the count
+  right before it. Other buttons of the row stand after the arrow where a list
+  is wide, as in the Trash, or on a line of their own under it, from the edge
+  of the row's words.
 - **44 px to tap, and 4 px between two targets.** Three places keep a size of
   their own: the icons of the formatting bar touch, as one set, and are 36 px
   wide at the least beside a mouse alone, before their row breaks, but on a

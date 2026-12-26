@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { Campaign, Role } from "#shared/campaigns.ts";
 import type { TrashRow } from "#shared/pages.ts";
 import { AskStep } from "../components/AskStep.tsx";
@@ -6,7 +6,7 @@ import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { StatusLine } from "../components/Form.tsx";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
-import { PageEntry } from "../components/PageEntry.tsx";
+import { entryWordsStart, PageEntry } from "../components/PageEntry.tsx";
 import { usePressGuard } from "../components/rowsInPlace.ts";
 import { TryAgain } from "../components/TryAgain.tsx";
 import { ApiError, deletePageForGood, listTrash, restorePage } from "../lib/api.ts";
@@ -19,6 +19,7 @@ import { onShown } from "../lib/readsAgain.ts";
 import { sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, gap, leading, radius, space } from "../lib/theme.ts";
 import { deletedForGoodWords, deleteNowWords, notInTrashWords, restoredWords, TRASH_WORDS, trashRowWords } from "../lib/trashWords.ts";
+import { useColumn } from "../lib/useColumn.ts";
 import { DOING } from "../lib/working.ts";
 
 type Listed = { status: "loading" } | { status: "failed"; error: unknown } | { status: "ready"; rows: TrashRow[] } | { status: "stopped" };
@@ -183,29 +184,34 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
         <ul {...guard} style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.within }}>
           {listed.rows.map((row) => (
             <li key={row.id} style={{ display: "flex", flexDirection: "column", gap: gap.within, padding: `${space(2)}px ${space(3)}px`, borderRadius: radius.md, background: color.surface, border: `1px solid ${color.border}`, minWidth: 0 }}>
-              <PageEntry campaignId={campaign.id} pageId={row.id} type={row.type} cover={row.cover} size={AVATAR.trash} title={row.title} lines={trashRowWords(row).map((words) => <span key={words}>{words}</span>)} go="line" covers={covers} />
-              {acts && (
-                // On a line of their own, since the arrow ends the title's, and one at each end.
-                <Foot
-                  far={
-                    <Button
-                      kind="remove"
-                      sign="trash-2"
-                      aria-expanded={step === row.id}
-                      onClick={(e) => {
-                        opener.current = e.currentTarget;
-                        setStep(step === row.id ? null : row.id);
-                      }}
+              <WordsAndActs
+                narrow={narrow}
+                wordsStart={entryWordsStart(AVATAR.trash, covers)}
+                words={(style) => <PageEntry campaignId={campaign.id} pageId={row.id} type={row.type} cover={row.cover} size={AVATAR.trash} title={row.title} lines={trashRowWords(row).map((words) => <span key={words}>{words}</span>)} go="line" covers={covers} style={style} />}
+                acts={
+                  acts && (
+                    <Foot
+                      far={
+                        <Button
+                          kind="remove"
+                          sign="trash-2"
+                          aria-expanded={step === row.id}
+                          onClick={(e) => {
+                            opener.current = e.currentTarget;
+                            setStep(step === row.id ? null : row.id);
+                          }}
+                        >
+                          {TRASH_WORDS.deleteNow}
+                        </Button>
+                      }
                     >
-                      {TRASH_WORDS.deleteNow}
-                    </Button>
-                  }
-                >
-                  <Button aria-busy={busy.get(row.id) === "restore" || undefined} doing={DOING.restore} onClick={() => void act(row, "restore")}>
-                    {TRASH_WORDS.restore}
-                  </Button>
-                </Foot>
-              )}
+                      <Button aria-busy={busy.get(row.id) === "restore" || undefined} doing={DOING.restore} onClick={() => void act(row, "restore")}>
+                        {TRASH_WORDS.restore}
+                      </Button>
+                    </Foot>
+                  )
+                }
+              />
               {acts && step === row.id && (
                 <AskStep
                   key={row.id}
@@ -224,6 +230,29 @@ export function Trash({ campaign, role, narrow, retry }: { campaign: Pick<Campai
         </ul>
       )}
     </PageColumn>
+  );
+}
+
+/**
+ * A trashed page's words and its buttons. They share a line where the list
+ * is wide, so a row is as tall as its words. In a narrow column the buttons
+ * stand under the words, **Restore** on the words' edge and **Delete now** at
+ * the row's end, or from the row's edge where they don't fit from there.
+ */
+function WordsAndActs({ narrow, wordsStart, words, acts }: { narrow: boolean; wordsStart: number; words: (style: CSSProperties) => ReactNode; acts: ReactNode }) {
+  const row = useRef<HTMLDivElement>(null);
+  const under = useColumn(row, narrow);
+  return (
+    <div ref={row} style={{ display: "flex", flexDirection: under ? "column" : "row", alignItems: under ? "stretch" : "center", gap: under ? gap.within : space(3), minWidth: 0 }}>
+      {words(under ? {} : { flex: "1 1 0" })}
+      {acts && (
+        // The empty part is as high as nothing, so a line it has for itself is not seen.
+        <div style={{ display: "flex", flexWrap: "wrap", flex: "0 0 auto", minWidth: 0 }}>
+          {under && <span style={{ flex: `0 0 ${wordsStart}px` }} />}
+          <div style={{ flex: "1 1 auto", minWidth: 0 }}>{acts}</div>
+        </div>
+      )}
+    </div>
   );
 }
 

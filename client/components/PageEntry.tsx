@@ -14,6 +14,12 @@ import { MARK } from "./sectionIcons.ts";
 /** The height of the name and one line under it, a little less than the target, which holds it in its middle. */
 const TWO_LINES = 2 * lineHeight;
 
+/** The room between the cover, or the mark, and the words of an entry that goes elsewhere. */
+const goGap = (covers: boolean) => (covers ? space(3) : space(2));
+
+/** How far in the words of an entry that goes elsewhere start, past a cover `size` px wide or, in a list without covers, a type's mark. */
+export const entryWordsStart = (size: number, covers: boolean) => (covers ? size : MARK) + goGap(covers);
+
 /**
  * A page in a list that says something of it, as **Trash**, **Who knows
  * what** and **Linked from** do: its cover, or its type's mark in the
@@ -36,7 +42,7 @@ export function PageEntry({ campaignId, pageId, type, cover, size, title, mark =
   // Beside a cover and the arrow, a word of twelve letters is too long for the line at a larger size there.
   const roomy = useLayoutFrom(layout.smallestPhone);
   const slot = covers ? size : MARK;
-  const between = go === undefined ? gap.within : covers ? space(3) : space(2);
+  const between = go === undefined ? gap.within : goGap(covers);
   const own: CSSProperties = { gap: between, minWidth: 0, ...style };
   const look =
     go === "row"
