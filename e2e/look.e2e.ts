@@ -1172,7 +1172,49 @@ describe("the controls at every interface size", () => {
     });
   }
 
-  test("the phone's bar is one row that scrolls sideways in a layout under 320 px, and so are a table's buttons on a 320 px phone, each faded at its end while more come", async () => {
+  test("the text bar's icons take one row, or two that look meant, at every width and size, and one that scrolls where they would take three, with a finger's at 44 px", async () => {
+    /** How many controls each of the bar's rows holds, the least width of an icon in the layout, and whether the row scrolls sideways. */
+    const rowsOf = (page: Page, scale: number) =>
+      page.getByRole("combobox", { name: "Text style" }).evaluate((select, by) => {
+        type El = { tagName: string; children: ArrayLike<El>; parentElement: El; hasAttribute(name: string): boolean; getBoundingClientRect(): { top: number; width: number } };
+        const row = (select as unknown as El).parentElement;
+        const controls = Array.from(row.children).filter((one) => ["BUTTON", "SELECT"].includes(one.tagName));
+        const tops = controls.map((one) => Math.round(one.getBoundingClientRect().top));
+        const icons = controls.filter((one) => one.tagName === "BUTTON").map((one) => Math.round((one.getBoundingClientRect().width / by) * 10) / 10);
+        return { rows: [...new Set(tops)].map((top) => tops.filter((other) => other === top).length), icon: Math.min(...icons), scrolls: row.hasAttribute("data-scrolls-sideways") };
+      }, scale / 100);
+    const wrong: string[] = [];
+    const found = new Map<string, Awaited<ReturnType<typeof rowsOf>>>();
+    for (const [size, sizes] of [
+      [PHONE, [[320, 640], [360, 740], [390, 844]]],
+      [LAPTOP, [[768, 1024], [1024, 768], [1280, 800], [1440, 900]]],
+    ] as const) {
+      const { context, page } = await openContext(size);
+      try {
+        for (const scale of [100, 115, 130] as const) {
+          await opened(page, "page-plain", scale);
+          await page.getByRole("textbox", { name: "Page text" }).locator("p").last().click();
+          for (const [width, height] of sizes) {
+            await page.setViewportSize({ width, height });
+            await settledLook(page);
+            const bar = await rowsOf(page, scale);
+            const where = `${width} px at ${scale}%`;
+            found.set(where, bar);
+            if (bar.rows.length > 2 || Math.min(...bar.rows) < 3) wrong.push(`${where}: rows of ${bar.rows.join(" and ")}`);
+            if (bar.icon < (size.phone ? 44 : 36)) wrong.push(`${where}: an icon ${bar.icon} px wide`);
+            await shots.take(page, `bar-icons-${width}-${scale}`, { fullPage: false });
+          }
+        }
+      } finally {
+        await context.close();
+      }
+    }
+    assert.deepEqual(wrong, []);
+    assert.deepEqual(found.get("1280 px at 100%")?.rows, [14], "a usual laptop's in one row");
+    assert.deepEqual([found.get("320 px at 100%")?.scrolls, found.get("360 px at 100%"), found.get("390 px at 100%")], [true, { rows: [6, 8], icon: 44, scrolls: false }, { rows: [7, 7], icon: 44, scrolls: false }]);
+  });
+
+  test("the phone's bar is one row that scrolls sideways on a 320 px phone, and so are a table's buttons, each faded at its end while more come", async () => {
     const { context, page } = await openContext(SIZES[0]!);
     try {
       for (const scale of [130, 100] as const) {
@@ -1204,8 +1246,8 @@ describe("the controls at every interface size", () => {
             const row = (button as unknown as { closest(s: string): { scrollLeft: number; scrollWidth: number } }).closest("[data-scrolls-sideways]");
             row.scrollLeft = row.scrollWidth;
           });
+        assert.deepEqual(await rowOf("Undo"), { tops: 1, more: true });
         if (scale === 130) {
-          assert.deepEqual(await rowOf("Undo"), { tops: 1, more: true });
           const cut = await cutAt("Undo");
           // As much of it as half its icon or more, within the whole px that the browser gives a button's place in.
           assert.ok(cut !== null && cut.shows > 21 && cut.hidden > 17, `the row ends inside a button: ${JSON.stringify(cut)}`);
@@ -1224,8 +1266,6 @@ describe("the controls at every interface size", () => {
           assert.deepEqual(faded.in, []);
           await toEnd("Undo");
           await waitFor("the fade gone at the row's end", async () => (await rowOf("Undo"))?.more === false);
-        } else {
-          assert.equal(await rowOf("Undo"), null, "at 320 px the icons wrap, and all of them are in view");
         }
         const tables = page.getByRole("textbox", { name: "Page text" }).locator("table");
         const before = await tables.count();

@@ -61,10 +61,10 @@ second page.
 11. **Text stays tidy on narrow screens.** J: "we should just be cognizant
     of text wrapping in narrow screens and becoming ugly".
     - Tab rows and the session lane scroll sideways instead of
-      wrapping onto a second line. So does the formatting bar in a layout
-      under 320 px, where its icons would take three lines of what the
-      keyboard leaves, and a table's buttons in one under 360 px. Such a row
-      fades out at its end while more come.
+      wrapping onto a second line. So does the formatting bar where its
+      icons would take three lines of what the keyboard leaves, as on a
+      320 px phone (D-261223-625), and a table's buttons in a layout under
+      360 px. Such a row fades out at its end while more come.
     - Buttons and tabs never wrap. A label that does not fit gets a shorter
       word from the glossary, never a second line. Three kinds of button take
       one all the same, inside their box and only where a whole line is too
@@ -524,7 +524,8 @@ one somebody came for.
 - **A row's arrow comes last,** with the value or the count right before it.
   Other buttons of the row stand on a line of their own under it.
 - **44 px to tap, and 4 px between two targets.** Three places keep a size of
-  their own: the icons of the formatting bar touch, as one set, the index's
+  their own: the icons of the formatting bar touch, as one set, and are 36 px
+  wide at the least beside a mouse, before their row breaks, the index's
   rows at the side are 36 px beside a mouse and 44 px where a finger can tap,
   and a checklist's box is as tall as its line.
 - **Nothing moves under the finger.** The test: a second tap in the same

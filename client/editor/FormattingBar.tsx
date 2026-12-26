@@ -1,7 +1,7 @@
 import type { ChainedCommands, Editor } from "@tiptap/core";
 import type { Selection } from "@tiptap/pm/state";
 import { useEditorState } from "@tiptap/react";
-import { Children, Component, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { Children, Component, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "#shared/editor/extensions.ts";
 import { linkProblem, outsideHref } from "#shared/editor/links.ts";
 import type { Audience, MatchRow } from "#shared/pages.ts";
@@ -16,6 +16,7 @@ import { PageMenuList, useMenuCombobox } from "../components/PageMenuList.tsx";
 import { usePressGuard, type Guard } from "../components/rowsInPlace.ts";
 import { guardDoubleTap } from "../components/doubleTap.ts";
 import { Words } from "../components/Words.tsx";
+import { barRows, leastIcon } from "../lib/barRows.ts";
 import { cutInside } from "../lib/cutInside.ts";
 import { linkProblemWords } from "../lib/editorWords.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
@@ -24,8 +25,8 @@ import { PageMenu, rememberType } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { drawn, kinds, stateOf } from "../lib/kinds.ts";
-import { inLayout, safeArea, useLayoutFrom, useScale } from "../lib/scale.ts";
-import { color, fade, font, gap, layout, leading, space, touch, wholeLine } from "../lib/theme.ts";
+import { inLayout, layoutBox, safeArea, useScale } from "../lib/scale.ts";
+import { color, fade, font, gap, leading, space, touch, wholeLine } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { useNarrowest } from "../lib/useNarrow.ts";
@@ -62,9 +63,9 @@ export type BarImage = { open: boolean; setOpen: (open: boolean) => void; offlin
  * scrolls. On a phone it stands only over the keyboard, following the
  * visual viewport, while the text or the bar itself has the focus, and
  * takes no room in the page, so the line somebody tapped stays where it
- * was. Its buttons wrap onto another row when they do not fit, so none
- * hides past the edge, but in a layout under 320 px, where they would take
- * three: there they are one row that scrolls sideways (`OneRow`), as the
+ * was. Its buttons take a second row when they do not fit one, so none
+ * hides past the edge, but where they would take three: there, as on a
+ * 320 px phone, they are one row that scrolls sideways (`OneRow`), as the
  * table's menu is on the narrowest phones. A link's address with **Open**, **Edit** and
  * **Remove**, the link field, **Add an image** from 1,024 px, and the
  * table's menu while the cursor is in a table come in on the side that
@@ -143,7 +144,6 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
   const keyboard = useVisualViewport(keyboardHeight);
   const inView = useVisualViewport(heightInView);
   const scale = useScale();
-  const oneRow = !useLayoutFrom(layout.smallestPhone);
   const narrowest = useNarrowest();
   const bar = useRef<HTMLDivElement>(null);
   const [linkOpen, setLinkOpen] = useState(false);
@@ -187,6 +187,8 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
   // with the keyboard once that has come.
   const barGuard = usePressGuard([narrow ? (shown ? `above ${keyboard} px` : "away") : "in the page"]);
   const keep = (e: { preventDefault: () => void }) => e.preventDefault();
+  const textStyles = useRef<HTMLSelectElement>(null);
+  const icon = useIcons(bar, textStyles, narrow, [shown, scale, secret === null, image === null]);
   const hangs = useRef<HTMLParagraphElement>(null);
   const coverRef = useRef(cover);
   coverRef.current = cover;
@@ -243,10 +245,11 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
     </div>
   );
   const icons = (
-    <IconRow key="icons" narrow={narrow} oneRow={oneRow}>
+    <IconRow key="icons" narrow={narrow} {...icon}>
       <BarButton kind="act" icon="undo-2" label="Undo" beside={narrow} disabled={!state.canUndo} onMouseDown={keep} onClick={() => editor.chain().focus().undo().run()} />
       <BarButton kind="act" icon="redo-2" label="Redo" beside={narrow} disabled={!state.canRedo} onMouseDown={keep} onClick={() => editor.chain().focus().redo().run()} />
       <select
+        ref={textStyles}
         aria-label="Text style"
         {...SAVES_ITSELF}
         value={state.style}
@@ -269,6 +272,7 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
         .map((b) => (
           <BarButton key={b.key} kind="turnOn" icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} on={state.active[b.key]} onMouseDown={keep} onClick={() => makeBlock(editor, b)} />
         ))}
+      <span data-second-part="" style={{ display: "var(--bar-part, none)", flexBasis: "100%" }} />
       <BarButton kind="open" icon="link" label="Link" beside={narrow} guard={linkGuard} on={showLink} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
       {secret !== null && <BarButton kind="act" icon="lock" label={SECRET_WORDS.makeSecret} beside={narrow} disabled={state.secretOff !== null} why={state.secretOff === null ? undefined : SECRET_WORDS.makeSecretOff[state.secretOff]} onMouseDown={keep} onClick={secret.make} />}
       {BLOCKS.filter(hasIcon)
@@ -373,19 +377,60 @@ class HoldLine extends Component<{ rows: string; line: () => number | null }> {
 const buttonRow: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space(1), padding: space(1) };
 const tableLine: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space(1) };
 
-/**
- * The bar's own row of icons, with no gap between their 44 px targets,
- * since each icon already stands in room of its own, so the whole bar takes
- * as few rows as it can: one in a page's whole column (`layout.textWidth`),
- * and two in the column beside the panel at 1,280 px. For the same reason
- * it has no room at its sides, but on a phone, where it is as wide as the
- * window, whose edge would cut a focus ring that reaches 4 px past its
- * button.
- */
-function IconRow({ narrow, oneRow, children }: { narrow: boolean; oneRow: boolean; children: ReactNode }) {
-  if (oneRow) return <OneRow apart={0}>{children}</OneRow>;
-  return <div style={{ ...buttonRow, flex: "0 0 auto", gap: 0, padding: narrow ? space(1) : `${space(1)}px 0` }}>{children}</div>;
+/** How the icons stand in the bar (`barRows()`), and the least width of one. */
+type Icons = { way: ReturnType<typeof barRows>; least: number };
+
+/** Lays the icons out by the room that the `bar` has for them, before it is drawn and whenever that changes, or one of `by` does. */
+function useIcons(bar: RefObject<HTMLElement | null>, textStyles: RefObject<HTMLSelectElement | null>, narrow: boolean, by: readonly unknown[]): Icons {
+  const [way, setWay] = useState<Icons["way"]>("wrap");
+  const [least, setLeast] = useState<number>(touch);
+  useLayoutEffect(() => {
+    const el = bar.current;
+    if (el === null) return;
+    const lay = () => {
+      const select = textStyles.current;
+      const row = select?.parentElement;
+      if (!select || !row) return;
+      const controls = Array.from(row.children);
+      const buttons = (of: Element[]) => of.filter((one) => one.tagName === "BUTTON").length;
+      const { marginLeft, marginRight } = getComputedStyle(select);
+      // A finger that is one pointer of more, as on a laptop with a touch screen, needs its target too.
+      const icon = leastIcon(matchMedia("(any-pointer: coarse)").matches);
+      setLeast(icon);
+      setWay(
+        barRows(layoutBox(el.getBoundingClientRect()).width - 2 * sides(narrow), {
+          icons: buttons(controls),
+          first: buttons(controls.slice(0, controls.findIndex((one) => one.hasAttribute("data-second-part")))),
+          style: layoutBox(select.getBoundingClientRect()).width + parseFloat(marginLeft) + parseFloat(marginRight),
+          least: icon,
+        }),
+      );
+    };
+    lay();
+    return watchSize(el, lay);
+  }, [narrow, ...by]);
+  return { way, least };
 }
+
+/** The room at each side of the icons' row. A phone's is as wide as the window, whose edge would cut a focus ring that reaches 4 px past its button. */
+const sides = (narrow: boolean): number => (narrow ? space(1) : 0);
+
+/**
+ * The bar's own row of icons, with no gap between their targets, since each
+ * icon already stands in room of its own, so the whole bar takes as few rows
+ * as it can: one in a page's whole column (`layout.textWidth`), and beside a
+ * mouse, whose icons stand a little closer before the row breaks, in the
+ * column at 1,280 px too. For the same reason it has no room at its sides,
+ * but on a phone (`sides()`).
+ */
+function IconRow({ narrow, way, least, children }: { narrow: boolean; children: ReactNode } & Icons) {
+  if (way === "scroll") return <OneRow apart={0}>{children}</OneRow>;
+  const own = { "--bar-icon": `${least}px`, "--bar-part": way === "parted" ? "block" : "none" } as CSSProperties;
+  return <div style={{ ...buttonRow, ...own, flex: "0 0 auto", gap: 0, padding: `${space(1)}px ${sides(narrow)}px` }}>{children}</div>;
+}
+
+/** An icon grows from the least width it may have, by which the rows break, to a whole target. */
+const iconBox: CSSProperties = { flex: `1 1 var(--bar-icon, ${touch}px)`, minWidth: `var(--bar-icon, ${touch}px)`, maxWidth: touch };
 
 /**
  * Buttons in one row that scrolls sideways, where they would take so many
@@ -409,7 +454,8 @@ function OneRow({ apart, children }: { apart: number; children: ReactNode }) {
     const el = row.current;
     if (el === null) return;
     const given = parseFloat(getComputedStyle(el).columnGap) - apart;
-    const buttons = Array.from(el.children as HTMLCollectionOf<HTMLElement>);
+    // Without what is not drawn, which has no gap beside it.
+    const buttons = Array.from(el.children as HTMLCollectionOf<HTMLElement>).filter((one) => one.offsetWidth > 0);
     const first = buttons[0]?.offsetLeft ?? 0;
     setFurther(cutInside(buttons.map((b, i) => ({ at: space(1) + b.offsetLeft - first - i * given, wide: b.offsetWidth })), el.clientWidth));
   };
@@ -501,7 +547,7 @@ function BarButton({ kind, icon, label, beside, guard, on, disabled = false, why
           if (!disabled) onClick();
           else whenOff?.();
         }}
-        {...drawn(kinds[`${kind}Icon`], state, { userSelect: "none", WebkitTouchCallout: "none" })}
+        {...drawn(kinds[`${kind}Icon`], state, { ...iconBox, userSelect: "none", WebkitTouchCallout: "none" })}
       >
         <Icon name={icon} size={20} />
       </button>

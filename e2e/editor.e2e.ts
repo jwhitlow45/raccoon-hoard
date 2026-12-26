@@ -2676,12 +2676,14 @@ async function barOverflow(page: Page): Promise<string[]> {
 }
 
 describe("the bar in view", () => {
-  test("the bar's buttons wrap rather than scroll sideways, the bar stays at the window's top as a long page scrolls, a phone's text stays under the finger as the bar comes over the keyboard, and typing never leaves the cursor under the bar", async () => {
+  test("the bar's buttons wrap rather than scroll sideways where two rows hold them, the bar stays at the window's top as a long page scrolls, a phone's text stays under the finger as the bar comes over the keyboard, and typing never leaves the cursor under the bar", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     const made = await newPage(dm, campaign.id, "lore", "Saltmere");
     await seedBody(made.id, LONG_BODY);
     for (const size of [WIDTHS[0], PHONE, WIDTHS[3], LAPTOP]) {
+      // On the narrowest phone they would take three rows (D-261223-625).
+      const scrolls = size === WIDTHS[0];
       const { context, page } = await open(size, `/c/${campaign.id}/pages/${made.id}`, dm);
       try {
         const text = editorOf(page);
@@ -2699,7 +2701,7 @@ describe("the bar in view", () => {
           await layoutOk(page, size, "bar-long-page");
           // A focus ring reaches 4 px past its button, and the window's edge would cut it.
           const rows = await Promise.all((await page.locator(BAR_ICONS).all()).map((l) => l.boundingBox()));
-          assert.ok(rows.length > BAR_NAMES.length && rows.every((b) => b!.x >= 4 && b!.x + b!.width <= size.width - 4), `the floating bar leaves room for a focus ring at ${size.width} px (PS-06): ${JSON.stringify(rows.map((b) => b!.x))}`);
+          assert.ok(rows.length > BAR_NAMES.length && rows.every((b) => b!.x >= 4 && (scrolls || b!.x + b!.width <= size.width - 4)), `the floating bar leaves room for a focus ring at ${size.width} px (PS-06): ${JSON.stringify(rows.map((b) => b!.x))}`);
           assert.ok(before && after && Math.abs(after.y - before.y) <= 1, `the tapped text stays put at ${size.width} px (${before?.y} then ${after?.y})`);
         } else {
           await bar.waitFor();
@@ -2711,7 +2713,7 @@ describe("the bar in view", () => {
           await shots.take(page, `bar-scrolled-${size.width}`, { fullPage: false });
           await text.getByText("Paragraph 60.").click();
         }
-        assert.deepEqual(await barOverflow(page), [], `the bar at ${size.width} px`);
+        if (!scrolls) assert.deepEqual(await barOverflow(page), [], `the bar at ${size.width} px`);
         // The cursor at the end of a line, then the page scrolled so the bar covers that line.
         await text.getByText("Paragraph 60.").click();
         await lineEnd(page.keyboard);
@@ -3159,6 +3161,7 @@ describe("the bar's icons and their names", () => {
         const tip = page.getByRole("tooltip");
         for (const name of ["Bold", "Divider"]) {
           const button = page.getByRole("button", { name, exact: true });
+          await button.scrollIntoViewIfNeeded();
           const box = await button.boundingBox();
           assert.ok(box);
           const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
