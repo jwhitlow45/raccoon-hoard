@@ -230,7 +230,7 @@ test("an image added from its address shows no picture while the server fetches 
     const realDocument = (globalThis as { document?: unknown }).document;
     (globalThis as { document?: unknown }).document = {
       createElement: (tag: string) => {
-        const el = { tag, textContent: "", className: "", src: "", alt: "", type: "", setAttribute: () => undefined, append: () => undefined, addEventListener: () => undefined };
+        const el = { tag, textContent: "", className: "", src: "", alt: "", type: "", style: { setProperty: () => undefined }, setAttribute: () => undefined, append: () => undefined, addEventListener: () => undefined };
         elements.push(el);
         return el;
       },

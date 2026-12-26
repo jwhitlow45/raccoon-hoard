@@ -158,21 +158,6 @@ img.ProseMirror-separator {
   font-size: 14px;
 }
 
-/* Words without a box, as Button's own way out, its target 8 px from the box's edge as the picture is. */
-.hoard-image-adding-cancel {
-  min-height: 44px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: #f1efe9;
-  font: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
 /* Add an image as a sheet on a phone: the page behind it dimmed. */
 .hoard-image-sheet::backdrop {
   background: rgba(0, 0, 0, 0.55);
