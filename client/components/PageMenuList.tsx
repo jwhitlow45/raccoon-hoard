@@ -10,7 +10,7 @@ import { color, font, gap, layout, radius, space, touch, weight } from "../lib/t
 import { AudienceWord } from "./Audience.tsx";
 import { CoverAvatar } from "./coverAvatar.ts";
 import { useDmCount } from "./dmCount.ts";
-import { selectStyle } from "./Field.tsx";
+import { selectLook } from "./Field.tsx";
 import { Icon } from "./Icon.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { MarkedName } from "./MarkedName.tsx";
@@ -108,7 +108,7 @@ export function PageMenuList({
             menu.setType(e.target.value as PageType);
             typeChosen?.();
           }}
-          style={{ ...selectStyle, minHeight: touch }}
+          {...selectLook()}
         >
           {shownTypes.map((t) => (
             <option key={t} value={t}>

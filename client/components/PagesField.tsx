@@ -19,7 +19,7 @@ import { AskStep } from "./AskStep.tsx";
 import { AskTwiceIcon } from "./AskTwice.tsx";
 import { Button } from "./Button.tsx";
 import { MentionCover } from "./coverAvatar.ts";
-import { fieldStyle } from "./Field.tsx";
+import { fieldLook } from "./Field.tsx";
 import { linkTargetPull } from "./Form.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { Link } from "./Link.tsx";
@@ -345,7 +345,7 @@ export function PagesField({
                     });
                   }
                 }}
-                style={{ ...fieldStyle, padding: `0 ${touch}px 0 ${space(3)}px` }}
+                {...fieldLook({ style: { paddingInline: `${space(3)}px ${touch}px` } })}
               />
               {/* A finger has no Escape. It stands where Change's own arrow stood, so the second half of a double tap on Change lands here and must neither shut the list nor take the focus from the field. */}
               <IconButton

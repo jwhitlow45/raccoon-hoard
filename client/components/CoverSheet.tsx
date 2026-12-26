@@ -17,7 +17,7 @@ import { DOING } from "../lib/working.ts";
 import { AddressField } from "./AddressField.tsx";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
-import { fieldStyle } from "./Field.tsx";
+import { fieldLook } from "./Field.tsx";
 import { useSheetGuard } from "./rowsInPlace.ts";
 import { showSheet } from "./showSheet.ts";
 
@@ -475,7 +475,7 @@ function DescriptionField({ value, change, field }: { value: string; change: (ne
       <label htmlFor={id} style={{ fontSize: font.body14, color: color.textMuted }}>
         {IMAGE_WORDS.describe}
       </label>
-      <input ref={field} id={id} type="text" value={value} autoComplete="off" placeholder={IMAGE_WORDS.placeholder} aria-describedby={count === null ? undefined : counted} onChange={(e) => change(e.target.value)} style={fieldStyle} />
+      <input ref={field} id={id} type="text" value={value} autoComplete="off" placeholder={IMAGE_WORDS.placeholder} aria-describedby={count === null ? undefined : counted} onChange={(e) => change(e.target.value)} {...fieldLook()} />
       {count !== null && (
         <span id={counted} aria-live="polite" style={muted}>
           {count}

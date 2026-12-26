@@ -6,7 +6,7 @@ import { AskTwiceIcon } from "../components/AskTwice.tsx";
 import { Button } from "../components/Button.tsx";
 import { Choose, type Choice } from "../components/Choose.tsx";
 import { Foot } from "../components/Foot.tsx";
-import { Field, fieldStyle, selectStyle } from "../components/Field.tsx";
+import { Field, fieldLook, selectLook } from "../components/Field.tsx";
 import { breaksAnywhere, card, cardHeading, cardRow, emailInput, type FormError, formFields, muted, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { HeldRoom } from "../components/HeldRoom.tsx";
 import { InviteLink } from "../components/InviteLink.tsx";
@@ -232,7 +232,7 @@ function InvitePanel({ campaign, screen, retry, made, sent }: { campaign: Campai
               aria-invalid={error?.field === "uses" || undefined}
               aria-describedby={error?.field === "uses" ? "invite-uses-error" : undefined}
               onChange={(e) => setUses(e.target.value)}
-              style={{ ...fieldStyle, borderColor: error?.field === "uses" ? color.dangerText : color.controlBorder, ...(role === "dm" ? { color: color.textMuted } : {}) }}
+              {...fieldLook({ wrong: error?.field === "uses", style: role === "dm" ? { color: color.textMuted } : {} })}
             />
             {error?.field === "uses" && (
               <p id="invite-uses-error" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body }}>
@@ -241,7 +241,7 @@ function InvitePanel({ campaign, screen, retry, made, sent }: { campaign: Campai
             )}
           </Field>
           <Field id="invite-days" label={INVITE_WORDS.daysLabel} style={{ flex: "1 1 140px" }}>
-            <select id="invite-days" value={days} onChange={(e) => setDays(Number(e.target.value))} style={selectStyle}>
+            <select id="invite-days" value={days} onChange={(e) => setDays(Number(e.target.value))} {...selectLook()}>
               {DAY_CHOICES.map((d) => (
                 <option key={d} value={d}>
                   {d === 1 ? "1 day" : `${d} days`}

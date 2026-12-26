@@ -1,29 +1,20 @@
 import type { CSSProperties, ReactNode } from "react";
-import { color, fieldLetters, font, gap, radius, space, touch } from "../lib/theme.ts";
+import { drawnField, kinds, stateOf, wrongField } from "../lib/kinds.ts";
+import { color, fieldLetters, font, gap, space } from "../lib/theme.ts";
+
+/** What a field or a list adds to the look of its kind: nothing, a value that is `wrong`, or `off`. `style` is the place's own. */
+type FieldState = { wrong?: boolean; off?: boolean; style?: CSSProperties };
 
 /**
- * Every text field and select: 44 px tall and 16 px text, which a finger
- * finds no smaller at any size of the interface, so iOS never zooms the
- * page when one takes focus. The outline is controlBorder, because a
- * field's edge is all that shows where it is, and the decorative border
- * shows it at only 1.5:1 on a card. The border is set in longhands, since a
- * field with an error sets its own `borderColor` beside them, which beside
- * a `border` shorthand React would update one key at a time.
+ * What every text field takes: the look of its kind, 44 px tall, as wide as
+ * its place, with letters which a finger finds no smaller than 16 px at any
+ * size of the interface, so iOS never zooms the page when one takes focus.
+ * What says why a value is `wrong` stands under it. A field that is `off` is
+ * drawn by us, since browsers dim one each in a way of its own.
  */
-export const fieldStyle: CSSProperties = {
-  minHeight: touch,
-  boxSizing: "border-box",
-  minWidth: 0,
-  width: "100%",
-  padding: `0 ${space(3)}px`,
-  borderRadius: radius.md,
-  borderWidth: 1,
-  borderStyle: "solid",
-  borderColor: color.controlBorder,
-  background: color.bg,
-  color: color.text,
-  fontSize: fieldLetters,
-};
+export function fieldLook({ wrong = false, off = false, style }: FieldState = {}): ReturnType<typeof drawnField> {
+  return drawnField(wrong ? wrongField : kinds.type, stateOf({ off }), { width: "100%", fontSize: fieldLetters, ...(off ? { opacity: 1 } : {}), ...style });
+}
 
 /**
  * The browser's own arrow stands against a select's border, with no way to
@@ -33,22 +24,25 @@ export const fieldStyle: CSSProperties = {
  */
 const arrow = (stroke: string) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`)}")`;
 
-/** A select's ground and its arrow, `size` px wide and `edge` px from the border. `words` is their color where it isn't the text's. */
-export function selectGround(edge: number, size: number, words: string = color.text): string {
-  return `${color.bg} ${arrow(words)} no-repeat right ${edge}px center / ${size}px ${size}px`;
+/** A list to pick from, a field with room for its arrow: `size` px wide and `edge` px from the border, with `start` and `end` px beside the words. */
+export function selectLook({ off = false, style, arrow: { size, edge, start, end } = ARROW, ...state }: FieldState & { arrow?: { size: number; edge: number; start: number; end: number } } = {}): ReturnType<typeof drawnField> {
+  return fieldLook({
+    ...state,
+    off,
+    style: {
+      appearance: "none",
+      WebkitAppearance: "none",
+      paddingInline: `${start}px ${end}px`,
+      backgroundImage: arrow(kinds.type[off ? "off" : "rest"].color),
+      backgroundRepeat: "no-repeat",
+      backgroundPosition: `right ${edge}px center`,
+      backgroundSize: `${size}px ${size}px`,
+      ...style,
+    },
+  });
 }
 
-/** A select, a field with room for its arrow. */
-export const selectStyle: CSSProperties = {
-  ...fieldStyle,
-  appearance: "none",
-  WebkitAppearance: "none",
-  padding: `0 ${space(7)}px 0 ${space(3)}px`,
-  background: selectGround(space(2), 18),
-};
-
-/** What a select looks like while it is off, in place of the browser's own dimming, which differs from one to the next. */
-export const selectOff = (words: string): CSSProperties => ({ color: words, borderColor: color.border, background: selectGround(space(2), 18, words), opacity: 1 });
+const ARROW = { size: 18, edge: space(2), start: space(3), end: space(7) };
 
 /** A label above its control. */
 export function Field({ id, label, children, style }: { id: string; label: string; children: ReactNode; style?: CSSProperties }) {

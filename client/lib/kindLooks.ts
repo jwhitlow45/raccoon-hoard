@@ -393,7 +393,7 @@ export type OnOff = "rest" | "chosen" | "off" | "offChosen";
  *
  * `frame` is the one outline around a Choose one or a Step, and `frameOff`
  * the same while none of it can change. `wrong` is a Type whose value cannot
- * be: words below say why. The switch's `knob` stands at its start while off
+ * be, with an edge as red as the words below that say why. The switch's `knob` stands at its start while off
  * and at its end while on, in every state. `tick` is the box of a form that
  * waits for its button, with a check in it once ticked.
  */
@@ -402,7 +402,7 @@ export function kindParts(c: KindColors) {
   return {
     frame: { backgroundColor: c.ground, borderColor: c.edge },
     frameOff: { backgroundColor: c.ground, borderColor: off.edge },
-    wrong: { ...typed(c), borderColor: c.danger.edge },
+    wrong: { ...typed(c), borderColor: c.danger.words },
     track: {
       rest: { backgroundColor: c.fill, borderColor: c.edge, knob: c.wordsQuiet },
       chosen: { backgroundColor: accent.fill, borderColor: accent.fill, knob: accent.words },
