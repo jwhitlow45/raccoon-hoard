@@ -5,6 +5,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Locator, Page, Route } from "playwright-core";
+import sharp from "sharp";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { asShown, sawOn } from "../server/fixtures/asShown.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
@@ -803,6 +804,201 @@ describe("a question that another DM's change leaves nothing to ask", () => {
       }
     });
   }
+});
+
+describe("what another person's change takes away", () => {
+  type Click = { preventDefault(): void; stopImmediatePropagation(): void };
+  type Button = El & { addEventListener(type: "click", heard: (e: Click) => void, capture: true): void };
+  type Marked = { document: { querySelectorAll(selector: string): Iterable<Button>; elementFromPoint(x: number, y: number): El | null }; innerHeight: number; places: Map<Button, string>; heard: string[] };
+  /** Remembers where each control stands that a finger could hit, so one under a menu is new once the menu has gone. */
+  const mark = (page: Page) =>
+    page.evaluate(() => {
+      const w = globalThis as unknown as Marked;
+      w.heard = [];
+      w.places = new Map(
+        [...w.document.querySelectorAll("main button, main a, main select, main input")].flatMap((el) => {
+          const box = el.getBoundingClientRect();
+          return el.contains(w.document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)) ? [[el, JSON.stringify(box)] as const] : [];
+        }),
+      );
+    });
+  /** The middle of each control in view that stands elsewhere than `mark()` found it, or that no finger could hit then. Each notes a press that reaches it, and does nothing by it. */
+  const moved = (page: Page) =>
+    page.evaluate(() => {
+      const w = globalThis as unknown as Marked;
+      return [...w.document.querySelectorAll("main button, main a, main select, main input")].flatMap((el) => {
+        const box = el.getBoundingClientRect();
+        const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        if (w.places.get(el) === JSON.stringify(box) || box.width === 0 || at.y < 0 || at.y > w.innerHeight || !el.contains(w.document.elementFromPoint(at.x, at.y))) return [];
+        const name = (el.getAttribute("aria-label") ?? el.textContent ?? el.tagName).slice(0, 40);
+        el.addEventListener("click", (e) => {
+          w.heard.push(name);
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }, true);
+        return [{ name, at }];
+      });
+    });
+  const heard = (page: Page) => page.evaluate(() => (globalThis as unknown as Marked).heard.splice(0));
+
+  type World = Awaited<ReturnType<typeof world>> & { ash: TestAccount };
+  const pageOf = (w: World) => `/c/${w.id}/pages/${w.person}`;
+  const values = (w: World, trueValues: Record<string, unknown>) => writeValues(w.ash, `${w.id}/pages/${w.person}`, trueValues);
+  /** Gives a page a cover, of one color. */
+  const coverOn = async (dm: TestAccount, at: string) => {
+    const drawn = await sharp({ create: { width: 640, height: 200, channels: 3, background: "#806040" } }).png().toBuffer();
+    // The first call of an account reads the session that each write names.
+    await api(dm, "GET", at);
+    const sent = await fetch(`${server.origin}/api/campaigns/${at}/images`, { method: "POST", headers: { "content-type": "image/png", origin: server.origin, cookie: `hoard=${dm.cookie}`, [PAGE_SESSION_HEADER]: sessions.get(dm.cookie)! }, body: new Uint8Array(drawn) });
+    assert.equal(sent.status, 200);
+    await api(dm, "POST", `${at}/cover`, { cover: { image: ((await sent.json()) as { image: { id: string } }).image.id, x: 0.5, y: 0.5, description: "" } });
+  };
+  const step = (page: Page) => page.getByRole("main").getByRole("group").filter({ has: page.getByRole("button", { name: "Cancel", exact: true }) }).last();
+  const CASES: { name: string; at(w: World): string; ready: (page: Page) => Promise<unknown>; opens(page: Page): Promise<Locator>; goes(w: World): Promise<unknown> }[] = [
+    {
+      name: "the alias's card",
+      at: pageOf,
+      ready: editorReady,
+      opens: (page) => aliasOf(page),
+      goes: async (w) => api(w.ash, "POST", `${w.id}/pages/${w.person}/properties`, asShown((await api<{ page: PageAnswer }>(w.ash, "GET", `${w.id}/pages/${w.person}`)).page, { alias: null })),
+    },
+    {
+      name: "a value's step",
+      at: pageOf,
+      ready: editorReady,
+      async opens(page) {
+        await (await detailsOf(page)).getByLabel(/^Status, shared with/).selectOption("");
+        return page.getByRole("group", { name: valueWords.removeValueStep });
+      },
+      goes: (w) => values(w, { status: "missing" }),
+    },
+    {
+      name: "a pages field's step",
+      at: pageOf,
+      ready: editorReady,
+      async opens(page) {
+        const panel = await detailsOf(page);
+        await panel.getByRole("button", { name: /^Change Location, shared with/ }).click();
+        await panel.getByRole("button", { name: /^None, which empties Location, shared with/ }).click();
+        return page.getByRole("group", { name: valueWords.removeValueStep });
+      },
+      goes: (w) => values(w, { location: null }),
+    },
+    {
+      name: "a secret's step",
+      at: pageOf,
+      ready: editorReady,
+      async opens(page) {
+        await page.getByRole("button", { name: "Delete secret", exact: true }).click();
+        return step(page);
+      },
+      goes: (w) => api(w.ash, "POST", `${w.id}/pages/${w.person}/body`, { baseRev: 1, saveId: randomUUID(), doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Ask Odo." }] }] }, newLinks: {} }),
+    },
+    {
+      name: "a trashed page's step",
+      at: (w) => `/c/${w.id}/trash`,
+      ready: (page) => page.getByRole("button", { name: "Delete now", exact: true }).first().waitFor(),
+      async opens(page) {
+        await page.getByRole("button", { name: "Delete now", exact: true }).first().click();
+        return step(page);
+      },
+      goes: async (w) => api(w.ash, "POST", `${w.id}/pages/${(await db.query<{ id: string }>("select id from pages where campaign_id = $1 and title = 'The mill'", [w.id])).rows[0]!.id}/restore`),
+    },
+    {
+      name: "the step on a removed member's pages",
+      at: (w) => `/c/${w.id}/members`,
+      ready: (page) => page.getByRole("button", { name: "Delete now", exact: true }).first().waitFor(),
+      async opens(page) {
+        await page.getByRole("button", { name: "Delete now", exact: true }).first().click();
+        return step(page);
+      },
+      async goes(w) {
+        const { heldSeats } = await api<{ heldSeats: { id: string }[] }>(w.ash, "GET", `${w.id}/members`);
+        await api(w.ash, "DELETE", `${w.id}/held-seats/${heldSeats[0]!.id}`);
+        await addMember(w.id, (await signedUpAccount(server, { email: newAddress("dana"), displayName: "Dana" })).email, "player");
+      },
+    },
+    {
+      name: "the step of a DM made a Player",
+      at: (w) => `/c/${w.id}/settings`,
+      ready: (page) => page.getByRole("button", { name: "Archive campaign", exact: true }).waitFor(),
+      async opens(page) {
+        await page.getByRole("button", { name: "Delete campaign", exact: true }).click();
+        return step(page);
+      },
+      goes: async (w) => api(w.ash, "POST", `${w.id}/members/${await accountId(w.dm)}/role`, { role: "player" }),
+    },
+    {
+      name: "the menu of a page's cover",
+      at: (w) => `/c/${w.id}/pages/${w.notes}`,
+      ready: editorReady,
+      async opens(page) {
+        await page.getByRole("button", { name: "Cover", exact: true }).click();
+        return page.getByRole("group", { name: "Cover", exact: true });
+      },
+      goes: (w) => api(w.ash, "POST", `${w.id}/pages/${w.notes}/cover`, { cover: null }),
+    },
+  ];
+
+  for (const size of [PHONE, LAPTOP])
+    for (const it of CASES)
+      test(`${it.name} takes with it the press on its way there, at ${size.width} px`, async () => {
+        const w = await world();
+        const ash = await signedUpAccount(server, { email: newAddress("ash"), displayName: "Ash" });
+        await addMember(w.id, ash.email, "dm");
+        await api(w.dm, "DELETE", `${w.id}/members/${await accountId(w.corin)}`);
+        await made(w.dm, w.id, "lore", "The mill").then((id) => api(w.dm, "DELETE", `${w.id}/pages/${id}`));
+        await coverOn(w.dm, `${w.id}/pages/${w.notes}`);
+        const { context, page } = await open(size, w.dm, it.at({ ...w, ash }));
+        try {
+          await it.ready(page);
+          const opened = await it.opens(page);
+          await opened.waitFor();
+          await opened.scrollIntoViewIfNeeded();
+          await holdClock(page);
+          await pastDoubleTap(page);
+          await mark(page);
+          await it.goes({ ...w, ash });
+          await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
+          await opened.waitFor({ state: "detached" });
+          await draws(page);
+          const under = await moved(page);
+          assert.ok(under.length > 0, "something came up");
+          for (const { at } of under) await tapAt(page, size, at);
+          assert.deepEqual(await heard(page), [], "the finger was on its way to what stood there");
+          await pastDoubleTap(page);
+          for (const { at } of (await moved(page)).slice(0, 1)) await tapAt(page, size, at);
+          assert.equal((await heard(page)).length, 1, "a moment later a press counts");
+        } finally {
+          await context.close();
+        }
+      });
+
+  for (const size of [PHONE, LAPTOP])
+    test(`the card that the person's own press took away holds back no tap elsewhere, at ${size.width} px`, async () => {
+      const w = await world();
+      const { context, page } = await open(size, w.dm, pageOf({ ...w, ash: w.dm }));
+      try {
+        await editorReady(page);
+        const card = await aliasOf(page);
+        await card.getByRole("button", { name: valueWords.removeAlias, exact: true }).click();
+        const actions = page.getByRole("button", { name: "Page actions", exact: true });
+        const removed = await holds(page, "POST", /\/pages\/[^/]+\/properties$/);
+        await holdClock(page);
+        await pastDoubleTap(page);
+        await step(page).getByRole("button", { name: valueWords.removeAlias, exact: true }).click();
+        await waitFor("the removal on its way", async () => removed.held.length > 0 || null);
+        // The answer comes later than the press, whose own moment the page counts by a timer.
+        await pastDoubleTap(page);
+        await removed.letGo();
+        await card.waitFor({ state: "detached" });
+        await draws(page);
+        await tapAt(page, size, await middle(actions));
+        await page.getByRole("group", { name: "Page actions" }).waitFor();
+      } finally {
+        await context.close();
+      }
+    });
 });
 
 describe("a question that opens under a field", () => {

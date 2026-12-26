@@ -29,7 +29,7 @@ import { OpenButton } from "./OpenButton.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { ItemAudience, ItemLines } from "./Reveals.tsx";
 import { SAVES_ITSELF } from "../live/reload.ts";
-import { useNews, usePressGuard } from "./rowsInPlace.ts";
+import { useGuardAsTaken, useNews, usePressGuard } from "./rowsInPlace.ts";
 import { guardDoubleTap } from "./doubleTap.ts";
 
 /*
@@ -217,7 +217,8 @@ export function AliasCard({ page, values, state }: { page: Page; values: TrueVal
     });
   };
   // The page can come without its alias before the write that removed it answers here, and another DM's comes with no
-  // write at all. Either way what had the focus goes with the card.
+  // write at all. Either way what had the focus goes with the card, and the page comes up under the finger.
+  useGuardAsTaken(() => document.getElementById(ALIAS_CARD));
   useLayoutEffect(
     () => () => {
       if (document.getElementById(ALIAS_CARD)?.contains(document.activeElement)) outcomeReplacesControl();

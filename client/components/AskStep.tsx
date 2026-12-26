@@ -6,7 +6,7 @@ import { color, gap, leading, radius } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
 import { breaksAnywhere } from "./Form.tsx";
-import { pressedPlace } from "./rowsInPlace.ts";
+import { pressedPlace, useGuardAsTaken } from "./rowsInPlace.ts";
 
 /**
  * The step that asks before something goes for good or changes for others
@@ -18,7 +18,8 @@ import { pressedPlace } from "./rowsInPlace.ts";
  * not the button that acts, so Enter held down does nothing more and a
  * screen reader hears it. Whoever backs out gets the focus back on the
  * `opener`, and so does whoever has it in a step that goes by itself, as
- * once another tab or another DM took away what it asks about.
+ * once another tab or another DM took away what it asks about. No press
+ * counts for a moment after that (`useGuardAsTaken()`).
  *
  * `act` is the button that does it, `children` what else to choose or type
  * first, and `leave` the way out where **Cancel** isn't the word. Where
@@ -57,6 +58,7 @@ export function AskStep({
   const step = useRef<HTMLDivElement>(null);
   const ownWords = useRef<HTMLParagraphElement>(null);
   const words = questionRef ?? ownWords;
+  useGuardAsTaken(() => step.current);
   useEffect(() => {
     if (takesFocus) words.current?.focus({ preventScroll: true });
     if (step.current !== null && opener.current !== null) return keepShown(step.current, opener.current);

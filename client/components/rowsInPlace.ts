@@ -225,7 +225,7 @@ export function useSheetGuard(open: boolean, rows: readonly string[] = [], conte
  * for a moment. After that only a line that opens or shuts a step, a list
  * that has loaded and a refusal that comes or goes move the lines under
  * them, and each changes the height of `box`. What lies behind isn't
- * guarded as it closes, since a press on the page is what closes it.
+ * guarded as a press closes it, only as it goes by itself.
  */
 export function useMenuGuard(open: boolean, box: RefObject<HTMLElement | null>, itself = false): Guard {
   const { guard, moved } = useMoves();
@@ -234,6 +234,7 @@ export function useMenuGuard(open: boolean, box: RefObject<HTMLElement | null>, 
     if (open && itself) moved();
   }, [open, itself, moved]);
   useHeightMoves(open, box, moved);
+  useGuardAsTaken(() => box.current, open);
   return guard;
 }
 
@@ -271,6 +272,18 @@ export function lastByKeys(): boolean {
   return byKeys;
 }
 
+/** What a person does on the page, whose handlers run before the next task. */
+const ACTS = ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "keydown", "input", "change", "submit"] as const;
+
+/** Whether the page is answering something that the person did just now, which so may close what goes from it. */
+let acting = false;
+
+function hearAct(e: Event): void {
+  if (!e.isTrusted || acting) return;
+  acting = true;
+  setTimeout(() => (acting = false));
+}
+
 /** Hears each press at the window, before any guard: judges it for all of them, and refuses it where a sheet or a button has just gone. */
 function hearPress(e: globalThis.MouseEvent): void {
   if (!e.isTrusted) return;
@@ -298,6 +311,7 @@ if (typeof window !== "undefined") {
     true,
   );
   for (const type of ["pointerdown", "mousedown", "click"] as const) window.addEventListener(type, hearPress, true);
+  for (const type of ACTS) window.addEventListener(type, hearAct, true);
 }
 
 /**
@@ -324,6 +338,25 @@ export function useGuardBehind(open: boolean): void {
  */
 export function guardPage(): void {
   behind.moved(WINDOW, performance.now());
+}
+
+/**
+ * The same for a step, a card or a menu that goes by itself, as once
+ * another DM changed what it is about: what stood under it comes up to
+ * where a press for it is on its way. One that the person here closes
+ * guards nothing, so their next press counts at once, and neither does one
+ * whose own button waited for the answer that took it away, nor one that
+ * goes with its page. `box` finds the element, once as it opens.
+ */
+export function useGuardAsTaken(box: () => HTMLElement | null, open = true): void {
+  useLayoutEffect(() => {
+    if (!open) return;
+    const taken = box();
+    const on = location.pathname;
+    return () => {
+      if (!acting && location.pathname === on && !taken?.querySelector("[aria-busy='true']")) guardPage();
+    };
+  }, [open]);
 }
 
 /** A row pressed here: what draws it once the room no longer lists it, and the height it had. */
