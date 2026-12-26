@@ -199,6 +199,12 @@ a:hover {
   }
 }
 
+/* A name over as many lines as it needs, with a mark after its last word (components/MarkedName.tsx): a word joiner, so
+   the room of the mark never goes to the next line without that word. In CSS, no copy of the name holds it. */
+[data-marked]::after {
+  content: "\2060";
+}
+
 /* The buttons that take another line inside their box where even a whole
    line is too short for them (docs/design/ux-pass.md, rule 11): the ones
    that name the sign-in provider (components/SsoButton.tsx), the ones that

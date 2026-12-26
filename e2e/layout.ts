@@ -144,7 +144,8 @@ export function buttonsPast(): string[] {
     const beyond = Math.max(0, ...Array.from(el.querySelectorAll("[data-hangs]")).map((h) => (h.getBoundingClientRect().right - box.right) / scale + (Number.parseFloat(w.getComputedStyle(el).borderRightWidth) || 0)));
     const past = [el.scrollWidth - el.clientWidth - beyond > 1 ? `${said} holds ${el.scrollWidth} px of words in ${el.clientWidth} px` : ""];
     // Its gaps stand between its parts, so a sign written among the words has none.
-    if (el.querySelectorAll("[data-words] svg").length > 0) past.push(`${said} has a sign among its words`);
+    // The mark that ends a name keeps its own room (client/components/MarkedName.tsx).
+    if (el.querySelectorAll("[data-words] svg:not([data-ends-name] svg)").length > 0) past.push(`${said} has a sign among its words`);
     // Its target may reach 16 px past the edge that its letters stand on.
     const give = (el.hasAttribute("data-hangs") || el.closest("[data-hangs]") ? 16 * scale : 0) + 1;
     let place = view;
@@ -343,30 +344,30 @@ export function crumbProblems(): string[] {
 }
 
 /**
- * Every word of the page's title that breaks inside itself, but for one of
- * more than 12 letters, which no phone has the room for. A writer's title is
- * a field, whose lines nothing in a page can read, so its words are laid
- * out once more in a box like it.
+ * Every word of the page's title and of a list's rows that breaks inside
+ * itself, but for one of more than 12 letters, which no phone has the room
+ * for. A writer's title is a field, whose lines nothing in a page can read,
+ * so its words are laid out once more in a box like it.
  */
-export function brokenTitleWords(): string[] {
+export function brokenWords(): string[] {
   type Range = { setStart(n: Node, i: number): void; setEnd(n: Node, i: number): void; getClientRects(): ArrayLike<Rect> };
-  type Node = { nodeType: number; textContent: string | null; value?: string; clientWidth: number; childNodes: ArrayLike<Node>; parentElement: Node; style: Record<string, string>; append(n: Node): void; remove(): void };
+  type Node = { nodeType: number; textContent: string | null; value?: string; clientWidth: number; childNodes: ArrayLike<Node>; previousSibling: Node | null; parentElement: Node; style: Record<string, string>; getBoundingClientRect(): Rect; append(n: Node): void; remove(): void };
   const w = globalThis as unknown as { document: { querySelectorAll(s: string): ArrayLike<Node>; createElement(t: string): Node; createRange(): Range }; getComputedStyle(el: Node): Record<string, string> };
   const problems: string[] = [];
-  const read = (el: Node) => {
+  const read = (el: Node, what: string) => {
     for (const node of Array.from(el.childNodes).filter((n) => n.nodeType === 3)) {
       for (const word of (node.textContent ?? "").matchAll(/\S+/g)) {
         if (word[0].length > 12) continue;
         const range = w.document.createRange();
         range.setStart(node, word.index);
         range.setEnd(node, word.index + word[0].length);
-        if (new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top))).size > 1) problems.push(`the title breaks inside "${word[0]}"`);
+        if (new Set(Array.from(range.getClientRects()).map((r) => Math.round(r.top))).size > 1) problems.push(`${what} breaks inside "${word[0]}"`);
       }
     }
   };
   for (const title of Array.from(w.document.querySelectorAll('main h1, main textarea[aria-label="Title"]'))) {
     if (title.value === undefined) {
-      read(title);
+      read(title, "the title");
       continue;
     }
     const { fontFamily, fontSize, fontWeight, letterSpacing } = w.getComputedStyle(title);
@@ -374,9 +375,20 @@ export function brokenTitleWords(): string[] {
     Object.assign(like.style, { position: "absolute", visibility: "hidden", width: `${title.clientWidth}px`, overflowWrap: "anywhere", whiteSpace: "pre-wrap", fontFamily, fontSize, fontWeight, letterSpacing });
     like.textContent = title.value;
     title.parentElement.append(like);
-    read(like);
+    read(like, "the title");
     like.remove();
   }
+  // A name's mark goes with its last word, over the room that holds for it (client/components/MarkedName.tsx).
+  for (const mark of Array.from(w.document.querySelectorAll("[data-ends-name]"))) {
+    const name = mark.previousSibling!.childNodes[0]!;
+    const range = w.document.createRange();
+    range.setStart(name, name.textContent!.length - 1);
+    range.setEnd(name, name.textContent!.length);
+    const [letter, sign] = [range.getClientRects()[0]!, mark.getBoundingClientRect()];
+    if (letter.width > 0 && (sign.top + sign.bottom < 2 * letter.top || sign.top + sign.bottom > 2 * letter.bottom || Math.abs(sign.left - letter.right) > 12)) problems.push(`a mark stands apart from "${name.textContent!.slice(-20)}"`);
+  }
+  // What shows nothing now holds the room of other words.
+  for (const words of Array.from(w.document.querySelectorAll("main li [data-words], main li [data-words] span"))) if (w.getComputedStyle(words).visibility !== "hidden") read(words, "a row");
   return problems;
 }
 
@@ -435,6 +447,6 @@ export function checkCrumbs(page: Page): Promise<string[]> {
   return page.evaluate(crumbProblems);
 }
 
-export function checkTitle(page: Page): Promise<string[]> {
-  return page.evaluate(brokenTitleWords);
+export function checkWords(page: Page): Promise<string[]> {
+  return page.evaluate(brokenWords);
 }

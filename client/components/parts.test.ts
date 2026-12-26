@@ -27,6 +27,7 @@ const { HeldRoom } = await loadTsx<typeof import("./HeldRoom.tsx")>(here("./Held
 const { IconButton } = await loadTsx<typeof import("./IconButton.tsx")>(here("./IconButton.tsx"));
 const { Header } = await loadTsx<typeof import("./Header.tsx")>(here("./Header.tsx"));
 const { OpenButton, ShowMore } = await loadTsx<typeof import("./OpenButton.tsx")>(here("./OpenButton.tsx"));
+const { MarkedName } = await loadTsx<typeof import("./MarkedName.tsx")>(here("./MarkedName.tsx"));
 const { PageEntry } = await loadTsx<typeof import("./PageEntry.tsx")>(here("./PageEntry.tsx"));
 
 /** A part of each sign's drawing (Icon.tsx). */
@@ -177,6 +178,15 @@ describe("an IconButton that asks", () => {
     assert.equal(button?.words, "Remove?");
     assert.equal(button.attributes["aria-label"], "Remove Ash from Other names");
     assert.ok(!markup.includes(BIN));
+  });
+});
+
+describe("MarkedName", () => {
+  test("a whole name has its mark after its last word, which takes no room from its other lines, and a cut one beside it", () => {
+    const named = { title: "Old Marrow", mark: "missing" } as const;
+    assert.match(html(MarkedName, { ...named, whole: true }), /data-words=""[^>]*><span[^>]*><span[^>]*>Old Marrow<\/span><span[^>]*data-ends-name=""[^>]*><svg/);
+    assert.match(html(MarkedName, named), /data-words=""[^>]*>Old Marrow<\/span><svg/);
+    for (const markup of [html(MarkedName, named), html(MarkedName, { ...named, whole: true })]) assert.match(markup, /aria-hidden="true" data-words=""/, "a screen reader hears the words alone");
   });
 });
 

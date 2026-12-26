@@ -7,7 +7,7 @@ import { startOidcProvider } from "../server/fixtures/oidcProvider.ts";
 import { clearLoopbackLimits, PASSWORD, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { askedOf } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, launchBrowser, openLine, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
-import { buttonsPast, checkCrumbs, checkOverlaps, checkSideways, checkTargets, checkTitle, doubleLetters } from "./layout.ts";
+import { buttonsPast, checkCrumbs, checkOverlaps, checkSideways, checkTargets, checkWords, doubleLetters } from "./layout.ts";
 import { devicesCounted, LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, newLine, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, updatedBanner, type LookWorld } from "./lookScreens.ts";
 
 /**
@@ -141,7 +141,7 @@ function keptLook(page: Page): Promise<(Look & { chosenAt?: number; knownAt?: nu
 /** What a screen's layout breaks. A link inside a page's text is as tall as its line, as WCAG 2.5.8 allows. */
 async function layoutProblems(page: Page, size: Size, inText: string): Promise<string[]> {
   const targets = size.phone ? (await checkTargets(page)).filter((p) => !p.startsWith(`<a> "${inText}"`)) : [];
-  return [...(await checkSideways(page)), ...(await checkCrumbs(page)), ...(await checkTitle(page)), ...(await checkOverlaps(page)), ...targets];
+  return [...(await checkSideways(page)), ...(await checkCrumbs(page)), ...(await checkWords(page)), ...(await checkOverlaps(page)), ...targets];
 }
 
 describe("every screen at every interface size, in both fonts", () => {
@@ -198,6 +198,7 @@ describe("every screen at every interface size, in both fonts", () => {
     });
   }
 });
+
 
 /** Puts back the text of the page that tests write in, whose next line would else stand under theirs: a tap at the end of a "/" opens its menu again. */
 async function plainAgain(): Promise<void> {
@@ -1275,6 +1276,19 @@ test("every button keeps its words inside it and itself inside its place, on a 3
   assert.deepEqual(problems, []);
 });
 
+test("a member's name keeps its words whole beside a role twice as large, on a 320 px phone", async () => {
+  const { context, page } = await openContext(SIZES[0]!);
+  try {
+    const members = lookScreens(world).find((s) => s.name === "members")!;
+    await screenAccount(context, server, world, members);
+    await showScreen(page, server, members);
+    await page.evaluate(doubleLetters);
+    assert.deepEqual((await checkWords(page)).filter((word) => /Bartholomew|Quickfingers/.test(word)), []);
+  } finally {
+    await context.close();
+  }
+});
+
 test("a 320 px phone at 130% shows whole what a new page is named and who sees it", async () => {
   const { context, page } = await openContext(SIZES[0]!);
   const cut = (of: Locator) =>
@@ -1300,6 +1314,7 @@ test("a 320 px phone at 130% shows whole what a new page is named and who sees i
     await context.close();
   }
 });
+
 
 /** The three screens the provider's button is part of, on a server that has none, at the narrowest layout there is. */
 describe("without a sign-in provider", () => {

@@ -3,7 +3,8 @@ import type { ListCover } from "#shared/pages.ts";
 import { PAGE_TYPES, type PageType, type StatusMark } from "#shared/pageTypes.ts";
 import { drawn, kinds } from "../lib/kinds.ts";
 import { pagePath } from "../lib/router.ts";
-import { color, font, gap, leading, lineHeight, space, touch, weight, wholeLine } from "../lib/theme.ts";
+import { useLayoutFrom } from "../lib/scale.ts";
+import { color, font, gap, layout, leading, lineHeight, space, touch, weight, wholeLine } from "../lib/theme.ts";
 import { CoverAvatar } from "./coverAvatar.ts";
 import { GoArrow, goRow } from "./GoRow.tsx";
 import { Link } from "./Link.tsx";
@@ -34,6 +35,8 @@ export const MARK = 8;
  */
 export function PageEntry({ campaignId, pageId, type, cover, size, title, mark = null, lines, go, covers = true, style }: { campaignId: string; pageId: string; type: PageType; cover: ListCover | null; size: number; title: string; mark?: StatusMark | null; lines: ReactNode | null; go?: "row" | "line"; covers?: boolean; style?: CSSProperties }) {
   const id = useId();
+  // Beside a cover and the arrow, a word of twelve letters is too long for the line at a larger size there.
+  const roomy = useLayoutFrom(layout.smallestPhone);
   const slot = covers ? size : MARK;
   const between = go === undefined ? gap.within : space(3);
   const own: CSSProperties = { gap: between, minWidth: 0, ...style };
@@ -52,7 +55,7 @@ export function PageEntry({ campaignId, pageId, type, cover, size, title, mark =
       </span>
       <span style={{ flex: "1 1 0", minWidth: 0, minHeight: covers ? TWO_LINES : undefined, display: "flex", flexDirection: "column", justifyContent: "center" }}>
         <span id={`${id}-name`} style={{ display: "flex", alignItems: go === undefined ? "center" : "baseline", columnGap: gap.within, minWidth: 0, flexWrap: go === undefined ? "nowrap" : "wrap" }}>
-          <MarkedName title={title} mark={mark} whole={go !== undefined} style={{ fontWeight: weight.strong, ...(go === undefined ? {} : { fontSize: font.input, lineHeight: `${lineHeight}px` }) }} />
+          <MarkedName title={title} mark={mark} whole={go !== undefined} style={{ fontWeight: weight.strong, ...(go === undefined ? {} : { fontSize: roomy ? font.input : font.body14, lineHeight: `${lineHeight}px` }) }} />
           {/* A lower line than the name's, or their one baseline would make the row a fraction of a pixel taller. */}
           <span style={{ flex: "0 0 auto", color: color.textMuted, fontSize: font.small, ...(go === undefined ? {} : { lineHeight: wholeLine(font.small, leading.tight) }) }}>{PAGE_TYPES[type].label}</span>
         </span>
