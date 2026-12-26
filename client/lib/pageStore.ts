@@ -9,7 +9,7 @@ import { sentBetween, type CopyDrafts, type CopyProps, type Edits as DeviceEdits
 import { dmAnswer, fenceNow, forgetCopies, forgetDmCopies, stands, type Fence } from "./fence.ts";
 import { alongOf, itemKey, type Own } from "./goesAlong.ts";
 import { dropTyped, keepTyped, pageKey, recordedTyped, typedLeft } from "./keptTyped.ts";
-import { CopyEnded, editable, heldNameOf, initialPage, movedOn, nextToSend, partsOf, reducePage, requestOf, shownPage, supersededBy, TakenOut, textsLeft, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
+import { CopyEnded, editable, heldNameOf, initialPage, movedOn, namesUnread, nextToSend, partsOf, reducePage, requestOf, shownPage, supersededBy, TakenOut, textsLeft, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
 import { editsIn, keysOf, latestOf, newEdit, seenIn, takenFrom, textsIn, upTo, withoutEdits, withoutTyped, type Edit, type Edits, type Held, type Typed } from "./typedEdits.ts";
@@ -303,6 +303,19 @@ export class PageStore {
     if (byItself && hangs !== undefined) return;
     this.dispatch({ type: "read", byItself });
     if (hangs !== undefined) this.#answer(hangs, { error: new ApiError(0, "network", null) });
+  }
+
+  /**
+   * The tab is shown again, and the page is read again. Where its Other
+   * names wait for a read that failed, that is the one **Try again** under
+   * them makes by itself, and as that one never before the time the server
+   * named (WORDS-07). It goes from here, since a phone's Details may never
+   * have been opened to show the button.
+   */
+  shownAgain(): void {
+    const failed = namesUnread(this.#state);
+    if (failed === null) this.dispatch({ type: "read" });
+    else if (!(failed instanceof ApiError && failed.waits > 0)) this.readAgain(true);
   }
 
   /** **Change type**: true once the page is the new type, false when it was refused or dropped. */
@@ -1417,7 +1430,7 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
     // Heard before the read's own listener, so the writes that wait go first.
     document.addEventListener("visibilitychange", again);
     const stopShown = onShown(
-      () => made.dispatch({ type: "read" }),
+      () => made.shownAgain(),
       () => (made.snapshot().view === "failed" ? made.snapshot().error : null),
     );
     const online = () => {

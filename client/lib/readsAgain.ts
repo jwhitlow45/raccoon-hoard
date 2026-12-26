@@ -24,7 +24,6 @@ export function waitBefore(tries: number, { retryAfter }: ApiError): number {
  * two wait for it as well (WORDS-07). Returns the way to stop.
  */
 export function readsAgain(error: ApiError, tries: { current: number }, read: () => void): () => void {
-  const failedAt = performance.now();
   const seen = () => {
     if (document.visibilityState === "visible") read();
   };
@@ -34,8 +33,8 @@ export function readsAgain(error: ApiError, tries: { current: number }, read: ()
   }, waitBefore(tries.current, error));
   const back = () => {
     if (document.visibilityState !== "visible" || !navigator.onLine) return;
-    const left = failedAt + (error.retryAfter ?? 0) * 1000 - performance.now();
-    if (left <= 0) return read();
+    const left = error.waits;
+    if (left === 0) return read();
     clearTimeout(timer);
     timer = setTimeout(seen, left);
   };

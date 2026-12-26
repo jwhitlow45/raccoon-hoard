@@ -5,7 +5,7 @@ import { OTHER_NAMES, PAGE_TYPES, type Field as TypeField } from "#shared/pageTy
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { linkedFromHeading } from "../lib/linkWords.ts";
 import { makesPages } from "../lib/newPage.ts";
-import { editable, heldNameOf, namesLocked, namesOf, textOf, type PageState } from "../lib/pageState.ts";
+import { editable, heldNameOf, namesLocked, namesOf, namesUnread, textOf, type PageState } from "../lib/pageState.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import { audienceLook } from "../lib/audienceWords.ts";
 import { readsHistory, removalHistory, sharesPage, type SharingState } from "../lib/sharing.ts";
@@ -434,7 +434,7 @@ function OtherNames({ names, store, state, canEdit }: { names: readonly string[]
  */
 function NamesWaiting({ store, state }: { store: PageStore; state: PageState }) {
   const held = heldNameOf(state);
-  const failed = state.namesWait?.until === "read" ? state.namesWait.error : null;
+  const failed = namesUnread(state);
   return (
     <>
       {held !== null && (

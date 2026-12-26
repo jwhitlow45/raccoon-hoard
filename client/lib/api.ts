@@ -33,6 +33,7 @@ export class ApiError extends Error {
   readonly retryAfter: number | null;
   /** The answer's other fields, such as `field` on `invalid_body` and `reason` on `password_rejected`. */
   readonly detail: Readonly<Record<string, unknown>>;
+  readonly #met = performance.now();
 
   constructor(status: number, code: ApiErrorCodeOrNetwork | undefined, retryAfter: number | null, detail: Readonly<Record<string, unknown>> = {}) {
     super(code ?? `status ${status}`);
@@ -41,6 +42,11 @@ export class ApiError extends Error {
     this.code = code;
     this.retryAfter = retryAfter;
     this.detail = detail;
+  }
+
+  /** How much longer the server asked to wait before another try, in ms, 0 once that is over or where it named no time. */
+  get waits(): number {
+    return this.retryAfter === null ? 0 : Math.max(0, this.#met + this.retryAfter * 1000 - performance.now());
   }
 }
 

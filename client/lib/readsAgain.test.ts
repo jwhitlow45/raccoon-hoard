@@ -93,6 +93,21 @@ test("where the server named a time, a tab shown again and a connection that is 
   }
 });
 
+test("the time a server names runs from its answer, also for a button that comes on the screen later (WORDS-07)", (t) => {
+  const page = tab(t);
+  const busy = new ApiError(503, "busy", 10);
+  assert.equal(busy.waits, 10_000);
+  page.passes(9_000);
+  let reads = 0;
+  const stop = readsAgain(busy, { current: 0 }, () => reads++);
+  page.seen(true);
+  assert.deepEqual([reads, busy.waits], [0, 1_000]);
+  page.passes(1_000);
+  assert.deepEqual([reads, busy.waits], [1, 0]);
+  stop();
+  assert.equal(network.waits, 0, "no time was named");
+});
+
 test("a tab hidden while the server's time runs out reads as it is shown again", (t) => {
   const page = tab(t);
   let reads = 0;

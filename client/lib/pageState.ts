@@ -714,6 +714,11 @@ function titleEdit(op: Op): Edit | undefined {
   return op.kind === "set" ? op.edit : op.kind === "props" ? op.input.typed?.[TITLE] : undefined;
 }
 
+/** Why the read that the Other names wait for failed, which their lines say with **Try again**, or null. */
+export function namesUnread(state: PageState): unknown {
+  return state.namesWait?.until === "read" ? state.namesWait.error : null;
+}
+
 /** Whether a property write that met no answer waits to go again, or is out again now. */
 export function goesAgain(state: PageState): boolean {
   return state.held.length > 0 || (state.unanswered > 0 && [...state.sent, ...state.queue].some((op) => "kept" in op));

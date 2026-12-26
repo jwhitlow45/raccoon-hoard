@@ -1713,6 +1713,32 @@ test("a read the names wait for that fails keeps them read only, with its refusa
   assert.deepEqual(m.names, ["Old", "Ash"]);
 });
 
+test("a tab shown again reads the names whose read failed no sooner than the server asked for, once, and keeps why it failed until the answer (WORDS-07)", async (t) => {
+  let now = 1_000;
+  t.mock.method(performance, "now", () => now);
+  const { m } = await sentWhileTyping();
+  m.pending.shift()?.reject(new ApiError(503, "busy", 30));
+  await flush();
+  assert.equal(m.store.snapshot().view, "ready");
+  now += 29_999;
+  m.store.shownAgain();
+  await flush();
+  assert.equal(m.pending.length, 0, "30 seconds aren't over");
+  now += 1;
+  m.store.shownAgain();
+  // **Try again** under the names, where it shows, hears the same return to the tab.
+  m.store.readAgain(true);
+  await flush();
+  assert.equal(m.pending.length, 1);
+  const { namesWait } = m.store.snapshot();
+  assert.equal(namesWait?.until === "read" && namesWait.error instanceof ApiError && namesWait.error.status, 503);
+  for (let i = 0; i < 4 && (await flush(), m.pending.length > 0); i++) await m.answer("ok");
+  assert.equal(namesLocked(m.store.snapshot()), false);
+  m.store.shownAgain();
+  await flush();
+  assert.deepEqual(m.pending.map((p) => p.kind), ["read"], "a page with nothing that failed is read again as before");
+});
+
 test("a read sent before the copy's list went, answered after with the list from before, does not open the names: the read asked for after does (M3D-R7-OPUS-1)", async () => {
   const { device, guard } = await deviceWith({ otherNames: ["Old"] }, "sender");
   const m = new Model();
