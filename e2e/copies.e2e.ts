@@ -73,6 +73,16 @@ async function openPage(context: BrowserContext, path: string): Promise<Page> {
   return page;
 }
 
+/**
+ * Keeps the campaign's live connection out of a page whose clock a test runs
+ * on by itself. Minutes that pass in an instant are longer than a socket may
+ * take to open, so the page gives up on one that is still opening, and
+ * Chrome logs that as a warning.
+ */
+async function withoutLive(page: Page): Promise<void> {
+  await page.routeWebSocket(/\/api\/campaigns\/[^/]+\/live$/, () => undefined);
+}
+
 async function sessionOf(account: TestAccount): Promise<string> {
   const res = await fetch(`${server.origin}/api/account`, { headers: { cookie: `hoard=${account.cookie}` } });
   return ((await res.json()) as { sessionId: string }).sessionId;
@@ -282,6 +292,7 @@ describe("unsaved edits kept on the device", () => {
           reads++;
           return away ? route.abort() : route.continue();
         });
+        await withoutLive(page);
         await page.clock.install();
         await page.goto(server.origin + path);
         const again = page.getByRole("button", { name: "Try again", exact: true });
@@ -346,6 +357,7 @@ describe("unsaved edits kept on the device", () => {
           reads++;
           return named ? route.fulfill({ status: 503, contentType: "application/json", headers: { "Retry-After": "30" }, body: '{"error":"busy"}' }) : route.abort();
         });
+        await withoutLive(page);
         await page.clock.install();
         await page.goto(server.origin + path);
         await page.getByRole("button", { name: "Try again", exact: true }).waitFor();
