@@ -510,6 +510,36 @@ describe("the relay numbers (D-261225-36)", () => {
     assert.ok(!w.log.some((line) => /room stale/.test(line)), w.log.join("\n"));
     assert.deepEqual(secrets(w), ["ab"]);
   });
+
+  test("read a mark by each subscription's own number for its relay, so a tab behind the mark on a subscription counted higher moves it when it types (ruling 71)", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh", "ij"] });
+    for (let i = 0; i < 3; i++) {
+      assert.ok(w.type(A, "body", 3, 0));
+      w.send(A);
+      w.process(A);
+    }
+    w.reloadTab(B);
+    assert.ok(w.drain());
+    w.cut(B, "body", 1, 0, 4);
+    w.send(B);
+    w.process(B);
+    w.cut(A, "body", 1, 0, 4);
+    w.send(A);
+    w.process(A);
+    // A's cut changed nothing, so the mark stands at the relay of B's cut, numbered 4 on A's subscription and 1 on
+    // B's. A types before that relay reaches it, having seen 3, so a number read too low, B's or none, would say A
+    // had seen the mark, and its typing would leave the mark behind.
+    assert.equal(w.tabs[A]!.last, 3);
+    assert.ok(w.type(A, "body", 3, 0));
+    w.send(A);
+    w.process(A);
+    // B had seen none of it, and its copy's base holds the mark's state vector unless A's typing moved the mark.
+    w.makeSecret(B, 0, 0, null);
+    w.send(B);
+    w.process(B);
+    holds(w, [/room waiting tab 1's edit \d+ \(action\)/, /room stale tab 1's copy edit \d+ \(action\)/]);
+    assert.deepEqual(secrets(w), []);
+  });
 });
 
 describe("an evening of two people on one page", () => {
