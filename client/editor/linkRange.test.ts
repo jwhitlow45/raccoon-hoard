@@ -5,7 +5,7 @@ import { closeHistory, history, undo } from "@tiptap/pm/history";
 import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { editorSchema } from "#shared/editor/schema.ts";
-import { joinLinks, linkRange, linkWords, selectLink, typedInLink } from "./linkRange.ts";
+import { APART, joinLinks, linkRange, linkWords, selectLink, typedInLink } from "./linkRange.ts";
 
 /*
  * A link reads as one over a name or a line break in it, which hold no
@@ -189,4 +189,13 @@ test("a word an input method composes beside a name in a link joins the link, ea
     assert.equal(composed.type("か", 1), expected);
     assert.deepEqual(steps, [1], "ProseMirror tells a word's own steps by this and leaves its letters in place");
   }
+});
+
+test("a word composed in place of plain words between two runs of one link stays plain, as a typed one does", () => {
+  const between = [outside("here", "https://example.com/a"), text(" and "), outside("there", "https://example.com/a")];
+  assert.equal(typing(between, 5, 11).type("か"), "{here}か{here}", "typed");
+  const composed = typing(between, 5, 11);
+  // As `typeOver()` takes the selection out first.
+  composed.view.dispatch(composed.view.state.tr.deleteSelection().setStoredMarks([]).setMeta(APART, 5));
+  assert.equal(composed.type("かな", 1), "{here}かな{here}");
 });

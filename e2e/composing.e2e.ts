@@ -288,6 +288,38 @@ describe("a word composed around links and names", { skip: NO_COMPOSING }, () =>
       }
     }
   });
+
+  test("over a selection that starts or ends at a name, or holds the end of a link, it takes the selection's place", async () => {
+    const plain = gate().map(({ page: _link, ...unit }) => unit);
+    const linked = (link: object) => [...letters("At "), ...letters("the old gate", link), ...letters(", at dusk")];
+    const names = [["up to a name", 7, 11], ["the name alone", 11, 12], ["from a name on", 11, 14], ["over a name and on", 9, 19]] as const;
+    const ends = [["the link's last word", 11, 15], ["all of the link", 3, 15], ["its last word and on", 11, 18]] as const;
+    for (const [line, places] of [[gate(), [...names, ["the last word after a name", 13, 17]]], [plain, names], [linked({ page: handles.one }), ends], [linked({ web: ADDRESS }), ends]] as const) {
+      for (const [where, from, to] of places) {
+        // Chrome composes nothing more in a page where a word broke off, so each place has a page of its own.
+        await open();
+        await setLine(line);
+        await select(from, to);
+        await compose(KANA);
+        await comesTo(typed(line, from, to, KANA.leaves), `${where} of ${spelled(line)}`);
+      }
+    }
+  });
+
+  test("where it is a text of its own in a link, as where bold begins or is set by hand, it is left whole", async () => {
+    for (const link of [{ web: ADDRESS }, { page: handles.one }]) {
+      const line = [...letters("At "), ...letters("the old ", link), ...letters("gate", { ...link, bold: true }), ...letters(", at dusk")];
+      await setLine(line);
+      await select(11, 11);
+      await compose(KANA);
+      await comesTo(typed(line, 11, 11, KANA.leaves), `where bold begins in ${spelled(line)}`);
+      await setLine(line);
+      await select(6, 6);
+      await page.keyboard.press("ControlOrMeta+b");
+      await compose(KANA);
+      await comesTo([...line.slice(0, 6), ...letters(KANA.leaves, { ...link, bold: true }), ...line.slice(6)], `in bold set by hand in ${spelled(line)}`);
+    }
+  });
 });
 
 test("typing and deleting over words that touch a page link or a name leave the rest as it was, the link the same link", async () => {

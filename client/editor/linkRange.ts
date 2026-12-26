@@ -41,6 +41,9 @@ export function linkAround({ $from, $to }: { $from: ResolvedPos; $to: ResolvedPo
   return inside?.mark ?? null;
 }
 
+/** Where the next letter stays out of the link around it, since it comes in place of words between two runs of that link, or null. */
+export const APART = new PluginKey<number | null>("hoardTypedInLink");
+
 /**
  * What is typed right beside a name or a line break in a link belongs to
  * the link, as between two of its letters. ProseMirror gives typed text
@@ -49,8 +52,12 @@ export function linkAround({ $from, $to }: { $from: ResolvedPos; $to: ResolvedPo
  * input method composes there joins the link letter by letter too.
  */
 export function typedInLink(): Plugin {
-  return new Plugin({
-    key: new PluginKey("hoardTypedInLink"),
+  return new Plugin<number | null>({
+    key: APART,
+    state: {
+      init: () => null,
+      apply: (tr, at) => (tr.getMeta(APART) as number | undefined) ?? (tr.docChanged ? null : at),
+    },
     props: {
       handleTextInput(view, from, to, text, deflt) {
         const { doc } = view.state;
@@ -59,7 +66,7 @@ export function typedInLink(): Plugin {
         const typed = deflt();
         const marks = typed.doc.nodeAt(from)?.marks ?? [];
         const amongLetters = link !== null && link.isInSet(marks) && link.isInSet($to.nodeAfter?.marks ?? []);
-        if (link === null || amongLetters) return false;
+        if (link === null || amongLetters || (from === to && APART.getState(view.state) === from)) return false;
         // A typed space ends an outside link where no more of it follows, and TipTap reads the name as such an end.
         view.dispatch(typed.addMark(from, from + text.length, link).setMeta("preventAutolink", true).scrollIntoView());
         return true;

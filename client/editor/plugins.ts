@@ -17,6 +17,7 @@ import { PastedImages, takeMarkers, type PastedPlace } from "./pastedImages.ts";
 import { joinLinks, typedInLink } from "./linkRange.ts";
 import type { ShownTarget } from "./linkView.ts";
 import { CHECKING, deadMentionsAsText, renewLinks, takesSecret } from "./secrets.ts";
+import { typeOver } from "./typeOver.ts";
 
 /*
  * What the editor does on this side beyond the schema
@@ -656,9 +657,9 @@ export const HoardEditor = Extension.create<{ onNote: (words: string | null) => 
   },
 });
 
-/** Typing beside a name in a link (`typedInLink()`), after every other extension's rules, so Markdown typed there still counts. */
+/** Typing beside a name in a link (`typedInLink()`) and over text that touches one (`typeOver()`), after every other extension's rules, so Markdown typed there still counts. */
 export const TypedInLink = Extension.create({
   name: "typedInLink",
   priority: 1,
-  addProseMirrorPlugins: () => [typedInLink()],
+  addProseMirrorPlugins: () => [typedInLink(), typeOver()],
 });
