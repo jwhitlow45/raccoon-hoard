@@ -152,9 +152,12 @@ export type CheckedAnchor = { anchor: Uint8Array; at: number };
  * relative position, is encoded again, and resolves to a top-level index
  * of the body's fragment, else null. A position that names a root by
  * name names the fragment's, since resolving another would make that
- * root in the body.
+ * root in the body. One that stands beside an item past the body's state
+ * for its client is `"ahead"`, which the room answers as it does structs
+ * waiting on others: an edit it answered `busy` can hold that item, and
+ * the tab sends both again as copies' edits, the body first.
  */
-export function checkAnchor(body: Y.Doc, bytes: Uint8Array): CheckedAnchor | null {
+export function checkAnchor(body: Y.Doc, bytes: Uint8Array): CheckedAnchor | "ahead" | null {
   const fragment = body.getXmlFragment(BODY_FRAGMENT);
   try {
     // A copy of its own, so the decoder never reads the pooled buffer a base64 anchor is a view of, whatever the lib0
@@ -164,7 +167,10 @@ export function checkAnchor(body: Y.Doc, bytes: Uint8Array): CheckedAnchor | nul
     // Bytes that decode can still name nothing, which the encoder throws for.
     const anchor = Y.encodeRelativePosition(position);
     const at = Y.createAbsolutePositionFromRelativePosition(Y.decodeRelativePosition(anchor), body);
-    return at !== null && at.type === fragment ? { anchor, at: at.index } : null;
+    if (at !== null) return at.type === fragment ? { anchor, at: at.index } : null;
+    // A position inside a type the body lacks is inside a block whenever that type comes, so only an item can wait.
+    const item = position.type === null ? position.item : null;
+    return item !== null && item.clock >= Y.getState(body.store, item.client) ? "ahead" : null;
   } catch {
     return null;
   }

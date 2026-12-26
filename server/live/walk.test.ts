@@ -227,7 +227,7 @@ describe("an anchor", () => {
     }
   });
 
-  test("refuses bytes that do not decode, a place inside a block, another root, and an item the body does not hold, and makes no root", () => {
+  test("refuses bytes that do not decode, a place inside a block, another root, and a type the body does not hold, and makes no root", () => {
     const room = roomDoc();
     const inner = firstParagraph(room.getXmlFragment(BODY_FRAGMENT));
     const cases = [
@@ -235,11 +235,29 @@ describe("an anchor", () => {
       Uint8Array.of(),
       Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(inner, 0, -1)),
       Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(new Y.Doc().getXmlFragment("other"), 0, -1)),
-      Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ item: { client: 99, clock: 0 }, assoc: -1 })),
       Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ type: { client: 99, clock: 0 }, assoc: -1 })),
     ];
     for (const bytes of cases) assert.equal(checkAnchor(room, bytes), null, `${Buffer.from(bytes).toString("hex")}`);
     assert.deepEqual([...room.share.keys()], [BODY_FRAGMENT]);
+  });
+
+  test("waits for a block of an edit the room was too busy for, and refuses a place beside an item the body held, which is no block's", () => {
+    const room = roomDoc();
+    const text = firstText(room.getXmlFragment(BODY_FRAGMENT));
+    // The tab splits a block, an edit the room answers busy, and anchors a new secret after the block it made.
+    const tab = tabOf(room);
+    tab.getXmlFragment(BODY_FRAGMENT).insert(1, [new Y.XmlElement("paragraph")]);
+    const split = Y.encodeStateAsUpdate(tab, Y.encodeStateVector(room));
+    const anchor = Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(tab.getXmlFragment(BODY_FRAGMENT), 2, -1));
+    assert.equal(checkAnchor(room, anchor), "ahead");
+    Y.applyUpdate(room, split);
+    assert.deepEqual(checkAnchor(room, anchor), { anchor, at: 2 }, "once the room holds the block");
+    const client = room.clientID;
+    assert.equal(checkAnchor(room, Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ item: { client: 99, clock: 0 }, assoc: -1 }))), "ahead", "a client the body has not met");
+    text.insert(0, "ab");
+    const inside = Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 1, -1));
+    assert.equal(checkAnchor(room, inside), null, "a place inside a block's text");
+    assert.equal(checkAnchor(room, Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ item: { client, clock: Y.getState(room.store, client) - 1 }, assoc: -1 }))), null, "beside a letter the body holds");
   });
 
   test("refuses a root's name whose bytes stand past its own, in the buffer it is a view of (EDIT-FABLE-14, which lib0 0.2.120 refuses too)", () => {
