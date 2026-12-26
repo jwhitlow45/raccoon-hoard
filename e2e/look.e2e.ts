@@ -50,6 +50,8 @@ let db: pg.Pool;
 let browser: Browser;
 let world: LookWorld;
 const consoles: ConsoleWatch[] = [];
+/** The address of each request that a test here answers with a 400 in the server's place, which the browser logs once. */
+const refusedHere: string[] = [];
 
 before(async () => {
   const { provider, close } = await startOidcProvider();
@@ -210,9 +212,10 @@ function nameBreaks(text: unknown): { wrong: string[]; ran: boolean } {
   type Rect = { left: number; right: number; top: number; bottom: number };
   type Node = { textContent: string; className: string; previousSibling: Node | null; nextSibling: Node | null; getBoundingClientRect(): Rect; querySelector(s: string): Node | null; querySelectorAll(s: string): ArrayLike<Node>; closest(s: string): Node | null };
   type Range = { setStart(n: Node, i: number): void; setEnd(n: Node, i: number): void; getClientRects(): ArrayLike<Rect> };
-  const w = globalThis as unknown as { document: { createRange(): Range; createTreeWalker(root: Node, what: number): { nextNode(): Node | null } }; getComputedStyle(el: Node): { lineHeight: string } };
+  const w = globalThis as unknown as { document: { createRange(): Range; createTreeWalker(root: Node, what: number): { nextNode(): Node | null } }; getComputedStyle(el: Node): { lineHeight: string; getPropertyValue(name: string): string } };
   const root = text as Node;
-  const zoom = (text as { currentCSSZoom?: number }).currentCSSZoom ?? 1;
+  // Of the app and not of the browser, since WebKit doesn't say how far an element is zoomed (`currentCSSZoom`).
+  const zoom = Number(w.getComputedStyle(root).getPropertyValue("--hoard-ui")) || 1;
   const wrong: string[] = [];
   let ran = false;
   const sameLine = (a: Rect, b: Rect) => Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.bottom - a.top, b.bottom - b.top) / 2;
@@ -1155,6 +1158,7 @@ describe("the controls at every interface size", () => {
 
         // An image that the server refuses holds the save, with **Remove image**.
         await page.route("**/body", async (route) => {
+          refusedHere.push(route.request().url());
           const ids = /"asset":"([^"]+)"/.exec(route.request().postData() ?? "")?.slice(1) ?? [];
           await route.fulfill({ status: 400, json: { error: "image_refused", ids } });
         });
@@ -1557,8 +1561,12 @@ describe("without a sign-in provider", () => {
 test("no page logged an error of its own, a refusal by its policy included", () => {
   // Signed out, the account's route answers 401, another account's sign-in 409, a cancelled trip to the provider 400, and one test 503. The test provider, at an address of its own, has no icon. One test takes the network away, which each browser says in its own words.
   const asked = /Failed to load resource: (the server responded with a status of (401|409|503|400 \(Bad Request\) \(\S+\/api\/sso\/finish|404 \(Not Found\) \(http:\/\/127\.0\.0\.1:\d+\/favicon\.ico)|net::ERR_INTERNET_DISCONNECTED|WebKit encountered an internal error)/;
-  assert.deepEqual(
-    consoles.flatMap((c) => [...c.errors, ...c.warnings]).filter((line) => !asked.test(line)),
-    [],
-  );
+  const lines = consoles.flatMap((c) => [...c.errors, ...c.warnings]).filter((line) => !asked.test(line));
+  // One line for each, so a refusal by the server itself still counts, on the same page too.
+  for (const url of refusedHere) {
+    const at = lines.indexOf(`Failed to load resource: the server responded with a status of 400 (Bad Request) (${url})`);
+    assert.notEqual(at, -1, `the browser says that ${url} was refused`);
+    lines.splice(at, 1);
+  }
+  assert.deepEqual(lines, []);
 });
