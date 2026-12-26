@@ -81,16 +81,39 @@ export function renewedHandle(old: string, secret: string): string {
  * is one kind (docs/design/m5-coediting.md, section 5.7). The editor's
  * step passes none: its save checks the whole document, and only a merge
  * of edits meets one.
+ *
+ * Within one secret each walk from a handle to its first new handle keeps
+ * where it ended for every handle on its way, and a later walk that meets
+ * one of them goes straight to that end (EDIT-OPUS-29). The handles held
+ * stay the same while one secret's handles are walked, so the end is the
+ * one the walk would reach. Without it a sender could give two secrets
+ * the same handles, each the renewal of the one before, and every handle
+ * walked the whole chain after it anew: 2,000 handles cost 6.9 seconds.
+ * Now each handle on a chain is walked once a secret. `look` runs at each
+ * step, for an edit's clock on the server (ruling 77).
  */
-export function renewalPlan(secrets: ReadonlyArray<{ id: string; handles: ReadonlySet<string>; other?: ReadonlySet<string> }>): Map<string, Map<string, string>> {
+export function renewalPlan(secrets: ReadonlyArray<{ id: string; handles: ReadonlySet<string>; other?: ReadonlySet<string> }>, look?: () => void): Map<string, Map<string, string>> {
   const held = new Set<string>();
   const out = new Map<string, Map<string, string>>();
   for (const { id, handles, other } of secrets) {
     const renew = new Map<string, string>();
+    const ends = new Map<string, string>();
     for (const handle of handles) {
+      look?.();
       if (!held.has(handle) && other?.has(handle) !== true) continue;
+      const path = [handle];
       let next = renewedHandle(handle, id);
-      while (held.has(next)) next = renewedHandle(next, id);
+      while (held.has(next)) {
+        look?.();
+        const end = ends.get(next);
+        if (end !== undefined) {
+          next = end;
+          break;
+        }
+        path.push(next);
+        next = renewedHandle(next, id);
+      }
+      for (const walked of path) ends.set(walked, next);
       renew.set(handle, next);
     }
     for (const handle of handles) if (!renew.has(handle)) held.add(handle);

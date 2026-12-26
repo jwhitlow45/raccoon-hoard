@@ -163,7 +163,7 @@ describe("the renewals after a merge", () => {
       { doc: "body", kinds: handleKinds(body(p(mention(MENTION, "Mira")))) },
       { doc: a, kinds: handleKinds(body(p(mention(MENTION, "Mira"), mention(PAGE_LINK, "Inn")))) },
       { doc: b, kinds: handleKinds(body(p(text("the inn", [linkMark(PAGE_LINK)])))) },
-    ]);
+    ], null);
     assert.deepEqual([...out], [[b, new Map([[PAGE_LINK, renewedHandle(PAGE_LINK, b)]])]], "the body and one secret share a handle freely");
   });
 
@@ -171,8 +171,8 @@ describe("the renewals after a merge", () => {
     const out = renewals([
       { doc: "body", kinds: handleKinds(body(p(mention(MENTION, "Mira"), text("x", [linkMark(PAGE_LINK)])))) },
       { doc: a, kinds: handleKinds(body(p(text("y", [linkMark(MENTION)]), mention(PAGE_LINK, "Inn")))) },
-    ]);
+    ], null);
     assert.deepEqual([...out], [[a, new Map([[MENTION, renewedHandle(MENTION, a)], [PAGE_LINK, renewedHandle(PAGE_LINK, a)]])]]);
-    assert.equal(renewals([{ doc: a, kinds: handleKinds(body(p(text("y", [linkMark(MENTION)]), mention(MENTION, "Mira")))) }]).size, 0);
+    assert.equal(renewals([{ doc: a, kinds: handleKinds(body(p(text("y", [linkMark(MENTION)]), mention(MENTION, "Mira")))) }], null).size, 0);
   });
 });
