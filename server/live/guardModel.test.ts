@@ -193,6 +193,35 @@ describe("the guard refuses", () => {
     }
   });
 
+  test("a letter typed after a refusal and before the fresh opened stands nowhere, and the copy kept at that opened shows it (LIVE-ASTRA-22, ruling 102)", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh"] });
+    assert.ok(w.type(B, "body", 1, 2, "x"));
+    assert.ok(w.makeSecret(A, 1, 0, null));
+    w.send(A);
+    w.process(A);
+    // B misses the relay, and the opened it reconnects with takes the letter in its tab.
+    w.offline(B);
+    w.online(B);
+    w.process(B);
+    w.deliver(B);
+    w.reloadTab(B);
+    w.process(B);
+    w.deliver(B);
+    w.send(B);
+    w.process(B);
+    w.deliver(B);
+    assert.ok(w.log.some((line) => /^tab 1 answered stale \(copy\)/.test(line)), w.log.join("\n"));
+    // The editor still stands while the fresh state is on its way, so B types into the copy the opened replaces.
+    const refused = (w.told.get(B) ?? []).length;
+    assert.ok(w.type(B, "body", 0, 1, "z"));
+    holds(w, []);
+    assert.ok(!w.docs.some((d) => w.text(d).includes("z")), "z was never sent");
+    assert.ok(
+      (w.told.get(B) ?? []).slice(refused).some((shown) => shown.includes("z")),
+      `a copy kept after z was typed shows it\n${w.log.join("\n")}`,
+    );
+  });
+
   test("an action whose tab reloads after another tab's letter in its block reached it: the copy sends only what the room lacks, so the letter counts as unseen (EDIT-OPUS-32)", () => {
     for (const how of ["stays online", "goes offline and comes back", "reloads"]) {
       for (const own of [false, true]) {

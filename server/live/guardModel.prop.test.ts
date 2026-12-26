@@ -191,7 +191,10 @@ test("with reloads, a word made secret stands in public only where a reload forg
  * at the end went silently, unless a refusal that met the conflict words
  * showed it: the refused edit put it in, or the copy left on the device
  * holds it (EDIT-OPUS-32, EDIT-FABLE-34). Excusing every word of a tab
- * refused once hid a word a later relay took (LIVE-ASTRA-19). Several
+ * refused once hid a word a later relay took (LIVE-ASTRA-19), and only a
+ * refusal shown after a word was typed can show it: a word typed after a
+ * refusal, before the fresh opened, is shown by the copy that opened
+ * keeps or by nothing (LIVE-ASTRA-22). Several
  * relays can take a tab's waiting words before it reloads, and half the
  * runs play ruling 89's order, so they reach that often.
  */
@@ -244,18 +247,24 @@ test("tabs that only type, make secrets and reload never lose a word with nobody
     fc.property(fc.oneof(ops(SILENT), renewalOrders()), (list) => {
       const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh", "ij"] });
       const typedBy = new Map<string, number>();
+      // How many refusals each word's tab had shown when it was typed: only one shown after can hold it.
+      const toldBefore = new Map<string, number>();
       let next = 0x5000;
       for (const op of list) {
         const t = op.tab % 2;
         if (op.kind === "type") {
           const word = String.fromCharCode(next++);
           const docs = w.docsOf(t);
-          if (w.type(t, docs[op.a % docs.length]!, op.b % 4, op.c % 4, word)) typedBy.set(word, t);
+          const shownSoFar = (w.told.get(t) ?? []).length;
+          if (w.type(t, docs[op.a % docs.length]!, op.b % 4, op.c % 4, word)) {
+            typedBy.set(word, t);
+            toldBefore.set(word, shownSoFar);
+          }
         } else if (op.kind === "makeSecret") w.makeSecret(t, op.b % 4, 0, null);
         else step(w, { ...op, tab: t });
       }
       assert.ok(w.drain(), "the room settles");
-      const shown = (word: string, t: number) => (w.told.get(t) ?? []).some((s) => s.includes(word));
+      const shown = (word: string, t: number) => (w.told.get(t) ?? []).slice(toldBefore.get(word)).some((s) => s.includes(word));
       const text = w.docs.map((d) => w.text(d)).join("");
       assert.deepEqual(
         [...typedBy].filter(([word, t]) => !text.includes(word) && !shown(word, t)),
