@@ -1568,6 +1568,33 @@ describe("the controls at every interface size", () => {
             await shots.take(page, `look-says-why-${size.width}-${inSight ? "top" : "far"}`, { fullPage: false });
             assert.equal(await text.locator("tr").count(), 100);
           }
+          if (size.phone) {
+            // By keys, whose focus is in the list: a line that is off leaves it on the dots, or the bar would go with it.
+            const dots = bar.getByRole("button", { name: "More for this table", exact: true });
+            const focused = () => page.evaluate(() => {
+              const { activeElement: at } = (globalThis as unknown as { document: { activeElement: { ariaLabel: string | null; textContent: string } | null } }).document;
+              return at?.ariaLabel ?? at?.textContent;
+            });
+            const off = bar.getByRole("button", { name: "Add row above", exact: true });
+            await dots.focus();
+            await page.keyboard.press("Enter");
+            await off.waitFor();
+            assert.equal(await off.evaluate((line) => (globalThis as unknown as { document: { getElementById(id: string): { textContent: string } | null } }).document.getElementById((line as unknown as { getAttribute(name: string): string | null }).getAttribute("aria-describedby") ?? "")?.textContent), "A table holds up to 100 rows.");
+            // Safari's Tab goes past buttons.
+            await off.focus();
+            await page.keyboard.press("Enter");
+            await off.waitFor({ state: "detached" });
+            await bar.locator("[data-bar-status]", { hasText: "A table holds up to 100 rows." }).waitFor();
+            assert.equal(await focused(), "More for this table");
+            await page.keyboard.press("Enter");
+            await off.waitFor();
+            await bar.getByRole("button", { name: "Add column left", exact: true }).focus();
+            await page.keyboard.press("Enter");
+            await waitFor("another column", async () => (await text.locator("tr").first().locator("td").count()) === 2 || null);
+            assert.equal(await focused(), "Page text", "a line that acts leaves the focus in the text");
+            await press(bar.getByRole("button", { name: "Make secret", exact: true }), true);
+            await bar.locator("[data-bar-status]", { hasText: "Select some text first." }).waitFor();
+          }
           // Words said of no text chosen go once some is, while the line over the text stays as it was.
           await page.keyboard.press("Shift+ArrowLeft");
           await bar.locator("[data-bar-status]").waitFor({ state: "detached" });

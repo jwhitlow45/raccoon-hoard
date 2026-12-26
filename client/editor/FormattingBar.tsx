@@ -1,7 +1,7 @@
 import type { ChainedCommands, Editor } from "@tiptap/core";
 import type { Selection } from "@tiptap/pm/state";
 import { useEditorState } from "@tiptap/react";
-import { Children, Component, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { Children, Component, Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "#shared/editor/extensions.ts";
 import { linkProblem, outsideHref } from "#shared/editor/links.ts";
@@ -195,7 +195,7 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
   const hangs = useRef<HTMLParagraphElement>(null);
   const coverRef = useRef(cover);
   coverRef.current = cover;
-  // The bar's height changes as it wraps, and as the link field or the table's menu comes in.
+  // The bar's height changes as it wraps, and as the link field or the table's tools come in.
   useLayoutEffect(() => {
     const el = bar.current;
     if (!el) return coverRef.current({ top: 0, bottom: 0 });
@@ -651,6 +651,9 @@ function PhoneTableRow({ editor, below, right, adds, deletes, press, inset, inVi
     return () => void editor.off("update", shut).off("selectionUpdate", shut);
   }, [open, editor]);
   const pick = (tool: TableTool) => () => {
+    // By keys the focus is in the list, which goes, and with it a phone's bar. The dots take it, and a tool that acts hands
+    // it on to the text. A finger leaves it in the text, whose keyboard would close.
+    if (document.getElementById(id)?.contains(document.activeElement)) dots.current?.focus();
     setOpen(false);
     press(tool);
     // The text lies behind the list, where the second tap of a double tap would put the cursor.
@@ -667,10 +670,17 @@ function PhoneTableRow({ editor, below, right, adds, deletes, press, inset, inVi
       {open && (
         <div style={{ position: "fixed", insetInline: 0, bottom: inLayout(inset), zIndex: 21, boxSizing: "border-box", height: inLayout(inView), display: "flex", flexDirection: "column", justifyContent: "flex-end", alignItems: "flex-end", padding: space(2), pointerEvents: "none" }}>
           <Menu id={id} label="More for this table" button={dots} close={() => setOpen(false)} style={{ position: "relative", top: 0, flex: "0 1 auto", minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", pointerEvents: "auto" }}>
-            {adds.map((tool) => (
-              <MenuLine key={tool.label} sign="plus" aria-disabled={tool.off === undefined ? undefined : true} onClick={pick(tool)}>
-                {tool.label}
-              </MenuLine>
+            {adds.map((tool, i) => (
+              <Fragment key={tool.label}>
+                <MenuLine sign="plus" aria-disabled={tool.off === undefined ? undefined : true} aria-describedby={tool.off === undefined ? undefined : `${id}-${i}`} onClick={pick(tool)}>
+                  {tool.label}
+                </MenuLine>
+                {tool.off !== undefined && (
+                  <span id={`${id}-${i}`} hidden>
+                    {tool.off}
+                  </span>
+                )}
+              </Fragment>
             ))}
             <MenuDivider />
             {deletes.map((tool) => (
