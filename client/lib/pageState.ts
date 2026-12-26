@@ -706,6 +706,11 @@ function knownTitles(state: PageState): string[] {
   return state.titlesSent.reduce<string[]>((titles, sent) => withTitle(titles, sent.title), andDevices(state, TITLE, [state.titleOver]));
 }
 
+/** The field checks the reads among `ops` make. */
+function checksIn(ops: readonly Op[]): GoneCheck[] {
+  return ops.flatMap((op) => (op.kind === "read" && op.check !== undefined ? [op.check] : []));
+}
+
 /** The writes not yet answered, oldest first: those held for the connection, then those out and queued. */
 function pending(state: PageState): Op[] {
   return [...state.held, ...state.sent, ...state.queue];
@@ -807,7 +812,7 @@ function withDraftOf(state: PageState, drafts: CopyDrafts | null, key: string, d
 /**
  * The real name's text and those of the values only some read that a DM's
  * screen holds unsaved, and every text whose field is gone (`strays()`), or
- * may be, as its write was refused and no read has told since (`checks`),
+ * may be, as its write was refused and no read has told since (`GoneCheck`),
  * on a Player's own page too, but for the edits `recorded`, which the
  * device holds. Every other text may go over a newer one, as it always did
  * there.
@@ -816,7 +821,8 @@ export function textsLeft(state: PageState, recorded: ReadonlySet<string>): Copy
   const { server } = state;
   if (server === null || (server.values === undefined && !server.canEdit)) return null;
   const guarded = (key: string, sawAlias: boolean | undefined) => server.values !== undefined && (key === TITLE ? sawAlias === true : onlyOf(key) !== null);
-  const gone = (key: string) => onlyOf(key) === null && (fieldless(server, key) || state.checks.some((check) => check.key === key));
+  const unread = [...state.checks, ...checksIn([...state.sent, ...state.queue])];
+  const gone = (key: string) => onlyOf(key) === null && (fieldless(server, key) || unread.some((check) => check.key === key));
   const goes = (key: string, sawAlias: boolean | undefined, edit: Edit | undefined) => (guarded(key, sawAlias) || gone(key)) && !recorded.has(edit?.id ?? "");
   const owed = state.owed ?? {};
   let left: CopyDrafts | null = null;
@@ -1227,8 +1233,8 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       for (const key of Object.keys(next.drafts)) next = left(next, key);
       // A held name is not added here: the page's next screen in this tab takes it (D-261202-43).
       if (next.nameDraft !== null && !next.nameDraft.submitted && next.nameDraft.held !== true) next = submitName(next);
-      // Nothing will show a read now.
-      return { ...next, queue: next.queue.filter((op) => op.kind !== "read") };
+      // Nothing will show a read now, and a field check waits for the page's next one (NEVER-OPUS-7).
+      return { ...next, checks: [...next.checks, ...checksIn(next.queue)], queue: next.queue.filter((op) => op.kind !== "read") };
     }
     case "sending": {
       const op = state.queue.find((o) => o.id === event.id);

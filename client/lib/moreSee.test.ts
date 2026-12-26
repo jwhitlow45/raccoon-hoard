@@ -11,7 +11,7 @@ import { fenceNow, forgetCopies } from "./fence.ts";
 import { dropTyped, keepTyped, pageKey, typedAs, typedLeft, typedUnsaved, unsavedPages } from "./keptTyped.ts";
 import { DMS_ALONE, moreSee, withoutMore } from "./moreSee.ts";
 import { askedOf, asksWords, saveWords } from "./moreSeeWords.ts";
-import { asksOf, strays, textOf, textWaits, TITLE } from "./pageState.ts";
+import { asksOf, reducePage, strays, textOf, textsLeft, textWaits, TITLE, type PageEvent, type PageState } from "./pageState.ts";
 import { CLOSE_BOUND_MS, closeStore, drainingStore, PageStore, writing } from "./pageStore.ts";
 import { signedOut } from "./session.ts";
 import { editsIn, onlyKey } from "./typedEdits.ts";
@@ -95,6 +95,8 @@ type Opts = {
   lost?: () => boolean;
   /** Holds each write until its turn here is run, which answers it. */
   held?: Array<() => void>;
+  /** Holds each read of a page that shows already so, or fails it. */
+  reads?: Array<(fails?: boolean) => void>;
   /** What the device holds of the page's properties as the screen opens. */
   kept?: CopyProps;
   /** The page's key in this tab, whose memory and closing screen the store then follows, as a screen does. */
@@ -104,13 +106,16 @@ type Opts = {
 };
 
 /** One screen of the page. */
-function screen(server: Server, { online, lost, held, kept, key, timers }: Opts = {}) {
+function screen(server: Server, { online, lost, held, reads, kept, key, timers }: Opts = {}) {
   const writes: PropertiesInput[] = [];
   const store = new PageStore(
     { role: "dm", archived: false },
     {
       transport: {
-        read: async () => server.page(),
+        read: async (shown) => {
+          if (shown && reads !== undefined && (await new Promise<boolean>((go) => reads.push((fails = false) => go(fails))))) throw new ApiError(0, "network", null);
+          return server.page();
+        },
         write: async (body) => {
           if (online?.() === false) throw new ApiError(0, "network", null);
           writes.push(body);
@@ -690,6 +695,44 @@ test("a text refused for its field as its page is left, before the screen read t
       next.store.end();
     }
   }
+});
+
+test("a text refused for its field waits in the tab while the read that tells is on its way or in its turn, and the page's next screen shows it whatever becomes of that read (NEVER-OPUS-7)", async () => {
+  for (const early of [false, true]) {
+    for (const fails of [false, true]) {
+      const server = new Server();
+      server.own = true;
+      const key = pageKey("c1", `on-its-way-${early}-${fails}`);
+      const reads: NonNullable<Opts["reads"]> = [];
+      const s = await opened(server, { key, reads });
+      s.store.dispatch({ type: "type", key: "class", value: "Rogue 3" });
+      server.type = "lore";
+      s.store.dispatch({ type: "submit", key: "class" });
+      await settled();
+      assert.deepEqual([reads.length, typedLeft(key)?.fields], [1, { class: "Rogue 3" }]);
+      closeStore(key, s.store);
+      if (early) {
+        reads[0]!(fails);
+        await settled();
+      }
+      assert.deepEqual(typedLeft(key)?.fields, { class: "Rogue 3" });
+      const next = await opened(server, { key });
+      if (!early) reads[0]!(fails);
+      await settled();
+      next.read();
+      await settled();
+      assert.deepEqual([strays(next.store.snapshot()), typedLeft(key)?.fields], [[["class", "Rogue 3"]], { class: "Rogue 3" }], `${early} ${fails}`);
+      next.store.dispatch({ type: "drop", key: "class" });
+      next.store.end();
+    }
+  }
+  // A page left before that read went.
+  const after = (state: PageState, ...events: PageEvent[]) => events.reduce(reducePage, state);
+  const typed = after((await opened()).store.snapshot(), { type: "type", key: "class", value: "Rogue 3" }, { type: "submit", key: "class" });
+  const { id } = typed.queue[0]!;
+  const refused = after(typed, { type: "sending", id }, { type: "answer", id, outcome: { error: new ApiError(400, "invalid_body", null, { field: "fields.class" }) } });
+  assert.deepEqual(refused.queue.map((op) => op.kind), ["read"]);
+  for (const state of [refused, after(refused, { type: "close" })]) assert.deepEqual(textsLeft(state, new Set())?.fields, { class: "Rogue 3" });
 });
 
 test("a text whose write finds its field gone stands in its line alone, and a value stored or a field emptied by then leaves none (SOL-10)", async () => {
