@@ -141,6 +141,8 @@ export type LivePagesDeps = {
   rooms: Rooms;
   /** The campaign's sockets open and not closing, those a load's `reset` reaches. */
   socketsOf: (campaign: string) => readonly PageSocket[];
+  /** The campaign's current DMs, read under the scope of the first of `readers` still a member, as a room's last store finds them (D-261222-19). */
+  dms: (campaign: string, readers: readonly string[]) => Promise<readonly string[]>;
   buffers: SendBuffers;
   log: OverloadLog & { error(fields: Record<string, unknown>, msg: string): void };
   close: (s: PageSocket, code: number, reason: string) => void;
@@ -540,7 +542,9 @@ export class LivePages {
         this.#d.rooms.unload(campaign, room.page, now.why);
         continue;
       }
-      if (sameHistories(room, now.histories)) continue;
+      // A writer's read lists every document, so its histories show any write outside the room. With no writer left, no
+      // store can write the room's changes over such a write, and the documents the read lists are the ones to compare.
+      if (now.edit ? sameHistories(room, now.histories) : servesStored(room, now.histories)) continue;
       this.#d.rooms.unload(campaign, room.page, "rewritten");
       if (!now.edit) continue;
       let loaded: Loaded;
@@ -558,21 +562,30 @@ export class LivePages {
   }
 
   /**
-   * The room's page as each account with it open in edit mode reads it, in turn until one still writes it, or with none
-   * open its loader's, so one editor's demotion leaves the room to the others (ROOMS-OPUS-11). Answers the last account
-   * read and its access, undefined for a page that account no longer reads.
+   * The room's page as a writer reads it: each account with it open in edit mode in turn, then its loader, then for a
+   * page no one owns each current DM, until one still writes it. That is the order a room's store tries
+   * (server/live/stores.ts), so this finds a writer whenever a store could run, one editor's demotion leaves the room to
+   * the others (ROOMS-OPUS-11), and a writer's read lists every document the room holds. Answers that writer and its
+   * access, or with none the last account that reads the page and its access, undefined when none of them reads it.
    */
   async #writerOf(campaign: string, room: Room): Promise<{ account: string; now: LiveAccess | undefined }> {
-    const editors = [...new Set(this.#d.socketsOf(campaign).flatMap((s) => (s.pages.get(room.page)?.mode === "edit" ? [s.account] : [])))];
-    let account = room.loader;
-    let now: LiveAccess | undefined;
-    for (const a of editors.length > 0 ? editors : [room.loader]) {
-      account = a;
-      const read = await this.#d.read(campaign, { account, preview: null }, [room.page], () => []);
-      now = read?.access.get(room.page);
-      if (now?.edit) break;
-    }
-    return { account, now };
+    const sockets = this.#d.socketsOf(campaign);
+    const tried = new Set<string>();
+    let found: { account: string; now: LiveAccess | undefined } = { account: room.loader, now: undefined };
+    const tryEach = async (accounts: readonly string[]): Promise<boolean> => {
+      for (const account of accounts) {
+        if (tried.has(account)) continue;
+        tried.add(account);
+        const now = (await this.#d.read(campaign, { account, preview: null }, [room.page], () => []))?.access.get(room.page);
+        if (now !== undefined) found = { account, now };
+        if (now?.edit) return true;
+      }
+      return false;
+    };
+    const editors = sockets.flatMap((s) => (s.pages.get(room.page)?.mode === "edit" ? [s.account] : []));
+    if (await tryEach([...editors, room.loader])) return found;
+    if (room.owner === null) await tryEach(await this.#d.dms(campaign, [...tried, ...sockets.map((s) => s.account)]));
+    return found;
   }
 
   /** Tells the rooms how many subscriptions in edit mode the page keeps, `gone` no longer among them. */

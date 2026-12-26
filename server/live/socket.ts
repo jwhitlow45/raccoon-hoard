@@ -24,7 +24,7 @@ import { Rechecks } from "./rechecks.ts";
 import { isStateVector, loadRoom, Rooms } from "./rooms.ts";
 import { SeatRegistry, type Caps, type Seat } from "./registry.ts";
 import { Settler, type SettleOptions } from "./settle.ts";
-import { roomStore } from "./stores.ts";
+import { currentDms, roomStore } from "./stores.ts";
 
 /**
  * The live socket, `GET /api/campaigns/:id/live` (docs/design/m5-coediting.md,
@@ -277,6 +277,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     executors,
     rooms,
     socketsOf: (campaign) => checks.socketsOf(campaign),
+    dms: (campaign, readers) => currentDms(pool, campaign, readers),
     buffers,
     log: app.log,
     close: (s, code, reason) => shut(s, code, reason, graceMs),

@@ -128,7 +128,7 @@ function outcomeOf(err: unknown): StoreOutcome | typeof NOT_WRITER | null {
  * is still a member, since only a member reads a campaign's members, or
  * none when no reader is one.
  */
-async function currentDms(pool: pg.Pool, campaign: string, readers: readonly string[]): Promise<string[]> {
+export async function currentDms(pool: pg.Pool, campaign: string, readers: readonly string[]): Promise<string[]> {
   for (const account of new Set(readers)) {
     const dms = await asOneRequest(() =>
       withScope(

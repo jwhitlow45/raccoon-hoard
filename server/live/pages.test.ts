@@ -96,6 +96,7 @@ function table(opts: { input?: WaitingInput } = {}) {
     executors,
     rooms: noRooms(),
     socketsOf: () => [],
+    dms: async () => [],
     buffers: new SendBuffers(),
     log: { warn: (_f, msg) => warns.push(msg), error: (_f, msg) => warns.push(msg) },
     close: (s, code) => {
@@ -205,6 +206,7 @@ describe("an open of a page a write still follows", () => {
       executors: new Executors(),
       rooms: noRooms(),
       socketsOf: () => [],
+      dms: async () => [],
       buffers: new SendBuffers(),
       log: { warn: () => undefined, error: () => undefined },
       close: () => undefined,
@@ -350,6 +352,7 @@ describe("an open's read", () => {
       executors: new Executors(),
       rooms: noRooms(),
       socketsOf: () => [],
+      dms: async () => [],
       buffers: new SendBuffers(),
       log: { warn: () => undefined, error: () => undefined },
       close: (_s, code) => {
@@ -395,6 +398,7 @@ describe("a recheck", () => {
       executors: new Executors(),
       rooms: noRooms(),
       socketsOf: () => [],
+      dms: async () => [],
       buffers: new SendBuffers(),
       log: { warn: () => undefined, error: () => undefined },
       close: () => undefined,
@@ -445,6 +449,7 @@ describe("a recheck of a room", () => {
       executors: new Executors(),
       rooms,
       socketsOf: () => sockets,
+      dms: async () => [],
       buffers: new SendBuffers(),
       log: { warn: () => undefined, error: () => undefined },
       close: () => undefined,
@@ -475,7 +480,7 @@ describe("a room's unload and its page's subscriptions", () => {
    * A page with a secret whose room each load builds anew, under the history `h<loads>`, and the access `access()`
    * gives each viewer, with what the rooms and the pages log. `store` answers the rooms' stores, none by default.
    */
-  function unloading(opts: { access: (account: string) => LiveAccess | undefined; store?: () => StoreOutcome }) {
+  function unloading(opts: { access: (account: string) => LiveAccess | undefined; store?: () => StoreOutcome; dms?: () => readonly string[] }) {
     const lines: Lines = [];
     const log = { warn: (fields: Record<string, unknown>, msg: string) => lines.push([msg, fields]), error: () => undefined };
     let loads = 0;
@@ -510,6 +515,7 @@ describe("a room's unload and its page's subscriptions", () => {
       executors,
       rooms,
       socketsOf: () => sockets,
+      dms: async () => opts.dms?.() ?? [],
       buffers: new SendBuffers(),
       log,
       close: () => undefined,
@@ -606,6 +612,31 @@ describe("a room's unload and its page's subscriptions", () => {
     t.rooms.stop();
   });
 
+  test("a recheck reads the page as a current DM once no editor and not its loader writes it, so a demotion that hides a secret keeps the room and a rewrite of that secret still unloads it (D-261222-13, D-261222-19)", async () => {
+    const asPlayer: LiveAccess = { edit: false, why: "role", rev: null, secrets: [], histories: { body: "h1", secrets: new Map() } };
+    let asDm = writes(H1);
+    let dms = ["dm2"];
+    const t = unloading({ access: (account) => (account === "dm2" ? asDm : asPlayer), dms: () => dms });
+    const reader = t.holder("dm", { body: "h1" });
+    const room = await t.loaded();
+    t.edit(room, ["s1"]);
+    await t.pages.recheck(CAMPAIGN, [reader], "p1");
+    assert.equal(t.rooms.get(CAMPAIGN, "p1"), room, "the DM's read lists the hidden secret under the room's history");
+    dms = [];
+    await t.pages.recheck(CAMPAIGN, [reader], "p1");
+    assert.equal(t.rooms.get(CAMPAIGN, "p1"), room, "with no writer left no store can write the room, and the documents its loader reads match");
+    dms = ["dm2"];
+    asDm = writes({ body: "h1", secrets: new Map([["s1", "h-s1b"]]) });
+    await t.pages.recheck(CAMPAIGN, [reader], "p1");
+    assert.notEqual(t.rooms.get(CAMPAIGN, "p1"), room, "the DM's read shows the write outside that gave the hidden secret another history");
+    assert.deepEqual(
+      t.line("live store unloaded").map((l) => l.why),
+      ["rewritten"],
+    );
+    assert.equal(t.rooms.get(CAMPAIGN, "p1")?.loader, "dm2", "loaded again under the DM");
+    t.rooms.stop();
+  });
+
   test("a store that found another revision ends the holders of what it lost, loads the page again, and resets the others (section 5.8)", async () => {
     let access = writes(H1);
     const t = unloading({ access: () => access, store: () => ({ changed: true }) });
@@ -656,6 +687,7 @@ describe("a load's resets", () => {
       executors: new Executors(),
       rooms,
       socketsOf: () => [...others, writer],
+      dms: async () => [],
       buffers: new SendBuffers(),
       log: { warn: () => undefined, error: () => undefined },
       close: () => undefined,
@@ -690,6 +722,7 @@ describe("a recheck of anchors", () => {
       executors: new Executors(),
       rooms: noRooms(),
       socketsOf: () => [],
+      dms: async () => [],
       buffers: new SendBuffers(),
       log: { warn: () => undefined, error: () => undefined },
       close: () => undefined,
@@ -870,6 +903,7 @@ describe("random orders", () => {
       executors,
       rooms: noRooms(),
       socketsOf: () => [],
+      dms: async () => [],
       buffers: new SendBuffers(),
       log: { warn: () => undefined, error: () => undefined },
       close: (sock) => {
