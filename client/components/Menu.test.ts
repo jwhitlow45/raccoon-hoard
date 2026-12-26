@@ -22,8 +22,9 @@ test("a list that waits for an answer takes no key of its own, and leaves the br
     list.props.onKeyDown!({ ctrlKey: false, metaKey: false, altKey: false, ...press, preventDefault: () => (prevented = true) } as never);
     return prevented;
   };
-  const own = [{ key: "ArrowDown" }, { key: "ArrowUp" }, { key: "ArrowDown", altKey }, { key: "ArrowUp", altKey }, { key: "F4" }, { key: "Enter" }, { key: " " }, { key: "Home" }, { key: "l" }];
-  const others = [{ key: "Tab" }, { key: "Escape" }, { key: "r", metaKey }, { key: "r", ctrlKey }, { key: "l", ctrlKey }, { key: "F5" }, { key: "F12" }, { key: "ArrowLeft", altKey }, { key: "ArrowRight", altKey }];
+  const opens = ["ArrowDown", "ArrowUp", " ", "F4"].flatMap((key) => [{ key }, { key, altKey }, { key, ctrlKey }, { key, metaKey }]);
+  const own = [...opens, { key: "Enter" }, { key: "Home" }, { key: "l" }];
+  const others = [{ key: "Tab" }, { key: "Escape" }, { key: "r", metaKey }, { key: "r", ctrlKey }, { key: "l", ctrlKey }, { key: "F5" }, { key: "F12" }, { key: "ArrowLeft", altKey }, { key: "ArrowRight", altKey }, { key: "d", altKey }, { key: "Home", altKey }];
   assert.deepEqual(own.filter((press) => !taken(press)), [], "the list's own");
   assert.deepEqual(others.filter(taken), [], "the browser's");
   list.props.onChange!({} as never);

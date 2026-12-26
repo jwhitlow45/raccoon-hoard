@@ -187,9 +187,12 @@ export function MenuLink({ sign, style, children, ...rest }: AnchorHTMLAttribute
   );
 }
 
-/** Whether a key pressed on a list is none of the list's own: it leaves the list, or is a shortcut of the browser's. F4 opens the list, and so does Alt with an arrow down. */
-const passesList = (e: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey">): boolean =>
-  e.key === "Tab" || e.key === "Escape" || e.metaKey || e.ctrlKey || (/^F\d+$/.test(e.key) && e.key !== "F4") || (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight"));
+/** The keys that open a list. Chrome opens it whatever is held with them, so none of them passes as a shortcut. */
+const OPENS_A_LIST = ["ArrowUp", "ArrowDown", " ", "F4"];
+
+/** Whether a key pressed on a list is none of the list's own: it leaves the list, or is a shortcut of the browser's. */
+const passesList = ({ key, metaKey, ctrlKey, altKey }: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey">): boolean =>
+  !OPENS_A_LIST.includes(key) && (metaKey || ctrlKey || altKey || key === "Tab" || key === "Escape" || /^F\d+$/.test(key));
 
 /** A list that waits: it takes no choice and no key of its own. */
 const WAITS = {
