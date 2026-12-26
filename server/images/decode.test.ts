@@ -48,7 +48,7 @@ function kept(): { start: () => ChildProcess; children: ChildProcess[]; sent: Pr
 const noLeftovers = (tmp: string) => assert.deepEqual(readdirSync(tmp).filter((f) => /^(copy|full|phone)-/.test(f)), [], "no temporary file is left");
 
 describe("the decoder child", () => {
-  test("holds none of the server's environment, runs at a lower priority, and on Linux goes first at the memory limit", async () => {
+  test("holds none of the server's environment, runs at a lower priority, and on Linux goes first at the memory limit", async (t) => {
     process.env.HOARD_CANARY_SECRET = "canary-secret-value";
     const decoder = new Decoder();
     try {
@@ -59,8 +59,9 @@ describe("the decoder child", () => {
         [],
         `the child's environment: ${probe.env.join(", ")}`,
       );
-      // Tests run under `nice` have a server as low as that already.
+      // Tests run under `nice` have a server as low as that already, so nothing shows whether the child lowered its own.
       if (getPriority() < 10) assert.ok(probe.niceness > getPriority(), `niceness ${probe.niceness} above the server's ${getPriority()}`);
+      else t.diagnostic(`The child's lower priority was not checked: these tests run at ${getPriority()} already.`);
       assert.equal(probe.niceness, Math.max(10, getPriority()));
       if (process.platform === "linux") assert.equal(probe.oomScoreAdj, "1000");
     } finally {
