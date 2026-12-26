@@ -8,7 +8,7 @@ const view = { top: 0, bottom: 800 };
 /** A step 160 px tall under a button at `top`, with its red button at the left of its last line. */
 function under(top: number, finger: Box = box(16, top, 160)) {
   const step = box(16, top + 52, 358, 160);
-  return { finger, step, controls: [box(33, step.bottom - 60, 120), box(170, step.bottom - 60, 70)], view, room: 1_000, back: 1_000 };
+  return { finger, step, controls: [box(33, step.bottom - 60, 120), box(170, step.bottom - 60, 70)], after: [box(33, step.bottom + 24, 120), box(33, step.bottom + 80, 326)], view, room: 1_000, back: 1_000 };
 }
 
 /** The controls that stay clear of the finger once the page has scrolled `by`. */
@@ -35,7 +35,7 @@ describe("how far the page scrolls for a step", () => {
         assert.ok(shown.by >= 0 && shown.by <= room + shown.under + shown.end, where);
         assert.equal(apart(at, shown.by).length, 2, where);
         assert.ok(inView(at, shown.by), where);
-        assert.ok(at.step.bottom - shown.by + shown.under >= at.finger.bottom, `nor what stands after the step, ${where}`);
+        for (const c of at.after) assert.ok(c.top - shown.by + shown.under >= at.finger.bottom + 4 || c.bottom - shown.by + shown.under <= at.finger.top - 4, `nor what stands after the step, ${where}`);
       }
     }
   });
@@ -46,7 +46,7 @@ describe("how far the page scrolls for a step", () => {
       const step = box(16, top + 52, 640, 240);
       const label = box(33, step.top + 90, 606, 20);
       const act = box(480, step.bottom - 60, 160);
-      const { by } = stepScroll({ finger: box(520, top, 136), step, controls: [label, box(33, label.bottom + 4, 606), act], view, room: 1_000, back: 1_000 });
+      const { by } = stepScroll({ finger: box(520, top, 136), step, controls: [label, box(33, label.bottom + 4, 606), act], after: [], view, room: 1_000, back: 1_000 });
       assert.ok(act.bottom + 16 - by <= view.bottom, `opened at ${top}, scrolled by ${by}: the button ends ${view.bottom - act.bottom + by} px over the edge`);
       assert.ok(step.top - by >= view.top, `opened at ${top}: the question's first line`);
     }
@@ -61,6 +61,20 @@ describe("how far the page scrolls for a step", () => {
     }
   });
 
+  test("it takes no room under itself where nothing that follows comes under the finger, and no more than that needs (WORDS-FABLE-20)", () => {
+    let held = 0;
+    for (let top = 560; top <= 756; top++) {
+      const at = under(top);
+      assert.equal(stepScroll({ ...at, after: [] }).under, 0, `last in its card, opened at ${top}`);
+      assert.equal(stepScroll({ ...at, after: [box(300, at.step.bottom + 24, 74)] }).under, 0, `with a control beside the finger's column, opened at ${top}`);
+      const { by, under: room } = stepScroll(at);
+      if (room === 0) continue;
+      held++;
+      assert.ok(at.after.some((c) => Math.abs(c.top - by + room - (at.finger.bottom + 4)) < 0.01), `opened at ${top}, ${room} px hold a control right under the finger`);
+    }
+    assert.ok(held > 0);
+  });
+
   test("a step at the window's edge shows its question, though not all of it", () => {
     const small = { top: 0, bottom: 240 };
     const at = { ...under(190), view: small };
@@ -72,7 +86,7 @@ describe("how far the page scrolls for a step", () => {
   });
 
   test("a step taller than the window starts at its top", () => {
-    assert.deepEqual(stepScroll({ finger: box(16, 200, 100), step: box(16, 252, 358, 900), controls: [], view, room: 5_000, back: 0 }), { by: 252, under: 0, end: 0 });
+    assert.deepEqual(stepScroll({ finger: box(16, 200, 100), step: box(16, 252, 358, 900), controls: [], after: [], view, room: 5_000, back: 0 }), { by: 252, under: 0, end: 0 });
   });
 
   test("where the finger is on a menu's line and not on what the step stands under, the step makes way for it too", () => {

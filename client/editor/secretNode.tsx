@@ -107,4 +107,5 @@ function SecretView({ node, editor, deps }: ReactNodeViewProps & { deps: SecretV
   );
 }
 
-const step: CSSProperties = { marginTop: gap.within, fontSize: font.body14, lineHeight: leading.body };
+/** Holds the step's margins inside it, or the room under the step that keeps the text from the finger would fall together with the text's own space. */
+const step: CSSProperties = { display: "flow-root", marginTop: gap.within, fontSize: font.body14, lineHeight: leading.body };

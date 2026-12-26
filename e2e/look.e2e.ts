@@ -948,12 +948,12 @@ describe("the controls at every interface size", () => {
         // Safari scrolls by whole pixels, so there it can stand up to one further away.
         const rounds = (page.context().browser()!.browserType().name() === "webkit" ? 1 : 0) / (scale / 100);
         assert.ok(away > 3.6 && (away < 4.4 + rounds || Math.abs(under - 16) < 0.6), seen);
-        // What the page lacked to scroll stands after its last card, and in the step's own only what holds that card's end off the finger.
+        // What the page lacked to scroll stands after its last card. The step's own holds none, since nothing to press follows it (WORDS-FABLE-20).
         const room = await step.evaluate((el) => {
           const w = globalThis as unknown as { getComputedStyle(e: unknown): { marginBottom: string; paddingBottom: string } };
           return { step: w.getComputedStyle(el).marginBottom, page: w.getComputedStyle((el as unknown as { closest(s: string): unknown }).closest("main")).paddingBottom };
         });
-        assert.equal(room.step !== "0px", now.y + now.height < at.y + at.height, `${JSON.stringify(room)} under the step and the page: ${seen}`);
+        assert.equal(room.step, "0px", `${JSON.stringify(room)} under the step and the page: ${seen}`);
         if (!phone) assert.notEqual(room.page, "0px", `Settings ends with it, so its page has too little to scroll: ${seen}`);
       } finally {
         await context.close();

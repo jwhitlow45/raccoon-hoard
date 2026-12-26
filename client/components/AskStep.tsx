@@ -139,6 +139,8 @@ function keepShown(step: HTMLElement, opener: HTMLElement): () => void {
   };
 }
 
+const boxes = (of: Iterable<Element>): LayoutBox[] => [...of].map((el) => layoutBox(el.getBoundingClientRect()));
+
 /** What each open step needs at its page's end to scroll. */
 const ends = new Map<HTMLElement, number>();
 
@@ -149,7 +151,11 @@ function roomAtEnd(step: HTMLElement, page: HTMLElement | null, room: number): v
   page.style.paddingBottom = ends.size === 0 ? "" : `${Math.max(...ends.values())}px`;
 }
 
-/** Scrolls the page until the step shows, with none of its controls where the finger is. */
+const PRESSED = "button, input, select, textarea, label, a";
+/** What comes after a step takes a press as well where it is text that is written in, by its lines, since the step may stand among them. */
+const WRITTEN = "[contenteditable='true'] :is(p, h1, h2, h3, img)";
+
+/** Scrolls the page until the step shows, with none of its controls where the finger is, nor of those after it. */
 function showStep(step: HTMLElement, finger: LayoutBox): void {
   const seen = window.visualViewport;
   const top = inLayout(seen?.offsetTop ?? 0);
@@ -159,7 +165,8 @@ function showStep(step: HTMLElement, finger: LayoutBox): void {
   const { by, under, end } = stepScroll({
     finger,
     step: layoutBox(step.getBoundingClientRect()),
-    controls: [...step.querySelectorAll("button, input, select, label, a")].map((el) => layoutBox(el.getBoundingClientRect())),
+    controls: boxes(step.querySelectorAll(PRESSED)),
+    after: boxes([...(page?.querySelectorAll(`${PRESSED}, ${WRITTEN}`) ?? [])].filter((el) => step.compareDocumentPosition(el) === Node.DOCUMENT_POSITION_FOLLOWING)).filter((box) => box.right > box.left),
     view: { top, bottom: top + inLayout(seen?.height ?? window.innerHeight) },
     room: inLayout(document.documentElement.scrollHeight - window.innerHeight - window.scrollY),
     back: inLayout(window.scrollY),

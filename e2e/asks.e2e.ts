@@ -179,8 +179,8 @@ async function middle(opener: Locator, low = false): Promise<Point> {
   );
 }
 
-/** What stands open: its question, whether it is whole in view, and its controls that lie at a point. */
-function openStep(page: Page, at: Point): Promise<{ question: string; inView: boolean; under: string[] } | null> {
+/** What stands open: its question, whether it is whole in view, its controls that lie at a point, and the empty room it holds under itself though without it nothing to press would come there. */
+function openStep(page: Page, at: Point): Promise<{ question: string; inView: boolean; under: string[]; hole: number } | null> {
   return page.evaluate(({ x, y }) => {
     const dom = globalThis as unknown as Dom;
     const question = dom.document.activeElement;
@@ -191,7 +191,12 @@ function openStep(page: Page, at: Point): Promise<{ question: string; inView: bo
       const box = el.getBoundingClientRect();
       return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
     });
-    return { question: question.textContent ?? "", inView: top >= 0 && bottom <= dom.innerHeight, under: under.map((el) => el.textContent ?? "") };
+    const { style } = step as unknown as { style: { marginBottom: string } };
+    const held = style.marginBottom;
+    style.marginBottom = "";
+    const comes = [y - 18, y, y + 18].some((y) => dom.document.elementFromPoint(x, y)?.closest('button, a, input, select, textarea, label, [contenteditable="true"] *'));
+    style.marginBottom = held;
+    return { question: question.textContent ?? "", inView: top >= 0 && bottom <= dom.innerHeight, under: under.map((el) => el.textContent ?? ""), hole: comes ? 0 : Number.parseFloat(held) || 0 };
   }, at);
 }
 
@@ -260,6 +265,7 @@ async function nothingDone(page: Page, size: Size, screen: string, least: (strin
     assert.ok(step !== null && step.question !== "", `${where}: the question has the focus`);
     assert.ok(step.inView, `${where}: "${step.question}" is in view`);
     assert.deepEqual(step.under, [], `${where}: nothing of the step lies where the tap was`);
+    assert.equal(step.hole, 0, `${where}: no empty room under the step that holds nothing away (WORDS-FABLE-20)`);
     await tapAt(page, size, at);
     await page.waitForTimeout(100);
     await unchanged(`a slow second tap on ${where}`);
