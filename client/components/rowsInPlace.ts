@@ -368,11 +368,11 @@ export const WRITTEN = "[contenteditable='true'] :is(p, h1, h2, h3, img)";
 const AIMED_AT = `${PRESSED}, ${WRITTEN}, [role='option']`;
 
 /** What went by itself: when, the place it had, and where all that takes a press stood then. */
-type Taken = { at: number; place: DOMRect; stood: ReadonlyMap<Element, DOMRect> };
+type Taken = { at: number; place: LayoutBox; stood: ReadonlyMap<Element, LayoutBox> };
 let taken: Taken[] = [];
 const forget = (at: number) => (taken = taken.filter((one) => at - one.at < PRESS_AGAIN_MS));
 
-const stoodStill = (was: DOMRect | undefined, now: DOMRect): boolean => was !== undefined && (["top", "right", "bottom", "left"] as const).every((side) => near(was[side], now[side]));
+const stoodStill = (was: LayoutBox | undefined, now: LayoutBox): boolean => was !== undefined && (["top", "right", "bottom", "left"] as const).every((side) => near(was[side], now[side]));
 
 /**
  * Whether a finger or the mouse may have been on its way to something else
@@ -383,7 +383,8 @@ const stoodStill = (was: DOMRect | undefined, now: DOMRect): boolean => was !== 
 function meantForTaken(e: globalThis.MouseEvent): boolean {
   if (forget(e.timeStamp).length === 0) return false;
   const on = (e.target as Element).closest(AIMED_AT);
-  return taken.some(({ place, stood }) => (e.clientX >= place.left && e.clientX <= place.right && e.clientY >= place.top && e.clientY <= place.bottom) || (on !== null && !stoodStill(stood.get(on), on.getBoundingClientRect())));
+  const [x, y] = [inLayout(e.clientX), inLayout(e.clientY)];
+  return taken.some(({ place, stood }) => (x >= place.left && x <= place.right && y >= place.top && y <= place.bottom) || (on !== null && !stoodStill(stood.get(on), layoutBox(on.getBoundingClientRect()))));
 }
 
 /**
@@ -401,8 +402,8 @@ function meantForTaken(e: globalThis.MouseEvent): boolean {
  * (`guardPage()`), and so it does where the element's place isn't known.
  * One thing passes for still that isn't: what the same change moves
  * elsewhere without shifting the element, such as the lines of the index
- * under one that goes, since the parts above have changed by then. The
- * index and the header only link and open.
+ * under one that goes, since the parts above have changed by then. Nothing
+ * in the index or the header deletes, archives or shares by one press.
  *
  * One that the person here closes guards nothing, and neither does one
  * whose own button waited for the answer that took it away, one that goes
@@ -421,9 +422,9 @@ export function useGuardAsTaken(box: () => HTMLElement | null, open = true): voi
       // A sheet over it hid its going, and guards the page itself as it closes.
       if (underSheet() && !el?.closest("dialog")) return;
       if (el === null || place?.shifted() !== false) return guardPage();
-      const stood = new Map(Array.from(document.querySelectorAll(AIMED_AT), (one) => [one, one.getBoundingClientRect()]));
+      const stood = new Map(Array.from(document.querySelectorAll(AIMED_AT), (one) => [one, layoutBox(one.getBoundingClientRect())]));
       const at = performance.now();
-      forget(at).push({ at, place: el.getBoundingClientRect(), stood });
+      forget(at).push({ at, place: layoutBox(el.getBoundingClientRect()), stood });
     };
   }, [open]);
 }
