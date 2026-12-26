@@ -263,7 +263,7 @@ export function deliverPage(o: Subscriber, msg: SubscriptionMessage, buffers: Se
       msg.t === "opened"
         ? msg.secrets.map((x) => x.id)
         : msg.t === "update"
-          ? [...(msg.secrets.add ?? []).map((x) => x.id), ...msg.secrets.order, ...Object.keys(msg.secrets.anchors ?? {})]
+          ? [...(msg.parts ?? []).flatMap((x) => (x.doc === "body" ? [] : [x.doc])), ...(msg.secrets?.add ?? []).map((x) => x.id), ...(msg.secrets?.order ?? []), ...Object.keys(msg.secrets?.anchors ?? {})]
           : msg.t === "reset" && msg.doc !== "body"
             ? [msg.doc]
             : [];

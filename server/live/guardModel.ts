@@ -87,7 +87,7 @@ export const newGuard: GuardFactory = (now) => {
     meet: (sub, last) => records.meet(sub, last),
     leave: (sub) => records.leave(sub),
     marks: (p, from, seen, sub) =>
-      markAfter({ room: p.room!, deletions: p.deletions, gains: p.gains, from, sawMark: p.mark === null || records.saw(sub, from, seen, p.mark.relay), update: p.update, base: p.base, mark: p.mark, typed: p.typed }),
+      markAfter({ room: p.room!, deletions: p.deletions, gains: p.gains, from, sawMark: p.mark === null || records.saw(sub, from, seen, p.mark.relay.get(sub) ?? 0), update: p.update, base: p.base, mark: p.mark, typed: p.typed }),
     check(input) {
       const took = tookDocs(input.action);
       const changed = input.parts.filter((p) => p.room !== null && !sameAsRoom(p.room, p.scratch)).map((p) => p.doc);
@@ -171,7 +171,8 @@ class Tab {
   }
 }
 
-type Sub = { key: number; tab: Tab; open: boolean };
+/** A subscription, with the number of the last relay sent to it, its own count from its `opened` (D-261225-36). */
+type Sub = { key: number; tab: Tab; open: boolean; no: number };
 
 /** What the guard answered, by the kind of edit. */
 export type Counts = Record<"live" | "liveAction" | "copy" | "copyAction", Record<Answer, number>>;
@@ -189,6 +190,12 @@ export type WorldOptions = {
   /** The body's paragraphs, each a string of characters no other paragraph uses. */
   body: string[];
   secrets?: Record<string, string[]>;
+  /**
+   * A room that numbers and records each subscription's third relay but
+   * never sends it, as a fault in the room would, so the tab sees a number
+   * skipped and must catch it.
+   */
+  skip?: boolean;
 };
 
 export class World {
@@ -202,10 +209,13 @@ export class World {
   readonly seenTwice: string[] = [];
   readonly log: string[] = [];
   readonly counts = emptyCounts();
+  /** Relays whose number was not the tab's last one plus one, each of which the tab met as a lost connection. */
+  skipped = 0;
   /** Whether a reload dropped a mark before the first fault, the limit the note names. */
   markLost = false;
   readonly tabs: Tab[];
   readonly #factory: GuardFactory;
+  readonly #skip: boolean;
   #guard: ModelGuard;
   readonly #docs = new Map<string, Y.Doc>();
   readonly #deleted = new Set<string>();
@@ -223,6 +233,7 @@ export class World {
 
   constructor(opts: WorldOptions) {
     this.#factory = opts.guard;
+    this.#skip = opts.skip ?? false;
     this.#guard = opts.guard(() => this.#now);
     this.#docs.set("body", seeded(opts.body));
     for (const [id, paragraphs] of Object.entries(opts.secrets ?? {})) this.#docs.set(id, seeded(paragraphs));
@@ -237,6 +248,12 @@ export class World {
   /** The words of a room's document, in order. */
   text(doc: string): string {
     const d = this.#docs.get(doc);
+    return d === undefined ? "" : textOf(d.getXmlFragment(BODY_FRAGMENT));
+  }
+
+  /** The words of a tab's copy of a document, in order. */
+  tabText(t: number, doc: string): string {
+    const d = this.tabs[t]!.docs.get(doc);
     return d === undefined ? "" : textOf(d.getXmlFragment(BODY_FRAGMENT));
   }
 
@@ -489,6 +506,16 @@ export class World {
     if (msg === undefined) return;
     switch (msg.t) {
       case "relay":
+        // A number other than the last one plus one means a relay never came. The tab applies nothing of it and meets
+        // it as a lost connection of the page: it opens again with what it holds, and sends its unanswered changes as
+        // a copy's edit.
+        if (msg.no !== tab.last + 1) {
+          this.skipped++;
+          this.log.push(`tab ${t} takes relay ${msg.no} after ${tab.last}: a relay never came`);
+          this.offline(t);
+          this.online(t);
+          return;
+        }
         for (const part of msg.parts) {
           const doc = tab.docs.get(part.doc);
           if (doc !== undefined) Y.applyUpdate(doc, part.update, REMOTE);
@@ -596,9 +623,9 @@ export class World {
   // --- The room ----------------------------------------------------------------------------------------------------
 
   #openSub(tab: Tab): Sub {
-    const sub = { key: ++this.#subKeys, tab, open: true };
+    const sub = { key: ++this.#subKeys, tab, open: true, no: 0 };
     this.#subs.set(sub.key, sub);
-    this.#guard.meet(sub.key, this.#relayNo);
+    this.#guard.meet(sub.key, 0);
     return sub;
   }
 
@@ -613,7 +640,7 @@ export class World {
     if (old !== undefined) this.#closeSub(old);
     const sub = this.#openSub(tab);
     const states = new Map([...this.#docs].map(([id, doc]) => [id, Y.encodeStateAsUpdate(doc)]));
-    tab.inbox.push({ t: "opened", sub: sub.key, last: this.#relayNo, rev: this.#rev, states, deleted: [...this.#deleted] });
+    tab.inbox.push({ t: "opened", sub: sub.key, last: 0, rev: this.#rev, states, deleted: [...this.#deleted] });
     tab.fresh = fresh;
   }
 
@@ -671,7 +698,7 @@ export class World {
       return kind === null ? [] : [{ p, kind }];
     });
     if (nothing && msg.copy) {
-      this.#mark(marking, this.#relayNo, tab.id);
+      this.#mark(marking, this.#numbersNow(), tab.id);
       destroy();
       tab.inbox.push({ t: "accepted", n: msg.n });
       return;
@@ -684,7 +711,7 @@ export class World {
       added.map((a) => a.id),
       deleted,
     );
-    const { answer, commit } = this.#guard.check({ copy: msg.copy, from: tab.id, sub: msg.sub, seen: msg.seen, last: this.#relayNo, rev: msg.rev, parts, action });
+    const { answer, commit } = this.#guard.check({ copy: msg.copy, from: tab.id, sub: msg.sub, seen: msg.seen, last: this.#subs.get(msg.sub)?.no ?? 0, rev: msg.rev, parts, action });
     this.counts[`${msg.copy ? "copy" : "live"}${action === null ? "" : "Action"}` as keyof Counts][answer]++;
     this.log.push(`room ${answer} tab ${tab.id - 1}'s ${msg.copy ? "copy " : ""}edit ${msg.n}${action === null ? "" : " (action)"} of ${[...msg.parts.map((p) => p.doc), ...added.map((a) => `+${a.id}`), ...deleted.map((d) => `-${d}`)].join(",")}`);
     if (answer !== "pass") {
@@ -692,7 +719,7 @@ export class World {
       return this.#refuse(tab, msg, answer);
     }
     if (nothing) {
-      this.#mark(marking, this.#relayNo, tab.id);
+      this.#mark(marking, this.#numbersNow(), tab.id);
       destroy();
       tab.inbox.push({ t: "accepted", n: msg.n });
       return;
@@ -725,17 +752,24 @@ export class World {
       this.#rev++;
       for (const doc of action.takes.keys()) this.#secretRev.set(doc, this.#rev);
     }
-    const no = ++this.#relayNo;
-    this.#mark(marking, no, tab.id);
+    this.#relayNo++;
     const open = [...this.#subs.values()].filter((s) => s.open);
-    commit(open.map((s) => [s.key, no] as const));
-    for (const s of open) s.tab.inbox.push({ t: "relay", no, parts: relayParts, added: addedStates, deleted, rev: action === null ? null : this.#rev, took: action === null ? [] : [...action.takes.keys()] });
+    // Each subscription's own next number, which the relay carries and its record keeps (D-261225-36).
+    const numbers = open.map((s) => [s.key, ++s.no] as const);
+    this.#mark(marking, new Map(numbers), tab.id);
+    commit(numbers);
+    for (const s of open) if (!(this.#skip && s.no === 3)) s.tab.inbox.push({ t: "relay", no: s.no, parts: relayParts, added: addedStates, deleted, rev: action === null ? null : this.#rev, took: action === null ? [] : [...action.takes.keys()] });
     tab.inbox.push({ t: "accepted", n: msg.n });
     this.#claim(`after tab ${tab.id - 1}'s edit ${msg.n}`);
   }
 
-  /** Sets or moves each document's mark to the room's state now, as of relay `no`. */
-  #mark(marking: ReadonlyArray<{ p: GuardPart; kind: "set" | "move" }>, no: number, from: number): void {
+  /** Each open subscription's last number, which a mark set by an edit that sent no relay takes. */
+  #numbersNow(): Map<number, number> {
+    return new Map([...this.#subs.values()].filter((s) => s.open).map((s) => [s.key, s.no]));
+  }
+
+  /** Sets or moves each document's mark to the room's state now, as of the relay numbered `no` on each subscription. */
+  #mark(marking: ReadonlyArray<{ p: GuardPart; kind: "set" | "move" }>, no: ReadonlyMap<number, number>, from: number): void {
     for (const { p, kind } of marking) {
       if (!this.#docs.has(p.doc)) continue;
       const holders = new Set(this.#marks.get(p.doc)?.holders ?? []);

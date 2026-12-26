@@ -361,11 +361,14 @@ export type CopyPart = {
 /**
  * A document's mark (D-261225-33): the room's state vector just after the
  * last relay that may have finished a second copy of words two moves took
- * without seeing each other, that relay's number, and the tabs whose
+ * without seeing each other, that relay's number on each subscription it
+ * went to, since each counts its own (D-261225-36), and the tabs whose
  * deletions met words the room held deleted already, which may hold those
- * words still. The room keeps it in memory alone, so a reload forgets it.
+ * words still. A subscription the relay did not reach opened after it, so
+ * its state holds it. The room keeps it in memory alone, so a reload
+ * forgets it.
  */
-export type DocMark = { sv: ReadonlyMap<number, number>; relay: number; holders: ReadonlySet<number> };
+export type DocMark = { sv: ReadonlyMap<number, number>; relay: ReadonlyMap<number, number>; holders: ReadonlySet<number> };
 
 /**
  * The guard on a copy's edit, by items (D-261225-33, D-261222-159,

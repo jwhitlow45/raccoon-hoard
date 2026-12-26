@@ -250,23 +250,50 @@ export type LiveFacts = { links: LinkMap; images: PageImage[]; labels?: Record<s
  * each `mode` raises, the page's revision for a writer, the body's
  * document, the secrets the viewer reads with theirs, and the page's facts.
  */
-export type OpenedMessage = { t: "opened"; page: string; o: number; mode: LiveMode; m: number; rev?: number; body: LiveDocState; secrets: LiveSecretDoc[]; facts: LiveFacts };
+export type OpenedMessage = { t: "opened"; page: string; o: number; mode: LiveMode; m: number; rev?: number; actionRev?: number; body: LiveDocState; secrets: LiveSecretDoc[]; facts: LiveFacts };
+
+/** A document's change in an `update`: `body` or a secret's ID, and the room's emitted update, base64. */
+export type UpdatePart = { doc: string; update: string };
 
 /**
- * The secrets a subscription gained or lost, each gained with its
- * document, its new list in the viewer's order, the new anchors of those
- * it reads that a build of the body or a save moved, sent only while it
- * holds the body's state, and the page's whole facts as the viewer now
- * reads them (D-261223-138), which an update that only moves anchors
- * leaves out, since no access changed. One that follows a `reset` carries
- * them where the document's change moved them (ROOMS-ASTRA-02).
+ * One of two kinds, never both in one message.
+ *
+ * A relay: what an accepted edit, a secret action or the room's own
+ * correction changed in the documents this subscription holds (`parts`),
+ * with a secret action's change to its list (`secrets`), the page's
+ * revision for a writer after a secret action (`rev`), and for its sender
+ * alone the handles and images a correction removed (`removed`). Every
+ * relay carries `no`, its number on this subscription, the first after
+ * `opened` 1 and each next one more, and the guard keeps its record under
+ * that number (D-261225-36). The tab stamps each change with the last `no`
+ * it applied, so the two sides never count for themselves.
+ *
+ * An access change: the secrets a subscription gained or lost, each gained
+ * with its document, its new list in the viewer's order, the new anchors
+ * of those it reads that a build of the body or a save moved, sent only
+ * while it holds the body's state, and the page's whole facts as the
+ * viewer now reads them (D-261223-138), which an update that only moves
+ * anchors leaves out, since no access changed. One that follows a `reset`
+ * carries them where the document's change moved them (ROOMS-ASTRA-02).
+ * It has no `no` and no record.
  */
 export type UpdateMessage = {
   t: "update";
   page: string;
-  secrets: { add?: LiveSecretDoc[]; remove?: string[]; order: string[]; anchors?: Record<string, string> };
+  no?: number;
+  parts?: UpdatePart[];
+  secrets?: { add?: LiveSecretDoc[]; remove?: string[]; order: string[]; anchors?: Record<string, string> };
   facts?: LiveFacts;
+  rev?: number;
+  removed?: { handles?: string[]; images?: string[] };
 };
+
+/**
+ * The page's links, images or labels changed for this viewer, projected
+ * for it, as a store that added handles or images, or a rename, changes
+ * them. Only what changed comes.
+ */
+export type FactsMessage = { t: "facts"; page: string; links?: LinkMap; images?: PageImage[]; labels?: Record<string, string> };
 
 /**
  * A document's history changed, as a build from JSON changes it, and the
@@ -303,10 +330,14 @@ export type ClosedMessage = { t: "closed"; page: string; o: number; why: ClosedW
 
 /**
  * An edit applied, by its number, and for a secret action once its store
- * committed. With `refused`, `stored` and `unstored` it goes out with part
- * C's last piece, which puts `edit` in the socket's union too.
+ * committed, which stores it. `stored` comes when no document the edit
+ * names held changes no store took as it was applied, as for an edit that
+ * changed nothing the room did not hold already, a copy sent again after
+ * a reconnect: no `stored` would name its number, so the tab takes it as
+ * stored at once. With `refused`, `stored` and `unstored` it goes out with
+ * part C's last piece, which puts `edit` in the socket's union too.
  */
-export type AcceptedMessage = { t: "accepted"; page: string; n: number };
+export type AcceptedMessage = { t: "accepted"; page: string; n: number; stored?: true };
 
 /** The bound a `too_big` refusal names (Appendix B). */
 export type RefusedPart = "body" | "secret" | "document" | "history";
@@ -348,6 +379,7 @@ export type UnstoredWhy = "page_space" | "storage_full" | "page_too_big";
 /** A document's store refused, sent to each edit-mode subscription holding it until its `stored`. */
 export type UnstoredMessage = { t: "unstored"; page: string; doc: string; why: UnstoredWhy };
 
+/** What the server sends today. `facts`, `accepted`, `refused`, `stored` and `unstored` join with part C's last piece. */
 export type ServerMessage = WelcomeMessage | PongMessage | OpenedMessage | UpdateMessage | ModeMessage | ResetMessage | ClosedMessage;
 
 /**
