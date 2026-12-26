@@ -15,8 +15,8 @@ import { ROOM_ORIGIN, type Scratch } from "./scratch.ts";
  * and looks at it in each loop of its own (ruling 77).
  */
 
-/** A part converted: its ProseMirror JSON, and y-prosemirror's map of the scratch's types to the nodes it made, which a correction writes through. */
-export type Converted = { json: BodyJson; meta: ReturnType<typeof initProseMirrorDoc>["meta"] };
+/** A part converted: its ProseMirror JSON. */
+export type Converted = { json: BodyJson };
 
 /**
  * A part's ProseMirror JSON, or null when the conversion throws, which
@@ -34,8 +34,8 @@ export type Converted = { json: BodyJson; meta: ReturnType<typeof initProseMirro
  */
 export function convertPart(scratch: Scratch): Converted | null {
   try {
-    const { doc, meta } = scratch.ydoc.transact(() => initProseMirrorDoc(scratch.fragment, editorSchema), ROOM_ORIGIN);
-    return { json: doc.toJSON() as BodyJson, meta };
+    const { doc } = scratch.ydoc.transact(() => initProseMirrorDoc(scratch.fragment, editorSchema), ROOM_ORIGIN);
+    return { json: doc.toJSON() as BodyJson };
   } catch {
     return null;
   }
