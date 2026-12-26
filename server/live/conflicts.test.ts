@@ -240,15 +240,22 @@ describe("the clock inside the apply", () => {
     assert.equal(doc.getText("t").length, 50_000);
   });
 
-  test("stops a deletion alone past its clock, which integrates nothing", () => {
-    const state = typed(50_000);
+  test("stops a deletion alone past its clock, which integrates nothing", async () => {
+    const state = typed(1_000);
     const tab = new Y.Doc();
     Y.applyUpdate(tab, state);
-    tab.getText("t").delete(0, 50_000);
+    tab.getText("t").delete(0, 1_000);
     const deletion = Y.encodeStateAsUpdate(tab, Y.encodeStateVectorFromUpdate(state));
     const doc = new Y.Doc({ gc: false });
     Y.applyUpdate(doc, state);
-    assert.throws(() => boundedApply(doc, deletion, CONFLICT_STEPS, 1), ApplyPastClock);
+    // Each item deleted costs half a millisecond of the tests' own readings, so the clock of 1 ms is spent at the second.
+    await onOwnReadings(() => {
+      assert.equal(
+        costlyDeletes(() => assert.throws(() => boundedApply(doc, deletion, CONFLICT_STEPS, 1), ApplyPastClock)),
+        2,
+        "the apply looks at the clock at each item it deletes and stops at the first that finds it spent",
+      );
+    });
   });
 
   test("judges the thread's CPU time, so an apply whose thread waits past the clock is refused nothing", () => {
@@ -289,7 +296,7 @@ describe("the clock inside the apply", () => {
     assert.equal(answer(makeScratch(small, big, 2 ** 30, { ms: 1, built: true })), "invalid");
   });
 
-  test("stops a scratch's collect whose joins of deleted structs pass the clock, though it integrates and deletes nothing (EDIT-FABLE-27, EDIT-OPUS-25)", () => {
+  test("stops a scratch's collect whose joins of deleted structs pass the clock, though it integrates and deletes nothing (EDIT-FABLE-27, EDIT-OPUS-25)", async () => {
     // 4,000 two-letter structs, each with its first letter deleted, before a tail of 20,000 one-letter ones. The edit
     // deletes each second letter, which joins its deleted neighbor at the collect with a splice of the array each.
     const tab = new Y.Doc();
@@ -325,12 +332,17 @@ describe("the clock inside the apply", () => {
       assert.ok(made.ok, "the apply itself stays within its clock");
       return made.scratch;
     };
-    assert.throws(() => collect(scratch(), 2), ApplyPastClock);
+    const stopped = scratch();
     const whole = scratch();
-    const before = process.threadCpuUsage();
-    collect(whole, null);
-    const spent = process.threadCpuUsage(before);
-    assert.ok((spent.user + spent.system) / 1000 > 10, "the collect alone spends well past that clock");
+    // Each join tried costs half a millisecond of the tests' own readings, so the clock of 2 ms is spent at the fourth.
+    await onOwnReadings(() => {
+      assert.equal(
+        costlyJoins(() => assert.throws(() => collect(stopped, 2), ApplyPastClock)),
+        4,
+        "the collect looks at the clock at each join and stops at the first that finds it spent",
+      );
+      assert.ok(costlyJoins(() => collect(whole, null)) >= 4_000, "the whole collect tries a join for each deleted pair");
+    });
   });
 
   function threadMs(): number {
@@ -381,6 +393,50 @@ describe("the clock inside the apply", () => {
     } finally {
       Y.ContentString.prototype.integrate = contentIntegrate;
     }
+  }
+
+  /**
+   * Runs `work` with each join of two structs that Yjs tries, an item's or a collected struct's, costing half a
+   * millisecond of the tests' own readings before the clock's look, and answers how many it tried.
+   */
+  function costlyJoins(work: () => void): number {
+    const itemJoin = Y.Item.prototype.mergeWith;
+    const gcJoin = Y.GC.prototype.mergeWith;
+    let joins = 0;
+    Y.Item.prototype.mergeWith = function (this: Y.Item, right: Y.Item): boolean {
+      joins++;
+      burn(0.5);
+      return itemJoin.call(this, right);
+    };
+    Y.GC.prototype.mergeWith = function (this: Y.GC, right: Y.GC): boolean {
+      joins++;
+      burn(0.5);
+      return gcJoin.call(this, right);
+    };
+    try {
+      work();
+    } finally {
+      Y.Item.prototype.mergeWith = itemJoin;
+      Y.GC.prototype.mergeWith = gcJoin;
+    }
+    return joins;
+  }
+
+  /** Runs `work` with each item Yjs deletes costing half a millisecond of the tests' own readings before the clock's look, and answers how many it deleted. */
+  function costlyDeletes(work: () => void): number {
+    const deleteItem = Y.Item.prototype.delete;
+    let deletes = 0;
+    Y.Item.prototype.delete = function (this: Y.Item, transaction: Y.Transaction): void {
+      deletes++;
+      burn(0.5);
+      deleteItem.call(this, transaction);
+    };
+    try {
+      work();
+    } finally {
+      Y.Item.prototype.delete = deleteItem;
+    }
+    return deletes;
   }
 
   /** Updates of `counts` letters each, one after another, each letter an item of its own. */
