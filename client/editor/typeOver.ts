@@ -94,23 +94,30 @@ function shownSelected(view: EditorView, range: StaticRange | undefined): boolea
   return shown.from === held.from && shown.to === held.to;
 }
 
-/**
- * Puts the browser's cursor right after the letter before it, inside
- * whatever that letter stands in. An arrow key leaves it after a page
- * link's Status mark, and in a bold link Chrome then deletes the mark's
- * icon, which ProseMirror draws again, so **Backspace** did nothing.
- */
-function intoWords(view: EditorView): void {
-  const { selection } = view.state;
-  if (!selection.empty || selection.$from.textOffset !== 0 || selection.$from.nodeBefore?.isText !== true) return;
-  const { node, offset } = view.domAtPos(selection.from, -1);
-  view.dom.ownerDocument.getSelection()?.collapse(node, offset);
-}
-
 /** What the browser shows as selected now. */
 function browserRange(view: EditorView): StaticRange | undefined {
   const selection = view.dom.ownerDocument.getSelection();
   return selection !== null && selection.rangeCount > 0 ? selection.getRangeAt(0) : undefined;
+}
+
+/**
+ * Puts the browser's cursor right at the letter **Backspace**, or
+ * **Delete** with `back` false, is to take, where it would take something
+ * no writer sees in its place and the key did nothing. An arrow key leaves
+ * the cursor after a page link's Status mark, and in a bold link Chrome
+ * then deletes the mark's icon, which ProseMirror draws again. And once a
+ * selection is deleted Safari can go on with one that holds no letter,
+ * from the line's edge to the one beside it.
+ */
+function atLetter(view: EditorView, back: boolean): void {
+  const { selection } = view.state;
+  const shown = view.dom.ownerDocument.getSelection();
+  if (shown === null || !(selection instanceof TextSelection) || !selection.empty || !shownSelected(view, browserRange(view))) return;
+  const { $from } = selection;
+  const maybeAfterMark = back && $from.textOffset === 0 && $from.nodeBefore?.isText === true;
+  if (shown.isCollapsed && !maybeAfterMark) return;
+  const { node, offset } = view.domAtPos($from.pos, back ? -1 : 1);
+  shown.collapse(node, offset);
 }
 
 /** Corrects a word that stands whole in a link, and answers whether it did. */
@@ -165,7 +172,7 @@ export function typeOver(): Plugin {
         keydown(view, event) {
           if (!view.editable || view.composing || event.keyCode === 229) return false;
           readPage(view);
-          if (event.key === "Backspace") intoWords(view);
+          if (event.key === "Backspace" || event.key === "Delete") atLetter(view, event.key === "Backspace");
           return false;
         },
         keypress(view) {

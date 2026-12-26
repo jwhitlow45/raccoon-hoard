@@ -70,14 +70,23 @@ const paragraphOf = (line: readonly Unit[]) => ({ type: "paragraph", content: li
 const docOf = (line: readonly Unit[], under: readonly Unit[] | null = letters(BELOW)) => ({ type: "doc", content: [line, ...(under === null ? [] : [under])].map(paragraphOf) });
 const name = (handle: string): Unit => ({ is: handle, name: true });
 
+/** The saves the open page waits for, or null while that page closes. */
+let unanswered: Route[] | null = [];
+const neverAnswer = (route: Route): unknown => (unanswered === null ? route.abort() : unanswered.push(route));
+
 /**
  * Opens a page of notes in a browser session of its own, where nothing a
  * test before it wrote is kept and Chrome composes again after a word that
  * broke off. `save` answers its saves. Without it each waits for an answer
  * that never comes, so none changes a link's target while a test writes.
  */
-async function open(id: string = notesId, save: (route: Route) => unknown = () => undefined): Promise<void> {
+async function open(id: string = notesId, save: (route: Route) => unknown = neverAnswer): Promise<void> {
+  // WebKit sends a save that waits on to the server as its page closes, and the notes then named none of the other links.
+  const waiting = unanswered ?? [];
+  unanswered = null;
+  await Promise.all(waiting.map((route) => route.abort().catch(() => undefined)));
   await context?.close();
+  unanswered = [];
   context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await useSession(context, server, dm);
   page = await context.newPage();
@@ -516,6 +525,24 @@ test("Backspace takes the last letter of a link the cursor came to by its arrow 
       await sleep(80);
       await press("Backspace");
       await comesTo(deleted(line, 11, 11, true), `${arrow} beside ${spelled(line)}`);
+    }
+  }
+});
+
+test("Backspace and Delete take a letter each time, right after a selection beside a link or a name went too", async () => {
+  const link = letters("gate", { page: handles.one });
+  for (const [where, line, from, to] of [["the words before a link", [...letters("At "), ...link], 0, 3], ["the first words of one", [...link, ...letters(" at dusk")], 0, 2], ["a link after words", [...letters("At "), ...link], 3, 7], ["the words between two links", [...link, ...letters(" or "), ...letters("her", { page: handles.two })], 4, 8], ["the words after a name", [name(handles.port), ...letters(" at dusk")], 1, 4]] as const) {
+    for (const [first, then] of [["Delete", "Delete"], ["Backspace", "Backspace"], ["Delete", "Backspace"]] as const) {
+      await setLine(line);
+      await select(from, to);
+      await page.keyboard.press(first);
+      let left = deleted(line, from, to, true);
+      await comesTo(left, `${where}, ${first}`);
+      const back = then === "Backspace";
+      if (back ? from === 0 : from === left.length) continue;
+      await page.keyboard.press(then);
+      left = deleted(left, from, from, back);
+      await comesTo(left, `${where}, ${first} and ${then}`);
     }
   }
 });
