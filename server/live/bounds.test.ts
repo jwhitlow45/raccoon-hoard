@@ -91,7 +91,8 @@ describe("the whole document's bounds", () => {
     const one = facts(doc(p("a")));
     const body = facts(doc(p("body")), true);
     assert.ok(checkWhole(body, Array.from({ length: 100 }, () => one)).ok);
-    assert.deepEqual(checkWhole(body, Array.from({ length: 101 }, () => one)), { ok: false, why: "invalid" });
+    assert.deepEqual(checkWhole(body, Array.from({ length: 101 }, () => one)), { ok: false, why: "too_many_secrets" }, "as a save answers (EDIT-FABLE-13)");
+    assert.deepEqual(checkWhole(body, Array.from({ length: 100 }, () => one)), { ok: true });
     const handles = (n: number) => facts(doc(...Array.from({ length: n }, () => mention(randomUUID()))), true);
     assert.ok(checkWhole(handles(500), []).ok);
     assert.deepEqual(checkWhole(handles(250), [handles(251)]), { ok: false, why: "invalid" }, "counted across the document");

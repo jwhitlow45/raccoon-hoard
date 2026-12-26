@@ -44,7 +44,7 @@ const LABEL_REACH = 320;
 export type Measured = { bytes: number; reach: number };
 
 /** A refusal of the bounds, as an edit's `refused` carries it (Appendix B). */
-export type BoundsRefusal = { ok: false; why: "invalid" } | { ok: false; why: "too_big"; part: "body" | "secret" | "document"; bytes: number; max: number };
+export type BoundsRefusal = { ok: false; why: "invalid" | "too_many_secrets" } | { ok: false; why: "too_big"; part: "body" | "secret" | "document"; bytes: number; max: number };
 
 /**
  * One part's own bounds, `checkBody()` on the body and a secret's 64 KiB
@@ -124,7 +124,8 @@ export function measureWhole(body: PartFacts, secrets: readonly PartFacts[]): Me
 
 /**
  * The whole document's bounds (section 7), as `checkState()` holds a save
- * to them: 512 KiB, 100 secrets, 500 handles and 100 images, no handle
+ * to them: 512 KiB, 100 secrets, past which it answers `too_many_secrets`
+ * as a save does (EDIT-FABLE-13), 500 handles and 100 images, no handle
  * both a mention's and a page link's, and none two secrets', which the
  * corrections renew before this runs. The whole document's size is the
  * body's and each secret's with its wrapping, the bytes of the document a
@@ -134,7 +135,7 @@ export function measureWhole(body: PartFacts, secrets: readonly PartFacts[]): Me
 export function checkWhole(body: PartFacts, secrets: readonly PartFacts[], before: Measured | null = null): { ok: true } | BoundsRefusal {
   const whole = measureWhole(body, secrets);
   if (whole.bytes > DOCUMENT_MAX_BYTES && (before === null || whole.bytes > Math.max(DOCUMENT_MAX_BYTES, before.bytes) || whole.reach > before.reach)) return { ok: false, why: "too_big", part: "document", bytes: whole.bytes, max: DOCUMENT_MAX_BYTES };
-  if (secrets.length > SECRETS_MAX) return { ok: false, why: "invalid" };
+  if (secrets.length > SECRETS_MAX) return { ok: false, why: "too_many_secrets" };
   const mentions = new Set(body.mentions);
   const pageLinks = new Set(body.pageLinks);
   const inSecrets = new Set<string>();
