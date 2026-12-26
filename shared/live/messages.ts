@@ -128,8 +128,12 @@ const Anchor = z
   .base64()
   .refine((text) => base64Bytes(text) <= ANCHOR_MAX_BYTES);
 
-/** A document's update under the history the tab holds it as, with none for a secret the same edit adds. */
-export const EditPart = z.strictObject({ doc: LiveDoc, history: LiveId.optional(), update: YBytes });
+/**
+ * A document's update under the history the tab holds it as. A secret the
+ * same edit adds comes with its first state alone, and a part for it
+ * answers `invalid` (Appendix L step 1).
+ */
+export const EditPart = z.strictObject({ doc: LiveDoc, history: LiveId, update: YBytes });
 
 /** The IDs of the secrets the sender holds, in its order, after the change. */
 const SecretOrder = z.array(LiveId).max(SECRETS_MAX);
