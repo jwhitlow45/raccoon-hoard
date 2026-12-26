@@ -82,6 +82,40 @@ test("a link_refused naming a mention holds the save, sending nothing more until
   }
 });
 
+test("a refused page link turns into text once no word is being put together, and never after the editor gave the page up", async () => {
+  const P = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  for (const ended of [false, true]) {
+    const sent: Array<{ req: SaveRequest; fail: (err: unknown) => void }> = [];
+    const waiting: Array<() => void> = [];
+    let turned = 0;
+    const made = new PageSession({
+      rev: 1,
+      doc: body("A"),
+      signedIn: () => true,
+      signedOut: quiet,
+      send: (req) => new Promise((_answer, fail) => sent.push({ req, fail })),
+      unlink: () => {
+        turned++;
+        return body("the docks as text");
+      },
+      onceComposed: (change) => waiting.push(change),
+    });
+    made.edited(body("B"));
+    void made.finish();
+    sent[0]!.fail(new ApiError(400, "link_refused", null, { links: [P] }));
+    await settle();
+    assert.equal(turned, 0, "the word goes on");
+    assert.equal(waiting.length, 1);
+    if (ended) made.end();
+    waiting[0]!();
+    assert.equal(turned, ended ? 0 : 1);
+    if (ended) continue;
+    void made.finish();
+    assert.equal(sent.length, 2, "and the text goes in the next save");
+    assert.deepEqual(sent[1]!.req.doc, body("the docks as text").toJSON());
+  }
+});
+
 test("text kept from a closed editor builds on the highest revision its saves were stored as, one answered after the close included", async () => {
   const { made, sent } = session(1);
   made.edited(body("B"));

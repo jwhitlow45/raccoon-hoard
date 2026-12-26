@@ -48,6 +48,7 @@ import { accountId, sessionGeneration, signedOut } from "../lib/session.ts";
 import { color, font, gap, leading, radius, touch, wholeLine } from "../lib/theme.ts";
 import { addUnsaved, useUnsaved } from "../live/reload.ts";
 import "../editor.css";
+import { onceComposed } from "./composing.ts";
 import { addTextAtEnd, isEmptyLine, mentionsOf, refusedHandles, removeImages, removeMentions, startingContent } from "./content.ts";
 import { DeletedSecret, deletedIndex, forgetDeleted, markDeleted } from "./deletedSecret.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
@@ -225,7 +226,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   useEffect(() => {
     linkView.setLabels(latest.labels);
     const editor = surfaceRef.current;
-    if (editor !== null) storeLabels(editor, latest.labels);
+    if (editor !== null) storeLabels(editor, linkView);
   }, [latest.labels]);
   const [previews] = useState(
     () =>
@@ -251,10 +252,12 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
     const fresh = await read();
     if (fresh === null || !mounted.current || editor.isDestroyed) return;
     const back = (fresh.secrets ?? []).filter((s) => kept.includes(s.id));
-    const tr = showKept(editor.state, back);
-    if (tr === null) return;
-    editor.view.dispatch(tr);
-    setKeptBack(SECRET_WORDS.keptBack(back.length));
+    onceComposed(editor.view, () => {
+      const tr = showKept(editor.state, back);
+      if (tr === null) return;
+      editor.view.dispatch(tr);
+      setKeptBack(SECRET_WORDS.keptBack(back.length));
+    });
   };
   // The facts of the images the page shows, from its reads, its saves' answers and each upload's (docs/design/m4b-images.md, section 5.3).
   const [facts] = useState(() => new ImageFacts(latest.images));
@@ -632,7 +635,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
   surfaceRef.current = shownSurface?.editor ?? null;
   // An editor made for text kept on this tab or device can hold labels a hide changed since: they follow the page's.
   useEffect(() => {
-    if (shownSurface !== null) storeLabels(shownSurface.editor, linkView.labels());
+    if (shownSurface !== null) storeLabels(shownSurface.editor, linkView);
   }, [shownSurface]);
   useEffect(() => {
     if (mode !== "edit" || !surface) return;
@@ -741,7 +744,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         const labels = (answer as { labels?: unknown } | undefined)?.labels;
         if (typeof labels === "object" && labels !== null) {
           linkView.setLabels(labels as Record<string, string>);
-          queueMicrotask(() => storeLabels(surface, labels as Record<string, string>));
+          queueMicrotask(() => storeLabels(surface, linkView));
         }
         // Stored secrets the save kept that this document left out, as another DM's secret behind Keep my version: the
         // editor reads the page again and shows them where they stand, never deleting one by leaving it out
@@ -759,6 +762,7 @@ export default function PageEditor({ page: latest, campaignId, canEdit, readOnly
         if (mounted.current) setUnlinked((shown) => [...new Set([...shown, ...words.map(unlinkedWords)])]);
         return held.size > 0 ? null : surface.state.doc;
       },
+      onceComposed: (change) => void onceComposed(surface.view, change),
       ...(resume ? { resume } : {}),
     });
     if (!resume && behind) made.edited(surface.state.doc);

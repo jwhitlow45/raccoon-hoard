@@ -17,7 +17,7 @@ import type { MenuLine } from "../lib/menuPlace.ts";
 import { PageMenu, rememberType, type Current } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { LinkView, mentionText } from "./linkView.ts";
-import { inOwnTurn } from "./composing.ts";
+import { inOwnTurn, onceComposed } from "./composing.ts";
 import { followRange, insertMention } from "./content.ts";
 import { ShownLinks } from "./shownLinks.ts";
 
@@ -439,12 +439,14 @@ function menuSuggestion(deps: MenuDeps): Omit<SuggestionOptions<MatchRow, Mentio
         deps.calls.create(type, title).then(
           (page) => {
             rememberType(type);
-            busy = false;
-            const range = trigger.now();
-            trigger.stop();
-            if (menu !== asked || range === null) return;
-            const attrs = mention({ id: page.id, title: page.title, type: page.type, status: null, name: null, text: page.title, cover: null });
-            if (attrs !== null) insertMention(editor, range, attrs, { late: true });
+            onceComposed(editor.view, () => {
+              busy = false;
+              const range = trigger.now();
+              trigger.stop();
+              if (menu !== asked || range === null) return;
+              const attrs = mention({ id: page.id, title: page.title, type: page.type, status: null, name: null, text: page.title, cover: null });
+              if (attrs !== null) insertMention(editor, range, attrs, { late: true });
+            });
           },
           (err: unknown) => {
             busy = false;
@@ -638,14 +640,15 @@ export function linkExtensions(deps: MenuDeps & { actions: LinkActions }) {
  * opened before another DM hid a name holds that name as the text of each
  * mention that linked the page, which a copy or a paste that cannot name
  * the target would turn into words every reader reads. The labels come
- * with each of a writer's reads and saves. Whether anything changed.
+ * with each of a writer's reads and saves, and `view` holds the newest of
+ * them. The step waits for a word an input method is putting together.
  */
-export function storeLabels(editor: Editor, labels: Readonly<Record<string, string>> | undefined): boolean {
-  if (labels === undefined || editor.isDestroyed) return false;
-  const tr = labelStep(editor.state, labels);
-  if (tr === null) return false;
-  editor.view.dispatch(tr);
-  return true;
+export function storeLabels(editor: Editor, view: Pick<LinkView, "labels">): void {
+  if (editor.isDestroyed) return;
+  onceComposed(editor.view, () => {
+    const tr = labelStep(editor.state, view.labels());
+    if (tr !== null) editor.view.dispatch(tr);
+  });
 }
 
 /** `storeLabels()`'s step on a state, outside the history, or null when every mention holds its label already. */

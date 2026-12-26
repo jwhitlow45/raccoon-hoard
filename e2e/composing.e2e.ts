@@ -406,6 +406,24 @@ describe("what the app changes in the text while a word is put together", { skip
       await api("POST", `/pages/${miraId}/properties`, { title: MIRA, fields: { status: "dead" } });
     }
   });
+
+  test("a page link the server refuses becomes plain text once the word in it is done, every word of it there", async () => {
+    let refuse = false;
+    await open(notesId, (route) => (refuse ? route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error: "link_refused", links: [handles.one] }) }) : undefined));
+    refuse = true;
+    await setLine(gate());
+    await select(6, 6);
+    const [first, second, ...rest] = KANA.shows;
+    const refused = answered();
+    for (const text of [first!, second!]) await cdp!.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+    await refused;
+    refuse = false;
+    await sleep(400);
+    assert.equal(spelled((await read()).held), spelled(typed(gate(), 6, 6, second!)), "the link stays while the word goes on");
+    await compose({ shows: rest, leaves: KANA.leaves });
+    const unlinked = typed(gate(), 6, 6, KANA.leaves).map(({ page: _link, ...unit }) => unit);
+    await comesTo(unlinked, "and then its words are plain text");
+  });
 });
 
 test("a link the browser itself splits or copies stays the same link, as when it makes half of it bold or breaks the line in it", async () => {

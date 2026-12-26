@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getSchema } from "@tiptap/core";
+import { getSchema, type Editor } from "@tiptap/core";
 import { DOMParser } from "@tiptap/pm/model";
+import { EditorState, type Transaction } from "@tiptap/pm/state";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { editorExtensions, HoardImage } from "#shared/editor/extensions.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { bodyElements } from "../components/bodyElements.ts";
+import { WORD_MS } from "./composing.ts";
 import { LinkView } from "./linkView.ts";
-import { decorate, DrawnLinks, linkExtensions, MentionMenuStore, pageParser } from "./pageLinks.ts";
+import { decorate, DrawnLinks, linkExtensions, MentionMenuStore, pageParser, storeLabels } from "./pageLinks.ts";
 
 /*
  * Where a page link's Status mark stands (docs/design/m3-pages.md, section
@@ -104,4 +106,30 @@ test("an element's sign finds the link it was drawn for in its own editor alone,
   foreign.setAttribute("data-drawn", A);
   assert.equal(drawn.handleOf(foreign), undefined);
   assert.equal(new DrawnLinks().handleOf(one), undefined);
+});
+
+test("a stored label waits for the word being put together, and the newest one is set then", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const view = new LinkView(LINKS, (id) => id);
+  let state = EditorState.create({ doc: editorSchema.nodeFromJSON({ type: "doc", content: [p(text("Ask "), name())] }) });
+  const pm = { composing: true, isDestroyed: false, dom: new EventTarget(), dispatch: (tr: Transaction) => void (state = state.apply(tr)) };
+  const editor = {
+    isDestroyed: false,
+    view: pm,
+    get state() {
+      return state;
+    },
+  } as unknown as Editor;
+  const label = () => String(state.doc.firstChild!.lastChild!.attrs.text);
+  view.setLabels({ [DEAD]: "Bree Tanner" });
+  storeLabels(editor, view);
+  view.setLabels({ [DEAD]: "The Harbormaster" });
+  storeLabels(editor, view);
+  assert.equal(label(), "Bree");
+  pm.composing = false;
+  view.setLabels({ [DEAD]: "Corin" });
+  storeLabels(editor, view);
+  assert.equal(label(), "Corin", "at once when no word is being put together");
+  t.mock.timers.tick(WORD_MS);
+  assert.equal(label(), "Corin", "and one that waited never puts an older label back");
 });

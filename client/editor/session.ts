@@ -62,6 +62,8 @@ export type SessionOptions = {
    * (docs/design/m4-audiences.md, section 5.11, D-261206-46).
    */
   unlink?: (handles: readonly string[]) => ProseMirrorNode | null;
+  /** Makes a change of the app's own to the editor's text, once no input method is putting a word together there (client/editor/composing.ts). Without it each comes at once. */
+  onceComposed?: (change: () => void) => void;
   /** A copy taken up again: its pending save, which goes first and unchanged, or its unsaved body alone (Autosave's `resume`). */
   resume?: { pending: SaveRequest; pendingDoc: ProseMirrorNode } | { pending: null; unsaved: true };
   now?: () => number;
@@ -233,9 +235,14 @@ export class PageSession {
     // A link to a page that is gone becomes plain text, and the body goes again without it (section 5.7). The
     // change is an edit, which clears the refusal, as it does when the links had already left the body.
     const refused = outcome.kind === "refused" && outcome.code === "link_refused" ? outcome.detail.links : undefined;
-    if (Array.isArray(refused) && this.opts.unlink !== undefined && !this.disposed) {
-      const doc = this.opts.unlink(refused.filter((h): h is string => typeof h === "string"));
-      if (doc !== null) this.edited(doc);
+    if (Array.isArray(refused) && this.opts.unlink !== undefined) {
+      const handles = refused.filter((h): h is string => typeof h === "string");
+      const unlink = () => {
+        const doc = this.disposed ? null : this.opts.unlink!(handles);
+        if (doc !== null) this.edited(doc);
+      };
+      if (this.opts.onceComposed === undefined) unlink();
+      else this.opts.onceComposed(unlink);
     }
     return outcome;
   }
