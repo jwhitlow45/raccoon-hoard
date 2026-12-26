@@ -52,14 +52,23 @@ export type BodySave = { baseRev: number; saveId: string; body: BodyJson; secret
  * store's corrections, a body it does not write as last stored, and the
  * secrets the room deleted. Beside it, each document it writes with its
  * state, the time each moves to, every secret's anchor and place as the
- * room holds them, the history of each secret the room adds, and the
- * documents a secret action in the store took blocks from.
+ * room holds them, the history of each secret the room adds, the
+ * documents a secret action in the store took blocks from, and the handles
+ * its corrections renewed.
  */
 export type RoomWrite = RoomSecrets & {
   /** The newest of `times`, which the store's order changes and deletion stamps take. */
   at: string;
   places: ReadonlyMap<string, { anchor: Uint8Array; at: number; place: number }>;
   took: ReadonlySet<string>;
+  /**
+   * Each handle the room's corrections renewed that no store has written,
+   * with its old row's target, null for a page that is gone, and for a
+   * mention its label, which its new row takes (LIVE-ASTRA-10). A save
+   * cannot name a null target, and the room renewed it before the store,
+   * so the store's own renewal finds nothing to do.
+   */
+  renewed: ReadonlyMap<string, { target: string | null; label: string | null }>;
 };
 
 /**
@@ -230,7 +239,8 @@ export async function storePage(tx: Queryable, deps: PageDeps, campaignId: strin
   // body and each secret the save sends before anything else is checked or stored, and the state's bounds checked
   // again, since a label can be longer than the text sent (M4-SEC-15, D-261206-47).
   const rows = await linkRowsOf(tx, campaignId, pageId);
-  const named = await planLabels(tx, campaignId, rows, documentSources(secrets.body, secrets.secrets), save.newLinks, held.kept);
+  const roomRenewed = [...(room?.renewed ?? [])];
+  const named = await planLabels(tx, campaignId, rows, documentSources(secrets.body, secrets.secrets), save.newLinks, held.kept, new Map(roomRenewed.map(([handle, r]) => [handle, r.label])));
   if (named.refused.length > 0) throw linksRefused(named.refused);
   setLabels(secrets, named.labels);
   // A room's store takes what the room accepted: a part past its bound that no edit raised (D-261225-28), or that a
@@ -241,8 +251,9 @@ export async function storePage(tx: Queryable, deps: PageDeps, campaignId: strin
   // The links follow every secret the state holds, a kept one from its stored body, so a public occurrence can take a
   // kept secret's row. A kept secret's uses stay as stored, so the images' sources are the public body and the secrets
   // the document sends.
-  const plan = await planLinks(tx, campaignId, pageId, documentSources(secrets.body, secrets.secrets), save.newLinks, { ...held, renewed: renewed.targets }, { rows, labels: new Map([...named.labels, ...renewed.labels]) });
-  const refused = await refusedTargets(tx, campaignId, plan, renewed.targets);
+  const targets = new Map([...renewed.targets, ...roomRenewed.map(([handle, r]) => [handle, r.target] as const)]);
+  const plan = await planLinks(tx, campaignId, pageId, documentSources(secrets.body, secrets.secrets), save.newLinks, { ...held, renewed: targets }, { rows, labels: new Map([...named.labels, ...renewed.labels]) });
+  const refused = await refusedTargets(tx, campaignId, plan, targets);
   if (refused.length > 0) throw linksRefused(refused);
   const sources: LinkSource[] = documentSources(secrets.body, secrets.secrets.filter((s) => s.sent));
   const images = await planImages(tx, campaignId, pageId, page.ownerId, sources, held);
