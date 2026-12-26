@@ -6,7 +6,7 @@ import { DEFAULT_LOOK, LOOK_SCALES, type Look } from "#shared/accounts.ts";
 import { startOidcProvider } from "../server/fixtures/oidcProvider.ts";
 import { clearLoopbackLimits, PASSWORD, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { askedOf } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, launchBrowser, openLine, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, IN_WEBKIT, launchBrowser, openLine, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { buttonsPast, checkCrumbs, checkOverlaps, checkSideways, checkTargets, checkWords, doubleLetters } from "./layout.ts";
 import { devicesCounted, LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, newLine, post, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, textWritable, updatedBanner, type LookWorld } from "./lookScreens.ts";
 
@@ -305,7 +305,7 @@ const neverReached = (page: Page): Promise<string[]> =>
       .map((el) => `<${el.tagName.toLowerCase()}> "${(el.getAttribute("aria-label") ?? el.textContent).trim().slice(0, 40)}" is never reached`);
   });
 
-describe("every screen by keyboard", { skip: process.env.E2E_WEBKIT_PATH !== undefined && "Safari's Tab goes to the fields alone unless its settings say otherwise" }, () => {
+describe("every screen by keyboard", { skip: IN_WEBKIT && "Safari's Tab goes to the fields alone unless its settings say otherwise" }, () => {
   for (const [size, scale] of [[LAPTOP, 100], [PHONE, 100], [SIZES[0]!, 130]] as const) {
     test(`Tab comes to each control, whose ring shows whole and under nothing, at ${size.width} by ${size.height} px and ${scale}%`, async () => {
       const { context, page } = await openContext(size);
@@ -1291,7 +1291,7 @@ describe("the controls at every interface size", () => {
       assert.deepEqual(wrong, []);
     });
 
-  test("the text bar's icons grow to a finger's 44 px as soon as the browser has a finger beside the mouse", { skip: process.env.E2E_WEBKIT_PATH !== undefined && "Playwright's WebKit takes no finger while a page is open" }, async () => {
+  test("the text bar's icons grow to a finger's 44 px as soon as the browser has a finger beside the mouse", { skip: IN_WEBKIT && "Playwright's WebKit takes no finger while a page is open" }, async () => {
     const { context, page } = await openContext({ width: 1024, height: 768, phone: false });
     try {
       await opened(page, "page-plain", 100);
@@ -1505,7 +1505,7 @@ describe("the controls at every interface size", () => {
     }
   });
 
-  test("a long press on three dots shows their name and opens nothing, and a tap opens their list", { skip: process.env.E2E_WEBKIT_PATH !== undefined && "Playwright holds a finger down in Chrome alone" }, async () => {
+  test("a long press on three dots shows their name and opens nothing, and a tap opens their list", { skip: IN_WEBKIT && "Playwright holds a finger down in Chrome alone" }, async () => {
     const { context, page } = await openContext(PHONE);
     try {
       await opened(page, "page-plain", 100);
@@ -1971,10 +1971,11 @@ describe("without a sign-in provider", () => {
 test("no page logged an error of its own, a refusal by its policy included", () => {
   // Signed out, the account's route answers 401, another account's sign-in 409, a cancelled trip to the provider 400, and two tests 503. The test provider, at an address of its own, has no icon. One test takes the network away, which each browser says in its own words.
   const asked = /Failed to load resource: (the server responded with a status of (401|409|503|400 \(Bad Request\) \(\S+\/api\/sso\/finish|404 \(Not Found\) \(http:\/\/127\.0\.0\.1:\d+\/favicon\.ico)|net::ERR_INTERNET_DISCONNECTED|WebKit encountered an internal error)/;
-  // WebKit counts these seconds from the window's load, not from when a file was asked for. An editor asked for just before
-  // they are over, by a press within the app or on a slow machine, has its files named, though they run once they are in.
+  // One test holds the editor's file back for good, and where it lasts, WebKit names that file and what came with it.
+  // WebKit counts these seconds from the window's load, so it can name an editor asked for just before they are over too.
+  // So its run lets this through for any file under /assets/. Chrome's still names a file preloaded for nothing.
   const namedTooSoon = (line: string) =>
-    process.env.E2E_WEBKIT_PATH !== undefined && line.startsWith(`The resource ${server.origin}/assets/`) && line.includes(" was preloaded using link preload but not used within a few seconds ");
+    IN_WEBKIT && line.startsWith(`The resource ${server.origin}/assets/`) && line.includes(" was preloaded using link preload but not used within a few seconds ");
   const lines = consoles.flatMap((c) => [...c.errors, ...c.warnings]).filter((line) => !asked.test(line) && !namedTooSoon(line));
   // One line for each, so a refusal by the server itself still counts, on the same page too.
   for (const url of refusedHere) {

@@ -292,10 +292,12 @@ export async function launchChrome({ args = [] }: { args?: string[] } = {}) {
  * 5.12). CI's webkit job sets it to the build its Playwright expects.
  */
 const WEBKIT_PATH = process.env.E2E_WEBKIT_PATH;
+/** Whether `launchBrowser()` runs WebKit. An empty path runs Chrome, as none does. */
+export const IN_WEBKIT = Boolean(WEBKIT_PATH);
 
 /** The browser for a suite that runs in both engines, one a run. */
 export async function launchBrowser(): Promise<Browser> {
-  if (!WEBKIT_PATH) return launchChrome();
+  if (!IN_WEBKIT) return launchChrome();
   const browser = await webkit.launch({ executablePath: WEBKIT_PATH, headless: process.env.E2E_HEADED !== "1" });
   console.error(`e2e browser: WebKit ${browser.version()} (E2E_WEBKIT_PATH)`);
   onEachContext(browser, unhurriedPresses);
