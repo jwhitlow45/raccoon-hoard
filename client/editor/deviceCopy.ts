@@ -1,5 +1,6 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { BodyJson } from "#shared/editor/check.ts";
+import { firstPageLinks } from "#shared/editor/handles.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import type { Edits, Guard, KeptField, KnownRecord } from "../lib/deviceStore.ts";
 import { device } from "../lib/device.ts";
@@ -39,8 +40,9 @@ export async function takeUpCopy(account: string, page: string, fence: Fence): P
 export function keptBody(doc: unknown): BodyJson | null {
   if (doc === null || doc === undefined) return null;
   try {
-    editorSchema.nodeFromJSON(doc).check();
-    return doc as BodyJson;
+    const body = firstPageLinks(doc);
+    editorSchema.nodeFromJSON(body).check();
+    return body as BodyJson;
   } catch {
     return null;
   }
@@ -91,9 +93,10 @@ export function stillKnown(known: KnownRecord, edits: Edits | null): boolean {
 
 /** A copy's document as the editor's own node, or null. */
 export function nodeOf(doc: unknown, schema: { nodeFromJSON: (json: unknown) => ProseMirrorNode }): ProseMirrorNode | null {
-  if (keptBody(doc) === null) return null;
+  const body = keptBody(doc);
+  if (body === null) return null;
   try {
-    return schema.nodeFromJSON(doc);
+    return schema.nodeFromJSON(body);
   } catch {
     return null;
   }

@@ -148,13 +148,14 @@ export const PageMention = Mention.extend({
 /**
  * A page link on typed text (section 5.7, Appendix C): a mark holding a
  * handle as a mention does, over the words the writer typed. It excludes
- * an outside link, both ways, and does not grow as typing goes on at its
- * end. Like PageMention, it reads no pasted HTML here.
+ * an outside link, both ways, and another page link, so a link set over
+ * linked words takes the old one's place, and it does not grow as typing
+ * goes on at its end. Like PageMention, it reads no pasted HTML here.
  */
 export const PageLink = Mark.create({
   name: "pageLink",
   inclusive: false,
-  excludes: "link",
+  excludes: "link pageLink",
   addAttributes() {
     return { link: { default: null } };
   },

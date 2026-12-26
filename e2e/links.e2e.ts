@@ -505,6 +505,57 @@ describe("links, mentions and stubs", () => {
     }
   });
 
+  test("words linked again lead to the page picked last, after a reload too, and Linked from of the first page no longer lists them, while words stored with two links open and save", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const mira = await newPage(dm, campaign.id, "person", "Mira Vell");
+    const port = await newPage(dm, campaign.id, "place", "Port Ash");
+    const notes = await newPage(dm, campaign.id, "lore", "Session notes");
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${notes.id}`, dm);
+    const docks = editorOf(page).locator("a.hoard-page-link", { hasText: "docks" });
+    const leadsTo = async (id: string) => waitFor("the words lead to the page", async () => (await docks.count()) === 1 && (await docks.getAttribute("data-hoard-page")) === id);
+    const pick = async (name: string) => {
+      await page.getByRole("combobox", { name: "Address or page" }).fill(name);
+      await page.getByRole("listbox", { name: "Pages" }).getByRole("option", { name }).waitFor();
+      await page.getByRole("button", { name: "Save link" }).click();
+    };
+    try {
+      await typeAtEnd(page, "We met at the docks");
+      for (let i = 0; i < "docks".length; i++) await page.keyboard.press("Shift+ArrowLeft");
+      await page.getByRole("button", { name: "Link", exact: true }).click();
+      await pick("Mira Vell");
+      await leadsTo(mira.id);
+      await saved(page);
+      await docks.click();
+      await page.getByRole("toolbar", { name: "Formatting" }).getByRole("button", { name: "Edit", exact: true }).click();
+      await pick("Port Ash");
+      await leadsTo(port.id);
+      await saved(page);
+      assert.deepEqual((await linkRows(notes.id)).filter((r) => !r.detached).map((r) => r.target), [port.id]);
+      await page.reload();
+      await leadsTo(port.id);
+      for (const [target, count] of [[port, 1], [mira, 0]] as const) {
+        await page.goto(`${server.origin}/c/${campaign.id}/pages/${target.id}`);
+        await editorReady(page);
+        await linkedFrom(page, LAPTOP).getByText(count === 1 ? "Linked from 1 page" : "No page links here yet.").waitFor();
+        assert.equal(await linkedFrom(page, LAPTOP).getByRole("link", { name: "Session notes" }).count(), count, target.title);
+      }
+      // Two links on the same words, as an editor stored them before one took the other's place.
+      const [row] = (await linkRows(notes.id)).filter((r) => r.target === port.id);
+      const stored = JSON.parse(await storedBody(notes.id)) as { content: Array<{ content: Array<{ marks?: unknown[] }> }> };
+      stored.content[0]!.content[1]!.marks!.push({ type: "pageLink", attrs: { link: "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f" } });
+      await db.query("update pages set body = $2 where id = $1", [notes.id, JSON.stringify(stored)]);
+      await page.goto(`${server.origin}/c/${campaign.id}/pages/${notes.id}`);
+      await typeAtEnd(page, " again");
+      await saved(page);
+      await leadsTo(port.id);
+      const body = await storedBody(notes.id);
+      assert.ok(body.includes("again") && body.includes(row!.id) && !body.includes("5b0f7e2c"), "the first link stays, whose page the save knew");
+    } finally {
+      await done(context);
+    }
+  });
+
   test("a pages field keeps an entry its writer cannot open when another goes in, and Remove takes any entry, a dead one too (D-261202-38)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");

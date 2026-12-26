@@ -1,6 +1,7 @@
 import type { Editor, JSONContent, Range } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { BodyJson } from "#shared/editor/check.ts";
+import { firstPageLinks } from "#shared/editor/handles.ts";
 
 /*
  * Every TipTap content call in the app, and each takes JSON
@@ -14,7 +15,7 @@ import type { BodyJson } from "#shared/editor/check.ts";
 
 /** The body an editor starts from, as its `content` option. Never left out, since TipTap's default is the empty string. */
 export function startingContent(body: BodyJson): JSONContent {
-  return body as JSONContent;
+  return firstPageLinks(body) as JSONContent;
 }
 
 /** Writes an address as a link at the cursor, for a link made with nothing selected. */

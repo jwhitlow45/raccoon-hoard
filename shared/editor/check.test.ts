@@ -189,6 +189,20 @@ test("a mention holds a handle and its text, and a page link a handle, each boun
   refused(doc(p(text("docks", [{ type: "pageLink", attrs: { link: A } }, { type: "link", attrs: { href: "https://example.com/" } }]))), /content rules/);
 });
 
+test("words stored with two page links keep the first, whose page the save that stored them named, in a body and in a secret", () => {
+  const link = (handle: string) => ({ type: "pageLink", attrs: { link: handle } });
+  const A = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
+  const B = "0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b";
+  const words = (...marks: unknown[]) => p(text("at "), text("the docks", marks));
+  const inBody = checkBody(doc(words({ type: "bold" }, link(A), link(B))));
+  assert.ok(inBody.ok, JSON.stringify(inBody));
+  assert.deepEqual(JSON.parse(JSON.stringify(inBody.doc)), doc(words({ type: "bold" }, link(A))));
+  const secret = (...marks: unknown[]) => ({ type: "secret", attrs: { id: "c1d2e3f4-a5b6-4c7d-9e8f-0a1b2c3d4e5f" }, content: [words(...marks)] });
+  const inSecret = checkDocument(doc(p(), secret(link(B), link(A))));
+  assert.ok(inSecret.ok, JSON.stringify(inSecret));
+  assert.deepEqual(JSON.parse(JSON.stringify(inSecret.doc)), doc(p(), secret(link(B))));
+});
+
 test("an image holds its ID and a description of one line, as docs/design/m4b-images.md, section 1, bounds them, and a body holds at most 100", () => {
   const A = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
   const image = (attrs: Record<string, unknown>) => doc(p(text("before")), { type: "image", attrs });

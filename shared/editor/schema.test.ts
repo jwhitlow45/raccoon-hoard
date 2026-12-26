@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Transform } from "@tiptap/pm/transform";
 import { editorSchema, schemaShape } from "./schema.ts";
 
 /*
@@ -41,7 +42,7 @@ const PINNED = {
     bold: { excludes: null, attrs: {} },
     italic: { excludes: null, attrs: {} },
     link: { excludes: null, attrs: { href: null } },
-    pageLink: { excludes: "link", attrs: { link: null } },
+    pageLink: { excludes: "link pageLink", attrs: { link: null } },
   },
 };
 
@@ -59,6 +60,15 @@ test("a page link and an outside link never mark the same text, either way round
   const pageLink = { type: "pageLink", attrs: { link: "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f" } };
   for (const marks of [[link, pageLink], [pageLink, link]]) assert.throws(() => editorSchema.nodeFromJSON(text(marks)).check(), JSON.stringify(marks));
   assert.doesNotThrow(() => editorSchema.nodeFromJSON(text([pageLink])).check());
+});
+
+test("a page link set over linked words takes the old one's place, and undone gives it back", () => {
+  const link = (handle: string) => editorSchema.marks.pageLink!.create({ link: handle });
+  const [old, chosen] = [link("5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f"), link("0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b")];
+  const words = editorSchema.node("doc", null, [editorSchema.node("paragraph", null, [editorSchema.text("docks", [old])])]);
+  const tr = new Transform(words).addMark(1, 6, chosen);
+  assert.deepEqual(tr.doc.nodeAt(1)?.marks, [chosen]);
+  assert.ok(tr.steps[0]!.invert(words).apply(tr.doc).doc?.eq(words));
 });
 
 test("the server's schema reads no pasted mention, page link or picture, so only the client's, which makes each a new handle or an image to add, can", () => {

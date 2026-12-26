@@ -6,6 +6,7 @@ import "../accounts.ts";
 import { IMAGE_ALT_MAX } from "../pages.ts";
 import { COLUMN_WIDTH_MAX, COLUMN_WIDTH_MIN, LIST_START_MAX, MENTION_TEXT_MAX, TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "./extensions.ts";
 import { isStoredHref, LINK_MAX } from "./links.ts";
+import { firstPageLinks } from "./handles.ts";
 import { editorSchema } from "./schema.ts";
 import { splitDocument } from "./secrets.ts";
 
@@ -438,7 +439,7 @@ function deepChecks(doc: unknown, max: number, secrets: boolean): BodyCheck & { 
   if (!sent.ok) return sent;
   let canonical: unknown;
   try {
-    const node = ProseMirrorNode.fromJSON(editorSchema, doc);
+    const node = ProseMirrorNode.fromJSON(editorSchema, firstPageLinks(doc));
     node.check();
     canonical = node.toJSON();
   } catch {

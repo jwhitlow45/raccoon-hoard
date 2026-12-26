@@ -106,6 +106,28 @@ export function bodyHandles(doc: unknown): string[] {
   return [...seen];
 }
 
+/**
+ * A body whose words hold one page link each: of two on the same words, as
+ * a body stored before one took the other's place can hold them, the first
+ * stays: every reader has followed it, and a save named no page for the
+ * second. The schema refuses two, so the editor's first content, the
+ * device's copies and each save's check pass here first.
+ */
+export function firstPageLinks<T>(node: T): T {
+  const { marks, content } = (asNode(node) ?? {}) as Json;
+  let out = node;
+  if (Array.isArray(marks)) {
+    const first = marks.findIndex((m) => asNode(m)?.type === "pageLink");
+    const kept = marks.filter((m, i) => i <= first || asNode(m)?.type !== "pageLink");
+    if (kept.length < marks.length) out = { ...out, marks: kept };
+  }
+  if (Array.isArray(content)) {
+    const inner = content.map((child: unknown) => firstPageLinks(child));
+    if (inner.some((child, i) => child !== content[i])) out = { ...out, content: inner };
+  }
+  return out;
+}
+
 /** Whether a handle of the document names a mention and a page link both, which no save takes (`MIXED_HANDLE` in check.ts). */
 export function mixedHandles(doc: unknown): boolean {
   const kinds = new Map<string, BlockLink["kind"]>();

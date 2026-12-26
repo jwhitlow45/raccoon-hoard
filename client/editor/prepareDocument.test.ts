@@ -9,6 +9,7 @@ import { DeviceStore } from "../lib/deviceStore.ts";
 import { MemoryStorage, QueueLock, testMark } from "../lib/deviceTesting.ts";
 import { PageCopy } from "../lib/pageCopy.ts";
 import { SecretDeletes } from "../lib/secretDeletes.ts";
+import { keptBody } from "./deviceCopy.ts";
 import { runDeleteSecret, secretRulesPlugin } from "./secrets.ts";
 import { prepareDocument } from "./session.ts";
 
@@ -32,6 +33,14 @@ test("a document within its bounds goes with its new links and the secrets it de
   assert.equal(ready.ok, true);
   assert.deepEqual(ready.ok && { newLinks: ready.newLinks, deleted: ready.deleted }, { newLinks: { h: "t" }, deleted: [id(7)] });
   assert.equal(sized, JSON.stringify(doc(p("a"))).length);
+});
+
+test("text a tab from before a page link took another's place kept on the device, two on the same words, still opens and saves", () => {
+  const link = (i: number) => ({ type: "pageLink", attrs: { link: id(i) } });
+  const held = (...marks: unknown[]) => doc({ type: "paragraph", content: [{ type: "text", text: "the docks", marks }] });
+  assert.deepEqual(keptBody(held(link(1), link(2))), held(link(1)));
+  const ready = prepareDocument(held(link(1), link(2)), {});
+  assert.deepEqual(ready.ok && JSON.parse(JSON.stringify(ready.doc)), held(link(1)));
 });
 
 test("each bound is said apart: a secret past 64 KiB, the document past 512 KiB, the public body past 256 KiB, and past 100 secrets", () => {

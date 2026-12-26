@@ -851,7 +851,7 @@ The index's marks: milestone 2's nine colors stay, Characters takes `#e38cf2` an
 | --- | --- |
 | `bold`, `italic` | none |
 | `link` | `href` alone: an `https:` URL with a host or a `mailto:` URL, at most 2,000 characters, as `URL`'s `href`. The renderer sets `target="_blank"` and `rel="noopener noreferrer"` itself |
-| `pageLink` | `link`: a UUID version 4. It excludes `link`, which ProseMirror applies both ways |
+| `pageLink` | `link`: a UUID version 4. It excludes `link`, which ProseMirror applies both ways, and another `pageLink`, so a link set over linked words takes the old one's place. Words stored with two, from before that rule, keep the first, whose page alone the save had named |
 
 A whole document: at most 256 KiB of JSON, depth 20, 20,000 nodes and 500 distinct handles. Each string, keys included, passes core's `storable()`, and every check runs again on the canonical form.
 
