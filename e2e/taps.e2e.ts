@@ -596,7 +596,6 @@ describe("a page", () => {
       const actions = page.getByRole("group", { name: "Page actions" });
       await press(PHONE, actions.getByRole("button", { name: "Preview as", exact: true }));
       const add = actions.getByRole("button", { name: "Add a cover…", exact: true });
-      await add.tap({ trial: true });
       const spot = await spotOf(add);
       const player = actions.getByRole("button", { name: "Preview as Bree", exact: true });
       await holdClock(page);
@@ -634,7 +633,7 @@ describe("a page", () => {
         await actions.getByLabel("Change type", { exact: true }).selectOption("lore");
         await press(size, change);
         await line.waitFor();
-        await change.click({ trial: true });
+        await spotOf(change);
         const at = (await change.boundingBox())!;
         const spot = { x: at.x + at.width / 2, y: at.y + at.height - 1 };
         await holdClock(page);

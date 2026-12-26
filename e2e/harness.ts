@@ -368,11 +368,29 @@ export async function pastDoubleTap(page: Page): Promise<void> {
   await page.clock.runFor(PRESS_AGAIN_MS);
 }
 
-/** The middle of a control, once it is in view and takes a tap, for one that lands there whatever stands there by then. */
+/**
+ * The middle of a control, once it is in view and takes a tap with nothing
+ * over it, for one that lands there whatever stands there by then. Not
+ * found by a trial click: the page hears that as a press, so the guard
+ * against a double tap would stand at this very place already, and a test
+ * of it would pass with no guard of its own (WORDS-OPUS-8).
+ */
 export async function spotOf(target: Locator): Promise<{ x: number; y: number }> {
-  await target.click({ trial: true });
-  const box = (await target.boundingBox())!;
-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await target.scrollIntoViewIfNeeded();
+  return waitFor(`${String(target)} in view with nothing over it`, async () => {
+    const box = await target.boundingBox();
+    if (box === null || !(await target.isEnabled())) return null;
+    const spot = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const clear = await target.evaluate((el, { x, y }) => {
+      type El = { contains(other: unknown): boolean; scrollIntoView(where: { block: "center" }): void };
+      const { document } = globalThis as unknown as { document: { elementFromPoint(x: number, y: number): unknown } };
+      const control = el as unknown as El;
+      if (control.contains(document.elementFromPoint(x, y))) return true;
+      control.scrollIntoView({ block: "center" });
+      return false;
+    }, spot);
+    return clear ? spot : null;
+  });
 }
 
 /**

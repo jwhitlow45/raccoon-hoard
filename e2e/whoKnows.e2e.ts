@@ -9,7 +9,7 @@ import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { asShown } from "../server/fixtures/asShown.ts";
 import { clearLoopbackLimits, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, draws, E2E_PORT, holdClock, hurried, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, draws, E2E_PORT, holdClock, hurried, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, sleep, spotOf, startServer, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -926,9 +926,8 @@ describe("Who knows what, refused and gated", () => {
       await press(PHONE, more);
       await entries.nth(99).waitFor();
       assert.equal(await entries.count(), 100);
-      await more.tap({ trial: true });
-      const { x, y, width, height } = (await more.boundingBox())!;
-      const spot = [x + width / 2, y + height / 2] as const;
+      const { x, y } = await spotOf(more);
+      const spot = [x, y] as const;
       const at = page.url();
       await holdClock(page);
       await page.touchscreen.tap(...spot);

@@ -10,7 +10,7 @@ import { LIVE_WORDS } from "../client/lib/liveWords.ts";
 import { SECRET_WORDS } from "../client/lib/secretWords.ts";
 import { clearLoopbackLimits, newAddress, pageHeaders, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, invitePanel, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, sleep, spotOf, startServer, waitFor, type Server } from "./harness.ts";
 import { checkSideways, checkTargets } from "./layout.ts";
 import { setLook } from "./lookScreens.ts";
 
@@ -293,13 +293,6 @@ function reloadWatch(page: Page): { reloadedAt: () => number | null; storedBefor
 }
 
 const reloadQuestion = (page: Page) => page.getByRole("dialog", { name: LIVE_WORDS.unsaved });
-
-/** The middle of a control, once it is in view and takes a tap, where a finger's second tap lands whatever stands there by then. */
-async function spotOf(target: Locator): Promise<{ x: number; y: number }> {
-  await target.click({ trial: true });
-  const box = (await target.boundingBox())!;
-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-}
 
 type Behind = { behind: number; document: { addEventListener(type: string, run: (e: { target: { closest(name: string): unknown } }) => void, capture: boolean): void } };
 
