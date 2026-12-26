@@ -700,6 +700,35 @@ describe("two texts in one line, today", () => {
   });
 });
 
+/**
+ * y-prosemirror writes Yjs as it draws a remote change, and those writes
+ * are the tab's own local transactions (Appendix K). Each block of two
+ * texts here is built by hand, so the tests hold the drawing whatever
+ * writer made such a block (EDIT-FABLE-62, EDIT-FABLE-67, rulings 141 and
+ * 150).
+ */
+describe("the binding's drawing", () => {
+  test("moves a waiting text of the tab's own into the text before it as a change of the tab's, so an action that takes the block keeps the moved letter and shows it", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "c", "gh"] });
+    assert.ok(w.addText(B, "body", 1, "y"));
+    assert.ok(w.type(A, "body", 0, 0, "x"));
+    w.send(A);
+    w.process(A);
+    // The relay makes B draw. Its text stands right after another, so the drawing moves y into it under new IDs.
+    catchUp(w, B);
+    assert.equal(w.blockText(B, "body", 1), "cy");
+    // A had not seen y. Its action takes the block in B's tab while B's text still waits.
+    assert.ok(w.makeSecret(A, 1, 0, null));
+    w.send(A);
+    w.process(A);
+    catchUp(w, B);
+    holds(w, []);
+    assert.ok(!w.docs.some((d) => w.text(d).includes("y")), `the room never held y\n${w.log.join("\n")}`);
+    assert.ok((w.told.get(B) ?? []).some((shown) => shown.split("\n").includes("cy")), `B's refusal shows y's block\n${w.log.join("\n")}`);
+    assert.ok(w.log.includes("tab 1 binding moves its own text in body: xabcygh"), w.log.join("\n"));
+  });
+});
+
 describe("the typed flag", () => {
   /** Which edits a lone tab sends say `typed`, after `act` on a page of `body`. */
   function flags(act: (w: World) => void, body = ["abcd", "efgh"]): boolean[] {

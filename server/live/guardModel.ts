@@ -369,6 +369,24 @@ export class World {
     }, `type ${typed}`, true);
   }
 
+  /**
+   * A text of the tab's own put straight into Yjs after the last text of
+   * top-level block `block`, as the binding's own write, so nothing draws
+   * until bytes from the room go in. It builds a block of two texts by hand,
+   * so the drawing's test needs no writer that makes them (EDIT-FABLE-67).
+   */
+  addText(t: number, doc: string, block: number, chars: string): boolean {
+    const tab = this.tabs[t]!;
+    const ydoc = tab.docs.get(doc);
+    if (tab.held || ydoc === undefined) return false;
+    const fragment = ydoc.getXmlFragment(BODY_FRAGMENT);
+    const element = block < fragment.length ? fragment.get(block) : null;
+    if (!(element instanceof Y.XmlElement)) return false;
+    const done = this.#capture(tab, [doc], () => ydoc.transact(() => element.insert(element.length, [new Y.XmlText(chars)]), LOCAL), null);
+    if (done) this.log.push(`tab ${t} adds a text ${chars} to block ${block} of ${doc}: ${textOf(fragment)}`);
+    return done;
+  }
+
   del(t: number, doc: string, block: number, from: number, to: number): boolean {
     return this.#inBlock(t, doc, block, (b, start) => {
       const [x, y] = span(b.node.content.size, from, to);
