@@ -524,6 +524,9 @@ describe("narrow screens", () => {
         await press(size, homeStep(page, 1).line);
         await page.getByRole("button", { name: "Make invite link" }).waitFor();
         await layoutOk(page, size, "c5-day-one-open");
+        // One line holds both but on the smallest phone, where the other choices stand under the button.
+        const [make, more] = [(await page.getByRole("button", { name: "Make invite link" }).boundingBox())!, (await page.getByRole("link", { name: "More invite choices" }).boundingBox())!];
+        assert.ok(size.width === 320 ? more.y > make.y + make.height / 2 : more.x >= make.x + make.width && Math.abs(more.y + more.height / 2 - (make.y + make.height / 2)) <= 1, `the other choices beside the button: ${JSON.stringify([make, more])}`);
         await press(size, page.getByRole("button", { name: "Make invite link" }));
         const link = await page.getByLabel(/^Invite link, good for 7 days$/).inputValue();
         await dayOneCode(page);
