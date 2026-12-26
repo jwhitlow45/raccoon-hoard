@@ -273,6 +273,20 @@ describe("the refused kinds", () => {
     assert.deepEqual(countUpdate(Uint8Array.from([1, 1, 1, 0, 0, 5, 0]), Infinity), { ok: true, structs: 1, ranges: 0 }, "a GC struct");
     for (const u of [oneItem(1, [3]), oneItem(4, [1, ...ascii("b")]), oneItem(7, [6])]) assert.deepEqual(countUpdate(u, Infinity), decoded(u));
   });
+
+  test("a struct of length 0 is invalid, a GC, deleted content, a string or plain values, which Yjs decodes and then throws on later (EDIT-OPUS-5)", () => {
+    // A GC that threw out of a scratch's collection, an empty string that threw out of the room's apply, and an empty
+    // string after typing and deletions that made the room relay the edit and then throw.
+    for (const bytes of ["AQEyAAAAAA==", "AQEpCQQAgICAgAIIAAA=", "AQGAgICAAnkEAICAgIACHQACgICAgAIAgICAgAIDRAUrAWcC"]) {
+      const u = Buffer.from(bytes, "base64");
+      assert.equal(Y.decodeUpdate(u).structs.at(-1)!.length, 0, bytes);
+      assert.deepEqual(countUpdate(u, Infinity), INVALID, bytes);
+    }
+    assert.deepEqual(countUpdate(Uint8Array.from([1, 1, 1, 0, 0, 0, 0]), Infinity), INVALID, "a GC struct");
+    assert.deepEqual(countUpdate(oneItem(1, [0]), Infinity), INVALID, "deleted content");
+    assert.deepEqual(countUpdate(oneItem(4, [0]), Infinity), INVALID, "a string");
+    assert.deepEqual(countUpdate(oneItem(8, [0]), Infinity), INVALID, "plain values");
+  });
 });
 
 describe("bytes that do not parse", () => {
