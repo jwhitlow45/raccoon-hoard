@@ -511,9 +511,10 @@ export async function duplicatePage(session: string, campaignId: string, pageId:
 
 /**
  * One page as this account may read it. One it cannot read answers
- * `404 not_found`, as a missing one does. A page `shown` already takes an
- * answer within `ANSWER_MS`, and its first read waits as long as it takes,
- * so it opens on a slow line too.
+ * `404 not_found`, as a missing one does. With `shown`, for a page that
+ * shows already or one the sender of kept copies reads, the answer has
+ * `ANSWER_MS`. A page's first read waits as long as it takes, so it opens
+ * on a slow line too.
  */
 export async function getPage(session: string, campaignId: string, pageId: string, as: string | null = null, shown = false): Promise<Page> {
   const read = (signal?: AbortSignal) => request<{ page: Page }>("GET", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}`, undefined, { ...bound(session), ...previewHeaders(as) }, signal);

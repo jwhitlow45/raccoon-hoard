@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { ANSWER_MS, ApiError } from "./api.ts";
+import { senderNet } from "./sendCopies.ts";
 
 /*
  * The sender of kept copies runs only in a tab, on the device's store and
@@ -9,6 +11,19 @@ import { test } from "node:test";
  * a busy server's short Retry-After never undoes the steps
  * (WAITING-OPUS-4). client/lib/autosave.prop.test.ts holds autosave's own.
  */
+
+test("the sender's read of a page gives up after 30 seconds, as its writes do, so no copy behind it waits for good (NEVER-OPUS-5)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(globalThis, "fetch", (_path: string, init?: RequestInit) => new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))));
+  const net = senderNet({ run: (call) => call("s") });
+  const ends: unknown[] = [];
+  for (const sent of [net.read("c", "p"), net.setProperties("c", "p", { title: "Mira" })]) sent.catch((err: unknown) => ends.push(err instanceof ApiError ? err.code : err));
+  for (const [ms, ended] of [[ANSWER_MS - 1, []], [1, ["network", "network"]]] as const) {
+    t.mock.timers.tick(ms);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    assert.deepEqual(ends, ended);
+  }
+});
 
 test("the sender of kept copies waits the longer of its step and the server's Retry-After, as autosave does", () => {
   const text = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");

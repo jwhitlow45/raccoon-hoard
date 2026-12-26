@@ -1,10 +1,11 @@
 import { getPage, savePageBody, setPageProperties } from "./api.ts";
 import { withPageLock } from "../editor/pageLock.ts";
 import { RETRY_LATER_MS, RETRY_STEPS_MS } from "./autosave.ts";
+import type { SenderDeps } from "./copySender.ts";
 import { copyForgotten, device } from "./device.ts";
 import { waitsOnPerson } from "./deviceStore.ts";
 import { fenceNow, stands } from "./fence.ts";
-import { screenSession } from "./pageSession.ts";
+import { screenSession, type ScreenSession } from "./pageSession.ts";
 import { held, onReleased } from "./preview.ts";
 import { onAdopted, sessionState, signedOut } from "./session.ts";
 
@@ -31,6 +32,15 @@ let failures = 0;
 let retry: ReturnType<typeof setTimeout> | null = null;
 
 let started = false;
+
+/** What a run asks the server, on its session. Its read has the 30 seconds of a write, since the page's lock and every copy behind it wait for that answer (NEVER-OPUS-5). */
+export function senderNet(session: Pick<ScreenSession, "run">): SenderDeps["net"] {
+  return {
+    read: (campaign, page) => session.run((id) => getPage(id, campaign, page, null, true)),
+    saveBody: (campaign, page, req) => session.run((id) => savePageBody(id, campaign, page, req)),
+    setProperties: (campaign, page, props) => session.run((id) => setPageProperties(id, campaign, page, props)),
+  };
+}
 
 /** Starts this tab's sender, once. Answers how to stop it. */
 export function startCopySender(): () => void {
@@ -59,11 +69,7 @@ export function startCopySender(): () => void {
           // (OPUS-1, e2e/preview.e2e.ts).
           account: () => (stands(fence) && !held() ? fence.account : null),
           withPageLock,
-          net: {
-            read: (campaign, page) => session.run((id) => getPage(id, campaign, page)),
-            saveBody: (campaign, page, req) => session.run((id) => savePageBody(id, campaign, page, req)),
-            setProperties: (campaign, page, props) => session.run((id) => setPageProperties(id, campaign, page, props)),
-          },
+          net: senderNet(session),
           token: () => crypto.randomUUID(),
           newId: () => crypto.randomUUID(),
           signedOut: () => signedOut(fence.since),
