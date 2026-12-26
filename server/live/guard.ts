@@ -469,20 +469,35 @@ export class MarkReading {
   }
 }
 
+/** The edits each room document took, by their own update, which `roomTook()` records and `readMark()` reads. */
+const taken = new WeakMap<Y.Doc, WeakSet<Uint8Array>>();
+
+/**
+ * Records that the room's document took an edit, called once the room has
+ * applied what the edit's scratch took, with the edit's own update, the
+ * same bytes `readMark()` was given.
+ */
+export function roomTook(room: Y.Doc, update: Uint8Array): void {
+  let updates = taken.get(room);
+  if (updates === undefined) taken.set(room, (updates = new WeakSet()));
+  updates.add(update);
+}
+
 /**
  * Reads an edit against the room before the room takes it. Read after, a
  * live edit's own deletions would all meet IDs the room holds deleted, so
  * every deleting edit would set the mark, and its structs would add
- * nothing. A live edit whose structs the room holds already was taken, so
- * that order throws. A copy may come again with structs the room holds,
- * and a deletion carries no struct to tell by, so the room reads both
- * before it applies anything (Appendix L step 6).
+ * nothing. That order throws, told by what `roomTook()` recorded, never by
+ * the room's state: a live edit may come again with structs the room holds
+ * already, as a changed client can send it, and it then adds nothing
+ * (EDIT-FABLE-29). A copy may come again with structs the room holds, and
+ * a deletion carries no struct to tell by, so the room reads both before
+ * it applies anything (Appendix L step 6).
  */
 export function readMark(edit: MarkFacts): MarkReading {
+  if (taken.get(edit.room)?.has(edit.update) === true) throw new Error("the mark is read after the room took the edit");
   const held = Y.decodeStateVector(Y.encodeStateVector(edit.room));
-  const added = [...Y.parseUpdateMeta(edit.update).to];
-  const gains = added.some(([client, clock]) => clock > (held.get(client) ?? 0));
-  if (edit.base === null && added.length > 0 && !gains) throw new Error("the mark is read after the room took the edit");
+  const gains = [...Y.parseUpdateMeta(edit.update).to].some(([client, clock]) => clock > (held.get(client) ?? 0));
   return new MarkReading(READING, meetsDeleted(edit.room, edit.deletions, edit.base === null ? null : { update: edit.update, base: edit.base }), gains, edit);
 }
 
