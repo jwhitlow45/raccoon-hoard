@@ -184,6 +184,51 @@ describe("a delete set out of order", () => {
   });
 });
 
+describe("a client named twice", () => {
+  /** An update of no structs whose delete set names `client` once for each range, a group apiece (EDIT-FABLE-26). */
+  function grouped(client: number, ranges: ReadonlyArray<readonly [number, number]>): Uint8Array {
+    const out = [0, ...varuint(ranges.length)];
+    for (const [clock, len] of ranges) out.push(...varuint(client), 1, ...varuint(clock), ...varuint(len));
+    return Uint8Array.from(out);
+  }
+
+  test("in a delete set is invalid: 23,000 groups of one client over the same 100,000 deleted structs, 138 KB, which cost the apply 6.4 seconds the clock never saw (EDIT-FABLE-26)", () => {
+    const fixed = grouped(7, Array.from({ length: 23_000 }, () => [2, 100_000] as const));
+    assert.equal(fixed.length, 138_004);
+    const started = performance.now();
+    assert.deepEqual(countUpdate(fixed, 147_000), INVALID);
+    assert.ok(performance.now() - started < 100, "refused at the second group");
+    assert.deepEqual(countUpdate(grouped(7, [[2, 1], [4, 1]]), Infinity), INVALID, "two groups of one client, its ranges in order across them");
+    assert.deepEqual(countSnapshot(Uint8Array.from([...grouped(7, [[9, 1], [3, 1]]).subarray(1), 0]), Infinity), INVALID, "a snapshot's too");
+  });
+
+  test("in struct groups is invalid, and so are groups of structs or ranges whose clients climb, which no writer in Yjs makes", () => {
+    const struct = (client: number) => [1, ...varuint(client), 0, 4, 1, 1, ...ascii("a"), 1, ...ascii("b")];
+    assert.deepEqual(countUpdate(Uint8Array.from([2, ...struct(9), ...struct(8), 0]), Infinity), { ok: true, structs: 2, ranges: 0 }, "the higher client first");
+    assert.deepEqual(countUpdate(Uint8Array.from([2, ...struct(9), ...struct(9), 0]), Infinity), INVALID, "one client twice");
+    assert.deepEqual(countUpdate(Uint8Array.from([2, ...struct(8), ...struct(9), 0]), Infinity), INVALID, "the lower client first");
+    assert.deepEqual(countUpdate(Uint8Array.from([0, 2, 8, 1, 2, 1, 9, 1, 2, 1]), Infinity), INVALID, "a delete set's lower client first");
+    // Yjs's own writers, for three clients at once: a transaction's update, a state, and their merge.
+    const docs = [11, 3, 7].map((client) => {
+      const d = new Y.Doc();
+      d.clientID = client;
+      d.getText("t").insert(0, `client ${client}`);
+      return d;
+    });
+    const all = new Y.Doc();
+    for (const d of docs) Y.applyUpdate(all, Y.encodeStateAsUpdate(d));
+    const text = all.getText("t");
+    let update: Uint8Array | null = null;
+    all.on("update", (u: Uint8Array) => (update = u));
+    all.transact(() => {
+      text.delete(0, 3);
+      text.delete(text.length - 3, 3);
+    });
+    assert.ok(update !== null);
+    for (const written of [Y.encodeStateAsUpdate(all), update, Y.mergeUpdates([update, ...docs.map((d) => Y.encodeStateAsUpdate(d))])]) assert.equal(countUpdate(written, Infinity).ok, true);
+  });
+});
+
 describe("a snapshot", () => {
   test("counts its delete set's ranges and its state vector's entries, as Y.decodeSnapshot reads them, and no structs (LIVE-ASTRA-03)", () => {
     const { doc } = changedBody(false);
@@ -372,8 +417,8 @@ describe("bytes that do not parse", () => {
   });
 
   test("a client's group of no structs or no ranges counts as a range, as Yjs makes an entry for each (LIVE-ASTRA-03)", () => {
-    assert.deepEqual(countUpdate(Uint8Array.from([2, 0, 7, 0, 0, 8, 0, 1, 9, 0]), Infinity), { ok: true, structs: 0, ranges: 3 });
-    assert.deepEqual(countUpdate(Uint8Array.from([2, 0, 7, 0, 0, 8, 0, 1, 9, 0]), 2), { ok: false, why: "past" });
+    assert.deepEqual(countUpdate(Uint8Array.from([2, 0, 8, 0, 0, 7, 0, 1, 9, 0]), Infinity), { ok: true, structs: 0, ranges: 3 });
+    assert.deepEqual(countUpdate(Uint8Array.from([2, 0, 8, 0, 0, 7, 0, 1, 9, 0]), 2), { ok: false, why: "past" });
   });
 
   test("an update of 1,000,000 clients with no struct and a snapshot of 1,000,000 state vector entries stop at the limit (EDIT-OPUS-7)", () => {
@@ -381,7 +426,7 @@ describe("bytes that do not parse", () => {
     const groups: number[] = [...varuint(clients)];
     const entries: number[] = [0, ...varuint(clients)];
     for (let i = 0; i < clients; i++) {
-      groups.push(0, ...varuint(2 ** 20 + i), 0);
+      groups.push(0, ...varuint(2 ** 20 + clients - i), 0);
       entries.push(...varuint(2 ** 20 + i), 1);
     }
     groups.push(0);
