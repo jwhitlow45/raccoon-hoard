@@ -74,7 +74,7 @@ describe("a part's corrections", () => {
 
   test("written into the scratch as the room's own, change only what they correct, pass the walk, and convert to the corrected JSON", () => {
     const scratch = scratchOf(RICH_BODY);
-    const converted = convertPart(scratch);
+    const converted = convertPart(scratch, null);
     assert.ok(converted !== null);
     const fresh = randomUUID();
     const corrected = correctJson(converted.json, { labels: new Map([[MENTION, "Mira Vell"]]), renew: new Map([[PAGE_LINK, fresh]]), dropImages: new Set([IMAGE]) }, null);
@@ -84,7 +84,7 @@ describe("a part's corrections", () => {
     assert.ok(difference.structs.length > 0 && difference.structs.every((s) => s.id.client === ROOM_CLIENT), "the room's client wrote every struct");
     assert.ok(difference.structs.length < 8, `${difference.structs.length} structs, not the whole body again`);
     assert.ok(walkPasses(scratch.ydoc, null));
-    const again = checkPart(convertPart(scratch)?.json, true, null, null);
+    const again = checkPart(convertPart(scratch, null)?.json, true, null, null);
     const expected = checkPart(corrected.json, true, null, null);
     assert.ok(again.ok && expected.ok);
     assert.deepEqual(again.json, expected.json);
@@ -110,13 +110,13 @@ describe("a part's corrections", () => {
     const made = makeScratch(Y.encodeStateAsUpdate(room), page, ROOM_CLIENT);
     assert.ok(made.ok);
     const scratch = made.scratch;
-    const converted = convertPart(scratch)!;
+    const converted = convertPart(scratch, null)!;
     assert.equal(checkPart(converted.json, true, null, null).ok, false, "merged, the bounds refuse it");
     const corrected = correctJson(converted.json, {}, null);
     assert.equal(corrected.changed, true);
     writeCorrected(scratch, converted.json, corrected, null);
     assert.ok(walkPasses(scratch.ydoc, null));
-    const again = checkPart(convertPart(scratch)?.json, true, null, null);
+    const again = checkPart(convertPart(scratch, null)?.json, true, null, null);
     assert.ok(again.ok, "written, the bounds take it");
     assert.deepEqual(JSON.parse(JSON.stringify(again.json.content)), [
       p(text("the ", [{ type: "link", attrs: { href: "https://example.com/" } }]), text("sunken temple", [linkMark(PAGE_LINK)])),
@@ -126,10 +126,10 @@ describe("a part's corrections", () => {
   test("written for an empty body, leave the scratch one paragraph", () => {
     const scratch = scratchOf({ type: "doc", content: [p(text("gone"))] });
     scratch.fragment.delete(0, 1);
-    const converted = convertPart(scratch)!;
+    const converted = convertPart(scratch, null)!;
     writeCorrected(scratch, converted.json, correctJson(converted.json, {}, null), null);
     assert.equal(scratch.fragment.length, 1);
-    assert.deepEqual(convertPart(scratch)?.json, { type: "doc", content: [{ type: "paragraph" }] });
+    assert.deepEqual(convertPart(scratch, null)?.json, { type: "doc", content: [{ type: "paragraph" }] });
   });
 });
 
@@ -142,10 +142,10 @@ describe("the corrections' writer (EDIT-FABLE-30, EDIT-FABLE-32, ruling 86)", ()
 
   /** Converts a scratch, corrects it by `plan`, writes it, and answers the nodes compared, with the scratch converted again. */
   function corrected(scratch: Scratch, plan: Parameters<typeof correctJson>[1], clock: Parameters<typeof writeCorrected>[3] = null) {
-    const converted = convertPart(scratch)!;
+    const converted = convertPart(scratch, null)!;
     const fixed = correctJson(converted.json, plan, null);
     const compared = writeCorrected(scratch, converted.json, fixed, clock);
-    return { compared, json: fixed.json, again: convertPart(scratch)!.json };
+    return { compared, json: fixed.json, again: convertPart(scratch, null)!.json };
   }
 
   test("compare each block once between two corrected mentions, 2,000 empty paragraphs and a quote in a quote of 2,000, where y-prosemirror compared blocks times blocks", () => {
@@ -224,7 +224,7 @@ describe("the corrections' writer (EDIT-FABLE-30, EDIT-FABLE-32, ruling 86)", ()
 
   test("refuse a scratch whose types do not stand where its JSON says, which no honest edit meets", () => {
     const scratch = scratchOf({ type: "doc", content: [p(mention(MENTION, "Mira typed"))] });
-    const converted = convertPart(scratch)!;
+    const converted = convertPart(scratch, null)!;
     scratch.fragment.insert(0, [new Y.XmlElement("paragraph")]);
     assert.throws(() => writeCorrected(scratch, converted.json, correctJson(converted.json, { labels: new Map([[MENTION, "Mira Vell"]]) }, null), null), ScratchMismatch);
   });
@@ -364,11 +364,11 @@ describe("the corrections' writer walks each text once (LIVE-ASTRA-20, EDIT-OPUS
     countPasses();
     const content = Array.from({ length: runs }, (_, i) => [{ type: "text", text: "a", marks: [{ type: "pageLink", attrs: { link: handle(i % 500) } }] }, { type: "text", text: "b" }]).flat();
     const scratch = scratchOf({ type: "doc", content: [{ type: "paragraph", content }] });
-    const before = convertPart(scratch)!.json;
+    const before = convertPart(scratch, null)!.json;
     const fixed = correctJson(before, { unlink: new Set(Array.from({ length: 500 }, (_, i) => handle(i))) }, null);
     const structs = heldStructs(scratch);
     const reads = passes(() => writeCorrected(scratch, before, fixed, null));
-    assert.ok(!JSON.stringify(convertPart(scratch)!.json).includes("pageLink"));
+    assert.ok(!JSON.stringify(convertPart(scratch, null)!.json).includes("pageLink"));
     return { reads, structs };
   }
 
@@ -390,7 +390,7 @@ describe("the corrections' writer walks each text once (LIVE-ASTRA-20, EDIT-OPUS
     const made = makeScratch(null, Y.encodeStateAsUpdate(tab), ROOM_CLIENT);
     assert.ok(made.ok);
     const scratch = made.scratch;
-    const before = convertPart(scratch)!.json;
+    const before = convertPart(scratch, null)!.json;
     const fixed = correctJson(before, { labels: new Map() }, null);
     const structs = heldStructs(scratch);
     const reads = passes(() => writeCorrected(scratch, before, fixed, null));

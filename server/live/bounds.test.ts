@@ -40,19 +40,26 @@ function facts(json: BodyJson, body = false, before: { bytes: number; reach: num
 describe("the conversion", () => {
   test("gives the JSON a build holds", () => {
     const scratch = scratchFrom((f) => prosemirrorJSONToYXmlFragment(editorSchema, RICH_BODY, f));
-    const [converted, sent] = [checkPart(convertPart(scratch)?.json, true, null, null), checkPart(RICH_BODY, true, null, null)];
+    const [converted, sent] = [checkPart(convertPart(scratch, null)?.json, true, null, null), checkPart(RICH_BODY, true, null, null)];
     assert.ok(converted.ok && sent.ok);
     assert.deepEqual(converted.json, sent.json);
   });
 
   test("gives a part with no block no content, which a secret's bounds refuse", () => {
-    const json = convertPart(scratchFrom(() => {}))?.json;
+    const json = convertPart(scratchFrom(() => {}), null)?.json;
     assert.deepEqual(json, { type: "doc" });
     assert.deepEqual(checkPart(json, false, null, null), { ok: false, why: "invalid" }, "a secret holds a block at least");
   });
 
   test("answers null for a scratch y-prosemirror cannot convert, a text at the top level", () => {
-    assert.equal(convertPart(scratchFrom((f) => f.insert(0, [new Y.XmlText("loose")]))), null);
+    assert.equal(convertPart(scratchFrom((f) => f.insert(0, [new Y.XmlText("loose")])), null), null);
+  });
+
+  test("runs on the clock it is given and gives a spent clock's error on, never null, which would answer invalid (EDIT-FABLE-43)", () => {
+    // A node the schema refuses, which y-prosemirror deletes in the scratch, a deletion the clock looks at.
+    const refused = () => scratchFrom((f) => f.insert(0, [new Y.XmlElement("paragraph"), new Y.XmlElement("bulletList")]));
+    assert.deepEqual(convertPart(refused(), 5_000)?.json, { type: "doc", content: [{ type: "paragraph" }] }, "a clock with time left");
+    assert.throws(() => convertPart(refused(), new ApplyClock(0)), ApplyPastClock);
   });
 
   test("deletes thousands of nodes the schema refuses, each from a client of its own, in one transaction (EDIT-OPUS-22)", () => {
@@ -74,9 +81,9 @@ describe("the conversion", () => {
     assert.ok(made.ok);
     let transactions = 0;
     made.scratch.ydoc.on("afterTransaction", () => transactions++);
-    const converted = convertPart(made.scratch);
+    const converted = convertPart(made.scratch, null);
     assert.equal(transactions, 1);
-    assert.deepEqual(converted?.json, convertPart(scratchFrom((f) => prosemirrorJSONToYXmlFragment(editorSchema, doc(p("Harbor"), p("lights")), f)))?.json);
+    assert.deepEqual(converted?.json, convertPart(scratchFrom((f) => prosemirrorJSONToYXmlFragment(editorSchema, doc(p("Harbor"), p("lights")), f)), null)?.json);
     assert.equal(made.scratch.fragment.length, 2, "the lists deleted in the scratch");
   });
 });
@@ -207,7 +214,7 @@ describe("the count before the corrections (EDIT-OPUS-27, ruling 78)", () => {
       for (let i = 0; i < 1_000; i++) text.insert(i, "a", { link: { href }, bold: i % 2 === 0 ? {} : null });
     });
     assert.ok(walkPasses(scratch.ydoc, null), "the walk takes each value");
-    const json = convertPart(scratch)!.json;
+    const json = convertPart(scratch, null)!.json;
     const weighed = unwritten(() => weighPart(json, true, null, null));
     assert.ok(weighed !== null && !weighed.ok && weighed.why === "too_big" && weighed.part === "body" && weighed.max === BODY_MAX_BYTES, JSON.stringify(weighed));
     assert.ok(weighed.bytes > 2 * BODY_MAX_BYTES && weighed.bytes <= 2 * BODY_MAX_BYTES + href.length + 2, `stopped at ${weighed.bytes} bytes, within one href of the limit`);

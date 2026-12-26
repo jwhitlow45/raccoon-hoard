@@ -112,13 +112,13 @@ test("write each plan's corrections as the way before did, to the same JSON, pas
         return made.scratch;
       });
       const [ours, theirs] = scratches as [Scratch, Scratch];
-      const converted = convertPart(ours)!;
+      const converted = convertPart(ours, null)!;
       const corrected = correctJson(converted.json, planOf(converted.json, choices, labeled), null);
       const vectors = scratches.map((s) => Y.encodeStateVector(s.ydoc));
       writeCorrected(ours, converted.json, corrected, null);
       writtenBefore(theirs, corrected.json);
       if (corrected.changed) wrote++;
-      assert.deepEqual(convertPart(ours)!.json, convertPart(theirs)!.json);
+      assert.deepEqual(convertPart(ours, null)!.json, convertPart(theirs, null)!.json);
       assert.ok(walkPasses(ours.ydoc, null));
       assert.ok(wordsWritten(ours, vectors[0]!) <= wordsWritten(theirs, vectors[1]!), "no more words written anew");
     }),
@@ -193,7 +193,7 @@ test("write a text's changed marks as format() over each run writes them, in one
         assert.ok(made.ok);
         return made.scratch;
       }) as [Scratch, Scratch];
-      const before = convertPart(ours)!.json as Json;
+      const before = convertPart(ours, null)!.json as Json;
       const paragraph = before.content![0]!;
       let changed = false;
       const content = (paragraph.content ?? []).map((node, i) => {
@@ -222,7 +222,7 @@ test("write a text's changed marks as format() over each run writes them, in one
           offset += size;
         });
       }, ROOM_ORIGIN);
-      assert.deepEqual(convertPart(ours)!.json, convertPart(theirs)!.json);
+      assert.deepEqual(convertPart(ours, null)!.json, convertPart(theirs, null)!.json);
       assert.deepEqual(joined(textOf(ours.ydoc).toDelta()), joined(text.toDelta()));
       assert.ok(formatsWritten(ours, vectors[0]!) <= formatsWritten(theirs, vectors[1]!), "no more formats written than format() wrote");
     }),

@@ -2,7 +2,7 @@ import { initProseMirrorDoc } from "y-prosemirror";
 import { BODY_MAX_BYTES, BODY_MAX_HANDLES, BODY_MAX_IMAGES, BODY_MAX_NODES, byteLength, checkBody, DOCUMENT_MAX_BYTES, jsonBytes, SECRET_MAX_BYTES, SECRETS_MAX, type BodyJson } from "#shared/editor/check.ts";
 import { linkBlocks } from "#shared/editor/handles.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
-import { type ApplyClock, clocked, lookAtClock } from "./conflicts.ts";
+import { type ApplyClock, ApplyPastClock, clocked, lookAtClock } from "./conflicts.ts";
 import { ROOM_ORIGIN, type Scratch } from "./scratch.ts";
 
 /*
@@ -31,14 +31,22 @@ export type Converted = { json: BodyJson };
  * (EDIT-OPUS-22). In one transaction 40,000 took 112 ms, and a property
  * test holds the JSON and the items it leaves to those of y-prosemirror's
  * own transactions.
+ *
+ * It runs on `clock`, with no default, which each deletion looks at, and
+ * gives the clock's `ApplyPastClock` on: a spent clock is no part that
+ * cannot convert, and answering `invalid` for it would tell the tab its
+ * edit was wrong (EDIT-FABLE-43).
  */
-export function convertPart(scratch: Scratch): Converted | null {
-  try {
-    const { doc } = scratch.ydoc.transact(() => initProseMirrorDoc(scratch.fragment, editorSchema), ROOM_ORIGIN);
-    return { json: doc.toJSON() as BodyJson };
-  } catch {
-    return null;
-  }
+export function convertPart(scratch: Scratch, clock: ApplyClock | number | null): Converted | null {
+  return clocked(clock, () => {
+    try {
+      const { doc } = scratch.ydoc.transact(() => initProseMirrorDoc(scratch.fragment, editorSchema), ROOM_ORIGIN);
+      return { json: doc.toJSON() as BodyJson };
+    } catch (err) {
+      if (err instanceof ApplyPastClock) throw err;
+      return null;
+    }
+  });
 }
 
 /**

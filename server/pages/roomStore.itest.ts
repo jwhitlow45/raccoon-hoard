@@ -70,7 +70,7 @@ async function world(secrets = 0): Promise<World> {
 }
 
 function jsonOf(ydoc: Y.Doc): BodyJson {
-  const converted = convertPart({ ydoc, fragment: ydoc.getXmlFragment(BODY_FRAGMENT) });
+  const converted = convertPart({ ydoc, fragment: ydoc.getXmlFragment(BODY_FRAGMENT) }, null);
   assert.ok(converted !== null);
   return converted.json;
 }

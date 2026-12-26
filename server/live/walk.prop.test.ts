@@ -45,7 +45,7 @@ test("the editor's documents and the changes between them pass the walk and conv
       assert.ok(walkPasses(made.scratch.ydoc, null), "before it is collected");
       collect(made.scratch);
       assert.ok(walkPasses(made.scratch.ydoc, null), "collected");
-      const [converted, held] = [checkPart(convertPart(made.scratch)?.json, true, null, null), checkPart(later.at(-1), true, null, null)];
+      const [converted, held] = [checkPart(convertPart(made.scratch, null)?.json, true, null, null), checkPart(later.at(-1), true, null, null)];
       assert.ok(converted.ok && held.ok);
       assert.deepEqual(converted.json, held.json);
     }),
@@ -98,7 +98,7 @@ test("the conversion in one transaction gives the JSON, the texts and the items 
       } catch {
         ownJson = null;
       }
-      assert.deepEqual(convertPart(once.scratch)?.json ?? null, ownJson);
+      assert.deepEqual(convertPart(once.scratch, null)?.json ?? null, ownJson);
       assert.equal(texts(once.scratch), texts(own.scratch));
       assert.ok(Y.equalSnapshots(Y.snapshot(once.scratch.ydoc), Y.snapshot(own.scratch.ydoc)), "the same items left and deleted");
     }),
