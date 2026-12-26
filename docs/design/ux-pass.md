@@ -322,9 +322,10 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
 - **A sign means one thing.** The eye shows something to players, the lock
   hides it from them again, the bin deletes, the cross closes, or takes out
   of a list what stands on elsewhere, the door lets somebody or a device
-  leave, the broken chain unlinks, the mask is the name players see in place of the real one,
-  the person is the app as one person sees it, the open book is the
-  campaigns, and the card is the account.
+  leave, the broken chain unlinks, the mask is the name players see in place
+  of the real one, the person is the app as one person sees it, the open book
+  is the campaigns, the card is the account, and the triangle is work that
+  waits on the person, as pages not saved do.
 - **Three dots after the words** stand on a verb whose tap asks for something
   first, as **Share again…** asks who with and **Change…** what to name
   instead. An arrow down stands on a label or a box that says how things

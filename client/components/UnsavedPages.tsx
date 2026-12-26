@@ -1,11 +1,15 @@
 import { useState } from "react";
 import type { CopyListing } from "../lib/device.ts";
 import { useUnsavedPages } from "../lib/keptTyped.ts";
+import { SIGN } from "../lib/kinds.ts";
 import { useLocation } from "../lib/navigation.ts";
 import { notSavedWords } from "../lib/pageWords.ts";
-import { color, font, space, touch, weight } from "../lib/theme.ts";
+import { color, space, weight } from "../lib/theme.ts";
+import { linkTarget } from "./Form.tsx";
+import { Icon } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
-import { OpenArrow } from "./OpenButton.tsx";
+import { OpenButton } from "./OpenButton.tsx";
+import { Words } from "./Words.tsx";
 
 /**
  * The header's "1 page not saved" (docs/design/m3-pages.md, section 5.6,
@@ -25,23 +29,26 @@ export function UnsavedPages({ account, narrow }: { account: string; narrow: boo
   const words = notSavedWords(waiting.length);
   const first = waiting[0];
   return (
-    <div role="status" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: space(2), padding: `${space(1)}px ${narrow ? space(3) : space(6)}px`, borderBottom: `1px solid ${color.border}`, background: color.surface, fontSize: font.small, fontWeight: weight.strong }}>
+    <div role="status" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", padding: `${space(1)}px ${narrow ? space(3) : space(6)}px`, borderBottom: `1px solid ${color.border}`, background: color.surface }}>
       {waiting.length === 1 && first !== undefined ? (
-        <Link href={pathOf(first)} style={lineLink}>
-          {words}
-        </Link>
+        <div style={{ display: "flex", alignItems: "center", gap: space(2) }}>
+          <Icon name={WAITS} size={SIGN} />
+          <Link href={pathOf(first)} style={{ ...linkTarget, fontWeight: weight.strong }}>
+            {words}
+          </Link>
+        </div>
       ) : (
         <>
-          <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} style={{ ...lineLink, gap: space(1), textDecoration: "none", cursor: "pointer", border: 0, background: "transparent", padding: 0, font: "inherit" }}>
+          <OpenButton words sign={WAITS} open={open} onClick={() => setOpen(!open)}>
             {words}
-            <OpenArrow open={open} on="their" />
-          </button>
+          </OpenButton>
           {open && (
-            <ul style={{ flexBasis: "100%", listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column" }}>
+            // From the edge of the words over them, past their sign.
+            <ul style={{ listStyle: "none", margin: 0, paddingBlock: 0, paddingInline: `${SIGN + space(2)}px 0`, boxSizing: "border-box", maxWidth: "100%", display: "flex", flexDirection: "column" }}>
               {waiting.map((copy) => (
                 <li key={copy.page} style={{ minWidth: 0 }}>
-                  <Link href={pathOf(copy)} style={{ ...lineLink, display: "flex", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {copy.title}
+                  <Link href={pathOf(copy)} style={{ ...linkTarget, maxWidth: "100%" }}>
+                    <Words style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{copy.title}</Words>
                   </Link>
                 </li>
               ))}
@@ -62,4 +69,5 @@ function pathOf(copy: CopyListing): string {
   return `/c/${copy.campaign}/pages/${copy.page}`;
 }
 
-const lineLink = { display: "inline-flex", alignItems: "center", minHeight: touch, color: color.dangerText, textDecoration: "underline" } as const;
+/** The line's sign, in the color of plain words. Red would say that something is taken away, and amber and blue are audiences'. */
+const WAITS = "triangle-alert";

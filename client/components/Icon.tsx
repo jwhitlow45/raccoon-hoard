@@ -27,11 +27,11 @@ export type IconName = "lock" | "eye" | "menu" | "close" | "skull" | "shield-off
  * stands: a plus puts in an empty place, a bin deletes, and in the index
  * holds what was deleted, a door is where a person or a device leaves, a
  * broken chain unlinks a way to sign in, a person is "as one person sees
- * it", a mask is the name players see in place of the real one, and an
- * arrow points down at what opens here, right at what goes elsewhere and
- * left at the way back.
+ * it", a mask is the name players see in place of the real one, a triangle
+ * is work that waits on the person, and an arrow points down at what opens
+ * here, right at what goes elsewhere and left at the way back.
  */
-export type SignName = "plus" | "trash-2" | "log-out" | "unlink" | "user" | "venetian-mask" | "chevron-down" | "chevron-up" | "chevron-right" | "chevron-left";
+export type SignName = "plus" | "trash-2" | "log-out" | "unlink" | "user" | "venetian-mask" | "triangle-alert" | "chevron-down" | "chevron-up" | "chevron-right" | "chevron-left";
 
 /** The signs of a menu's lines (Menu.tsx) beside those above: two sheets for a copy, three shapes for the type, arrows out for the part of a picture in view, lines of words, an open book for the campaigns and a card for your own account. */
 export type MenuSignName = "copy" | "shapes" | "move" | "text" | "book-open" | "id-card";
@@ -115,6 +115,13 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M4 6a2 2 0 0 0-2 2v4a5 5 0 0 0 5 5 8 8 0 0 1 5 2 8 8 0 0 1 5-2 5 5 0 0 0 5-5V8a2 2 0 0 0-2-2h-3a8 8 0 0 0-5 2 8 8 0 0 0-5-2z" />
       <path d="M6 11c1.5 0 2.5.5 3 2" />
     </>,
+  ),
+  "triangle-alert": (
+    <>
+      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
+      <path d="M12 9v4" />
+      <path d="M12 17h.01" />
+    </>
   ),
   "chevron-down": <path d="m6 9 6 6 6-6" />,
   "chevron-up": <path d="m18 15-6-6-6 6" />,
