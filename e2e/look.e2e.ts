@@ -190,12 +190,19 @@ describe("every screen at every interface size, in both fonts", () => {
           await shots.take(page, `look-${layer.name}-${size.width}-130`, { fullPage: false });
         } finally {
           await context.close();
+          // What it typed may have been saved by now.
+          if (layer.screen === "page-plain") await plainAgain();
         }
       }
       assert.deepEqual(problems, []);
     });
   }
 });
+
+/** Puts back the text of the page that tests write in, whose next line would else stand under theirs: a tap at the end of a "/" opens its menu again. */
+async function plainAgain(): Promise<void> {
+  await db.query("update pages set body = $2, body_rev = body_rev + 1, body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null where id = $1", [world.plain, world.plainBody]);
+}
 
 /** Goes to the page's next control as Tab does, and says what is wrong with how it shows there. Null once it is back where it began, past the page's end and its start. */
 async function nextStop(page: Page): Promise<{ at: string; wrong: string[] } | null> {
@@ -767,8 +774,7 @@ describe("the caret, a selection and the menus at the cursor", () => {
         await sleep(50);
       } finally {
         await context.close();
-        // The page as it was, for the next one's lines.
-        await db.query("update pages set body = $2, body_rev = body_rev + 1, body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null where id = $1", [world.plain, world.plainBody]);
+        await plainAgain();
       }
     });
   }
@@ -1288,7 +1294,7 @@ test("a 320 px phone at 130% shows whole what a new page is named and who sees i
       await settledLook(page);
       assert.deepEqual(await cut(create), [], "the row that creates a page");
       await shots.take(page, `look-create-row-320-130${easyFont ? "-easy" : ""}`, { fullPage: false });
-      await db.query("update pages set body = $2, body_rev = body_rev + 1, body_ydoc = null, ydoc_id = null, ydoc_structs = null, ydoc_build_structs = null where id = $1", [world.plain, world.plainBody]);
+      await plainAgain();
     }
   } finally {
     await context.close();
