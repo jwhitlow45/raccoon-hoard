@@ -70,18 +70,22 @@ function Said({ words }: { words: string }) {
  * finds the button under the same finger. A line with something else to tap before the bin hears by `onAsk` which
  * button lies over it, or null once it is a bin again, and hides what would
  * show through. `busy` keeps the question while its answer is on its way.
+ * Where what the line names `staysOn` elsewhere, as a page a field names
+ * does, a cross stands there and nothing is red, since a bin would say that
+ * the page itself goes (D-261223-620).
  */
-export function AskTwiceIcon({ label, word = "Remove", of, onAct, onAsk, busy = false, disabled }: { label: string; word?: string; of: string; onAct: () => void; onAsk?: (over: HTMLElement | null) => void; busy?: boolean; disabled?: boolean }) {
+export function AskTwiceIcon({ label, word = "Remove", of, onAct, onAsk, busy = false, disabled, staysOn = false }: { label: string; word?: string; of: string; onAct: () => void; onAsk?: (over: HTMLElement | null) => void; busy?: boolean; disabled?: boolean; staysOn?: boolean }) {
   const second = useSecondTap(onAct);
   const { button, on } = second;
   const armed = second.armed || busy;
   const latest = useRef(onAsk);
   latest.current = onAsk;
   useLayoutEffect(() => latest.current?.(armed ? button.current : null), [armed, button]);
-  const past = kinds.removeIcon.hang + ((EMPTY["trash-2"] ?? 0) / 24) * ICON_ALONE;
+  const icon = staysOn ? "close" : "trash-2";
+  const past = kinds.removeIcon.hang + ((EMPTY[icon] ?? 0) / 24) * ICON_ALONE;
   return (
     <span data-hangs="" style={{ position: "relative", flex: "0 0 auto", minWidth: touch, height: touch, marginRight: -past }}>
-      <IconButton {...on} {...(armed ? { "data-opens-over": "" } : {})} ref={button} icon="trash-2" label={label} kind="remove" hangs={false} disabled={disabled} aria-busy={busy || undefined} asks={armed ? `${word}?` : null} style={armed ? { ...asking, right: past } : {}}>
+      <IconButton {...on} {...(armed ? { "data-opens-over": "" } : {})} ref={button} icon={icon} label={label} kind={staysOn ? "leave" : "remove"} hangs={false} disabled={disabled} aria-busy={busy || undefined} asks={armed ? `${word}?` : null} style={armed ? { ...(staysOn ? asked : askedInRed), right: past } : {}}>
         {/* The words end on the column's edge, and the finger that found the bin may be past it. */}
         {armed && <span data-hangs="" style={{ position: "absolute", top: 0, bottom: 0, left: "100%", width: past }} />}
       </IconButton>
@@ -90,6 +94,6 @@ export function AskTwiceIcon({ label, word = "Remove", of, onAct, onAsk, busy = 
   );
 }
 
-const asked: CSSProperties = { width: "auto", paddingInline: space(3), whiteSpace: "nowrap" };
-/** Over the end of its line, on the ground's own color, since the tint alone would show the words below it. */
-const asking: CSSProperties = { ...asked, position: "absolute", top: 0, zIndex: 1, backgroundColor: color.bg, backgroundImage: `linear-gradient(${color.dangerTint}, ${color.dangerTint})` };
+/** Over the end of its line, on the ground's own color, or the words below it would show. */
+const asked: CSSProperties = { width: "auto", paddingInline: space(3), whiteSpace: "nowrap", position: "absolute", top: 0, zIndex: 1, backgroundColor: color.bg };
+const askedInRed: CSSProperties = { ...asked, backgroundImage: `linear-gradient(${color.dangerTint}, ${color.dangerTint})` };

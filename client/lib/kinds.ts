@@ -64,6 +64,9 @@ export const menuLines = {
 
 const nameOf = new Map([...Object.entries(kinds), ...Object.entries(menuLines), ...Object.values(audienceKinds).map((look) => ["open", look] as const)].map(([name, look]) => [look, name]));
 
+/** What `data-kind` says of a look, for the rules of globals.css. */
+export const kindName = (look: KindLook): string | undefined => nameOf.get(look);
+
 /** A state of kindLooks.ts, or armed or chosen while a tap is on its way. */
 export type DrawnState = KindState | "busyArmed" | "busyChosen";
 
@@ -135,7 +138,7 @@ export function drawn(look: KindLook, state: DrawnState = "rest", style: CSSProp
     outlineOffset: look.focus.outlineOffset ?? 0,
     boxShadow: boxShadow ?? "none",
   };
-  const kind = { "data-kind": nameOf.get(look) };
+  const kind = { "data-kind": kindName(look) };
   if (state === "rest") return { ...kind, "data-at-rest": "", style: { ...pointerVars(look), ...own, ...style } };
   return {
     ...kind,

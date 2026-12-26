@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { useTooltip } from "../editor/useTooltip.tsx";
-import { clicks, drawn, ICON_ALONE, kinds, stateOf } from "../lib/kinds.ts";
+import { clicks, drawn, ICON_ALONE, kindName, kinds, stateOf } from "../lib/kinds.ts";
 import { touch } from "../lib/theme.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { Words } from "./Words.tsx";
@@ -15,8 +15,9 @@ export const EMPTY: Partial<Record<IconName, number>> = { "trash-2": 3, ellipsis
  * press, since a phone has no hover. At the end of a line it hangs, so that
  * its drawing and not its target stands on the column's edge.
  *
- * `asks` is the question a Remove shows in the icon's place while its next
- * tap acts (AskTwice.tsx).
+ * `asks` is the question shown in the icon's place while the next tap acts
+ * (AskTwice.tsx). A Remove asks in its own red, and any other kind as an
+ * Act, whose box says that the words are a button.
  */
 export function IconButton({
   icon,
@@ -32,7 +33,8 @@ export function IconButton({
   ...rest
 }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "aria-label"> & { icon: IconName; label: string; kind?: "act" | "remove" | "leave" | "open"; hangs?: boolean; asks?: string | null; children?: ReactNode; ref?: Ref<HTMLButtonElement> }) {
   const tooltip = useTooltip(label, false);
-  const look = kinds[`${kind}Icon`];
+  const own = kinds[`${kind}Icon`];
+  const look = asks !== null && kind !== "remove" ? kinds.act : own;
   const busy = rest["aria-busy"] === true;
   return (
     <>
@@ -49,6 +51,8 @@ export function IconButton({
         }}
         onClick={clicks(disabled || busy, onClick)}
         {...drawn(look, stateOf({ off: disabled, busy, armed: asks !== null, chosen: rest["aria-expanded"] === true }), { width: touch, marginRight: hangs ? -look.hang - ((EMPTY[icon] ?? 0) / 24) * ICON_ALONE : 0, ...style })}
+        // Its own name also while it asks as an Act, whose words wrap in a layout under 320 px (globals.css), here into the icon's 44 px.
+        data-kind={kindName(own)}
       >
         {asks === null ? <Icon name={icon} size={ICON_ALONE} /> : <Words>{asks}</Words>}
         {children}

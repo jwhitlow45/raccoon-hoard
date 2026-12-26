@@ -8,7 +8,7 @@ import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { LIVE_WORDS } from "../client/lib/liveWords.ts";
 import type { OidcProvider, Person } from "../server/fixtures/oidcProvider.ts";
 import { newAddress, signedUpAccount, useSession, visitorIp, type TestAccount } from "./accounts.ts";
-import { addMember, invitePanel, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
+import { addMember, detailsOf, invitePanel, longCampaignName, newCampaign, newInvite } from "./campaigns.ts";
 import { openLine, waitFor, type Server } from "./harness.ts";
 
 /**
@@ -351,6 +351,15 @@ export const LOOK_LAYERS: readonly LookLayer[] = [
       await press(page, "Page actions");
       await press(page, "Preview as");
       await page.getByRole("group", { name: "Preview as" }).getByRole("button", { name: /Viewer/ }).waitFor();
+    },
+  },
+  {
+    name: "leave-a-field",
+    screen: "page",
+    async open(page) {
+      const cross = (await detailsOf(page)).getByRole("button", { name: /^Remove The Order .+ from Factions$/ });
+      await cross.click();
+      await cross.filter({ hasText: "Remove?" }).waitFor();
     },
   },
   {

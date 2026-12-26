@@ -288,9 +288,10 @@ export function kindLooks(c: KindColors, own: Partial<KindSizes> = {}): Readonly
     /** An Open that is a line of its column: the header of a part that folds. Sign: the arrow at the line's end, the last thing in it. */
     openLine: kind(line(), lined(c)),
     /**
-     * Backs out or closes, and changes nothing: Cancel, Back, Close, and a
-     * Done where all is saved. Sign: words alone beside another control, or in
-     * a header an arrow left or a cross.
+     * Backs out or closes: Cancel, Back, Close, and a Done where all is saved.
+     * Also takes a line out of a list where what it names stands on elsewhere.
+     * Deletes nothing. Sign: words alone beside another control, or a cross,
+     * or in a header an arrow left.
      */
     leave: words(sizes, flat(c)),
     leaveIcon: icon(sizes, flat(c)),

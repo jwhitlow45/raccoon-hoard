@@ -1640,8 +1640,9 @@ function EditorSurface({
     );
   } else if (halt?.kind === "refused" && halt.code === "link_refused" && editor !== null && mentionsOf(editor.state.doc, refusedHandles(halt.detail)).size > 0) {
     // A mention whose page isn't available holds the save until the DM removes it (docs/design/m4-audiences.md, section 5.11).
+    // The page itself stays, so the button has no bin and no red (D-261223-620).
     const refused = mentionsOf(editor.state.doc, refusedHandles(halt.detail));
-    haltLine = <Line far={editable ? <Button kind="remove" sign="trash-2" onClick={() => removeMentions(editor, refused)}>{EDITOR_WORDS.removeLink}</Button> : undefined}>{EDITOR_WORDS.linkHeld}</Line>;
+    haltLine = <Line far={editable ? <Button onClick={() => removeMentions(editor, refused)}>{EDITOR_WORDS.removeLink}</Button> : undefined}>{EDITOR_WORDS.linkHeld}</Line>;
   } else if (halt?.kind === "refused" && halt.code === "image_refused") {
     // An image the page cannot use holds the save until the writer removes it, and no client turns it into anything else (D-261208-121).
     const refused = new Set(Array.isArray(halt.detail.ids) ? halt.detail.ids.filter((id): id is string => typeof id === "string") : []);

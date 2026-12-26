@@ -195,8 +195,8 @@ function openStep(page: Page, at: Point): Promise<{ question: string; inView: bo
 }
 
 /**
- * Every opener on the screen that leads to a red button: whatever is red at
- * rest, and what `also` names. Each gets a number of its own, since the red
+ * Every opener on the screen that asks first: whatever is red at rest, and
+ * what `also` names. Each gets a number of its own, since the red
  * buttons of an open step look the same.
  */
 async function openers(page: Page, also: Locator[]): Promise<{ opener: Locator; name: string }[]> {
@@ -337,7 +337,9 @@ describe("a double tap on what asks", () => {
         await page.getByRole("button", { name: "Delete secret", exact: true }).waitFor();
         await aliasOf(page);
         await detailsOf(page);
-        await nothingDone(page, size, "a page", ["Remove alias", /^Remove The Tide from/, /^Remove Old Marrow/, "Delete secret"]);
+        // A page a field names has a cross, which asks without red.
+        const crosses = await page.getByRole("button", { name: /^Remove .+ from (?!Other names)/ }).all();
+        await nothingDone(page, size, "a page", ["Remove alias", /^Remove The Tide from/, /^Remove Old Marrow/, "Delete secret"], crosses);
       } finally {
         await context.close();
       }
@@ -545,7 +547,7 @@ describe("a question that another device takes away", () => {
         await waitFor(`the focus on ${left}`, async () => left.test(await focused(page)) || null);
       };
 
-      // One page's bin asks, and another device puts another page there.
+      // One page's cross asks, and another device puts another page there.
       await panel.getByRole("button", { name: /^Remove The Harbor Watch from Factions/ }).click();
       await step.waitFor();
       await onAnotherDevice(page, w, { factions: [{ pageId: reeds }] });

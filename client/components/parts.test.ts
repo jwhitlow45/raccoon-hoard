@@ -35,6 +35,7 @@ const DOWN = "m6 9 6 6 6-6";
 const UP = "m18 15-6-6-6 6";
 const RIGHT = "m9 18 6-6-6-6";
 const BIN = "M3 6h18";
+const CROSS = "M18 6 6 18";
 
 describe("Add", () => {
   test("is a plus before quiet words, with no box, and its plus stands on the column's edge", () => {
@@ -153,6 +154,19 @@ describe("AskTwice", () => {
     assert.equal(button.style.color, color.dangerText);
     assert.ok(markup.includes(BIN));
     assert.match(markup, /<span role="status"[^>]*><\/span>/, "the live region is there before it speaks");
+  });
+
+  test("a page that a field only names has a cross and nothing red, since the page itself stays", () => {
+    const markup = html(AskTwiceIcon, { label: "Remove Tide Wardens from Factions", of: "Tide Wardens", staysOn: true, onAct: () => {} });
+    const [button] = tags(markup, "button");
+    assert.equal(button?.attributes["aria-label"], "Remove Tide Wardens from Factions");
+    assert.ok(markup.includes(CROSS) && !markup.includes(BIN));
+    assert.equal(button.style.color, color.text);
+    const [asking] = tags(html(IconButton, { icon: "close", label: "Remove Tide Wardens from Factions", kind: "leave", asks: "Remove?" }), "button");
+    assert.equal(asking?.words, "Remove?");
+    assert.equal(asking.attributes["data-kind"], "leaveIcon", "an Act's words would wrap into the icon's 44 px in a small layout");
+    assert.equal(asking.style["border-color"], color.controlBorder);
+    assert.equal(asking.style.color, color.text);
   });
 });
 

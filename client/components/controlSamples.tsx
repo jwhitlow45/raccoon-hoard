@@ -72,7 +72,9 @@ const SAMPLES: ReactNode[] = [
   </Checkbox>,
   ...(["trash-2", "close", "ellipsis"] as const).map((icon) => <IconButton icon={icon} label={`${icon} alone`} hangs={false} />),
   <AskTwiceIcon label="A bin that asks" of="this" onAct={nothing} />,
+  <AskTwiceIcon label="A cross that asks" of="this" onAct={nothing} staysOn />,
   <IconButton icon="trash-2" label="A bin, asking" kind="remove" hangs={false} asks="Remove?" style={{ width: "auto" }} />,
+  <IconButton icon="close" label="A cross, asking" kind="leave" hangs={false} asks="Remove?" style={{ width: "auto" }} />,
 ];
 
 /** Their HTML, each in a line of its own, as most stand on a page. */

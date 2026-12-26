@@ -75,7 +75,7 @@ export function PageNames({ named, campaignId }: { named: readonly PagesEntry[];
  * a writer a field that picks from the page menu, limited to the field's
  * types, its create row included. The one page a field holds has **Change**
  * at the end of its line, which opens the field in the line's place, with
- * **None** at the end of its list. A field that holds several has a bin
+ * **None** at the end of its list. A field that holds several has a cross
  * beside each page and **Add** under them. A change sends the whole list
  * again through the page's store: `{link}` for each entry it keeps,
  * readable or not, and `{pageId}` for a page newly named, so no change
@@ -117,7 +117,7 @@ export function PagesField({
   adding: boolean;
   setAdding: (on: boolean) => void;
   write?: (value: PagesFieldEntry[] | null) => Promise<boolean>;
-  /** What a step under the field asks before `write` takes its last page away, in place of its bin's own question. */
+  /** What a step under the field asks before `write` takes its last page away, in place of its cross's own question. */
   lastStep?: string | null;
 }) {
   const named = pagesEntries(value, field.key, links, labels);
@@ -160,15 +160,15 @@ export function PagesField({
   // A field that holds all it can has no **Add**, so a page's own button takes the focus: the last one's, right over where **Add** stood, or the first one's.
   const rowButton = (at: 0 | -1) => [...(box.current?.querySelectorAll<HTMLElement>("li button") ?? [])].at(at) ?? null;
   useOutcomeFocus(() => opener.current ?? rowButton(-1), !adding && named.length > 0);
-  // The page whose step is open, which asks about it alone, and the bin that opened it. Another page in its place, picked
-  // here or on another device, is one nobody was asked about. No bin opens it for a field that holds one page.
+  // The page whose step is open, which asks about it alone, and the cross that opened it. Another page in its place, picked
+  // here or on another device, is one nobody was asked about. No cross opens it for a field that holds one page.
   const [asking, setAsking] = useState<string | null>(null);
-  const bin = useRef<HTMLButtonElement>(null);
+  const cross = useRef<HTMLButtonElement>(null);
   const asks = canEdit && lastStep !== null && named.length === 1;
   if (asking !== null && (!asks || adding || busy || named[0]?.link !== asking)) setAsking(null);
   // The question goes with the focus in it when another device changes the field, and what would ask again takes it.
   useLayoutEffect(() => (asking === null ? undefined : outcomeReplacesControl), [asking]);
-  useOutcomeFocus(() => (asks && !single ? bin : opener).current ?? rowButton(0), asking === null && !adding && named.length > 0);
+  useOutcomeFocus(() => (asks && !single ? cross : opener).current ?? rowButton(0), asking === null && !adding && named.length > 0);
   // The pages found stand over **None** and come up under a finger as more or fewer of them do.
   const noneGuard = usePressGuard(["none"]);
   // A pick shuts the list, and what stood under it comes up where the second tap of the same finger lands.
@@ -264,11 +264,12 @@ export function PagesField({
                 {canEdit &&
                   !single &&
                   (asks ? (
-                    <IconButton ref={bin} icon="trash-2" kind="remove" label={`Remove ${shown} from ${field.label}`} aria-expanded={asking !== null} disabled={busy} onClick={() => setAsking(asking === null ? n.link : null)} />
+                    <IconButton ref={cross} icon="close" kind="leave" label={`Remove ${shown} from ${field.label}`} aria-expanded={asking !== null} disabled={busy} onClick={() => setAsking(asking === null ? n.link : null)} />
                   ) : (
                     <AskTwiceIcon
                       label={`Remove ${shown} from ${field.label}`}
                       of={shown}
+                      staysOn
                       disabled={busy}
                       onAct={() => {
                         // The last one takes the whole list with it, and what adds one comes in its place.
@@ -286,7 +287,7 @@ export function PagesField({
       {asking !== null && (
         <AskStep
           question={lastStep}
-          opener={single ? opener : bin}
+          opener={single ? opener : cross}
           onLeave={() => setAsking(null)}
           act={
             <Button
@@ -295,7 +296,7 @@ export function PagesField({
               sign="trash-2"
               onClick={() => {
                 setAsking(null);
-                (single ? opener : bin).current?.focus();
+                (single ? opener : cross).current?.focus();
                 outcomeReplacesControl();
                 send([]);
               }}

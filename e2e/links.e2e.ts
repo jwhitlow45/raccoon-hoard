@@ -399,7 +399,9 @@ describe("links, mentions and stubs", () => {
       // server's, so it holds the save until it is removed (docs/design/m4-audiences.md, section 5.11).
       await db.query("delete from pages where id = $1", [gone.id]);
       await page.getByText("A link here points to a page that isn't available, so your changes aren't saved. Remove the link to save them.").waitFor();
-      await page.getByRole("button", { name: "Remove link", exact: true }).click();
+      const removeLink = page.getByRole("button", { name: "Remove link", exact: true });
+      assert.equal(await removeLink.locator("svg").count(), 0, "a bin would say that the page itself goes");
+      await removeLink.click();
       await saved(page);
       const body = await storedBody(notes.id);
       assert.ok(body.includes("See") && !body.includes("pageMention") && !body.includes("Saltmere"), "the mention went");
@@ -571,6 +573,7 @@ describe("links, mentions and stubs", () => {
       await panel.getByText("Tide Wardens", { exact: true }).waitFor();
       assert.equal(await panel.getByRole("link", { name: "Tide Wardens" }).count(), 0);
       await panel.getByRole("button", { name: "Remove Tide Wardens from Factions", exact: true }).waitFor();
+      assert.equal(await panel.getByRole("button", { name: "Remove Tide Wardens from Factions", exact: true }).locator('path[d="M3 6h18"]').count(), 0, "a cross, since a bin would say that the page itself goes");
       await panel.getByRole("button", { name: "Add Factions", exact: true }).click();
       await page.keyboard.type("Lamp");
       await panel.getByRole("listbox", { name: "Factions" }).getByRole("option", { name: /Lamplighters/ }).click();
@@ -621,7 +624,7 @@ describe("links, mentions and stubs", () => {
         const [name, opens] = await Promise.all([boxOf(link), boxOf(change)]);
         assert.ok(name.height >= 44, "the link is as tall as a finger needs");
         assert.ok(opens.x - (name.x + name.width) >= 8, "Change stands apart from the name");
-        assert.equal(await panel.getByRole("button", { name: /^Remove Saltmere/ }).count(), 0, "no bin");
+        assert.equal(await panel.getByRole("button", { name: /^Remove Saltmere/ }).count(), 0, "no cross");
 
         await change.click();
         const list = panel.getByRole("listbox", { name: "Location" });

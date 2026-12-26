@@ -289,8 +289,8 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
 | --- | --- | --- | --- |
 | **Main** | does what this area is for | Solid yellow | `Button kind="main"` |
 | **Act** | does something now, beside the main step | A box | `Button` |
-| **Remove** | takes something away | A box with red words after a red bin, a red door where somebody or a device leaves and nothing is deleted, or a red broken chain where a way to sign in is unlinked | `Button kind="remove"`, `AskTwice.tsx` |
-| **Leave** | backs out and changes nothing | Words alone, an arrow left or a cross | `Button kind="leave"` |
+| **Remove** | takes something away that nothing else holds | A box with red words after a red bin, a red door where somebody or a device leaves and nothing is deleted, or a red broken chain where a way to sign in is unlinked | `Button kind="remove"`, `AskTwice.tsx` |
+| **Leave** | backs out, or takes a line out of a list where what it names stands on elsewhere, and deletes nothing | Words alone, an arrow left or a cross | `Button kind="leave"` |
 | **Add** | puts in an empty place to fill, and saves nothing yet | A plus before quiet words, no box | `Add` in an `AddLine` |
 | **Open** | shows or hides more, right here | An arrow down, turned up while open | `OpenButton`, `ShowMore` |
 | **Go** | takes you somewhere else | An underline in a sentence, an arrow right at the end of a row | `Link`, `GoRow` |
@@ -313,8 +313,9 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   opened it and folding another would move what they tapped. On a new
   campaign's Home the step to do next has it, and a finished one doesn't.
 - **A sign means one thing.** The eye shows something to players, the lock
-  hides it from them again, the bin deletes, the door lets somebody or a
-  device leave, the broken chain unlinks, the mask is the name players see in place of the real one,
+  hides it from them again, the bin deletes, the cross closes, or takes out
+  of a list what stands on elsewhere, the door lets somebody or a device
+  leave, the broken chain unlinks, the mask is the name players see in place of the real one,
   the person is the app as one person sees it, the open book is the
   campaigns, and the card is the account.
 - **Three dots after the words** stand on a verb whose tap asks for something
