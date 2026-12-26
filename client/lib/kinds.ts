@@ -19,7 +19,6 @@ export const KIND_COLORS = {
   edge: color.controlBorder,
   words: color.text,
   wordsQuiet: color.textMuted,
-  link: color.link,
   off: { words: color.textDisabled, edge: color.border },
   accent: { fill: color.crest, words: color.ink, tint: color.crestTint },
   danger: { words: color.dangerText, edge: color.danger, tint: color.dangerTint },

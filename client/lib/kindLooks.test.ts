@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { ALL_KIND_STATES, audienceLooks, besideBox, CHECK, CHECK_ROOM, GAPS, KIND_SIZES, KIND_STATES, kindLooks, kindParts, reasonLook, type KindColors, type KindLook, type KindName, type KindState, type StateLook } from "./kindLooks.ts";
+import { ALL_KIND_STATES, audienceLooks, KIND_SIZES, KIND_STATES, kindLooks, kindParts, type KindColors, type KindLook, type KindName, type KindState, type StateLook } from "./kindLooks.ts";
 
 /*
  * Two palettes of the test's own, a dark and a light one, each with the
@@ -18,7 +18,6 @@ const PALETTES: Record<string, Palette> = {
       edge: "#76747f",
       words: "#f1efe9",
       wordsQuiet: "#a7a5ad",
-      link: "#f7df00",
       off: { words: "#7c7a84", edge: "#3a3a44" },
       accent: { fill: "#f7df00", words: "#1a1206", tint: "rgba(247, 223, 0, 0.14)" },
       danger: { words: "#f87171", edge: "#e5484d", tint: "rgba(229, 72, 77, 0.12)" },
@@ -34,7 +33,6 @@ const PALETTES: Record<string, Palette> = {
       edge: "#7a7781",
       words: "#1b1a1f",
       wordsQuiet: "#55535c",
-      link: "#675c00",
       off: { words: "#7b7882", edge: "#d3d0c8" },
       accent: { fill: "#675c00", words: "#ffffff", tint: "rgba(103, 92, 0, 0.14)" },
       danger: { words: "#b4232a", edge: "#d1343a", tint: "rgba(209, 52, 58, 0.1)" },
@@ -76,12 +74,12 @@ function contrast(a: string, b: string): number {
 
 const NAMES = Object.keys(KIND_STATES) as KindName[];
 /** The kinds a box outlines. The rest are told by their words and a sign. */
-const BOXED: readonly KindName[] = ["main", "act", "remove", "open", "chooseApart", "pick", "turnOnBar", "type"];
+const BOXED: readonly KindName[] = ["main", "act", "remove", "open", "type"];
 /** The kinds that stay chosen while they cannot change. */
 const KEEPS: readonly KindName[] = NAMES.filter((name) => (KIND_STATES[name] as readonly KindState[]).includes("offChosen"));
 
-/** The kinds whose own sign tells the lasting state, since they have no edge: the arrow turns, the knob moves, or the line's words take the accent beside a check of its own. */
-const SIGN_SAYS_IT: readonly KindName[] = ["openLine", "goLine", "turnOn", "turnOnWords"];
+/** The kinds whose own sign tells the lasting state, since they have no edge: the arrow turns, or the line's words take the accent beside a check of its own. */
+const SIGN_SAYS_IT: readonly KindName[] = ["openLine", "goLine"];
 
 /** Runs `check` for every kind on every ground of both palettes. */
 function everywhere(check: (look: KindLook, at: { name: KindName; ground: string; where: string }) => void) {
@@ -107,9 +105,9 @@ describe("every kind", () => {
       for (const state of ALL_KIND_STATES) {
         for (const key of Object.keys(look[state])) assert.ok(free.has(key), `${name} ${state} sets ${key}`);
       }
-      // A field is as wide as its form gives it, and a link in a sentence as high as its line.
-      if (name !== "goLink") assert.ok(look.box.minHeight >= 44, `${name} can be tapped`);
-      if (name !== "goLink" && name !== "type") assert.ok(look.box.minWidth >= 44, `${name} can be tapped`);
+      assert.ok(look.box.minHeight >= 44, `${name} can be tapped`);
+      // A field is as wide as its form gives it.
+      if (name !== "type") assert.ok(look.box.minWidth >= 44, `${name} can be tapped`);
     }
   });
 
@@ -157,7 +155,7 @@ describe("every kind", () => {
       assert.ok(apart >= 1.5, `${at.where}: ${apart.toFixed(2)}`);
       assert.notEqual(off.backgroundColor, colorsOf(at.where).accent.fill, `${at.where}: off has no color`);
       assert.equal(off.boxShadow, undefined, `${at.where}: off has no second pixel`);
-      assert.ok(contrast(reasonLook(colorsOf(at.where)).color, at.ground) >= 4.5, `${at.where}: the words that say why`);
+      assert.ok(contrast(colorsOf(at.where).wordsQuiet, at.ground) >= 4.5, `${at.where}: the words that say why`);
     });
   });
 
@@ -176,7 +174,6 @@ describe("every kind", () => {
     everywhere((look, at) => {
       if (!KEEPS.includes(at.name)) return;
       const { off, offChosen } = look;
-      if (SIGN_SAYS_IT.includes(at.name)) return assert.deepEqual(offChosen, off, `${at.where}: its switch says it`);
       assert.ok(contrast(over(offChosen.borderColor, at.ground), at.ground) >= 3, at.where);
       assert.ok(contrast(over(offChosen.borderColor, at.ground), over(off.borderColor, at.ground)) >= 1.6, at.where);
       assert.notEqual(offChosen.borderColor, colorsOf(at.where).accent.fill, at.where);
@@ -186,7 +183,7 @@ describe("every kind", () => {
   test("has one weight in every state, strong but for what is read or typed", () => {
     const READ: readonly KindName[] = ["type", "actLine", "removeLine"];
     const looks = kindLooks(PALETTES.dark!.colors);
-    for (const name of NAMES) assert.equal(looks[name].box.fontWeight, name === "goLink" ? undefined : READ.includes(name) ? 400 : 600, name);
+    for (const name of NAMES) assert.equal(looks[name].box.fontWeight, READ.includes(name) ? 400 : 600, name);
   });
 });
 
@@ -222,27 +219,11 @@ describe("the forms of a kind", () => {
     }
   });
 
-  test("every box has the same corner, but for a pill's round ends and what is as wide as its line", () => {
+  test("every box has the same corner, but for what is as wide as its line", () => {
     for (const name of NAMES) {
       const { borderRadius, borderWidth } = looks[name].box;
-      if (name === "pick") assert.equal(borderRadius, 999);
-      else if (name === "view") assert.equal(borderRadius, 0, "a line lies under the shown one");
-      else if (borderWidth > 0) assert.equal(borderRadius, KIND_SIZES.corner, name);
+      if (borderWidth > 0) assert.equal(borderRadius, KIND_SIZES.corner, name);
     }
-  });
-
-  test("a pill with its check in is as wide as without, and has as much room at its edges as every box", () => {
-    const { pick, act } = looks;
-    assert.equal(pick.box.paddingInline - CHECK_ROOM, act.box.paddingInline);
-    assert.equal(2 * CHECK_ROOM, CHECK.size + CHECK.gap, "the check and its gap take what both sides give");
-  });
-
-  test("a box that lights is clear at rest, where one that acts is filled, and has the edge of a box", () => {
-    for (const name of ["chooseApart", "pick", "turnOnBar"] as const) {
-      assert.equal(looks[name].rest.backgroundColor, "transparent", name);
-      assert.equal(looks[name].rest.borderColor, looks.act.rest.borderColor, name);
-    }
-    assert.notEqual(looks.act.rest.backgroundColor, "transparent");
   });
 
   test("an icon that turns on is as bright at rest as one that acts, so it stands well apart from off", () => {
@@ -299,7 +280,7 @@ describe("sizes", () => {
     for (const name of NAMES) {
       const { fontSize, paddingInline, ...rest } = roomy[name].box;
       const { fontSize: _, paddingInline: side, ...before } = usual[name].box;
-      assert.equal(fontSize, name === "goLink" ? undefined : 16, name);
+      assert.equal(fontSize, 16, name);
       assert.equal(paddingInline, side === 0 || usual[name].hang > 0 ? side : side + 4, `${name}: words without a box reach by the hang`);
       assert.deepEqual(rest, before, `${name}: nothing else moves`);
     }
@@ -310,21 +291,12 @@ describe("sizes", () => {
       const looks = kindLooks(PALETTES.dark!.colors, own);
       const sizes = { ...KIND_SIZES, ...own };
       const hanging = NAMES.filter((name) => looks[name].hang > 0);
-      assert.deepEqual(hanging, ["actQuiet", "actIcon", "removeQuiet", "removeIcon", "leave", "leaveIcon", "add", "openIcon", "go", "turnOnWords"]);
+      assert.deepEqual(hanging, ["actQuiet", "actIcon", "removeQuiet", "removeIcon", "leave", "leaveIcon", "add", "openIcon"]);
       for (const name of hanging) {
         const { box, hang } = looks[name];
         const inside = name.endsWith("Icon") ? (box.minWidth - sizes.sign) / 2 : box.paddingInline + box.borderWidth;
         assert.equal(inside, hang, `${name}, ${JSON.stringify(own)}`);
       }
     }
-  });
-
-  test("the room beside a box comes from the hang", () => {
-    assert.equal(besideBox(), KIND_SIZES.hang + KIND_SIZES.between);
-    assert.equal(besideBox({ hang: 12, between: 8 }), 20);
-  });
-
-  test("the gap steps", () => {
-    assert.deepEqual(GAPS, { label: 4, group: 8, groups: 16, sections: 24, dense: 4 });
   });
 });
