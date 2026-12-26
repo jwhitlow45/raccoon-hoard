@@ -13,15 +13,27 @@ import * as Y from "yjs";
  * scratch or trial elsewhere sees that cost: it has to be gone wherever a
  * document applies a remote change, in the scratch, the room and the tab.
  *
+ * It also sorts the structs a transaction asks Yjs to join after it
+ * (`_mergeStructs`) by client and clock, before Yjs's cleanup joins them
+ * from the list's end. Deleting a block pushes its deleted children there
+ * in the block's order, so children typed backwards come lowest clock
+ * last, and Yjs then joins one struct a step with a splice of the client's
+ * struct array each: a 6-byte edit deleting a paragraph of 40,000 such
+ * letters cost the room's own apply 2.2 seconds on the Mac under load, and
+ * every tab the same, where neither the scratch nor its `collect()` joins
+ * them one at a time (EDIT-FABLE-31). Sorted, the highest clock comes
+ * first and each run joins in one splice: 8 ms. Yjs's own comment there
+ * says sorting is the better way.
+ *
  * It reads fields Yjs does not publish (`_needFormattingCleanup`,
- * `_hasFormatting`, a transaction's `beforeState` and `afterState`), so
- * package.json pins yjs to 13.6.33, and a property test holds this
- * cleanup to Yjs's own over generated sessions, which an update of Yjs
- * that changes its cleanup fails.
+ * `_hasFormatting`, `_mergeStructs`, a transaction's `beforeState` and
+ * `afterState`), so package.json pins yjs to 13.6.33, and a property test
+ * holds this document to Yjs's own over generated sessions, its state
+ * byte for byte, which an update of Yjs that changes its cleanup fails.
  */
 
 /** A transaction's fields the cleanup reads, which Yjs keeps out of its types. */
-type Cleanup = { _needFormattingCleanup: boolean; beforeState: Map<number, number>; afterState: Map<number, number> };
+type Cleanup = { _needFormattingCleanup: boolean; _mergeStructs: Array<Y.Item | Y.GC>; beforeState: Map<number, number>; afterState: Map<number, number> };
 
 /** A type that once held a mark, as Yjs marks a text when a format item joins it. */
 type Formatted = Y.AbstractType<unknown> & { _hasFormatting?: boolean };
@@ -34,8 +46,17 @@ type Formatted = Y.AbstractType<unknown> & { _hasFormatting?: boolean };
  */
 export function liveDoc(opts: { gc?: boolean } = {}): Y.Doc {
   const ydoc = new Y.Doc(opts);
-  ydoc.on("afterTransaction", (transaction: Y.Transaction) => cleanMarks(ydoc, transaction));
+  ydoc.on("afterTransaction", (transaction: Y.Transaction) => {
+    sortMerges(transaction);
+    cleanMarks(ydoc, transaction);
+  });
   return ydoc;
+}
+
+/** Puts the structs Yjs joins after a transaction in client and clock order, which it walks from the end, highest first. */
+function sortMerges(transaction: Y.Transaction): void {
+  const merges = (transaction as unknown as Cleanup)._mergeStructs;
+  if (merges.length > 1) merges.sort((a, b) => a.id.client - b.id.client || a.id.clock - b.id.clock);
 }
 
 function cleanMarks(ydoc: Y.Doc, transaction: Y.Transaction): void {
