@@ -10,7 +10,7 @@ import { admin, clearLoopbackLimits, makeInvite, signedUpAccount, signInCookie, 
 import { addMember, askedOf, detailsOf, invitePanel, newCampaign, newInvite, REVOKE, roleButton } from "./campaigns.ts";
 import { DOUBLE_TAP_PX } from "../client/lib/doubleTap.ts";
 import { valueWords } from "../client/lib/valueWords.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, homeStep, launchChrome, openLine, pastDoubleTap, sleep, spotOf, standsAt, startServer, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, holdClock, homeStep, hurried, launchChrome, openLine, pastDoubleTap, sleep, spotOf, standsAt, startServer, waitFor, type Server } from "./harness.ts";
 import { lookFromAnotherTab } from "./lookScreens.ts";
 
 /**
@@ -1937,6 +1937,56 @@ describe("what a press brings", () => {
           await panel.getByLabel(valueWords.aliasLabel, { exact: true }).waitFor();
           await panel.getByRole("button", { name: "Remove The Reeve from Other names", exact: true }).waitFor({ state: name === "" ? "detached" : "visible" });
         }
+      } finally {
+        await context.close();
+      }
+    });
+
+    test(`a press counts right after one that took Try again away while a read by itself was out, at ${size.width} px (WORDS-OPUS-12)`, async () => {
+      const w = await table();
+      await addMember(w.id, (await signedUpAccount(server, { displayName: "Bree" })).email, "dm");
+      const { context, page } = await open(size, `/c/${w.id}/places`, w.dm);
+      try {
+        const again = page.getByRole("button", { name: "Try again", exact: true });
+        let out = false;
+        /** Fails the reads of `path` until one by itself is out, which stays out. */
+        const waits = async (path: string, opens: () => Promise<void>) => {
+          out = false;
+          let hangs = false;
+          await page.route((url) => url.pathname === `/api/campaigns/${w.id}/${path}`, (route) => (hangs ? void (out = true) : route.abort()));
+          await opens();
+          await again.waitFor();
+          hangs = true;
+          await page.evaluate(() => (globalThis as unknown as { dispatchEvent(e: Event): void }).dispatchEvent(new Event("online")));
+          await waitFor("the read by itself", async () => out || null);
+        };
+        await waits("pages", async () => void (await page.reload()));
+        const order = await spotOf(page.getByRole("radio", { name: "Last changed", exact: true }));
+        const menu = page.getByRole("button", { name: "Account: Ash", exact: true });
+        const account = await spotOf(menu);
+        await hurried(page);
+        await pressSpot(page, size, order);
+        await again.waitFor({ state: "detached" });
+        await pressSpot(page, size, account);
+        await waitFor("the account menu", async () => (await menu.getAttribute("aria-expanded")) === "true" || null);
+
+        const card = page.getByRole("region", { name: "Leave campaign" });
+        const leave = card.getByRole("button", { name: "Leave campaign", exact: true }).first();
+        await waits("members", async () => {
+          await page.goto(`${server.origin}/c/${w.id}/settings`);
+          await press(size, leave);
+        });
+        const cancel = await spotOf(card.getByRole("button", { name: "Cancel", exact: true }));
+        // The step's own guard holds presses for a moment after **Try again** came into it.
+        await sleep(600);
+        await hurried(page);
+        await pressSpot(page, size, cancel);
+        await again.waitFor({ state: "detached" });
+        // The page is shorter without the step, and scrolled back by what it lost.
+        const opener = await spotOf(leave);
+        assert.ok(Math.hypot(cancel.x - opener.x, cancel.y - opener.y) > DOUBLE_TAP_PX, "out of a second tap's reach");
+        await pressSpot(page, size, opener);
+        await again.waitFor();
       } finally {
         await context.close();
       }
