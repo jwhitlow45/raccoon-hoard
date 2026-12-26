@@ -1063,6 +1063,28 @@ test("a text typed while two of its screen's own are on their way names both, th
   }
 });
 
+test("a text waiting behind another of its screen's own goes over that one once it is stored, and asks where another DM put back what stood before it (NL-01)", async () => {
+  for (const part of PARTS) {
+    const held: Array<() => void> = [];
+    const s = await opened(new Server(), { held });
+    const stood = s.server.stored[part];
+    for (const text of ["missing", "alive", "retired"]) {
+      s.type(part, text);
+      s.save(part);
+    }
+    await settled();
+    held[0]!();
+    await settled();
+    s.server.wrote(part, stood);
+    held[1]!();
+    await settled();
+    assert.deepEqual([s.server.refused, s.server.stored[part]], [["alive"], stood], part);
+    held[2]!();
+    await settled();
+    assert.deepEqual([s.server.refused, s.server.stored[part], s.text(part), s.asks(part)?.stored], [["alive", "retired"], stood, "retired", stood], part);
+  }
+});
+
 test("a text typed over a value the device sends again as the page opens goes without a question, and asks about that text once one of its own was stored since (SAY-OPUS-10)", async () => {
   for (const part of PARTS) {
     const s = await opened(new Server(), { kept: part === "title" ? { title: "alive" } : { fields: { [keyOf(part)]: "alive" } } });

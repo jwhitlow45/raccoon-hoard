@@ -1594,6 +1594,24 @@ function followUp(state: PageState, saveId: string, bodyRev: number): PageState 
   return { ...state, queue: state.queue.map((o) => (o.kind === "body" && o.follows === saveId ? { ...o, req: { ...o.req, baseRev: bodyRev } } : o)) };
 }
 
+/**
+ * The writes still in their turn once one of `keys` was stored: each goes
+ * over what the page holds now and the texts ahead of it, and no more over
+ * those from before, which another DM may write again meanwhile (NL-01).
+ */
+function overStored(state: PageState, keys: readonly string[]): PageState {
+  const { server } = state;
+  if (server === null) return state;
+  const over = new Map(keys.map((key) => [key, [serverText(server, key)]]));
+  const inTurn = (op: Op): Op => {
+    const base = op.kind === "set" ? over.get(op.key) : undefined;
+    if (op.kind !== "set" || op.base === undefined || base === undefined) return op;
+    over.set(op.key, withTitle(base, asText(op.value)));
+    return { ...op, base };
+  };
+  return { ...state, held: state.held.map(inTurn), queue: state.queue.map(inTurn) };
+}
+
 function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   if ("error" in outcome) return refused(state, op, outcome.error);
   if ("page" in outcome) return readAnswered(state, op, outcome.page);
@@ -1644,6 +1662,7 @@ function answered(state: PageState, op: Op, outcome: Outcome): PageState {
   // One typed on since goes over what this write stored, which went over the device's.
   const typed = Object.keys(typedOf(op));
   next = { ...next, deviceTexts: Object.fromEntries(Object.entries(next.deviceTexts).filter(([key]) => !typed.includes(key))) };
+  next = overStored(next, typed);
   for (const key of typed) {
     const draft = next.drafts[key];
     if (draft?.base !== undefined && draft.state !== "saved" && next.server !== null) next = setDraft(next, key, { ...draft, base: andSent(next, key, [serverText(next.server, key)]) });
