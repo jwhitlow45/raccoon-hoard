@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import { editorSchema } from "../editor/schema.ts";
-import { blockStructs, type ActionPart, type DeleteSet, secretAction } from "./secretAction.ts";
+import { type ActionPart, type DeleteSet, secretAction } from "./secretAction.ts";
 
 /** The secret-action test (docs/design/m5-coediting.md, section 5.5, Appendix L step 6, D-261222-29). */
 
@@ -96,6 +96,35 @@ describe("a secret action", () => {
     assert.deepEqual(secretAction([], [], [secret]), { takes: new Map(), deletes: [secret] });
   });
 
+  test("reads a long history of blocks against a delete set of many ranges in time, each item's ranges found by a binary search", () => {
+    const body = new Y.Doc({ gc: false });
+    const fragment = body.getXmlFragment("prosemirror");
+    fragment.insert(0, Array.from({ length: 20_000 }, () => new Y.XmlElement("paragraph")));
+    // Every other block's ID, so no two of the 10,000 ranges touch, in a delete set read as an update's is.
+    const bytes: number[] = [];
+    const uint = (n: number) => {
+      while (n > 0x7f) {
+        bytes.push((n & 0x7f) | 0x80);
+        n = Math.floor(n / 128);
+      }
+      bytes.push(n);
+    };
+    uint(1);
+    uint(body.clientID);
+    uint(10_000);
+    for (let i = 0; i < 10_000; i++) {
+      uint(2 * i + 1);
+      uint(1);
+    }
+    uint(0);
+    const deletions = Y.decodeSnapshot(Uint8Array.from(bytes)).ds;
+    const started = performance.now();
+    const action = secretAction([{ doc: "body", fragment, deletions, gains: false }], [randomUUID()], []);
+    const took = performance.now() - started;
+    assert.equal(action?.takes.get("body")?.length, 10_000);
+    assert.ok(took < 500, `${Math.round(took)} ms for 20,000 blocks and 10,000 ranges`);
+  });
+
   test("finds a block a collected document merged with its deleted neighbor", () => {
     const body = new Y.Doc({ gc: true });
     const fragment = body.getXmlFragment("prosemirror");
@@ -107,35 +136,5 @@ describe("a secret action", () => {
     assert.ok(action !== null);
     const items = action.takes.get("body") ?? [];
     assert.ok(items.length === 1 && items[0]!.deleted && items[0]!.length === 2, "the merged item, whose first ID is the block deleted before");
-  });
-});
-
-describe("a block's structs", () => {
-  test("are every struct under the block, deleted text, overwritten attributes and nested blocks included, and nothing outside it", () => {
-    const ydoc = new Y.Doc({ gc: false });
-    ydoc.clientID = 5;
-    const fragment = ydoc.getXmlFragment("prosemirror");
-    prosemirrorJSONToYXmlFragment(editorSchema, { type: "doc", content: [p("before"), { type: "bulletList", content: [{ type: "listItem", content: [p("one"), { type: "orderedList", attrs: { start: 2 }, content: [{ type: "listItem", content: [p("deep")] }] }] }] }, p("after")] }, fragment);
-    const list = fragment.get(1) as Y.XmlElement;
-    ydoc.clientID = 6;
-    const inner = (list.get(0) as Y.XmlElement).get(1) as Y.XmlElement;
-    inner.setAttribute("start", 7 as unknown as string);
-    inner.setAttribute("start", 9 as unknown as string);
-    (((list.get(0) as Y.XmlElement).get(0) as Y.XmlElement).get(0) as Y.XmlText).delete(0, 2);
-    fragment.delete(1, 1);
-    const ids = new Set<string>();
-    for (const r of blockStructs(fragment._start!.right!)) for (let c = r.clock; c < r.clock + r.len; c++) ids.add(`${r.client}:${c}`);
-    const under = new Set<string>();
-    for (const structs of ydoc.store.clients.values()) {
-      for (const s of structs) {
-        let at: Y.Item | null = s instanceof Y.Item ? s : null;
-        while (at !== null && at !== fragment._start!.right) at = at.parent instanceof Y.AbstractType ? at.parent._item : null;
-        if (at !== null) for (let c = s.id.clock; c < s.id.clock + s.length; c++) under.add(`${s.id.client}:${c}`);
-      }
-    }
-    assert.deepEqual([...ids].sort(), [...under].sort());
-    // Each level's list, item, paragraph and text, "one" and "deep" a character each, and the three values of the inner list's start.
-    assert.equal(under.size, 18);
-    assert.ok(ids.has("6:0") && ids.has("6:1"), "both overwritten starts");
   });
 });
