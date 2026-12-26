@@ -273,9 +273,9 @@ const NO_MARKS: Readonly<Record<string, null>> = Object.fromEntries(Object.keys(
  * JSON the scratch converted to and the corrected JSON, child by child,
  * into changed nodes only, since `correctJson()` leaves every unchanged
  * node the same object, and writes each change itself: a label or a
- * renewed handle as the element's attribute, a mark as a format over its
- * text's range, a removed node as the deletion of that very item, last
- * first, and the empty paragraph as a new block. A text block's mentions
+ * renewed handle as the element's attribute, a text's changed marks as one
+ * delta of retains over that text, a removed node as the deletion of that
+ * very item, last first, and the empty paragraph as a new block. A text block's mentions
  * and texts are found by their offsets, since the conversion joins two
  * neighboring texts with the same marks into one. Where a removed mention
  * leaves texts side by side, the shorter ones go into the longest, so no
@@ -336,6 +336,14 @@ function markChanges(was: Node["marks"] = [], now: Node["marks"] = []): Record<s
     }
   }
   return any ? out : null;
+}
+
+/** Whether two values of a mark are the same: null, or attributes with the same keys and values. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return a === b;
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  return Object.keys({ ...x, ...y }).every((key) => x[key] === y[key]);
 }
 
 /** One write of a part's corrections, in one transaction of the room's: the walk of `writeCorrected()`. */
@@ -421,6 +429,8 @@ class CorrectionWriter {
     for (const node of was) length += inlineLength(node);
     if (length !== total) throw new ScratchMismatch();
     const gone = new Set<number>();
+    // Each text child's formats in order of their offsets, written after the walk in one pass over that text.
+    const formatsOf = new Map<Y.XmlText, Array<{ from: number; length: number; formats: Record<string, unknown> }>>();
     let offset = 0;
     let next = 0;
     let at = 0;
@@ -438,7 +448,11 @@ class CorrectionWriter {
           if (!(child instanceof Y.XmlText)) throw new ScratchMismatch();
           const from = Math.max(offset, starts[k]!);
           const to = Math.min(offset + size, starts[k]! + child.length);
-          if (formats !== null && to > from) child.format(from - starts[k]!, to - from, formats);
+          if (formats !== null && to > from) {
+            const list = formatsOf.get(child) ?? [];
+            list.push({ from: from - starts[k]!, length: to - from, formats });
+            formatsOf.set(child, list);
+          }
           at = k;
         }
       } else {
@@ -455,6 +469,7 @@ class CorrectionWriter {
       offset += size;
     }
     if (next !== now.length) throw new ScratchMismatch();
+    for (const [text, list] of formatsOf) this.#format(text, list);
     if (gone.size === 0) return;
     for (const k of [...gone].sort((a, b) => b - a)) children[k]!._item!.delete(this.#transaction);
     // Runs of texts that a removal left side by side, each joined into its longest.
@@ -480,23 +495,62 @@ class CorrectionWriter {
     flush();
   }
 
-  /** Texts side by side joined into the longest, the others' words and marks written into it in order and the others deleted. */
+  /**
+   * A text's formats, in order of their offsets, as one delta of retains
+   * for each mark they change, which Yjs writes in one walk from the
+   * text's start. `format()` for each range walked from the start again, so
+   * a text's corrected runs cost runs times the structs before them
+   * (LIVE-ASTRA-20). A mark's neighboring ranges of one value are one
+   * retain: a retain ends with the mark's old value written back, which
+   * the next one would write over at once, where `format()` starting
+   * before that write took it away. No retain reaches past the text's end,
+   * where Yjs would write line breaks.
+   */
+  #format(text: Y.XmlText, list: ReadonlyArray<{ from: number; length: number; formats: Record<string, unknown> }>): void {
+    const last = list[list.length - 1];
+    if (last !== undefined && last.from + last.length > text.length) throw new ScratchMismatch();
+    for (const key of new Set(list.flatMap((range) => Object.keys(range.formats)))) {
+      const delta: Array<{ retain: number; attributes?: Record<string, unknown> }> = [];
+      let end = 0;
+      let open: { retain: number; attributes: Record<string, unknown> } | null = null;
+      for (const { from, length, formats } of list) {
+        this.#look();
+        if (!(key in formats)) continue;
+        const value = formats[key];
+        if (open !== null && from === end && sameValue(open.attributes[key], value)) {
+          open.retain += length;
+        } else {
+          if (from > end) delta.push({ retain: from - end });
+          open = { retain: length, attributes: { [key]: value } };
+          delta.push(open);
+        }
+        end = from + length;
+      }
+      text.applyDelta(delta);
+    }
+  }
+
+  /**
+   * Texts side by side joined into the longest: the others' words and
+   * marks written into it in order, as one delta of the words before it, a
+   * retain of its own length and the words after, and the others deleted.
+   * An `insert()` for each run walked the longest text from its start
+   * again, so many short texts around one removed mention cost texts times
+   * texts (EDIT-OPUS-35).
+   */
   #join(run: readonly Y.XmlText[]): void {
     let keepAt = 0;
     for (let i = 1; i < run.length; i++) if (run[i]!.length > run[keepAt]!.length) keepAt = i;
     const keep = run[keepAt]!;
-    for (let i = keepAt - 1; i >= 0; i--) this.#move(run[i]!, keep, 0);
-    for (let i = keepAt + 1; i < run.length; i++) this.#move(run[i]!, keep, keep.length);
-  }
-
-  #move(from: Y.XmlText, to: Y.XmlText, at: number): void {
-    let index = at;
-    for (const op of from.toDelta() as Array<{ insert: string; attributes?: Record<string, unknown> }>) {
-      this.#look();
-      to.insert(index, op.insert, { ...NO_MARKS, ...op.attributes });
-      index += op.insert.length;
-    }
-    from._item!.delete(this.#transaction);
+    const wordsOf = (texts: readonly Y.XmlText[]) =>
+      texts.flatMap((text) =>
+        (text.toDelta() as Array<{ insert: string; attributes?: Record<string, unknown> }>).map((op) => {
+          this.#look();
+          return { insert: op.insert, attributes: { ...NO_MARKS, ...op.attributes } };
+        }),
+      );
+    keep.applyDelta([...wordsOf(run.slice(0, keepAt)), { retain: keep.length }, ...wordsOf(run.slice(keepAt + 1))]);
+    for (const text of run) if (text !== keep) text._item!.delete(this.#transaction);
   }
 }
 

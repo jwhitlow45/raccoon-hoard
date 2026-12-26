@@ -126,3 +126,106 @@ test("write each plan's corrections as the way before did, to the same JSON, pas
   );
   assert.ok(wrote > runs / 4, `${wrote} of ${runs} runs corrected something`);
 });
+
+/** Mark sets in the schema's order, as ProseMirror's JSON holds them, each as the text's Yjs attributes too. */
+const MARK_SETS: ReadonlyArray<Json["marks"]> = [
+  [],
+  [{ type: "bold" }],
+  [{ type: "italic" }],
+  [{ type: "bold" }, { type: "italic" }],
+  [{ type: "link", attrs: { href: "https://example.com/a" } }],
+  [{ type: "link", attrs: { href: "https://example.com/b" } }, { type: "bold" }],
+];
+
+function attributesOf(marks: Json["marks"] = []): Record<string, unknown> {
+  return Object.fromEntries(marks.map((mark) => [mark.type, mark.attrs ?? {}]));
+}
+
+type DeltaOp = { insert: string; attributes?: Record<string, unknown> };
+
+/** A text's delta with neighboring runs of the same marks joined, as its words and marks read whatever formats stand between. */
+function joined(delta: DeltaOp[]): DeltaOp[] {
+  const out: DeltaOp[] = [];
+  for (const op of delta) {
+    const prev = out[out.length - 1];
+    if (prev !== undefined && JSON.stringify(prev.attributes ?? {}) === JSON.stringify(op.attributes ?? {})) prev.insert += op.insert;
+    else out.push({ ...op });
+  }
+  return out;
+}
+
+/** The ContentFormat structs a scratch's change since `vector` writes. */
+function formatsWritten(scratch: Scratch, vector: Uint8Array): number {
+  return Y.decodeUpdate(Y.encodeStateAsUpdate(scratch.ydoc, vector)).structs.filter((s) => s instanceof Y.Item && s.content instanceof Y.ContentFormat).length;
+}
+
+test("write a text's changed marks as format() over each run writes them, in one pass, with no format written twice (LIVE-ASTRA-20)", () => {
+  const segment = fc.record({ text: fc.constantFrom("a", "bc", "def"), marks: fc.nat({ max: MARK_SETS.length - 1 }), dead: fc.boolean(), other: fc.boolean() });
+  holds(
+    fc.property(fc.array(segment, { minLength: 1, maxLength: 14 }), fc.array(fc.option(fc.nat({ max: MARK_SETS.length - 1 })), { minLength: 1, maxLength: 14 }), (segments, plan) => {
+      // Two writers type the runs in turn, so a text of the JSON stands over several items, with tombstones between.
+      const writers = [41, 42].map((client) => {
+        const doc = new Y.Doc({ gc: false });
+        doc.clientID = client;
+        return doc;
+      }) as [Y.Doc, Y.Doc];
+      writers[0].transact(() => {
+        const paragraph = new Y.XmlElement("paragraph");
+        writers[0].getXmlFragment(BODY_FRAGMENT).insert(0, [paragraph]);
+        paragraph.insert(0, [new Y.XmlText()]);
+      });
+      const textOf = (doc: Y.Doc) => (doc.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+      const sync = (from: Y.Doc, to: Y.Doc) => Y.applyUpdate(to, Y.encodeStateAsUpdate(from, Y.encodeStateVector(to)));
+      sync(writers[0], writers[1]);
+      for (const s of segments) {
+        const [writer, reader] = s.other ? [writers[1], writers[0]] : writers;
+        const text = textOf(writer);
+        writer.transact(() => text.insert(text.length, s.text, { ...attributesOf(MARK_SETS[s.marks]) }));
+        if (s.dead) {
+          writer.transact(() => text.insert(text.length, "z"));
+          writer.transact(() => text.delete(text.length - 1, 1));
+        }
+        sync(writer, reader);
+      }
+      const state = Y.encodeStateAsUpdate(writers[0]);
+      const [ours, theirs] = [0, 1].map(() => {
+        const made = makeScratch(state, new Uint8Array([0, 0]), 2 ** 30, { built: true });
+        assert.ok(made.ok);
+        return made.scratch;
+      }) as [Scratch, Scratch];
+      const before = convertPart(ours)!.json as Json;
+      const paragraph = before.content![0]!;
+      let changed = false;
+      const content = (paragraph.content ?? []).map((node, i) => {
+        const pick = plan[i % plan.length];
+        if (pick === null || pick === undefined) return node;
+        changed = true;
+        return { ...node, marks: MARK_SETS[pick] };
+      });
+      if (!changed) return;
+      const json = { ...before, content: [{ ...paragraph, content }, ...before.content!.slice(1)] } as BodyJson;
+      const vectors = [ours, theirs].map((s) => Y.encodeStateVector(s.ydoc));
+      writeCorrected(ours, before as BodyJson, { json, changed: true, removed: { handles: [], images: [] }, dropped: new Set() }, null);
+      // The way before: format() over each changed run, each from the text's start.
+      const text = textOf(theirs.ydoc);
+      theirs.ydoc.transact(() => {
+        let offset = 0;
+        (paragraph.content ?? []).forEach((node, i) => {
+          const now = content[i]!;
+          const size = (node.text as string).length;
+          if (now !== node) {
+            const was = attributesOf(node.marks);
+            const after = attributesOf(now.marks);
+            const formats = { ...Object.fromEntries(Object.keys(was).filter((k) => !(k in after)).map((k) => [k, null])), ...after };
+            text.format(offset, size, formats);
+          }
+          offset += size;
+        });
+      }, ROOM_ORIGIN);
+      assert.deepEqual(convertPart(ours)!.json, convertPart(theirs)!.json);
+      assert.deepEqual(joined(textOf(ours.ydoc).toDelta()), joined(text.toDelta()));
+      assert.ok(formatsWritten(ours, vectors[0]!) <= formatsWritten(theirs, vectors[1]!), "no more formats written than format() wrote");
+    }),
+    300,
+  );
+});

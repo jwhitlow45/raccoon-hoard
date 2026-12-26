@@ -316,3 +316,99 @@ describe("the renewals after a merge", () => {
     assert.equal(renewals([{ doc: a, kinds: handleKinds(body(p(text("y", [linkMark(MENTION)]), mention(MENTION, "Mira")))) }], null).size, 0);
   });
 });
+
+const RIGHT = Symbol("right");
+let counting = false;
+let reads = 0;
+
+/**
+ * Counts each read of an item's `right` from here on, by an accessor on
+ * Yjs's item class that every item made after it uses, those a write makes
+ * included: the structs Yjs passes over, counted, never timed, so a walk
+ * from a text's start again for each run shows on any machine.
+ */
+function countPasses(): void {
+  if (Object.getOwnPropertyDescriptor(Y.Item.prototype, "right") !== undefined) return;
+  Object.defineProperty(Y.Item.prototype, "right", {
+    configurable: true,
+    get(this: { [RIGHT]?: Y.Item | null }) {
+      if (counting) reads++;
+      return this[RIGHT] ?? null;
+    },
+    set(this: { [RIGHT]?: Y.Item | null }, value: Y.Item | null) {
+      this[RIGHT] = value;
+    },
+  });
+}
+
+/** The reads of `right` while `run` runs, on items made after `countPasses()`. */
+function passes(run: () => void): number {
+  reads = 0;
+  counting = true;
+  try {
+    run();
+  } finally {
+    counting = false;
+  }
+  return reads;
+}
+
+function heldStructs(scratch: Scratch): number {
+  return [...scratch.ydoc.store.clients.values()].reduce((n, structs) => n + structs.length, 0);
+}
+
+describe("the corrections' writer walks each text once (LIVE-ASTRA-20, EDIT-OPUS-35)", () => {
+  /** A paragraph of `runs` page-linked letters, each between plain ones, every link refused, which formats `runs` ranges of one text. */
+  function unlinked(runs: number): { reads: number; structs: number } {
+    const handle = (i: number) => `6c1f8f3d-2e4b-4d9f-8a32-${String(i).padStart(12, "0")}`;
+    countPasses();
+    const content = Array.from({ length: runs }, (_, i) => [{ type: "text", text: "a", marks: [{ type: "pageLink", attrs: { link: handle(i % 500) } }] }, { type: "text", text: "b" }]).flat();
+    const scratch = scratchOf({ type: "doc", content: [{ type: "paragraph", content }] });
+    const before = convertPart(scratch)!.json;
+    const fixed = correctJson(before, { unlink: new Set(Array.from({ length: 500 }, (_, i) => handle(i))) }, null);
+    const structs = heldStructs(scratch);
+    const reads = passes(() => writeCorrected(scratch, before, fixed, null));
+    assert.ok(!JSON.stringify(convertPart(scratch)!.json).includes("pageLink"));
+    return { reads, structs };
+  }
+
+  /** `texts` one-letter texts around a mention no row labels, which the corrections remove, so every text joins one. */
+  function joinedAround(texts: number): { reads: number; structs: number } {
+    countPasses();
+    const tab = new Y.Doc();
+    tab.clientID = 41;
+    tab.transact(() => {
+      const paragraph = new Y.XmlElement("paragraph");
+      tab.getXmlFragment(BODY_FRAGMENT).insert(0, [paragraph]);
+      const gone = new Y.XmlElement("pageMention");
+      paragraph.insert(0, [gone]);
+      gone.setAttribute("link", MENTION);
+      gone.setAttribute("text", "x");
+      paragraph.insert(1, Array.from({ length: texts / 2 }, () => new Y.XmlText("a")));
+      paragraph.insert(0, Array.from({ length: texts / 2 }, () => new Y.XmlText("a")));
+    });
+    const made = makeScratch(null, Y.encodeStateAsUpdate(tab), ROOM_CLIENT);
+    assert.ok(made.ok);
+    const scratch = made.scratch;
+    const before = convertPart(scratch)!.json;
+    const fixed = correctJson(before, { labels: new Map() }, null);
+    const structs = heldStructs(scratch);
+    const reads = passes(() => writeCorrected(scratch, before, fixed, null));
+    const paragraph = scratch.fragment.get(0) as Y.XmlElement;
+    assert.deepEqual([paragraph.length, (paragraph.get(0) as Y.XmlText).toString()], [1, "a".repeat(texts)]);
+    return { reads, structs };
+  }
+
+  for (const [name, shape, small] of [
+    ["formats every run of a text in one pass", unlinked, 500],
+    ["joins every text a removed mention leaves side by side in one pass", joinedAround, 1_000],
+  ] as const) {
+    test(name, () => {
+      const once = shape(small);
+      const twice = shape(2 * small);
+      // A walk from the text's start for each run reads runs times the structs: twice the runs, four times the reads.
+      assert.ok(twice.reads < 2.5 * once.reads, `${once.reads} reads for ${small}, ${twice.reads} for ${2 * small}`);
+      assert.ok(twice.reads < 20 * twice.structs, `${twice.reads} reads over ${twice.structs} structs`);
+    });
+  }
+});
