@@ -159,7 +159,9 @@ export type CheckedAnchor = { anchor: Uint8Array; at: number };
 export function checkAnchor(body: Y.Doc, bytes: Uint8Array): CheckedAnchor | null {
   const fragment = body.getXmlFragment(BODY_FRAGMENT);
   try {
-    const position = Y.decodeRelativePosition(bytes);
+    // A copy of its own, so the decoder never reads the pooled buffer a base64 anchor is a view of, whatever the lib0
+    // under Yjs checks: 0.2.120 checks each read against the view's length (EDIT-FABLE-14).
+    const position = Y.decodeRelativePosition(Uint8Array.from(bytes));
     if (position.tname !== null && position.tname !== BODY_FRAGMENT) return null;
     // Bytes that decode can still name nothing, which the encoder throws for.
     const anchor = Y.encodeRelativePosition(position);
