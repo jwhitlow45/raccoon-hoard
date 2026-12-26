@@ -8,7 +8,7 @@ import { clearLoopbackLimits, PASSWORD, signedUpAccount, signInCookie, useSessio
 import { askedOf } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, launchBrowser, openLine, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
 import { buttonsPast, checkCrumbs, checkOverlaps, checkSideways, checkTargets, checkWords, doubleLetters } from "./layout.ts";
-import { devicesCounted, LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, newLine, post, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, updatedBanner, type LookWorld } from "./lookScreens.ts";
+import { devicesCounted, LOOK_LAYERS, lookFromAnotherTab, lookScreens, lookWorld, newLine, post, PROVIDER_NAME, providerSettings, screenAccount, setLook, settledLook, showScreen, textWritable, updatedBanner, type LookWorld } from "./lookScreens.ts";
 
 /**
  * The account's interface size and easy-read font in the browser
@@ -1148,6 +1148,7 @@ describe("the controls at every interface size", () => {
       try {
         await opened(page, "page", 100);
         await updatedBanner(page);
+        await textWritable(page);
         await text.locator("p").last().click();
         await bar.waitFor();
         await at("reload", page.getByRole("status", { name: "Connection" }));

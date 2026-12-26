@@ -140,7 +140,6 @@ const main = (page: Page) => page.locator("main").first();
 
 export function lookScreens(w: LookWorld): LookScreenshot[] {
   const at = `/c/${w.campaign}`;
-  const editing = (page: Page) => page.getByRole("textbox", { name: "Page text" }).waitFor();
   const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true }).first();
   /** Goes to the provider by the button that `press` names, and comes back as `person`, or without having agreed. */
   const trip = async (page: Page, press: string, person: Person, choice: "agree" | "cancel" = "agree") => {
@@ -186,8 +185,8 @@ export function lookScreens(w: LookWorld): LookScreenshot[] {
     { name: "who-knows-what", as: "dm", path: `${at}/who-knows-what` },
     { name: "settings", as: "dm", path: `${at}/settings` },
     { name: "trash", as: "dm", path: `${at}/trash` },
-    { name: "page", as: "dm", path: `${at}/pages/${w.person}`, open: editing },
-    { name: "page-plain", as: "dm", path: `${at}/pages/${w.plain}`, open: editing },
+    { name: "page", as: "dm", path: `${at}/pages/${w.person}`, open: textWritable },
+    { name: "page-plain", as: "dm", path: `${at}/pages/${w.plain}`, open: textWritable },
     { name: "player-home", as: "player", path: at },
     { name: "player-page", as: "player", path: `${at}/pages/${w.person}`, open: (page) => page.getByRole("img", { name: "The harbor at noon" }).first().waitFor() },
     // The provider's. A trip leaves its question in the tab, which `/sso` would show, so the one that found nothing comes first.
@@ -269,6 +268,12 @@ export const devicesCounted = (page: Page) => page.getByRole("region", { name: "
 /** Opens one line of the Account page. */
 const accountLine = (page: Page, name: string) => openLine(page.getByRole("region", { name, exact: true }));
 const press = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" }).first().click();
+/**
+ * Once the page's text takes a press. It shows before that, read only, while the page is taken up. A page left with edits
+ * still on the device first sends them and reads itself again, and then shows its text in an editor made anew. A press
+ * before that puts no cursor in the text, so a phone's bar would never come.
+ */
+export const textWritable = (page: Page) => page.getByRole("textbox", { name: "Page text" }).and(page.locator('[contenteditable="true"]')).waitFor();
 /** The editor's cursor at the start of a new line at the end of the page's text. */
 export async function newLine(page: Page): Promise<void> {
   await page.getByRole("textbox", { name: "Page text" }).locator("p").last().click();
