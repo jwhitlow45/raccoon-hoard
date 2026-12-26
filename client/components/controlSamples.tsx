@@ -6,12 +6,14 @@ import { AudienceBox, AudienceOpen, AudienceWord } from "./Audience.tsx";
 import { Button, ButtonLink } from "./Button.tsx";
 import { Choose } from "./Choose.tsx";
 import { Checkbox, TextField } from "./Form.tsx";
-import { GoRow } from "./GoRow.tsx";
+import { GoArrow, GoRow, goRow } from "./GoRow.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { Crest } from "./Index.tsx";
+import { Link } from "./Link.tsx";
 import { MarkedName } from "./MarkedName.tsx";
 import { OpenButton, ShowMore } from "./OpenButton.tsx";
 import { PageEntry } from "./PageEntry.tsx";
+import { Words } from "./Words.tsx";
 
 /*
  * Every part a control is drawn from, once in each state that can move its
@@ -50,9 +52,12 @@ const SAMPLES: ReactNode[] = [
     Show more, busy
   </ShowMore>,
   <GoRow href="/">A row that goes</GoRow>,
-  <GoRow href="/">
+  // As the list of campaigns lays one out (pages/Campaigns.tsx): the crest is no part of the words, which hold no box of words themselves (Words.tsx).
+  <Link href="/" {...goRow()}>
     <Crest name="Lanterns of Vel" />
-  </GoRow>,
+    <Words style={{ flex: 1 }}>Lanterns of Vel</Words>
+    <GoArrow />
+  </Link>,
   ...([null, "One line under it"] as const).map((lines) => (
     <PageEntry campaignId="c" pageId="p" type="person" cover={null} size={40} title="A name in a list" mark="dead" lines={lines} go="row" covers={false} />
   )),
