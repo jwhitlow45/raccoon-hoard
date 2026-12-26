@@ -96,6 +96,8 @@ export const SlashMenu = Extension.create<{ store: SlashStore; image: () => void
                 return true;
               }
               if (event.key === "Escape") {
+                // The key shuts this list alone, and leaves a menu that stands open to the next one.
+                event.stopPropagation();
                 store.set({ open: false });
                 return true;
               }

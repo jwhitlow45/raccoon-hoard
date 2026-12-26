@@ -1475,6 +1475,35 @@ describe("the controls at every interface size", () => {
     }
   });
 
+  test("Escape shuts one thing at a time: the / list or the @ list over the text, and then the table's own list", async () => {
+    const { context, page } = await openContext(PHONE);
+    try {
+      await opened(page, "page-plain", 100);
+      await newLine(page);
+      const bar = page.getByRole("toolbar", { name: "Formatting" });
+      await bar.getByRole("button", { name: "Table", exact: true }).tap();
+      const tools = bar.getByRole("group", { name: "Table", exact: true });
+      for (const [typed, name] of [[" /he", "Blocks"], [" @Mir", "Pages"]] as const) {
+        await sleep(600);
+        await page.keyboard.type(typed);
+        const list = page.getByRole("listbox", { name });
+        await list.getByRole("option").first().waitFor();
+        await tools.getByRole("button", { name: "More for this table", exact: true }).tap();
+        const menu = tools.getByRole("group", { name: "More for this table" });
+        await menu.waitFor();
+        assert.equal(await list.count(), 1, `${name}: both stand open`);
+        await page.keyboard.press("Escape");
+        await list.waitFor({ state: "detached" });
+        assert.equal(await menu.count(), 1, `${name}: the table's list stays`);
+        await page.keyboard.press("Escape");
+        await menu.waitFor({ state: "detached" });
+      }
+    } finally {
+      await context.close();
+      await plainAgain();
+    }
+  });
+
   test("a button of the text's bar that is off says why as it is pressed, also far down a page, where the line over the text is out of sight", async () => {
     const pages = `/api/campaigns/${world.campaign}/pages`;
     const { page: made } = await post<{ page: { id: string } }>(server, world.dm, pages, { type: "lore", title: "Every berth" });

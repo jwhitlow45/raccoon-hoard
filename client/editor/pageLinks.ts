@@ -394,6 +394,8 @@ function menuSuggestion(deps: MenuDeps): Omit<SuggestionOptions<MatchRow, Mentio
             return true;
           }
           if (event.key === "Escape") {
+            // As in the `/` list: the key shuts this one alone.
+            event.stopPropagation();
             deps.store.set({ open: false });
             return true;
           }
