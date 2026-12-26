@@ -97,7 +97,7 @@ export type ShownStatus = SaveStatus | "unreached";
 /**
  * The page's status, from the body's and what else waits: `held` for
  * changes of the title or a field that go again later, `offline` for a
- * browser with no connection, and `unanswered` for the page's requests in a
+ * browser with no connection, and `unanswered` for the page's writes in a
  * row that met no answer. The first is most often over in a moment, so it
  * reads as a save under way does. From the second on the page says why
  * nothing is stored, which a browser that calls itself online would not:

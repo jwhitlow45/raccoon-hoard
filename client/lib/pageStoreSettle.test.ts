@@ -688,3 +688,25 @@ test("a press on Try again lets go of a read that hangs and sends its own at onc
   assert.deepEqual([...shows(), s.behind()], ["ready", "Saltmere", false]);
   assert.equal(reads.length, 3);
 });
+
+test("reads that meet no answer count for nothing beside what waits to be stored, writes do, and any answer ends the row (D-261225-25, WORDS-OPUS-11)", async () => {
+  let away = false;
+  const { store: s, writes } = store({ read: () => (away ? Promise.reject(new ApiError(0, "network", null)) : Promise.resolve(page("Saltmere"))) });
+  await tick();
+  const row = async (lost: "read" | "write") => {
+    if (lost === "read") s.dispatch({ type: "read" });
+    else {
+      s.dispatch({ type: "type", key: TITLE, value: `Try ${writes.length}` });
+      s.dispatch({ type: "submit", key: TITLE });
+      await tick();
+      writes.at(-1)!.fail(new ApiError(0, "network", null));
+    }
+    await tick();
+    return s.snapshot().unanswered;
+  };
+  assert.equal(s.snapshot().view, "ready");
+  away = true;
+  assert.deepEqual([await row("read"), await row("read"), await row("write"), await row("read"), await row("write")], [0, 0, 1, 1, 2]);
+  away = false;
+  assert.equal(await row("read"), 0);
+});

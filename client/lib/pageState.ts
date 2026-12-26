@@ -283,9 +283,12 @@ export type PageState = {
   /** Property writes that met no answer while the device keeps a copy, waiting for the connection (`resend`). */
   held: readonly Op[];
   /**
-   * How many requests of this page in a row met no answer. From the second
-   * on, the status of what waits says that the server can't be reached
-   * (`shownStatus()` in client/lib/editorWords.ts). Any answer ends the row.
+   * How many requests in a row that carried something of the person's met no
+   * answer. From the second on, the status of what waits says that the
+   * server can't be reached (`shownStatus()` in client/lib/editorWords.ts).
+   * Any answer ends the row, also a read's. A read that meets none counts
+   * for nothing: it may have failed hours before anything was typed
+   * (WORDS-OPUS-11).
    */
   unanswered: number;
   /** The last edit of the title and each field on this screen, by key. */
@@ -1263,7 +1266,7 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
     case "answer": {
       const op = state.sent.find((o) => o.id === event.id);
       if (op === undefined) return state;
-      const unanswered = "error" in event.outcome && noAnswer(event.outcome.error) ? state.unanswered + 1 : 0;
+      const unanswered = "error" in event.outcome && noAnswer(event.outcome.error) ? state.unanswered + (op.kind === "read" ? 0 : 1) : 0;
       return answered({ ...state, unanswered, sent: state.sent.filter((o) => o.id !== event.id) }, op, event.outcome);
     }
     case "end":
