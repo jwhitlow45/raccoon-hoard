@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type CSSProperties } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import { LOOK_SCALES, type Look } from "#shared/accounts.ts";
 import { WORDS } from "../lib/accountWords.ts";
 import { EASY_READ_STACK } from "../lib/easyReadFont.ts";
@@ -6,11 +6,12 @@ import { canScale, useLook } from "../lib/look.ts";
 import { chooseLook, saveLookAgain, useLookSaving } from "../lib/lookSave.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
-import { color, font, gap, leading, radius, touch } from "../lib/theme.ts";
+import { color, font, gap, leading, touch } from "../lib/theme.ts";
 import { DOING } from "../lib/working.ts";
 import { Button } from "./Button.tsx";
 import { Choose } from "./Choose.tsx";
 import { buttonRow, muted, StatusLine } from "./Form.tsx";
+import { Switch } from "./OnOff.tsx";
 
 /**
  * The Account page's **Look** (docs/design/m6-players.md, section 5.12):
@@ -121,11 +122,7 @@ function FontSwitch({ look, pick }: { look: Look; pick: Pick }) {
         <span aria-hidden="true" style={{ flex: "0 0 auto", color: color.textMuted }}>
           {on ? "On" : ""}
         </span>
-        <span aria-hidden="true" style={{ ...track, borderColor: on ? color.crest : color.controlBorder, background: on ? color.crest : color.bg, justifyContent: on ? "flex-end" : "flex-start" }}>
-          {/* The clear edge is drawn in forced colors, which drop the ground. */}
-          <span style={{ boxSizing: "border-box", width: 18, height: 18, borderRadius: "50%", border: "2px solid transparent", background: on ? color.ink : color.textMuted }} />
-        </span>
-        <input id={id} type="checkbox" role="switch" checked={on} aria-describedby={`${id}-sample`} onChange={(e) => pick({ ...look, easyFont: e.target.checked }, e.currentTarget)} style={cover} />
+        <Switch id={id} checked={on} aria-describedby={`${id}-sample`} onChange={(e) => pick({ ...look, easyFont: e.target.checked }, e.currentTarget)} />
       </label>
       <p id={`${id}-sample`} style={{ ...muted, fontFamily: EASY_READ_STACK }}>
         {WORDS.easyFontSample}
@@ -133,8 +130,3 @@ function FontSwitch({ look, pick }: { look: Look; pick: Pick }) {
     </div>
   );
 }
-
-const track: CSSProperties = { flex: "0 0 auto", display: "flex", alignItems: "center", boxSizing: "border-box", width: 44, height: 26, padding: 3, borderWidth: 1, borderStyle: "solid", borderRadius: 13 };
-
-/** The browser's own control, with no look of its own, over all of what stands for it, so its focus ring goes around the whole target. */
-const cover: CSSProperties = { appearance: "none", WebkitAppearance: "none", position: "absolute", inset: 0, width: "100%", height: "100%", margin: 0, border: 0, borderRadius: radius.md, background: "transparent", cursor: "inherit" };

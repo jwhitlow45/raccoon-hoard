@@ -24,6 +24,7 @@ import { drawnWidth } from "./drawnWidth.ts";
 import { Foot } from "./Foot.tsx";
 import { HeldRoom } from "./HeldRoom.tsx";
 import { visuallyHidden } from "./Index.tsx";
+import { Circle, MARK_INSET } from "./OnOff.tsx";
 import { OpenButton, ShowMore } from "./OpenButton.tsx";
 import { useNews, useSheetAsked, useSheetGuard } from "./rowsInPlace.ts";
 import { guardDoubleTap } from "./doubleTap.ts";
@@ -633,7 +634,7 @@ export function AudiencePicker({
               {AUDIENCE_WORDS.chosenPlayers}
             </Choice>
             {listed.length > 0 && (
-              <div role="group" aria-label={AUDIENCE_WORDS.chosenPlayers} style={{ display: "flex", flexDirection: "column", gap: gap.line, marginTop: gap.line - gap.within, paddingLeft: touch + space(2) - 2 * RADIO_INSET, minWidth: 0 }}>
+              <div role="group" aria-label={AUDIENCE_WORDS.chosenPlayers} style={{ display: "flex", flexDirection: "column", gap: gap.line, marginTop: gap.line - gap.within, paddingLeft: touch + space(2) - 2 * MARK_INSET, minWidth: 0 }}>
                 {listed.map((p) => (
                   <Checkbox key={p.accountId} id={`${titleId}-${p.accountId}`} checked={kind === "chosen" && stillPicked.includes(p.accountId)} onChange={(on) => tick(p.accountId, on)}>
                     {p.displayName}
@@ -712,34 +713,16 @@ const PICKER_WIDTH = 400;
 /** The sheet's own room at its bottom, a phone's strip there included, which the picker's buttons bring with them, or the pull that takes it back, so they stand in one place with the list scrolled to its end or not. */
 const under = (sign: 1 | -1) => `calc(${sign} * (${space(5)}px + ${safeArea("bottom")}))`;
 
-/** The circle's size, and how far inside its square it is drawn. */
-const RADIO = 22;
-const RADIO_INSET = (touch - RADIO) / 2;
-
 /**
- * One audience in the picker, whose whole line takes the tap: a radio as
- * `Checkbox` draws its box, the audience in words with its color and icon,
- * and the line under it. The circle stands on the column's edge, and what
- * takes the tap reaches past it.
+ * One audience in the picker, whose whole line takes the tap: its circle,
+ * the audience in words with its color and icon, and the line under it. The
+ * circle stands on the column's edge, and what takes the tap reaches past it.
  */
 function Choice({ name, kind, checked, disabled = false, onPick, line, children }: { name: string; kind: AudienceIds["kind"]; checked: boolean; disabled?: boolean; onPick: () => void; line?: string; children: string }) {
   const id = `${name}-${kind}`;
   return (
-    <label htmlFor={id} data-hangs="" style={{ display: "flex", alignItems: "flex-start", gap: space(2), marginLeft: -RADIO_INSET, cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1, minWidth: 0 }}>
-      <span style={{ position: "relative", flex: "0 0 auto", width: touch, height: touch, display: "grid", placeItems: "center" }}>
-        <span aria-hidden="true" style={{ boxSizing: "border-box", width: RADIO, height: RADIO, borderRadius: "50%", border: `2px solid ${checked ? color.crest : color.controlBorder}`, background: color.bg, display: "grid", placeItems: "center" }}>
-          {checked && <span style={{ width: 10, height: 10, borderRadius: "50%", background: color.crest }} />}
-        </span>
-        <input
-          id={id}
-          type="radio"
-          name={name}
-          checked={checked}
-          disabled={disabled}
-          onChange={() => onPick()}
-          style={{ appearance: "none", WebkitAppearance: "none", position: "absolute", inset: 0, width: touch, height: touch, margin: 0, border: 0, borderRadius: radius.md, background: "transparent", cursor: "inherit", fontSize: font.input }}
-        />
-      </span>
+    <label htmlFor={id} data-hangs="" style={{ display: "flex", alignItems: "flex-start", gap: space(2), marginLeft: -MARK_INSET, cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1, minWidth: 0 }}>
+      <Circle id={id} name={name} checked={checked} disabled={disabled} onChange={() => onPick()} />
       <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", minWidth: 0, paddingTop: (touch - lineHeight) / 2 }}>
         <AudienceWord kind={audienceLook(kind)} body>
           {children}

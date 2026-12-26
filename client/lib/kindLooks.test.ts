@@ -255,17 +255,18 @@ describe("the forms of a kind", () => {
 });
 
 describe("the parts of a kind", () => {
-  test("a frame, a switch and a tick box have an edge of 3:1, and each its sign inside", () => {
+  test("a frame, a switch, a tick box and a circle have an edge of 3:1, and each its sign inside", () => {
     for (const [scheme, { grounds, colors }] of Object.entries(PALETTES)) {
-      const { frame, wrong, track, tick } = kindParts(colors);
+      const { frame, wrong, track, tick, circle } = kindParts(colors);
       for (const [place, ground] of Object.entries(grounds)) {
-        for (const [name, part] of Object.entries({ frame, wrong, "switch off": track.rest, "switch on": track.chosen, "tick box": tick.rest, "ticked box": tick.chosen })) {
+        for (const [name, part] of Object.entries({ frame, wrong, "switch off": track.rest, "switch on": track.chosen, "tick box": tick.rest, "ticked box": tick.chosen, circle: circle.rest, "picked circle": circle.chosen })) {
           const ratio = contrast(part.borderColor, ground);
           assert.ok(ratio >= 3, `${scheme}, ${name} on the ${place}: ${ratio.toFixed(2)}`);
         }
       }
       for (const [state, part] of Object.entries(track)) assert.ok(contrast(part.knob, part.backgroundColor) >= 3, `${scheme}, the knob, ${state}`);
-      assert.ok(contrast(tick.chosen.check, tick.chosen.backgroundColor) >= 4.5 && contrast(tick.offChosen.check, tick.offChosen.backgroundColor) >= 3, `${scheme}, the check`);
+      assert.ok(contrast(tick.chosen.check, tick.chosen.backgroundColor) >= 4.5, `${scheme}, the check`);
+      assert.ok(contrast(circle.chosen.dot, circle.chosen.backgroundColor) >= 3, `${scheme}, the dot`);
     }
   });
 });

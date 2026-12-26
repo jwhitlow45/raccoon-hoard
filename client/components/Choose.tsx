@@ -1,7 +1,6 @@
 import { useRef, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { pickedByKey } from "../lib/chooseKeys.ts";
-import { kindParts } from "../lib/kindLooks.ts";
-import { drawn, KIND_COLORS, kinds, stateOf } from "../lib/kinds.ts";
+import { drawn, kinds, parts, stateOf } from "../lib/kinds.ts";
 import { radius } from "../lib/theme.ts";
 import { Words } from "./Words.tsx";
 
@@ -16,7 +15,7 @@ const ONE_ROW = 14;
 /** An even frame's choice: under a quarter or under a half of a row, which leaves room for rounding, and each grows into what is left. */
 const EVEN: CSSProperties = { flex: `1 1 clamp(24%, (${ONE_ROW}em - 100%) * 999, 45%)`, minWidth: 0, paddingInline: 0 };
 
-const frame: CSSProperties = { display: "inline-flex", flexWrap: "wrap", alignSelf: "flex-start", boxSizing: "border-box", maxWidth: "100%", borderWidth: 1, borderStyle: "solid", borderRadius: radius.md, ...kindParts(KIND_COLORS).frame };
+const frame: CSSProperties = { display: "inline-flex", flexWrap: "wrap", alignSelf: "flex-start", boxSizing: "border-box", maxWidth: "100%", borderWidth: 1, borderStyle: "solid", borderRadius: radius.md, ...parts.frame };
 
 /**
  * One of a few, all in view: one frame around them and a ring on the picked

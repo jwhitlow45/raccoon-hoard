@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { contrast, over } from "./contrastTesting.ts";
-import { KIND_STATES, type KindLook, type KindName, type KindState, kindParts } from "./kindLooks.ts";
-import { type DrawnState, drawn, HANG, KIND_COLORS, kinds, stateOf } from "./kinds.ts";
+import { KIND_STATES, type KindLook, type KindName, type KindState } from "./kindLooks.ts";
+import { type DrawnState, drawn, HANG, kinds, parts, stateOf } from "./kinds.ts";
 import { color, touch } from "./theme.ts";
 
 /*
@@ -72,9 +72,9 @@ describe("every kind in the theme's colors", () => {
     });
   });
 
-  test("a frame and a tick box have an edge of 3:1", () => {
-    const { frame, tick, wrong } = kindParts(KIND_COLORS);
-    for (const [place, ground] of Object.entries(GROUNDS)) for (const [name, part] of Object.entries({ frame, tick: tick.rest, ticked: tick.chosen, wrong })) assert.ok(contrast(part.borderColor, ground) >= 3, `${name} on ${place}`);
+  test("a frame, a switch, a tick box and a circle have an edge of 3:1", () => {
+    const { frame, tick, track, circle, wrong } = parts;
+    for (const [place, ground] of Object.entries(GROUNDS)) for (const [name, part] of Object.entries({ frame, tick: tick.rest, ticked: tick.chosen, "switch off": track.rest, "switch on": track.chosen, circle: circle.rest, picked: circle.chosen, wrong })) assert.ok(contrast(part.borderColor, ground) >= 3, `${name} on ${place}`);
   });
 
   test("is 44 px to tap, but for a link in a sentence, and hangs only where it has no box", () => {

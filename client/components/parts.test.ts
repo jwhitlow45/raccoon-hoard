@@ -27,6 +27,7 @@ const { GoRow } = await loadTsx<typeof import("./GoRow.tsx")>(here("./GoRow.tsx"
 const { HeldRoom } = await loadTsx<typeof import("./HeldRoom.tsx")>(here("./HeldRoom.tsx"));
 const { IconButton } = await loadTsx<typeof import("./IconButton.tsx")>(here("./IconButton.tsx"));
 const { Header } = await loadTsx<typeof import("./Header.tsx")>(here("./Header.tsx"));
+const { Circle, Switch, TickBox } = await loadTsx<typeof import("./OnOff.tsx")>(here("./OnOff.tsx"));
 const { OpenButton, ShowMore } = await loadTsx<typeof import("./OpenButton.tsx")>(here("./OpenButton.tsx"));
 const { MarkedName } = await loadTsx<typeof import("./MarkedName.tsx")>(here("./MarkedName.tsx"));
 const { PageEntry } = await loadTsx<typeof import("./PageEntry.tsx")>(here("./PageEntry.tsx"));
@@ -314,6 +315,34 @@ describe("a field and a list to pick from", () => {
     // From the whole attribute: `style` ends each rule at a semicolon, as the one in the address's own quotes.
     assert.ok(attributes.style?.includes(stroke(color.textDisabled)));
     assert.ok(drawn(selectLook()).attributes.style?.includes(stroke(color.text)));
+  });
+});
+
+describe("a box, a switch and a circle", () => {
+  const noop = () => {};
+  /** The browser's own control, which is an empty element, and the marks drawn for it. */
+  const drawn = (markup: string) => ({ control: /<input ([^>]*)>/.exec(markup)![1]!, marks: markup.slice(0, markup.indexOf("<input ")) });
+
+  test("each lies whole under the browser's own control, which has no look and says what it is", () => {
+    for (const [markup, says] of [
+      [html(TickBox, { checked: true, onChange: noop }), 'type="checkbox"'],
+      [html(Switch, { checked: true, onChange: noop }), 'role="switch"'],
+      [html(Circle, { name: "who", checked: true, onChange: noop }), 'type="radio"'],
+    ] as const) {
+      const { control, marks } = drawn(markup);
+      assert.ok(control.includes(says) && control.includes('checked=""'), says);
+      assert.match(control, /appearance:none;.*position:absolute;inset:0;width:100%;height:100%;.*background:transparent/, says);
+      assert.match(marks, /aria-hidden="true"/, says);
+      assert.ok(marks.includes(`border-color:${color.crest}`), `${says} is yellow once it is on`);
+    }
+  });
+
+  test("off, each has the bright edge of a field and no sign inside but the switch's knob, at its start", () => {
+    for (const markup of [html(TickBox, { checked: false, onChange: noop }), html(Switch, { checked: false, onChange: noop }), html(Circle, { name: "who", checked: false, onChange: noop })]) {
+      const { marks } = drawn(markup);
+      assert.ok(marks.includes(`border-color:${color.controlBorder}`) && marks.includes(`background-color:${color.bg}`), marks);
+      assert.doesNotMatch(marks, new RegExp(`<svg|${color.crest}|flex-end`));
+    }
   });
 });
 
