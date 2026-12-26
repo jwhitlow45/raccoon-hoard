@@ -315,7 +315,7 @@ export type PageState = {
   paused: boolean;
   /** Appendix G's words for a field the type took away, shown at the top of the panel. */
   notice: string | null;
-  /** Field checks whose read failed, run again on the next read that answers (M3B-ASTRA-12). */
+  /** Field checks whose read failed, or that a closed screen makes no more, run again on the next read that answers (M3B-ASTRA-12). */
   checks: readonly GoneCheck[];
   /** Why that read failed, shown with the panel's notice until a read answers. */
   readError: string | null;
@@ -806,15 +806,18 @@ function withDraftOf(state: PageState, drafts: CopyDrafts | null, key: string, d
 
 /**
  * The real name's text and those of the values only some read that a DM's
- * screen holds unsaved, and every text whose field is gone (`strays()`), on
- * a Player's own page too, but for the edits `recorded`, which the device
- * holds. Every other text may go over a newer one, as it always did there.
+ * screen holds unsaved, and every text whose field is gone (`strays()`), or
+ * may be, as its write was refused and no read has told since (`checks`),
+ * on a Player's own page too, but for the edits `recorded`, which the
+ * device holds. Every other text may go over a newer one, as it always did
+ * there.
  */
 export function textsLeft(state: PageState, recorded: ReadonlySet<string>): CopyDrafts | null {
   const { server } = state;
   if (server === null || (server.values === undefined && !server.canEdit)) return null;
   const guarded = (key: string, sawAlias: boolean | undefined) => server.values !== undefined && (key === TITLE ? sawAlias === true : onlyOf(key) !== null);
-  const goes = (key: string, sawAlias: boolean | undefined, edit: Edit | undefined) => (guarded(key, sawAlias) || (onlyOf(key) === null && fieldless(server, key))) && !recorded.has(edit?.id ?? "");
+  const gone = (key: string) => onlyOf(key) === null && (fieldless(server, key) || state.checks.some((check) => check.key === key));
+  const goes = (key: string, sawAlias: boolean | undefined, edit: Edit | undefined) => (guarded(key, sawAlias) || gone(key)) && !recorded.has(edit?.id ?? "");
   const owed = state.owed ?? {};
   let left: CopyDrafts | null = null;
   for (const key of keysOf(owed)) if (textIn(owed, key) !== "" && goes(key, owed.sawAlias, owed.typed?.[key])) left = withDraft(left, key, textIn(owed, key), { ...seenIn(owed, key), edit: owed.typed?.[key] });
@@ -2027,6 +2030,8 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
   const field = error instanceof ApiError && error.code === "invalid_body" ? error.detail.field : undefined;
   if (field !== `${onlyOf(op.key) === null ? "fields" : "trueValues"}.${partOf(op.key)}` || next.server === null) return next;
   // Read again, first, to tell a field another tab's Change type took away from a value of its own. The
-  // refusal's own words show until that read answers, so they show even when it fails (M3B-ASTRA-12).
-  return enqueue(next, { kind: "read", check: { key: op.key, value: op.value, type: next.server.type, words } }, true);
+  // refusal's own words show until that read answers, so they show even when it fails (M3B-ASTRA-12). A closed screen
+  // reads no more, and its text waits for the page's next one, whose read tells (NL-02).
+  const check: GoneCheck = { key: op.key, value: op.value, type: next.server.type, words };
+  return next.closing ? { ...next, checks: [...next.checks, check] } : enqueue(next, { kind: "read", check }, true);
 }

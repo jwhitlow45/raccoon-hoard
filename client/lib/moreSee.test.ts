@@ -66,7 +66,7 @@ class Server {
   /** The route: a value more people read than the write's screen showed is refused, as is one that holds another than the write names, and one that stays the same is not. */
   write(body: PropertiesInput): object {
     const texts = [["title", body.title], ["status", body.trueValues?.status]] as const;
-    if (this.type === "lore" && (body.fields ?? body.trueValues) !== undefined) throw new ApiError(400, "invalid_body", null, { field: body.trueValues === undefined ? "fields.status" : "trueValues.status" });
+    if (this.type === "lore" && (body.fields ?? body.trueValues) !== undefined) throw new ApiError(400, "invalid_body", null, { field: body.trueValues === undefined ? `fields.${Object.keys(body.fields!)[0]}` : "trueValues.status" });
     for (const [part, text] of texts) {
       if (typeof text !== "string" || text === this.stored[part]) continue;
       const other = body.base?.[part] !== undefined && !body.base[part].includes(this.stored[part]);
@@ -668,6 +668,28 @@ test("a text whose field is gone from a Player's own page stays with a tab that 
   keepTyped(key, NAMED, { fields: texts, sawAlias: true }, true);
   dropTyped(key, true);
   assert.equal(typedUnsaved(), false);
+});
+
+test("a text refused for its field as its page is left, before the screen read that the field is gone, waits for the page's next screen, whose read tells (NL-02, NEVER-OPUS-4)", async () => {
+  for (const back of [false, true]) {
+    for (const mine of [true, false]) {
+      const server = new Server();
+      server.own = mine;
+      const key = pageKey("c1", `unread-${back}-${mine}`);
+      const s = await opened(server, { key });
+      s.store.dispatch({ type: "type", key: "class", value: "Rogue 3" });
+      server.type = "lore";
+      closeStore(key, s.store);
+      await settled();
+      assert.deepEqual([typedLeft(key)?.fields, s.store.snapshot().ended, s.writes.length], [{ class: "Rogue 3" }, true, 1]);
+      if (back) server.type = "character";
+      const next = await opened(server, { key });
+      assert.deepEqual([strays(next.store.snapshot()), server.plain.class, next.writes.length, typedUnsaved()], back ? [[], "Rogue 3", 1, false] : [[["class", "Rogue 3"]], undefined, 0, true]);
+      next.store.dispatch({ type: "drop", key: "class" });
+      assert.equal(typedUnsaved(), false);
+      next.store.end();
+    }
+  }
 });
 
 test("a text whose write finds its field gone stands in its line alone, and a value stored or a field emptied by then leaves none (SOL-10)", async () => {
