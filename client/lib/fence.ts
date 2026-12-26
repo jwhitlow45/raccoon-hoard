@@ -3,6 +3,7 @@ import { parseEpoch } from "./deviceStore.ts";
 import type { Page } from "#shared/pages.ts";
 import { Hold } from "./hold.ts";
 import { forgetTabDeletes } from "./keptText.ts";
+import { typedAs } from "./keptTyped.ts";
 import { sessionGeneration } from "./session.ts";
 
 /*
@@ -105,7 +106,10 @@ export function stands(fence: Fence): boolean {
  * M3D-ASTRA-18).
  */
 export function forgetCopies(which: { page: string } | { campaign: string }, fence: Fence): void {
-  if (!stands(fence) || fence.epoch === null || fence.account === null) return;
+  if (!stands(fence)) return;
+  // What this tab's memory keeps of a campaign left goes too, on a device that keeps no copy as well.
+  if ("campaign" in which) typedAs(which.campaign, null);
+  if (fence.epoch === null || fence.account === null) return;
   const { store } = device();
   for (const { page, edits } of store.copies(fence.account)) if ("page" in which ? page === which.page : edits.campaign === which.campaign) copyForgotten(page);
   void store.forget(fence.account, fence.epoch, which);

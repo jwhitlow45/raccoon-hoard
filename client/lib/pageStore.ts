@@ -121,7 +121,7 @@ export type PageStoreDeps = {
    * (client/lib/keptTyped.ts): what the last screen left, which this one
    * takes up, and what this one holds. Unset, as in a preview, nothing.
    */
-  typed?: { left: () => CopyDrafts | null; keep: (drafts: CopyDrafts | null, title: string, ended: boolean) => void };
+  typed?: { left: () => CopyDrafts | null; keep: (drafts: CopyDrafts | null, page: { title: string; own: boolean }, ended: boolean) => void };
   /**
    * Whether writes wait now: true while the tab previews a campaign, when
    * only reads go (docs/design/m4-audiences.md, section 5.4, OPUS-13).
@@ -797,7 +797,8 @@ export class PageStore {
 
   /** Tells this tab's memory what this screen holds that the device has not recorded, once it took up what the last one left there. */
   #tellTyped(): void {
-    if (this.#tookTyped) this.#deps.typed?.keep(textsLeft(this.#state, this.#recorded()), this.#state.server?.title ?? "", this.#state.ended);
+    const { server, ended } = this.#state;
+    if (this.#tookTyped) this.#deps.typed?.keep(textsLeft(this.#state, this.#recorded()), { title: server?.title ?? "", own: server?.audience.kind === "author" }, ended);
   }
 
   #set(next: PageState): void {
@@ -1368,7 +1369,7 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
         if (fence.account !== null && fence.epoch !== null && !preview) void device().store.amend(fence.account, fence.epoch, pageId, (edits) => withoutEdits(edits, stored));
       },
       after: preview ? null : drainingStore(key),
-      ...(preview ? {} : { typed: { left: () => typedLeft(key), keep: (drafts: CopyDrafts | null, title: string, ended: boolean) => keepTyped(key, { campaign: campaignId, page: pageId, title }, drafts, ended) } }),
+      ...(preview ? {} : { typed: { left: () => typedLeft(key), keep: (drafts, page, ended) => keepTyped(key, { campaign: campaignId, page: pageId, ...page }, drafts, ended) } }),
       held,
       onReleased,
     });

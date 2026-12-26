@@ -7,7 +7,8 @@ import { idsOf, sameAudience } from "./audienceIds.ts";
 import { followProps, type PropsCopy } from "./copyProps.ts";
 import type { CopyDrafts, CopyProps, KeptField } from "./deviceStore.ts";
 import { guardTyped } from "../live/tabReload.ts";
-import { dropTyped, keepTyped, pageKey, typedLeft, typedUnsaved, unsavedPages } from "./keptTyped.ts";
+import { fenceNow, forgetCopies } from "./fence.ts";
+import { dropTyped, keepTyped, pageKey, typedAs, typedLeft, typedUnsaved, unsavedPages } from "./keptTyped.ts";
 import { DMS_ALONE, moreSee, withoutMore } from "./moreSee.ts";
 import { askedOf, asksWords, saveWords } from "./moreSeeWords.ts";
 import { asksOf, strays, textOf, textWaits, TITLE } from "./pageState.ts";
@@ -53,7 +54,7 @@ class Server {
   page(): Page {
     const has = (part: Part) => part === "title" || this.type === "character";
     const parts = PARTS.filter(has).map((part) => ({ part, audience: this.set[part].kind, readers: this.set[part].readers ?? [], valueAt: `${this.#valueAt[part]}.000001` }));
-    return { id: "p1", type: this.type, title: this.stored.title, audience: party, fields: has("status") ? { ...this.plain, status: this.stored.status } : {}, body: null, bodyRev: 0, links: {}, labels: {}, images: {}, secrets: [], cover: null, updatedAt: "", canEdit: true, trashed: false, ...(this.own ? {} : { values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } }) } as unknown as Page;
+    return { id: "p1", type: this.type, title: this.stored.title, audience: this.own ? { kind: "author" } : party, fields: has("status") ? { ...this.plain, status: this.stored.status } : {}, body: null, bodyRev: 0, links: {}, labels: {}, images: {}, secrets: [], cover: null, updatedAt: "", canEdit: true, trashed: false, ...(this.own ? {} : { values: { alias: "The Harbormaster", fields: {}, parts, linkedFrom: 0 } }) } as unknown as Page;
   }
 
   /** Another DM writes `text` on a screen of their own. */
@@ -86,7 +87,7 @@ class Server {
 }
 
 /** The page's name in this tab's memory. */
-const NAMED = { campaign: "c1", page: "p1", title: "Mira Vell" };
+const NAMED = { campaign: "c1", page: "p1", title: "Mira Vell", own: false };
 
 type Opts = {
   online?: () => boolean;
@@ -129,7 +130,7 @@ function screen(server: Server, { online, lost, held, kept, key, timers }: Opts 
       signedOut: () => undefined,
       retry: () => undefined,
       ...(kept === undefined ? {} : { kept: () => ({ props: kept }) as never }),
-      ...(key === undefined ? {} : { after: drainingStore(key), typed: { left: () => typedLeft(key), keep: (drafts, title, ended) => keepTyped(key, { ...NAMED, title }, drafts, ended) } }),
+      ...(key === undefined ? {} : { after: drainingStore(key), typed: { left: () => typedLeft(key), keep: (drafts, page, ended) => keepTyped(key, { ...NAMED, ...page }, drafts, ended) } }),
     },
   );
   return {
@@ -1202,7 +1203,8 @@ test("a refusal that names nothing its DM has not seen, or that the page's next 
 
 test("a text left for the page's next screen is its sign-in's alone, and its page is listed once beside its copy", () => {
   const drafts = { fields: { [keyOf("status")]: "alive" }, typed: { [keyOf("status")]: { id: "a", at: 1 } } };
-  const listing = { ...NAMED, stuck: null, kept: 0, asks: true };
+  const { own: _own, ...named } = NAMED;
+  const listing = { ...named, stuck: null, kept: 0, asks: true };
   const copyOf = { ...listing, asks: false };
   assert.deepEqual(unsavedPages([], [listing]), [listing]);
   assert.deepEqual(unsavedPages([copyOf], [listing]), [listing], "a page of both is one page, which asks");
@@ -1220,6 +1222,41 @@ test("a text left for the page's next screen is its sign-in's alone, and its pag
   assert.equal(typedUnsaved(), true);
   dropTyped(now);
   assert.equal(typedUnsaved(), false);
+});
+
+test("texts this tab keeps of a campaign go once its read says the account is no DM there, but for the page-wide ones of its own pages, all of them once it is out, and a screen still closing brings none back (NL-04)", async () => {
+  const [dms, own, other] = [pageKey("c1", "p1"), pageKey("c1", "p2"), pageKey("c2", "p3")];
+  const left = () => [dms, own, other].map((key) => Object.keys(typedLeft(key)?.fields ?? {}));
+  const texts = { fields: { [TITLE]: "Vesper", [keyOf("status")]: "alive", class: "Rogue" }, sawAlias: true };
+  const keep = () => {
+    keepTyped(dms, NAMED, texts, true);
+    keepTyped(own, { ...NAMED, page: "p2", own: true }, texts, true);
+    keepTyped(other, { ...NAMED, campaign: "c2", page: "p3" }, texts, true);
+  };
+  const all = Object.keys(texts.fields);
+  typedAs("c1", "dm");
+  keep();
+  assert.deepEqual(left(), [all, all, all]);
+  // A write on its way as its page is left, whose answer comes once the read said it.
+  const held: Array<() => void> = [];
+  const closing = await opened(new Server(), { key: pageKey("c1", "p4"), held });
+  closing.type("status", "alive");
+  closeStore(pageKey("c1", "p4"), closing.store);
+  typedAs("c1", "player");
+  assert.deepEqual(left(), [[], ["class"], all]);
+  closing.server.wrote("status", "missing");
+  held[0]!();
+  await settled();
+  assert.equal(typedLeft(pageKey("c1", "p4")), null);
+  forgetCopies({ campaign: "c1" }, fenceNow());
+  assert.deepEqual(left(), [[], [], all]);
+  keep();
+  assert.deepEqual(left(), [[], [], all]);
+  // In again, and made a DM again.
+  typedAs("c1", "dm");
+  keep();
+  assert.deepEqual(left(), [all, all, all]);
+  for (const key of [dms, own, other]) dropTyped(key);
 });
 
 test("a DM alone on two devices is never asked, unless they shared the value on the other one since the typing began, and shows nobody a text they did not say yes to", async () => {

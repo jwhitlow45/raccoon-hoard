@@ -4,7 +4,8 @@ import type { PageCounts } from "#shared/pages.ts";
 import { PAGE_TYPE_KEYS } from "#shared/pageTypes.ts";
 import { ApiError, getCampaign } from "./api.ts";
 import { answered, asked, type Answer, type CampaignView, type LoadState } from "./campaignLoad.ts";
-import { fenceNow, forgetCopies, forgetDmCopies } from "./fence.ts";
+import { fenceNow, forgetCopies, forgetDmCopies, stands } from "./fence.ts";
+import { typedAs } from "./keptTyped.ts";
 import { previewOf, ReadDropped, viewerRead } from "./preview.ts";
 import { forgetCampaign, rememberCampaign } from "./lastCampaign.ts";
 import { sessionGeneration, signedOut } from "./session.ts";
@@ -88,6 +89,7 @@ export function useCampaign(id: string, pathname: string, stopped = false): { vi
         // An account that is no DM here any more loses its copies of the campaign's DM pages, whatever they hold, and
         // keeps its own only-me pages' (docs/design/m4-audiences.md, section 5.7, D-261206-42). A previewed answer names
         // the viewer's role, not the DM's (OPUS-27).
+        if (!previewed && stands(fence)) typedAs(id, ok.role);
         if (!previewed && ok.role !== "dm") forgetDmCopies(id, fence);
         settle(n, since, { ok }, previewed);
       },
