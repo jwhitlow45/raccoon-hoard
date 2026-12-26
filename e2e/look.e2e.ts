@@ -1264,7 +1264,7 @@ describe("the controls at every interface size", () => {
         await bar.getByRole("combobox", { name: "Address or page" }).fill("https://example.com/tide");
         await press("Save link");
         await page.locator('.hoard-editor a[href="https://example.com/tide"]').click();
-        await bar.getByRole("button", { name: "Remove", exact: true }).waitFor();
+        await bar.getByRole("button", { name: "Remove link", exact: true }).waitFor();
         await measured("with a link");
         await newLine(page);
         await press("Table");

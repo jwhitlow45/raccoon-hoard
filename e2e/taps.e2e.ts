@@ -1348,10 +1348,10 @@ describe("the text bar", () => {
       },
     },
     {
-      what: "Remove beside a link",
+      what: "Remove link",
       first: words("Kept by the harbor.", "https://example.com/docks"),
       gone: "",
-      open: async (_page, _size, bar) => bar.getByRole("button", { name: "Remove", exact: true }),
+      open: async (_page, _size, bar) => bar.getByRole("button", { name: "Remove link", exact: true }),
     },
     {
       what: "Delete table",
@@ -1429,7 +1429,7 @@ describe("the text bar", () => {
       const { context, page, bar, text } = await writing(size, [words("Kept by Mira."), ...many, words("The Docks and every harbor along the coast", "https://example.com/docks"), ...many]);
       try {
         const link = text.locator("a");
-        const remove = bar.getByRole("button", { name: "Remove", exact: true });
+        const remove = bar.getByRole("button", { name: "Remove link", exact: true });
         // Its last line just over the bar, where the row with its address comes in.
         const foot = async () => {
           const box = (await link.boundingBox())!;
