@@ -676,7 +676,7 @@ test("a press on Try again lets go of a read that hangs and sends its own at onc
   assert.deepEqual(shows(), ["failed", undefined]);
   s.readAgain(true);
   s.readAgain(true);
-  assert.equal(reads.length, 2, "one is out, and one waits for it");
+  assert.equal(reads.length, 2, "one is out");
   s.readAgain(false);
   assert.equal(reads.length, 3);
   assert.deepEqual(shows(), ["failed", undefined], "the words stand until the answer");
@@ -686,7 +686,7 @@ test("a press on Try again lets go of a read that hangs and sends its own at onc
   reads[2]!.answer("Saltmere");
   await tick();
   assert.deepEqual([...shows(), s.behind()], ["ready", "Saltmere", false]);
-  assert.equal(reads.length, 3);
+  assert.equal(reads.length, 3, "none was left waiting");
 });
 
 test("reads that meet no answer count for nothing beside what waits to be stored, writes do, and any answer ends the row (D-261225-25, WORDS-OPUS-11)", async () => {

@@ -339,8 +339,8 @@ export type PageState = {
 /** A title this screen sent, by its edit, or with `along` one of the device's that the title typed meanwhile goes over (`devicesUntold()`), and no title typed after that one (NL-07). */
 export type TitleSent = { title: string; edit: Edit | undefined; unheard: boolean; along?: true };
 
-/** Why the Other names wait, and the list they show meanwhile (`PageState.namesWait`). */
-export type NamesWait = { list: readonly string[]; until: "copy" } | { list: readonly string[]; until: "read"; after: number; error: string | null };
+/** Why the Other names wait, and the list they show meanwhile (`PageState.namesWait`). `error` is why the read they wait for failed, null where it hasn't. */
+export type NamesWait = { list: readonly string[]; until: "copy" } | { list: readonly string[]; until: "read"; after: number; error: unknown };
 
 /** A properties write's answer: the properties, the link map, and for a writer the labels that go with that map (M4C3-OPUS-13). */
 export type PropertiesAnswer = { properties: PageProperties; links: LinkMap; labels?: Record<string, string> };
@@ -351,7 +351,8 @@ export type BodySaved = { bodySaved: { body: unknown; bodyRev: number }; links: 
 export type Outcome = { page: Page } | PropertiesAnswer | BodySaved | { revealed: true } | { error: unknown };
 
 export type PageEvent =
-  | { type: "read" }
+  /** `byItself`, nobody pressed for it, so what the screen says of the last one stands until its answer. */
+  | { type: "read"; byItself?: boolean }
   /**
    * `edit` is the keystroke's own, which the page's store gives it, or the
    * one a text typed on another screen was typed as, with what that screen
@@ -1085,7 +1086,7 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
     case "read": {
       // **Try again** on the read the names wait for clears its refusal.
       const wait = state.namesWait;
-      if (wait?.until === "read" && wait.error !== null) state = { ...state, namesWait: { ...wait, error: null } };
+      if (event.byItself !== true && wait?.until === "read" && wait.error !== null) state = { ...state, namesWait: { ...wait, error: null } };
       // One read waiting is enough: it goes after the writes before it, and answers for all of them.
       if (state.queue.some((op) => op.kind === "read" && op.check === undefined)) return state;
       return enqueue(state, { kind: "read" });
@@ -2050,7 +2051,7 @@ function refused(state: PageState, op: Op, error: unknown): PageState {
     if (state.paused && op.epoch < state.epoch) return keepCheck(state, op);
     // The read the names wait for failed: they stay read only, and say so, with **Try again** (M3D-R7-OPUS-1).
     const wait = state.namesWait;
-    if (wait?.until === "read" && op.id >= wait.after) state = { ...state, namesWait: { ...wait, error: pageReadWords(error) } };
+    if (wait?.until === "read" && op.id >= wait.after) state = { ...state, namesWait: { ...wait, error } };
     // A page deleted for good takes its copy with it, and what this screen owed (section 5.6).
     if (error instanceof ApiError && error.code === "not_found") return { ...forgetOwed(dropWrites(state)), view: "gone", server: null, paused: false, checks: [], readError: null };
     // A field check waits for the next read that answers, and the panel says this one failed.

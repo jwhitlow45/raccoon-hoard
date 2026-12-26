@@ -1688,15 +1688,24 @@ test("after a send stored Old, which the screen's last read had not, the names s
   assert.equal(namesWrites(m).length, 1, "Ash once");
 });
 
-test("a read the names wait for that fails keeps them read only, with its refusal, and Try again opens them once it answers (M3D-R7-OPUS-1)", async () => {
+test("a read the names wait for that fails keeps them read only, with its refusal, also while a read by itself is out, and Try again opens them once it answers (M3D-R7-OPUS-1)", async () => {
   const { m } = await sentWhileTyping();
   m.pending.shift()?.reject(new ApiError(500, undefined, null));
   await flush();
   let s = m.store.snapshot();
   assert.equal(namesLocked(s), true);
-  assert.equal(s.namesWait?.until === "read" && s.namesWait.error !== null, true, "the read's refusal shows");
+  const refusal = () => {
+    const { namesWait } = m.store.snapshot();
+    return namesWait?.until === "read" && namesWait.error instanceof ApiError && namesWait.error.status;
+  };
+  assert.equal(refusal(), 500, "the read's refusal shows");
   assert.equal(namesWrites(m).length, 0);
-  m.store.dispatch({ type: "read" });
+  m.store.readAgain(true);
+  assert.deepEqual([m.pending.length, refusal()], [1, 500]);
+  m.pending.shift()?.reject(new ApiError(503, "busy", 30));
+  await flush();
+  assert.equal(refusal(), 503);
+  m.store.readAgain(false);
   s = m.store.snapshot();
   assert.equal(s.namesWait?.until === "read" && s.namesWait.error, null, "Try again clears it");
   for (let i = 0; i < 4 && (await flush(), m.pending.length > 0); i++) await m.answer("ok");

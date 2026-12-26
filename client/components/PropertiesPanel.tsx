@@ -10,7 +10,7 @@ import type { PageStore } from "../lib/pageStore.ts";
 import { audienceLook } from "../lib/audienceWords.ts";
 import { readsHistory, removalHistory, sharesPage, type SharingState } from "../lib/sharing.ts";
 import type { TrueValues, TrueValuesState } from "../lib/trueValues.ts";
-import { heldNameWords, PAGE_WORDS, shownValue } from "../lib/pageWords.ts";
+import { heldNameWords, PAGE_WORDS, pageReadWords, shownValue } from "../lib/pageWords.ts";
 import { itemName, partLead, partWords } from "../lib/revealWords.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { useRowFocus } from "../lib/rowFocus.ts";
@@ -451,9 +451,9 @@ function NamesWaiting({ store, state }: { store: PageStore; state: PageState }) 
       {failed !== null && (
         <>
           <p role="status" style={{ margin: 0, color: color.dangerText, lineHeight: leading.body }}>
-            {failed}
+            {pageReadWords(failed)}
           </p>
-          <TryAgain again={(byItself) => store.readAgain(byItself)} />
+          <TryAgain error={failed} again={(byItself) => store.readAgain(byItself)} />
         </>
       )}
     </>

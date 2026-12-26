@@ -296,11 +296,12 @@ export class PageStore {
   /**
    * **Try again** under a read of this page that failed. A press lets go of
    * a read that hangs, as one that met no answer, so its own goes at once
-   * (WORDS-OPUS-10). `byItself`, it waits behind that one.
+   * (WORDS-OPUS-10). `byItself`, that one's answer is waited for.
    */
   readAgain(byItself: boolean): void {
-    const hangs = byItself ? undefined : this.#state.sent.find((op) => op.kind === "read");
-    this.dispatch({ type: "read" });
+    const hangs = this.#state.sent.find((op) => op.kind === "read");
+    if (byItself && hangs !== undefined) return;
+    this.dispatch({ type: "read", byItself });
     if (hangs !== undefined) this.#answer(hangs, { error: new ApiError(0, "network", null) });
   }
 
