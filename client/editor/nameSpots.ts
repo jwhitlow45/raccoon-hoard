@@ -2,7 +2,7 @@ import { Extension } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
-import { namePattern, type LookedFor } from "../lib/nameInText.ts";
+import { nameFinder, type LookedFor } from "../lib/nameInText.ts";
 
 /*
  * The places in the text that say a real name an alias stands in for
@@ -24,14 +24,14 @@ export type NameSpot = { from: number; to: number; says: string };
  */
 export function nameSpots(doc: ProseMirrorNode, { name, alias }: LookedFor, shared: (secret: string) => boolean): NameSpot[] {
   const spots: NameSpot[] = [];
-  const pattern = namePattern(name, alias);
-  if (pattern === null) return spots;
+  const find = nameFinder(name, alias);
+  if (find === null) return spots;
   doc.descendants((node, pos) => {
     if (node.type.name === "secret") return shared(String(node.attrs.id ?? ""));
     if (!node.isTextblock) return true;
     // One character for each mention, image and line break, as long as each is in the document, so a place in the words is one there.
     const text = node.textBetween(0, node.content.size, undefined, "\ufffc");
-    for (const { 0: match, index } of text.matchAll(pattern.found)) spots.push({ from: pos + 1 + index, to: pos + 1 + index + match.length, says: pattern.says(match) });
+    for (const { from, to, says } of find(text)) spots.push({ from: pos + 1 + from, to: pos + 1 + to, says });
     return false;
   });
   return spots;

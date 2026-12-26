@@ -8,25 +8,53 @@
 /** Words that begin many sentences, so a name that holds one isn't said by it alone. */
 const COMMON = new Set(["The", "And", "For", "From", "With"]);
 
+/** A place in a text that says the name, and which of the ways to say it stands there, in the name's own letters. */
+export type NamePlace = { from: number; to: number; says: string };
+
 /**
- * What says a name in a text: the whole name, or one of its words that
+ * Finds what says a name in a text: the whole name, or one of its words that
  * begins with a capital letter and has three letters or more, each as whole
  * words in the same case or all in capitals, as a heading may have it. "The
  * Harbor of the North" is said by "Harbor" and "NORTH". The whole name
  * comes first, so in one place it counts once. What the alias says too
  * gives nothing away, as "Vosk" where Captain Vosk stands in for Maren
- * Vosk. `says` tells which of them a match is, in the name's own letters.
- * Null when nothing would say it.
+ * Vosk. Null when nothing would say it.
  */
-export function namePattern(name: string, alias: string): { found: RegExp; says: (match: string) => string } | null {
+export function nameFinder(name: string, alias: string): ((text: string) => NamePlace[]) | null {
   const words = name.split(/[^\p{L}\p{M}\p{N}]+/u).filter((word) => /^\p{Lu}/u.test(word) && (word.match(/\p{L}/gu) ?? []).length >= 3 && !COMMON.has(word));
   const ways = new Map<string, string>();
   for (const way of [name, ...words]) {
     const written = [way, way.toUpperCase()].map((one) => one.normalize("NFC"));
-    if (!wholeWords(written).test(alias)) for (const one of written) if (!ways.has(one)) ways.set(one, way);
+    if (!wholeWords(written).test(alias.normalize("NFC"))) for (const one of written) if (!ways.has(one)) ways.set(one, way);
   }
   if (ways.size === 0) return null;
-  return { found: wholeWords([...ways.keys()].sort((a, b) => b.length - a.length)), says: (match) => ways.get(match.normalize("NFC")) ?? match };
+  const found = wholeWords([...ways.keys()].sort((a, b) => b.length - a.length));
+  return (text) => {
+    const { signs, at } = asOneSign(text);
+    return [...signs.matchAll(found)].map(({ 0: match, index }) => ({ from: at(index), to: at(index + match.length), says: ways.get(match) ?? match }));
+  };
+}
+
+/** A letter with the marks after it, and a Korean syllable written as its parts. */
+const LETTER_AND_MARKS = /[^][\p{M}\u1160-\u11ff]*/gu;
+
+/**
+ * A text with each letter and its marks as the one sign there is for them,
+ * as the name is looked for, and where a place in it stands in the text as
+ * it is written. A letter with two marks has three spellings or more that
+ * look the same, and Windows' Vietnamese keyboard writes one with a sign for
+ * the letter and another for its tone (WORDS-08).
+ */
+function asOneSign(text: string): { signs: string; at: (place: number) => number } {
+  if (text.normalize("NFC") === text) return { signs: text, at: (place) => place };
+  let signs = "";
+  const places: number[] = [];
+  for (const { 0: written, index } of text.matchAll(LETTER_AND_MARKS)) {
+    const one = written.normalize("NFC");
+    for (let i = 0; i < one.length; i++) places.push(one === written ? index + i : i === 0 ? index : index + written.length);
+    signs += one;
+  }
+  return { signs, at: (place) => places[place] ?? text.length };
 }
 
 /** A letter of a script that writes its words without a space between them, so one may stand right before or after a name. */
@@ -35,18 +63,11 @@ const STARTS_RUNNING = new RegExp(`^${RUNS_ON}`, "u");
 const ENDS_RUNNING = new RegExp(`${RUNS_ON}$`, "u");
 const LETTER = "[\\p{L}\\p{M}\\p{N}]";
 
-/** A name as a pattern. A letter with a mark is written as one sign or as two and looks the same, so each is looked for in both, in a name that mixes them too (WORDS-08). */
-const asWritten = (way: string) =>
-  [...way]
-    .map((sign) => {
-      const two = sign.normalize("NFD");
-      return two === sign ? sign.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&") : `(?:${sign}|${two})`;
-    })
-    .join("");
+const asPattern = (way: string) => way.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 
 /** Any of these, the first that fits, where no letter or number runs on before or after it. */
 const wholeWords = (ways: readonly string[]) =>
-  new RegExp(ways.map((way) => `${STARTS_RUNNING.test(way) ? "" : `(?<!${LETTER})`}${asWritten(way)}${ENDS_RUNNING.test(way) ? "" : `(?!${LETTER})`}`).join("|"), "gu");
+  new RegExp(ways.map((way) => `${STARTS_RUNNING.test(way) ? "" : `(?<!${LETTER})`}${asPattern(way)}${ENDS_RUNNING.test(way) ? "" : `(?!${LETTER})`}`).join("|"), "gu");
 
 /** The real name that is looked for, and the alias that stands in for it, or "" while the page has none. */
 export type LookedFor = { name: string; alias: string };

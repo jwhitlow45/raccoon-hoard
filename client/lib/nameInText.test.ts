@@ -1,13 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { namePattern } from "./nameInText.ts";
+import { nameFinder } from "./nameInText.ts";
 
 /** What of a real name a page's text may still say under an alias (docs/design/m4-audiences.md, section 5.10, D-261225-20). */
 
-const said = (name: string, text: string, alias = "") => {
-  const pattern = namePattern(name, alias);
-  return pattern === null ? null : [...text.matchAll(pattern.found)].map((match) => match[0]);
-};
+const said = (name: string, text: string, alias = "") => nameFinder(name, alias)?.(text).map(({ from, to }) => text.slice(from, to)) ?? null;
 
 test("a name is said whole or by one of its words, which begins with a capital, has three letters or more and stands alone in the same case or in capitals", () => {
   assert.deepEqual(said("Maren", "Maren runs the docks. Ask maren, MAREN, Marens, MARENS or Maren's crew."), ["Maren", "MAREN", "Maren"]);
@@ -40,7 +37,15 @@ test("a letter with a mark counts whether it is written as one sign or as two", 
   for (const name of [one, two]) assert.deepEqual(said(name, `${one} rides. ${two} rests. ${two.toUpperCase()}`), [one, two, two.toUpperCase()]);
   const mixed = [`${"É".normalize("NFD")}lodié`, `${"É".normalize("NFC")}lodi${"é".normalize("NFD")}`];
   for (const name of ["Élodié", ...mixed]) assert.deepEqual(said(name, `${mixed.join(" and ")} ride.`), mixed, "a name whose letters are written each its own way (WORDS-08)");
+  // "Thắng" as one sign, as Windows' Vietnamese keyboard writes it, with both marks apart, and with "ế" before it, which moves its place.
+  const spelled = ["Th\u1eafng", "Th\u0103\u0301ng", "Tha\u0306\u0301ng"];
+  for (const name of spelled) assert.deepEqual(said(name, `Mê\u0301n, ${spelled.join(", ")}.`), spelled, "a letter with two marks, of which one may be a part of it (WORDS-08)");
+  const dots = ["\u1eb7n", "\u0103\u0323n", "\u1ea1\u0306n", "a\u0323\u0306n", "a\u0306\u0323n"].map((end) => `L${end}`);
+  assert.deepEqual(said("L\u1eb7n", dots.join(" ")), dots, "the marks in either order");
+  assert.deepEqual(said("\uac15\ub9bc", `\u1100\u1161\u11bc\u1105\u1175\u11b7 \uac15\ub9bc`), ["\u1100\u1161\u11bc\u1105\u1175\u11b7", "\uac15\ub9bc"], "Korean by its parts");
+  assert.deepEqual(said("マレカ", `${"マレガ".normalize("NFD")} マレカ`), ["マレカ"], "a sign that makes it another letter");
   assert.deepEqual(said("Eowyn", `${two} rides.`), [], "another letter");
+  assert.equal(said("Th\u1eafng", "Th\u1eafng rides.", "Old Th\u0103\u0301ng"), null, "the alias says it, however it is written");
   assert.deepEqual(said("Marine", `${"Mariné".normalize("NFD")} rides.`), [], "a mark on the last letter makes it another");
 });
 
@@ -53,8 +58,8 @@ test("a name in a script that puts no spaces between words counts with letters r
 });
 
 test("a match is told by the way of saying the name it is, in the name's own letters", () => {
-  const { says } = namePattern("Éowyn Vosk".normalize("NFC"), "")!;
-  assert.deepEqual(["Éowyn".normalize("NFD"), "VOSK", "Éowyn Vosk".toUpperCase().normalize("NFD")].map(says), ["Éowyn".normalize("NFC"), "Vosk", "Éowyn Vosk".normalize("NFC")]);
-  const two = namePattern("Éowyn".normalize("NFD"), "")!;
-  assert.equal(two.says("Éowyn".normalize("NFC")), "Éowyn".normalize("NFD"));
+  const says = (name: string, text: string) => nameFinder(name, "")!(text).map((place) => place.says);
+  const [one, two] = ["Éowyn".normalize("NFC"), "Éowyn".normalize("NFD")];
+  assert.deepEqual(says(`${one} Vosk`, `${two} met VOSK. ${two.toUpperCase()} VOSK left.`), [one, "Vosk", `${one} Vosk`]);
+  assert.deepEqual(says(two, `${one} rides.`), [two]);
 });
