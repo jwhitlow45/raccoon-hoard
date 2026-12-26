@@ -888,10 +888,12 @@ export class PageStore {
    * write made or held while this tab kept the copy. A copy let go
    * meanwhile sends nothing, and one replaced on the same hold is asked in
    * its turn (M3D-ASTRA-13, M3D-ASTRA-22). A copy's properties sent again
-   * carry the signal that letting the copy go aborts (`abortable`). The
-   * person's own write, once it went, is left to land, as the copy that let
-   * it go may not hold it. One of an edit that another tab took out of the
-   * copy, as that check hears, never goes.
+   * carry the signal that letting the copy go aborts (`abortable`), as the
+   * next copy brings its own. The person's own write is asked of that copy
+   * too, since the copy leaves it to this screen (WYS-SOL-16), and once it
+   * went it is left to land, as the copy that let it go may not hold it.
+   * One of an edit that another tab took out of the copy, as that check
+   * hears, never goes.
    */
   async #copyWrite(op: Op, body: PropertiesInput, abortable: boolean): Promise<{ properties: PageProperties; links: LinkMap }> {
     for (;;) {
@@ -901,7 +903,7 @@ export class PageStore {
       const go = await copy.current();
       // As a body save does, it waits out a preview that started while it asked, then checks again (M4E-SOL-01).
       if (go) await this.#released();
-      if (this.#copy !== copy && this.#copy !== null && !abort.signal.aborted) continue;
+      if (this.#copy !== copy && this.#copy !== null && !(abortable && abort.signal.aborted)) continue;
       if (!go || this.#copy !== copy || abort.signal.aborted || !this.#live()) throw new CopyEnded(this.#recorded());
       if (this.#isGone(typedOf(op))) throw new TakenOut(new Set(Object.values(typedOf(op)).map(({ id }) => id)));
       return this.#deps.transport.write(body, abortable ? abort.signal : undefined);

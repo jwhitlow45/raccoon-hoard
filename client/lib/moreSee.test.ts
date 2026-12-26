@@ -529,6 +529,35 @@ test("a text whose copy is let go while its write asks whether the copy still st
   }
 });
 
+test("a text whose copy is let go and taken again while its write asks whether the first one still stands goes once, whether the device recorded it or not (WYS-SOL-16)", async () => {
+  for (const part of PARTS) {
+    for (const [full, stands] of [[true, false], [true, true], [false, false], [false, true]] as const) {
+      const server = new Server();
+      const key = pageKey("c1", `again-${part}-${full}-${stands}`);
+      const s = await copied(server, undefined, { key, full });
+      const asked: Array<(stands: boolean) => void> = [];
+      s.store.keepCopies({ ...KEEPS, current: () => new Promise((resolve) => asked.push(resolve)) });
+      s.type(part, "alive");
+      s.save(part);
+      await settled();
+      assert.deepEqual([asked.length, s.writes.length], [1, 0]);
+      const { props, drafts } = s.device.held;
+      s.device.end();
+      s.store.keepCopies(null);
+      s.stop();
+      const again = copy();
+      s.store.keepCopies(KEEPS);
+      const { stop } = followProps(s.store, again.hooks, full ? { props: null, drafts: null } : { props, drafts });
+      asked[0]!(stands);
+      await settled();
+      assert.deepEqual([s.writes.length, server.stored[part], s.text(part), s.asks(part)], [1, "alive", "alive", null]);
+      assert.deepEqual([again.held.props, again.held.drafts, writing(s.store.snapshot()), textWaits(s.store.snapshot()), typedUnsaved()], [null, null, false, false, false]);
+      stop();
+      s.store.end();
+    }
+  }
+});
+
 test("a text refused on a closed page whose tab kept no copy waits in the tab, counted, and asks on the page's next screen", async () => {
   for (const part of PARTS) {
     const server = new Server();
