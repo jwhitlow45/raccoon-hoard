@@ -2,6 +2,7 @@ import type { ChainedCommands, Editor } from "@tiptap/core";
 import type { Selection } from "@tiptap/pm/state";
 import { useEditorState } from "@tiptap/react";
 import { Children, Component, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { TABLE_MAX_COLUMNS, TABLE_MAX_ROWS } from "#shared/editor/extensions.ts";
 import { linkProblem, outsideHref } from "#shared/editor/links.ts";
 import type { Audience, MatchRow } from "#shared/pages.ts";
@@ -407,7 +408,7 @@ function useIcons(bar: RefObject<HTMLElement | null>, textStyles: RefObject<HTML
       );
     };
     lay();
-    return watchSize(el, lay);
+    return watchSize(el, () => flushSync(lay));
   }, [narrow, ...by]);
   return { way, least };
 }
@@ -424,9 +425,12 @@ const sides = (narrow: boolean): number => (narrow ? space(1) : 0);
  * but on a phone (`sides()`).
  */
 function IconRow({ narrow, way, least, children }: { narrow: boolean; children: ReactNode } & Icons) {
-  if (way === "scroll") return <OneRow apart={0}>{children}</OneRow>;
   const own = { "--bar-icon": `${least}px`, "--bar-part": way === "parted" ? "block" : "none" } as CSSProperties;
-  return <div style={{ ...buttonRow, ...own, flex: "0 0 auto", gap: 0, padding: `${space(1)}px ${sides(narrow)}px` }}>{children}</div>;
+  return (
+    <OneRow apart={0} wraps={way === "scroll" ? undefined : { ...own, gap: 0, padding: `${space(1)}px ${sides(narrow)}px` }}>
+      {children}
+    </OneRow>
+  );
 }
 
 /** An icon grows from the least width it may have, by which the rows break, to a whole target. */
@@ -440,9 +444,14 @@ const iconBox: CSSProperties = { flex: `1 1 var(--bar-icon, ${touch}px)`, minWid
  * buttons stand `apart`, and so much further that the row ends inside one
  * and never between two, which would look like the end. No more than 14 px
  * of that one's icon show there, so the fade leaves a quarter of it.
+ *
+ * With `wraps`, the look of a row that has the room, they wrap instead. The
+ * row stays the same element, so what has the focus in it keeps it, and a
+ * list open in it stays open, as a phone is turned on its side.
  */
-function OneRow({ apart, children }: { apart: number; children: ReactNode }) {
+function OneRow({ apart, wraps, children }: { apart: number; wraps?: CSSProperties | undefined; children: ReactNode }) {
   const row = useRef<HTMLDivElement>(null);
+  const scrolls = wraps === undefined;
   const [more, setMore] = useState(false);
   const [further, setFurther] = useState(0);
   const look = () => {
@@ -460,22 +469,32 @@ function OneRow({ apart, children }: { apart: number; children: ReactNode }) {
     setFurther(cutInside(buttons.map((b, i) => ({ at: space(1) + b.offsetLeft - first - i * given, wide: b.offsetWidth })), el.clientWidth));
   };
   useLayoutEffect(() => {
+    if (!scrolls) return;
     lay();
-    return watchSize(row.current!, lay);
-  }, [Children.count(children)]);
-  useLayoutEffect(look, [further]);
-  useEffect(() => watchSize(row.current!, look), []);
+    return watchSize(row.current!, () => flushSync(lay));
+  }, [scrolls, Children.count(children)]);
+  useLayoutEffect(look, [scrolls, further]);
+  useEffect(() => (scrolls ? watchSize(row.current!, look) : undefined), [scrolls]);
+  // What has the focus as the row comes to scroll may stand past its end.
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    if (scrolls && row.current?.contains(focused)) focused?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [scrolls, further]);
   return (
     // The room at its sides is also what a focus ring needs when the row scrolls to a button, which stands clear of the fade.
     <div
       ref={row}
-      data-scrolls-sideways=""
+      data-scrolls-sideways={scrolls ? "" : undefined}
       onScroll={look}
       // The browser leaves a button that is in view where it stands, in the fade too, when the keyboard comes to it.
       onFocus={(e) => {
-        if (e.target.matches(":focus-visible")) e.target.scrollIntoView({ block: "nearest", inline: "nearest" });
+        if (scrolls && e.target.matches(":focus-visible")) e.target.scrollIntoView({ block: "nearest", inline: "nearest" });
       }}
-      style={{ ...buttonRow, gap: apart + further, flex: "0 0 auto", minWidth: 0, flexWrap: "nowrap", overflowX: "auto", overscrollBehaviorX: "contain", scrollPaddingInline: `${space(1)}px ${fade}px`, maskImage: more ? `linear-gradient(to left, rgb(0 0 0 / 0.25), #000 ${fade}px)` : undefined }}
+      style={{
+        ...buttonRow,
+        flex: "0 0 auto",
+        ...(wraps ?? { minWidth: 0, gap: apart + further, flexWrap: "nowrap", overflowX: "auto", overscrollBehaviorX: "contain", scrollPaddingInline: `${space(1)}px ${fade}px`, maskImage: more ? `linear-gradient(to left, rgb(0 0 0 / 0.25), #000 ${fade}px)` : undefined }),
+      }}
     >
       {children}
     </div>

@@ -1216,6 +1216,61 @@ describe("the controls at every interface size", () => {
     assert.deepEqual([found.get("320 px at 100%")?.scrolls, found.get("360 px at 100%"), found.get("390 px at 100%")], [true, { rows: [6, 8], icon: 44, scrolls: false }, { rows: [7, 7], icon: 44, scrolls: false }]);
   });
 
+  for (const name of ["Text style", "Divider"])
+    test(`the text bar keeps its buttons, and the focus on ${name} in sight, as a phone is turned on its side and back and its letters grow`, async () => {
+      type El = { focus(): void; parentElement: El; children: ArrayLike<El>; hasAttribute(name: string): boolean; getBoundingClientRect(): { left: number; right: number } };
+      type Kept = { document: { activeElement: El | null }; kept: { row: El; controls: El[]; control: El } };
+      const { context, page } = await openContext(PHONE);
+      try {
+        await opened(page, "page-plain", 100);
+        await page.getByRole("textbox", { name: "Page text" }).locator("p").last().click();
+        const control = page.getByRole("toolbar", { name: "Formatting" }).getByLabel(name, { exact: true });
+        await control.evaluate((el) => {
+          const one = el as unknown as El;
+          one.focus();
+          (globalThis as unknown as Kept).kept = { row: one.parentElement, controls: Array.from(one.parentElement.children), control: one };
+        });
+        for (const [width, height, scale, scrolls] of [[320, 640, 100, true], [844, 390, 100, false], [390, 844, 100, false], [390, 844, 115, true], [844, 390, 115, false], [320, 640, 115, true]] as const) {
+          const where = `${width} px at ${scale}%`;
+          await lookFromAnotherTab(page, { scale, easyFont: false });
+          await page.setViewportSize({ width, height });
+          const row = () =>
+            page.evaluate(() => {
+              const { document: d, kept } = globalThis as unknown as Kept;
+              const { row, controls, control } = kept;
+              const [box, own] = [row.getBoundingClientRect(), control.getBoundingClientRect()];
+              return { scrolls: row.hasAttribute("data-scrolls-sideways"), same: controls.length === row.children.length && controls.every((one, i) => one === row.children[i]), focused: d.activeElement === control, seen: own.left >= box.left - 0.5 && own.right <= box.right + 0.5 };
+            });
+          await settledLook(page);
+          assert.deepEqual(await row(), { scrolls, same: true, focused: true, seen: true }, where);
+        }
+      } finally {
+        await context.close();
+      }
+    });
+
+  test("the text bar's icons are laid out anew in the frame after the bar has another width, and not one later", async () => {
+    type El = { closest(s: string): El; hasAttribute(name: string): boolean; parentElement: El };
+    type Win = { laid: Promise<boolean>; ResizeObserver: new (run: () => void) => { observe(el: El): void }; requestAnimationFrame(run: () => void): void };
+    const { context, page } = await openContext(PHONE);
+    try {
+      await opened(page, "page-plain", 100);
+      await page.getByRole("textbox", { name: "Page text" }).locator("p").last().click();
+      await page.getByRole("combobox", { name: "Text style" }).evaluate((el) => {
+        const w = globalThis as unknown as Win;
+        const row = (el as unknown as El).parentElement;
+        let told = 0;
+        // Told after the bar's own watch, and so in the frame after it too.
+        w.laid = new Promise((resolve) => new w.ResizeObserver(() => told++ > 0 && w.requestAnimationFrame(() => resolve(row.hasAttribute("data-scrolls-sideways")))).observe(row.closest("[role='toolbar']")));
+      });
+      await settledLook(page);
+      await page.setViewportSize({ width: 320, height: 640 });
+      assert.equal(await page.evaluate(() => (globalThis as unknown as Win).laid), true, "one row that scrolls");
+    } finally {
+      await context.close();
+    }
+  });
+
   test("the phone's bar is one row that scrolls sideways on a 320 px phone, and so are a table's buttons, each faded at its end while more come", async () => {
     const { context, page } = await openContext(SIZES[0]!);
     try {
