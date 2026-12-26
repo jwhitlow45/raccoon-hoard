@@ -140,7 +140,7 @@ describe("rooms", () => {
     const t = rooms();
     await t.rooms.open(CAMPAIGN, "a1", PAGE);
     await t.rooms.open(CAMPAIGN, "a1", "p2");
-    t.rooms.stop();
+    await t.rooms.stop();
     assert.equal(t.rooms.size, 0);
     assert.deepEqual(await t.rooms.open(CAMPAIGN, "a1", PAGE), { refused: "busy" });
     assert.equal(t.loads(), 2);
@@ -408,11 +408,63 @@ describe("a room's stores", () => {
     const rm = await opened(t.r);
     await opened(t.r, "p2");
     t.r.accepted(rm, edit("a1", 1, { body: false }));
-    const stopping = t.r.stop();
-    assert.equal(t.r.size, 1, "the room with nothing to store went at once");
-    await stopping;
+    await t.r.stop();
     assert.equal(t.r.size, 0);
+    assert.equal(t.asks.length, 1, "the room with nothing to store stored nothing");
     assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 1 }]]);
+  });
+
+  /** A task of `account` on the campaign's executor that holds it until `go()`, with `started` once it holds it. */
+  function holding(executors: Executors, account: string, then: () => void = () => undefined) {
+    let go = () => {};
+    let began = () => {};
+    const started = new Promise<void>((resolve) => {
+      began = resolve;
+    });
+    const done = executors.run(CAMPAIGN, account, 0, async () => {
+      began();
+      await new Promise<void>((resolve) => {
+        go = resolve;
+      });
+      then();
+    });
+    return { started, done, go: () => go() };
+  }
+
+  test("at shutdown a clean room waits for an edit in the middle of its task, holds it and stores it (LIVE-ASTRA-16)", async () => {
+    const t = storing();
+    const rm = await opened(t.r);
+    let held: boolean | null = null;
+    const editing = holding(t.executors, "a1", () => {
+      held = t.r.accepted(rm, edit("a1", 1, { body: false }));
+    });
+    await editing.started;
+    const stopping = t.r.stop();
+    editing.go();
+    await Promise.all([editing.done, stopping]);
+    assert.equal(held, true, "the room still held the edit, which may be answered accepted");
+    assert.equal(t.asks.length, 1, "the shutdown's store took it");
+    assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 1 }]]);
+    assert.equal(t.r.size, 0);
+  });
+
+  test("at shutdown an edit queued behind the shutdown's own turn finds its room gone, so it is never answered accepted (LIVE-ASTRA-16)", async () => {
+    const t = storing();
+    const rm = await opened(t.r);
+    // Another account's task holds the executor, so the shutdown's turn comes before the edit's, queued after it.
+    const other = holding(t.executors, "a2");
+    await other.started;
+    const stopping = t.r.stop();
+    let held: boolean | null = null;
+    const editing = t.executors.run(CAMPAIGN, "a1", 0, async () => {
+      held = t.r.accepted(rm, edit("a1", 1, { body: false }));
+    });
+    other.go();
+    await Promise.all([other.done, stopping, editing]);
+    assert.equal(held, false, "the room went in the shutdown's turn, before the edit's task started");
+    assert.equal(t.asks.length, 0);
+    assert.deepEqual(t.told, []);
+    assert.equal(t.r.size, 0);
   });
 
   test("at shutdown store an edit queued before it and applied after, with no timer of its own (EDIT-OPUS-26)", async () => {
