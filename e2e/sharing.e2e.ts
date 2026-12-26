@@ -339,6 +339,24 @@ describe("sharing a page, end to end", () => {
       }
     });
 
+    test(`Show more under a page's earlier changes gives the focus to the first change it brings, at ${size.width} px`, async () => {
+      const w = await campaignWithCast();
+      const made = await newPage(w.dm, w.id, "lore", "The long pier");
+      for (let i = 0; i < 7; i++) assert.equal((await api(w.dm, "POST", `/api/campaigns/${w.id}/pages/${made.id}/audience`, { audience: i % 2 === 0 ? "party" : "dms" })).status, 200);
+      const { context, page } = await open(size, `/c/${w.id}/pages/${made.id}`, w.dm);
+      try {
+        const picker = await openPicker(page, size, "The party sees this page", "The long pier");
+        await press(size, picker.getByRole("button", { name: "Earlier changes", exact: true }));
+        const rows = picker.getByRole("list", { name: "History" }).getByRole("listitem");
+        await rows.nth(4).waitFor();
+        assert.equal(await rows.count(), 5);
+        await press(size, picker.getByRole("button", { name: "Show more", exact: true }));
+        await waitFor("the sixth change with the focus", () => rows.nth(5).evaluate((el) => el === (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement) || null);
+      } finally {
+        await done(context);
+      }
+    });
+
     // The panel stands beside the text from 1,024 px.
     const beside = size.width >= 1024;
     test(`a player finds a page's facts ${beside ? "beside its text" : "between its title and its text, four of them and the rest on a tap"}, at ${size.width} px`, async () => {

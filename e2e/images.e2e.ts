@@ -449,7 +449,15 @@ describe("adding an image", () => {
       assert.equal(await editorOf(page).locator(".hoard-image-picture").getAttribute("alt"), "The harbor of Saltmere at dusk");
       // A tap selects it and shows its bar.
       await editorOf(page).locator(".hoard-image-picture").click();
-      await page.getByRole("button", { name: "Description" }).waitFor();
+      const description = page.getByRole("button", { name: "Description" });
+      await description.waitFor();
+      // Backing out of the field gives the focus back to what opened it.
+      for (const backOut of [() => page.getByRole("button", { name: "Cancel", exact: true }).click(), () => page.keyboard.press("Escape")]) {
+        await description.click();
+        await waitFor("the description focused", () => field.evaluate((el) => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement === el) || null);
+        await backOut();
+        await waitFor("the focus back on Description", () => description.evaluate((el) => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement === el) || null);
+      }
       await page.getByRole("button", { name: "Remove image" }).click();
       await saved(page);
       assert.deepEqual(await storedImages(made.id), []);

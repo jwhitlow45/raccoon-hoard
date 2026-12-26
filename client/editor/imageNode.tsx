@@ -1,5 +1,5 @@
 import { NodeViewWrapper, ReactNodeViewRenderer, useEditorState, type ReactNodeViewProps } from "@tiptap/react";
-import { useEffect, useId, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { HoardImage } from "#shared/editor/extensions.ts";
 import { cleanDescription } from "#shared/pages.ts";
 import { Add } from "../components/Add.tsx";
@@ -8,6 +8,7 @@ import { Foot } from "../components/Foot.tsx";
 import { fieldStyle } from "../components/Field.tsx";
 import { imageAttributes } from "../lib/imageAddress.ts";
 import { descriptionCount, IMAGE_WORDS } from "../lib/imageWords.ts";
+import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { color, font, gap, leading, space } from "../lib/theme.ts";
 import type { ImageFacts } from "./imageFacts.ts";
 import type { PastedImages } from "./pastedImages.ts";
@@ -82,6 +83,13 @@ function ImageView({ node, editor, selected, updateAttributes, deleteNode, deps 
     setDescribing(null);
     editor.commands.focus();
   };
+  // Backing out gives the focus back to what opened the field, or to the text where nothing there would open it again.
+  const opener = useRef<HTMLButtonElement>(null);
+  useOutcomeFocus(() => opener.current ?? editor.view.dom, describing === null);
+  const cancel = () => {
+    outcomeReplacesControl();
+    setDescribing(null);
+  };
   return (
     <NodeViewWrapper className="hoard-image" data-hoard-image={id}>
       {failed ? (
@@ -96,9 +104,9 @@ function ImageView({ node, editor, selected, updateAttributes, deleteNode, deps 
         // An Add's words stand 16 px under the picture, whose own target they keep clear of, selected or not.
         <div role="group" aria-label={IMAGE_WORDS.image} style={alt === "" ? { ...row, marginTop: gap.line } : row}>
           {alt === "" ? (
-            <Add onClick={() => setDescribing({ focus: true })}>{IMAGE_WORDS.addDescription}</Add>
+            <Add ref={opener} onClick={() => setDescribing({ focus: true })}>{IMAGE_WORDS.addDescription}</Add>
           ) : (
-            <Button onClick={() => setDescribing({ focus: true })}>{IMAGE_WORDS.description}</Button>
+            <Button ref={opener} onClick={() => setDescribing({ focus: true })}>{IMAGE_WORDS.description}</Button>
           )}
           {selected && (
             <Button
@@ -115,7 +123,7 @@ function ImageView({ node, editor, selected, updateAttributes, deleteNode, deps 
           )}
         </div>
       )}
-      {editable && describing !== null && <DescriptionField initial={alt} focus={describing.focus} save={save} cancel={() => setDescribing(null)} />}
+      {editable && describing !== null && <DescriptionField initial={alt} focus={describing.focus} save={save} cancel={cancel} />}
     </NodeViewWrapper>
   );
 }

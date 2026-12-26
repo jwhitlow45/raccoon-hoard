@@ -9,7 +9,7 @@ import { useBackShuts } from "../lib/navigation.ts";
 import type { PageStore } from "../lib/pageStore.ts";
 import type { ScreenSession } from "../lib/pageSession.ts";
 import { layoutBox, layoutView, safeArea, screenHeight, screenWidth, steadyHeight } from "../lib/scale.ts";
-import { useOutcomeFocus } from "../lib/outcomeFocus.ts";
+import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
 import { signedOut } from "../lib/session.ts";
 import { goesAlongCounts, notYetRoom, notYetWords, pageNewsWords, REVEAL_WORDS, staysWords } from "../lib/revealWords.ts";
 import { idsOf, sameAudience } from "../lib/audienceIds.ts";
@@ -309,16 +309,26 @@ export function HistoryList({ state, audience }: { state: SharingState; audience
 function History({ changes }: { changes: readonly HistoryChange[] }) {
   const [all, setAll] = useState(false);
   const shown = all ? changes : changes.slice(0, HISTORY_SHOWN);
+  // The first row that **Show more** brings takes the focus, since the button goes.
+  const brought = useRef<HTMLLIElement>(null);
+  useOutcomeFocus(brought, all);
   return (
     <>
       <ul aria-label="History" style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: gap.line, width: "100%", minWidth: 0 }}>
-        {shown.map((c) => (
-          <li key={c.id} style={{ ...muted, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body), overflowWrap: "anywhere" }}>
+        {shown.map((c, i) => (
+          <li key={c.id} ref={i === HISTORY_SHOWN ? brought : undefined} tabIndex={i === HISTORY_SHOWN ? -1 : undefined} style={{ ...muted, outline: "none", fontSize: font.small, lineHeight: wholeLine(font.small, leading.body), overflowWrap: "anywhere" }}>
             {historyLine(c)}
           </li>
         ))}
       </ul>
-      {!all && changes.length > HISTORY_SHOWN && <ShowMore onClick={() => setAll(true)} />}
+      {!all && changes.length > HISTORY_SHOWN && (
+        <ShowMore
+          onClick={() => {
+            outcomeReplacesControl();
+            setAll(true);
+          }}
+        />
+      )}
     </>
   );
 }
