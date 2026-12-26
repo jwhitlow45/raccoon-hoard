@@ -1,6 +1,7 @@
 import { narrows, widens, type Audience, type AudienceIds, type HistoryAudience, type HistoryChange, type PageAudience, type RevealItem } from "#shared/pages.ts";
 import { DOT } from "./dot.ts";
 import type { Audience as Look } from "./theme.ts";
+import { dayAndTimeWords } from "./when.ts";
 
 /**
  * The words of sharing a page and hiding it again
@@ -179,7 +180,7 @@ export function readsNow(item: PageAudience, page: PageAudience): PageAudience {
 
 /**
  * The picker's line as it opens: who can read it at this moment, then when
- * it was set so, "Now: Bree, Corin and you. Shared Dec 6, 9:41 pm · by Ash",
+ * it was set so, "Now: Bree, Corin and you. Shared Dec 6, 9:41 PM · by Ash",
  * and who may remember it when that change hid it from somebody, or an
  * older value where `value`, which the picker shows, was written since. It never
  * says that they have read it since then: an item's page may have been
@@ -195,7 +196,7 @@ export function readsNow(item: PageAudience, page: PageAudience): PageAudience {
  * a history without one can't.
  */
 export function nowWords({ set, reads, dmCount, past = null, value = null }: { set: PageAudience; reads: PageAudience | null; dmCount: number; past?: string | null; value?: StoredValue | null }, last: HistoryChange | null, none: string | null, now: Date = new Date()): string {
-  const own = past === null && reads !== null && ledTo(set, last) ? `${wentTo(last).gain === null ? "Hidden" : "Shared"} ${[historyWhen(last.at, now), madeBy(last)].join(DOT)}${mayRemember(last, value).map((words) => `. ${capital(words)}.`).join("")}` : null;
+  const own = past === null && reads !== null && ledTo(set, last) ? `${wentTo(last).gain === null ? "Hidden" : "Shared"} ${[dayAndTimeWords(last.at, now), madeBy(last)].join(DOT)}${mayRemember(last, value).map((words) => `. ${capital(words)}.`).join("")}` : null;
   const more = [none, own, past].filter((words) => words !== null);
   return `${whoNow(set, reads, dmCount)}${more.length === 0 ? "" : `. ${more.join(" ")}`}`;
 }
@@ -392,26 +393,15 @@ function idsOf(side: HistoryAudience): AudienceIds {
 }
 
 /**
- * When a change happened, as Appendix C writes it: "Dec 6, 9:41 pm", with
- * the year when it is not this one.
- */
-export function historyWhen(at: string, now: Date = new Date()): string {
-  const when = new Date(at);
-  const day = when.toLocaleDateString("en-US", when.getFullYear() === now.getFullYear() ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
-  const time = when.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(/\s?([AP])M$/i, (_, m: string) => ` ${m.toLowerCase()}m`);
-  return `${day}, ${time}`;
-}
-
-/**
- * A history row (Appendix C): "Shared with the party · Dec 6, 9:41 pm ·
- * Corin", "Hidden from Bree · Dec 7, 8:02 pm · by Ash · Bree may remember",
+ * A history row (Appendix C): "Shared with the party · Dec 6, 9:41 PM ·
+ * Corin", "Hidden from Bree · Dec 7, 8:02 PM · by Ash · Bree may remember",
  * or "by a former member" for a DM who left. A change from Bree to Corin
  * says both.
  */
 export function historyLine(change: HistoryChange, now: Date = new Date()): string {
   const { gain, lose } = wentTo(change);
   const what = [gain === null ? null : "party" in gain ? "Shared with the party" : `Shared with ${playersWords(gain.players)}`, lose === null ? null : gain === null ? `Hidden from ${lose}` : `hidden from ${lose}`].filter((w) => w !== null).join(" and ");
-  return [what, historyWhen(change.at, now), madeBy(change), ...mayRemember(change)].join(DOT);
+  return [what, dayAndTimeWords(change.at, now), madeBy(change), ...mayRemember(change)].join(DOT);
 }
 
 const madeBy = (change: HistoryChange) => `by ${change.by ?? AUDIENCE_WORDS.formerMember}`;

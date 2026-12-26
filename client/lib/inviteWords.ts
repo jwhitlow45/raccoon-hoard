@@ -5,6 +5,7 @@ import { ApiError } from "./api.ts";
 import { roleWord } from "./campaignWords.ts";
 import { DOT } from "./dot.ts";
 import { reloadAccount, signedOut } from "./session.ts";
+import { dayWords, timeWords } from "./when.ts";
 
 /**
  * The words of Day one's invite step, Members, the invite panel, the QR
@@ -96,20 +97,6 @@ export function roleHint(role: Role): string {
     case "dm":
       return "A DM reads and changes everything, your secrets included. A DM invite works for one person, as a link only.";
   }
-}
-
-/** "Dec 8", with the year when it is not this year's, in the browser's own language. */
-export function dayWords(iso: string, now: Date = new Date(), locale?: string): string {
-  const at = new Date(iso);
-  const sameYear = at.getFullYear() === now.getFullYear();
-  return at.toLocaleDateString(locale, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
-}
-
-/** "10:30 PM", or the day and the time when it is not today. */
-export function timeWords(iso: string, now: Date = new Date(), locale?: string): string {
-  const at = new Date(iso);
-  const time = at.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
-  return at.toDateString() === now.toDateString() ? time : `${dayWords(iso, now, locale)}, ${time}`;
 }
 
 function people(n: number): string {

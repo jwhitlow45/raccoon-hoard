@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ApiError } from "./api.ts";
-import { codeLine, dayWords, emailHint, emailSent, emailSlowedWords, fullWords, inviteCodeWords, inviteLinkLabel, inviteRefusal, INVITE_WORDS, inviteSummary, joinSlowedWords, madeWords, timeWords } from "./inviteWords.ts";
+import { codeLine, emailHint, emailSent, emailSlowedWords, fullWords, inviteCodeWords, inviteLinkLabel, inviteRefusal, INVITE_WORDS, inviteSummary, joinSlowedWords, madeWords } from "./inviteWords.ts";
+import { dayWords } from "./when.ts";
 
 /** The invite screens' words (docs/design/m2-campaigns.md, Appendix F). */
 
@@ -23,14 +24,6 @@ test("Day one's code line groups the code, and a row says its role, uses and cod
   assert.equal(inviteCodeWords({ codeExpiresAt: null, byEmail: false }), "No code");
   assert.equal(inviteCodeWords({ codeExpiresAt: SOON, byEmail: true }), "Sent by email");
   assert.match(inviteCodeWords({ codeExpiresAt: SOON, byEmail: false }), /^Code works until /);
-});
-
-test("days carry the year only when it is not this year's, and times the day only when it is not today", () => {
-  const now = new Date(2026, 11, 1, 12);
-  assert.equal(dayWords(new Date(2026, 11, 8, 9).toISOString(), now, "en-US"), "Dec 8");
-  assert.equal(dayWords(new Date(2027, 0, 3, 9).toISOString(), now, "en-US"), "Jan 3, 2027");
-  assert.equal(timeWords(new Date(2026, 11, 1, 22, 30).toISOString(), now, "en-US"), "10:30 PM");
-  assert.equal(timeWords(new Date(2026, 11, 2, 9, 5).toISOString(), now, "en-US"), "Dec 2, 9:05 AM");
 });
 
 test("each limit at Join has its own words, and a full campaign says the server's number", () => {

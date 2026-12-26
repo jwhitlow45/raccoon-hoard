@@ -328,7 +328,7 @@ describe("sharing a page, end to end", () => {
         await history.getByRole("listitem").first().filter({ hasText: /^Hidden from Bree ·\s/ }).waitFor();
         const lines = await history.getByRole("listitem").allTextContents();
         assert.equal(lines.length, 3);
-        assert.match(lines[0]!, /^Hidden from Bree ·\s[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [ap]m ·\sby Ash ·\sBree may remember$/);
+        assert.match(lines[0]!, /^Hidden from Bree ·\s[A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2}\s[AP]M ·\sby Ash ·\sBree may remember$/);
         assert.match(lines[1]!, /^Hidden from everyone but 5 players ·\s.* ·\sby Ash ·\severyone but 5 players may remember$/);
         assert.match(lines[2]!, /^Shared with the party ·\s.* ·\sby Ash$/);
         await layoutOk(page, size, "history", { dialog: true });

@@ -13,7 +13,6 @@ import {
   choiceRoom,
   doneWords,
   historyLine,
-  historyWhen,
   itemInWords,
   nowWords,
   onceRestored,
@@ -27,6 +26,7 @@ import {
   undoneWords,
   whoSeesWords,
 } from "./audienceWords.ts";
+import { dayAndTimeWords } from "./when.ts";
 
 /** The words of sharing a page and hiding it again (docs/design/m4-audiences.md, Appendix C). */
 
@@ -167,17 +167,18 @@ test("the picker's button says what it does and to whom, and counts those it cha
 test("who sees it now and when it was set so, by the change that led there, and what a history without one can't say", () => {
   const now = new Date(2026, 11, 24, 12, 0);
   const at = new Date(2026, 11, 23, 2, 15).toISOString();
+  const when = dayAndTimeWords(at, now);
   const none = { kind: "dms" as const, readers: [] };
   const change = (to: HistoryChange["to"], by: string | null = "Ash"): HistoryChange => ({ id: "h", item: "page", at, by, from: none, to });
   const readers = [bree, corin];
   /** The page's own line, or an item's whose page lets everyone read it. */
   const of = (set: PageAudience, dmCount = 1) => ({ set, reads: set, dmCount });
-  assert.equal(nowWords(of({ kind: "chosen", readers }), change({ kind: "chosen", readers: [corin, bree] }), null, now), "Now: Bree, Corin and you. Shared Dec 23, 2:15 am ·\u00a0by Ash");
+  assert.equal(nowWords(of({ kind: "chosen", readers }), change({ kind: "chosen", readers: [corin, bree] }), null, now), `Now: Bree, Corin and you. Shared ${when} ·\u00a0by Ash`);
   assert.equal(nowWords(of({ kind: "chosen", readers: [bree] }), null, null, now), "Now: Bree and you");
   assert.equal(nowWords(of({ kind: "chosen", readers: [ash, bree, corin] }), null, null, now), "Now: Ash, Bree, Corin and you");
   assert.equal(nowWords(of({ kind: "chosen", readers: [ash, bree, corin, { id: "d", displayName: "Dana" }] }), null, null, now), "Now: 4 players and you");
-  assert.equal(nowWords(of({ kind: "party", readers: [] }), change({ kind: "party", readers: [] }, null), null, now), "Now: everyone in the campaign. Shared Dec 23, 2:15 am ·\u00a0by a former member");
-  assert.equal(nowWords(of(none), { ...change(none), from: { kind: "chosen", readers: [bree] } }, null, now), "Now: only you. Hidden Dec 23, 2:15 am ·\u00a0by Ash. Bree may remember.", "hidden again");
+  assert.equal(nowWords(of({ kind: "party", readers: [] }), change({ kind: "party", readers: [] }, null), null, now), `Now: everyone in the campaign. Shared ${when} ·\u00a0by a former member`);
+  assert.equal(nowWords(of(none), { ...change(none), from: { kind: "chosen", readers: [bree] } }, null, now), `Now: only you. Hidden ${when} ·\u00a0by Ash. Bree may remember.`, "hidden again");
   assert.equal(nowWords(of(none), null, AUDIENCE_WORDS.notShared, now), "Now: only you. Not shared yet.");
   assert.equal(nowWords(of({ kind: "chosen", readers }), change({ kind: "party", readers: [] }), null, now), "Now: Bree, Corin and you", "a change that led elsewhere tells nothing of now");
   // Every DM reads it, so a campaign with more than one names them.
@@ -216,9 +217,10 @@ test("the line tells when the sharing changed, and never since when somebody rea
   const set = { kind: "chosen" as const, readers: [bree] };
   // Shared on Dec 22, while only the DMs read its page, and the page two days later.
   const last: HistoryChange = { id: "h", item: "secret", at: new Date(2026, 11, 22, 21, 41).toISOString(), by: "Ash", from: only, to: set };
-  assert.equal(nowWords({ set, reads: readsNow(set, set), dmCount: 1 }, last, null, now), "Now: Bree and you. Shared Dec 22, 9:41 pm ·\u00a0by Ash");
-  assert.equal(nowWords({ set: only, reads: only, dmCount: 1 }, { ...last, from: set, to: only }, null, now), "Now: only you. Hidden Dec 22, 9:41 pm ·\u00a0by Ash. Bree may remember.");
-  assert.equal(nowWords({ set, reads: set, dmCount: 1 }, { ...last, from: { kind: "chosen", readers: [corin] } }, null, now), "Now: Bree and you. Shared Dec 22, 9:41 pm ·\u00a0by Ash. Corin may remember.");
+  const when = dayAndTimeWords(last.at, now);
+  assert.equal(nowWords({ set, reads: readsNow(set, set), dmCount: 1 }, last, null, now), `Now: Bree and you. Shared ${when} ·\u00a0by Ash`);
+  assert.equal(nowWords({ set: only, reads: only, dmCount: 1 }, { ...last, from: set, to: only }, null, now), `Now: only you. Hidden ${when} ·\u00a0by Ash. Bree may remember.`);
+  assert.equal(nowWords({ set, reads: set, dmCount: 1 }, { ...last, from: { kind: "chosen", readers: [corin] } }, null, now), `Now: Bree and you. Shared ${when} ·\u00a0by Ash. Corin may remember.`);
   assert.equal(nowWords({ set, reads: set, dmCount: 1 }, null, AUDIENCE_WORDS.sharedBeforeHistory, now), "Now: Bree and you. Shared before the history kept.");
 });
 
@@ -287,24 +289,18 @@ test("a picked Player who left: by name when the picker named them, else without
   assert.equal(pickedGoneWords(["b", "z"], names), "Some players you picked aren't players here any more. Pick again.");
 });
 
-test("when a change happened: the day and the time, with the year when it is not this one", () => {
-  const now = new Date(2026, 11, 7, 12, 0);
-  assert.equal(historyWhen(new Date(2026, 11, 6, 21, 41).toISOString(), now), "Dec 6, 9:41 pm");
-  assert.equal(historyWhen(new Date(2026, 0, 2, 8, 5).toISOString(), now), "Jan 2, 8:05 am");
-  assert.equal(historyWhen(new Date(2025, 11, 6, 21, 41).toISOString(), now), "Dec 6, 2025, 9:41 pm");
-});
-
 test("a history row: what changed, when, who, and who may remember", () => {
   const now = new Date(2026, 11, 7, 12, 0);
   const at = new Date(2026, 11, 6, 21, 41).toISOString();
+  const when = dayAndTimeWords(at, now);
   const change = (from: HistoryChange["from"], to: HistoryChange["to"], by: string | null = "Corin"): HistoryChange => ({ id: "h", item: "page", at, by, from, to });
   const none = { kind: "dms" as const, readers: [] };
   const theParty = { kind: "party" as const, readers: [] };
-  assert.equal(historyLine(change(none, theParty), now), "Shared with the party ·\u00a0Dec 6, 9:41 pm ·\u00a0by Corin");
-  assert.equal(historyLine(change(none, { kind: "chosen", readers: [bree] }), now), "Shared with Bree ·\u00a0Dec 6, 9:41 pm ·\u00a0by Corin");
-  assert.equal(historyLine(change({ kind: "chosen", readers: [bree] }, none, "Ash"), now), "Hidden from Bree ·\u00a0Dec 6, 9:41 pm ·\u00a0by Ash ·\u00a0Bree may remember");
-  assert.equal(historyLine(change(theParty, none), now), "Hidden from the party ·\u00a0Dec 6, 9:41 pm ·\u00a0by Corin ·\u00a0the party may remember");
-  assert.equal(historyLine(change({ kind: "chosen", readers: [bree] }, { kind: "chosen", readers: [corin] }), now), "Shared with Corin and hidden from Bree ·\u00a0Dec 6, 9:41 pm ·\u00a0by Corin ·\u00a0Bree may remember");
-  assert.equal(historyLine(change(theParty, none, null), now), "Hidden from the party ·\u00a0Dec 6, 9:41 pm ·\u00a0by a former member ·\u00a0the party may remember");
-  assert.equal(historyLine(change({ kind: "chosen", readers: [{ id: "z", displayName: null }] }, none), now), "Hidden from a former member ·\u00a0Dec 6, 9:41 pm ·\u00a0by Corin ·\u00a0a former member may remember");
+  assert.equal(historyLine(change(none, theParty), now), `Shared with the party ·\u00a0${when} ·\u00a0by Corin`);
+  assert.equal(historyLine(change(none, { kind: "chosen", readers: [bree] }), now), `Shared with Bree ·\u00a0${when} ·\u00a0by Corin`);
+  assert.equal(historyLine(change({ kind: "chosen", readers: [bree] }, none, "Ash"), now), `Hidden from Bree ·\u00a0${when} ·\u00a0by Ash ·\u00a0Bree may remember`);
+  assert.equal(historyLine(change(theParty, none), now), `Hidden from the party ·\u00a0${when} ·\u00a0by Corin ·\u00a0the party may remember`);
+  assert.equal(historyLine(change({ kind: "chosen", readers: [bree] }, { kind: "chosen", readers: [corin] }), now), `Shared with Corin and hidden from Bree ·\u00a0${when} ·\u00a0by Corin ·\u00a0Bree may remember`);
+  assert.equal(historyLine(change(theParty, none, null), now), `Hidden from the party ·\u00a0${when} ·\u00a0by a former member ·\u00a0the party may remember`);
+  assert.equal(historyLine(change({ kind: "chosen", readers: [{ id: "z", displayName: null }] }, none), now), `Hidden from a former member ·\u00a0${when} ·\u00a0by Corin ·\u00a0a former member may remember`);
 });
