@@ -433,6 +433,16 @@ describe("the typed flag", () => {
     );
     assert.deepEqual(flags((w) => (assert.ok(w.type(A, "body", 0, 1, "x")), w.copy(A, "body", 1, 0, 2), assert.ok(w.paste(A, "body", 1, 0)))), [false], "typing and a paste sent together");
   });
+
+  test("counts a word up to 40 letters, and up to 10 in a script written without spaces (D-261225-37, LIVE-ASTRA-15)", () => {
+    const typing = (word: string) => flags((w) => assert.ok(w.type(A, "body", 0, 1, word)));
+    assert.deepEqual(typing("x".repeat(40)), [true], "40 Latin letters");
+    assert.deepEqual(typing("x".repeat(41)), [false], "41 Latin letters");
+    assert.deepEqual(typing("\u4e00".repeat(10)), [true], "10 Han letters");
+    assert.deepEqual(typing("\u4e00".repeat(11)), [false], "11 Han letters");
+    assert.deepEqual(typing("\u0e01".repeat(11)), [false], "11 Thai letters");
+    assert.deepEqual(typing(`x\u3000y`), [false], "two words apart by an ideographic space, which is white space too");
+  });
 });
 
 describe("the relay numbers (D-261225-36)", () => {
