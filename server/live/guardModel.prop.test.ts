@@ -8,10 +8,12 @@ import { newGuard, World } from "./guardModel.ts";
  * The guard of D-261225-33 over any interleaving of what tabs do in a
  * collecting room: typing, splits, joins, drags, cuts, copies, pastes,
  * undo and redo, every secret action, going offline and back, records
- * aging out, and copies' edits. The claim: no word made secret stands in
+ * aging out, copies' edits, and corrections the room writes into an edit. The claim: no word made secret stands in
  * public unless somebody copied it (docs/design/m5-coediting.md, section
  * 5.5). A reload forgets the marks, the limit the note names, so with
- * reloads a fault counts only where a reload dropped one.
+ * reloads a fault counts only where a reload dropped one. Tabs of one
+ * device share its clipboard, and a tab's own reload draws it a new key
+ * (EDIT-OPUS-11).
  */
 
 const KINDS = [
@@ -38,6 +40,8 @@ const KINDS = [
   ["offline", 1],
   ["online", 1],
   ["later", 1],
+  ["correct", 1],
+  ["reloadTab", 0],
 ] as const;
 type Kind = (typeof KINDS)[number][0] | "reload";
 type Op = { kind: Kind; tab: number; a: number; b: number; c: number; d: number };
@@ -86,11 +90,13 @@ function step(w: World, op: Op): void {
     case "online": w.online(t); break;
     case "later": w.later(op.a % 4 === 0 ? 130_000 : 1_000); break;
     case "reload": w.reload(); break;
+    case "reloadTab": w.reloadTab(t); break;
+    case "correct": w.correctNext(t, op.b); break;
   }
 }
 
-function play(tabs: number, list: readonly Op[]): World {
-  const w = new World({ guard: newGuard, tabs, body: ["ab", "cdef", "gh", "ijk", "lm"], secrets: { s1: ["xy", "zw"] } });
+function play(tabs: number, list: readonly Op[], devices?: number[]): World {
+  const w = new World({ guard: newGuard, tabs, body: ["ab", "cdef", "gh", "ijk", "lm"], secrets: { s1: ["xy", "zw"] }, ...(devices ? { devices } : {}) });
   for (const op of list) {
     step(w, { ...op, tab: op.tab % tabs });
     if (w.bad.length > 0) break;
@@ -98,9 +104,9 @@ function play(tabs: number, list: readonly Op[]): World {
   return w;
 }
 
-function claim(tabs: number) {
+function claim(tabs: number, devices?: number[]) {
   return (list: Op[]) => {
-    const w = play(tabs, list);
+    const w = play(tabs, list, devices);
     assert.deepEqual(w.bad, [], w.log.join("\n"));
     assert.ok(w.drain(), "the room settles");
     assert.deepEqual(w.bad, [], w.log.join("\n"));
@@ -125,21 +131,25 @@ test("three tabs never leave a word made secret in public unless one copied it",
 /**
  * Two tabs that cut the same words at once, one then pasting its copy
  * and making it secret while the other brings its copy back, by a paste,
- * an undo, or a paste sent with typing: the holder's way back is what the
- * mark is for (ruling 32), and random lists reach the race too seldom to
- * test the typed flag. Random ops stand between the steps.
+ * an undo, or a paste sent with typing: that way back is what the mark is
+ * for (ruling 32), and random lists reach the race too seldom to test the
+ * typed flag. Random ops stand between the steps. With `device`, tab 1's
+ * person brings the words back from tab 2 on the same device, or from
+ * tab 1 once it reloaded under a new key (EDIT-OPUS-11).
  */
-function holderPastes(): fc.Arbitrary<Op[]> {
+function holderPastes(device = false): fc.Arbitrary<Op[]> {
   const n = fc.nat();
   const noise = fc.array(fc.tuple(fc.nat({ max: 15 }), ops(UNDO).map((l) => l[0]!)), { maxLength: 12 });
-  return fc.tuple(n, n, n, n, n, n, n, fc.nat({ max: 3 }), fc.nat({ max: 3 }), fc.boolean(), fc.nat({ max: 2 }), noise).map(([b, c, d, p, q, r, s, early, late, aFirst, back, extra]) => {
+  return fc.tuple(n, n, n, n, n, n, n, fc.nat({ max: 3 }), fc.nat({ max: 3 }), fc.boolean(), fc.nat({ max: 2 }), noise, fc.boolean()).map(([b, c, d, p, q, r, s, early, late, aFirst, back, extra, reload]) => {
     const at = (kind: Kind, tab: number, x = 0, y = 0, z = 0): Op => ({ kind, tab, a: 0, b: x, c: y, d: z });
+    const from = device && !reload ? 2 : 1;
     const steps: Op[][] = [
       [at("cut", 0, b, c, d), at("cut", 1, b, c, d)],
       [at("send", 0), at("send", 1)],
       aFirst ? [at("process", 0), at("process", 1)] : [at("process", 1), at("process", 0)],
-      [...Array.from({ length: early + 1 }, () => at("deliver", 0)), ...Array.from({ length: early + 1 }, () => at("deliver", 1))],
-      [...[[at("paste", 1, q, r)], [at("undo", 1)], [at("type", 1, q, r), at("paste", 1, q, r)]][back]!, at("send", 1), at("process", 1)],
+      [...Array.from({ length: early + 1 }, () => at("deliver", 0)), ...Array.from({ length: early + 1 }, () => at("deliver", 1)), ...(device ? Array.from({ length: early + 1 }, () => at("deliver", 2)) : [])],
+      device && reload ? [at("reloadTab", 1), at("send", 1), at("process", 1), at("deliver", 1)] : [],
+      [...[[at("paste", from, q, r)], [at("undo", from)], [at("type", from, q, r), at("paste", from, q, r)]][back]!, at("send", from), at("process", from)],
       [...Array.from({ length: late }, () => at("deliver", 0))],
       [at("paste", 0, p, s), at("makeSecret", 0, p, 1, 0), at("send", 0), at("process", 0)],
     ];
@@ -152,8 +162,16 @@ function holderPastes(): fc.Arbitrary<Op[]> {
   });
 }
 
-test("a holder who brings back words two tabs cut at once never leaves a word made secret in public", () => {
+test("a tab that brings back words two tabs cut at once never leaves a word made secret in public", () => {
   holds(fc.property(holderPastes(), claim(2)), 400);
+});
+
+test("nor does another tab of the same device, nor the cutting tab once reloaded (EDIT-OPUS-11)", () => {
+  holds(fc.property(holderPastes(true), claim(3, [0, 1, 1])), 400);
+});
+
+test("three tabs on two devices, which reload between a cut and a paste, never leave a word made secret in public unless one copied it", () => {
+  holds(fc.property(ops({ ...UNDO, reloadTab: 3 }), claim(3, [0, 1, 1])), 300);
 });
 
 test("with reloads, a word made secret stands in public only where a reload forgot a mark", () => {

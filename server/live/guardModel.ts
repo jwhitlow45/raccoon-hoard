@@ -5,8 +5,8 @@ import * as Y from "yjs";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { type DeleteSet, secretAction, type SecretAction } from "#shared/live/secretAction.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
-import { actionDocs, checkCopy, type DocMark, GuardRecords, markAfter, tookDocs } from "./guard.ts";
-import { collect, makeScratch, sameAsRoom, type Scratch } from "./scratch.ts";
+import { actionDocs, checkCopy, type DocMark, GuardRecords, markAfter, readMark, tookDocs } from "./guard.ts";
+import { collect, makeScratch, ROOM_ORIGIN, sameAsRoom, type Scratch } from "./scratch.ts";
 
 /*
  * A model of real tabs editing one DM's page through a room, for the tests
@@ -72,8 +72,8 @@ export type GuardInput = {
 export type ModelGuard = {
   meet(sub: number, last: number): void;
   leave(sub: number): void;
-  /** The answer, and how to keep the relay's record once the room has applied it. */
-  check(input: GuardInput): { answer: Answer; commit(numbers: ReadonlyArray<readonly [number, number]>): void };
+  /** The answer, and how to keep the relay's record once the room has applied it, with whether the room wrote into its scratch. */
+  check(input: GuardInput): { answer: Answer; commit(numbers: ReadonlyArray<readonly [number, number]>, roomWrote: boolean): void };
   /** What an applied edit does to its document's mark, or null for a guard that keeps none. */
   marks: ((part: GuardPart, from: number, seen: number, sub: number) => "set" | "move" | null) | null;
 };
@@ -87,18 +87,18 @@ export const newGuard: GuardFactory = (now) => {
     meet: (sub, last) => records.meet(sub, last),
     leave: (sub) => records.leave(sub),
     marks: (p, from, seen, sub) =>
-      markAfter({ room: p.room!, deletions: p.deletions, gains: p.gains, from, sawMark: p.mark === null || records.saw(sub, from, seen, p.mark.relay.get(sub) ?? 0), update: p.update, base: p.base, mark: p.mark, typed: p.typed }),
+      markAfter(readMark({ room: p.room!, deletions: p.deletions, sawMark: p.mark === null || records.saw(sub, from, seen, p.mark.relay.get(sub) ?? 0), update: p.update, base: p.base, mark: p.mark, typed: p.typed })),
     check(input) {
       const took = tookDocs(input.action);
       const changed = input.parts.filter((p) => p.room !== null && !sameAsRoom(p.room, p.scratch)).map((p) => p.doc);
       const answer: Answer = input.copy
         ? checkCopy(
-            input.parts.filter((p) => p.room !== null).map((p) => ({ doc: p.doc, room: p.room!, update: p.update, base: p.base!, own: p.own!, secretRev: p.secretRev, mark: p.mark, from: input.from, gains: p.gains, typed: p.typed })),
+            input.parts.filter((p) => p.room !== null).map((p) => ({ doc: p.doc, room: p.room!, update: p.update, base: p.base!, own: p.own!, secretRev: p.secretRev, mark: p.mark, gains: p.gains, typed: p.typed })),
             input.rev,
             input.action === null ? null : actionDocs(input.action),
           )
         : records.checkLive({ sub: input.sub, seen: input.seen, last: input.last, from: input.from, docs: input.parts.map((p) => p.doc), took });
-      return { answer, commit: (numbers) => records.record({ from: input.from, numbers, changed, took }) };
+      return { answer, commit: (numbers, roomWrote) => records.record({ from: roomWrote ? 0 : input.from, numbers, changed, took }) };
     },
   };
 };
@@ -141,8 +141,15 @@ type ToTab =
 /** What a tab cut or copied, with the revision it knew then: pasted after a secret action it learned of since, the words are the person's copy. */
 type Clipboard = { chars: string; cut: boolean; pasted: number; doc: string; rev: number };
 
+/** A device, whose one clipboard every tab on it cuts to and pastes from, a reloaded tab too (EDIT-OPUS-11). */
+type Device = { clipboard: Clipboard | null };
+
 class Tab {
+  /** Its place in the world, for the log. */
   readonly id: number;
+  /** The key the room knows it by, which a reload draws anew, as a browser tab draws a new one. */
+  key: number;
+  readonly device: Device;
   serial = 0;
   readonly docs = new Map<string, Y.Doc>();
   readonly undo = new Map<string, Y.UndoManager>();
@@ -159,10 +166,19 @@ class Tab {
   readonly edits = new Map<number, { changes: number[]; copy: boolean; action: boolean }>();
   readonly outbox: ToRoom[] = [];
   readonly inbox: ToTab[] = [];
-  clipboard: Clipboard | null = null;
 
-  constructor(id: number) {
+  constructor(id: number, device: Device) {
     this.id = id;
+    this.key = id;
+    this.device = device;
+  }
+
+  get clipboard(): Clipboard | null {
+    return this.device.clipboard;
+  }
+
+  set clipboard(clip: Clipboard | null) {
+    this.device.clipboard = clip;
   }
 
   /** Whether the tab takes no change now: a secret action it sent waits for its answer while connected. */
@@ -190,6 +206,15 @@ export type WorldOptions = {
   /** The body's paragraphs, each a string of characters no other paragraph uses. */
   body: string[];
   secrets?: Record<string, string[]>;
+  /** The device each tab runs on, by index, whose clipboard its tabs share. Each tab has its own by default. */
+  devices?: number[];
+  /**
+   * Counts a word a change made stand twice in its own tab's view as
+   * moved, not copied. D-261225-33 left such words to their writer's
+   * choice. The guard refuses those orders since EDIT-OPUS-12, so a strict
+   * world catches a guard that leaves the words twice.
+   */
+  strict?: boolean;
   /**
    * A room that numbers and records each subscription's third relay but
    * never sends it, as a fault in the room would, so the tab sees a number
@@ -211,11 +236,14 @@ export class World {
   readonly counts = emptyCounts();
   /** Relays whose number was not the tab's last one plus one, each of which the tab met as a lost connection. */
   skipped = 0;
+  /** The body block the room rewrites in each tab's next edit it applies, by the tab's place. */
+  readonly #corrections = new Map<number, number>();
   /** Whether a reload dropped a mark before the first fault, the limit the note names. */
   markLost = false;
   readonly tabs: Tab[];
   readonly #factory: GuardFactory;
   readonly #skip: boolean;
+  readonly #strict: boolean;
   #guard: ModelGuard;
   readonly #docs = new Map<string, Y.Doc>();
   readonly #deleted = new Set<string>();
@@ -227,6 +255,7 @@ export class World {
   #rev = 0;
   #relayNo = 0;
   #subKeys = 0;
+  #tabKeys: number;
   #changes = 0;
   #words = 0x4e00;
   #now = 0;
@@ -234,10 +263,18 @@ export class World {
   constructor(opts: WorldOptions) {
     this.#factory = opts.guard;
     this.#skip = opts.skip ?? false;
+    this.#strict = opts.strict ?? false;
     this.#guard = opts.guard(() => this.#now);
     this.#docs.set("body", seeded(opts.body));
     for (const [id, paragraphs] of Object.entries(opts.secrets ?? {})) this.#docs.set(id, seeded(paragraphs));
-    this.tabs = Array.from({ length: opts.tabs }, (_, i) => new Tab(i + 1));
+    const devices = new Map<number, Device>();
+    const deviceOf = (i: number) => {
+      const d = opts.devices?.[i] ?? -1 - i;
+      if (!devices.has(d)) devices.set(d, { clipboard: null });
+      return devices.get(d)!;
+    };
+    this.tabs = Array.from({ length: opts.tabs }, (_, i) => new Tab(i + 1, deviceOf(i)));
+    this.#tabKeys = opts.tabs;
     for (const tab of this.tabs) {
       const sub = this.#openSub(tab);
       tab.sub = sub.key;
@@ -577,6 +614,30 @@ export class World {
     this.log.push(`tab ${t} online`);
   }
 
+  /**
+   * F5: the tab's undo stacks go, and it comes back under a new key as the
+   * room's newly met tab, its device copy (its documents and unanswered
+   * changes) and its device's clipboard kept.
+   */
+  reloadTab(t: number): void {
+    const tab = this.tabs[t]!;
+    const online = tab.online;
+    this.offline(t);
+    for (const manager of tab.undo.values()) manager.clear();
+    tab.key = ++this.#tabKeys;
+    this.log.push(`tab ${t} reloads as key ${tab.key}`);
+    if (online) this.online(t);
+  }
+
+  /**
+   * The room's next pass of tab `t`'s edit that changes the body writes
+   * block `block`'s words anew under the room's client, as a correction
+   * that drops a mention between two texts does (section 5.7).
+   */
+  correctNext(t: number, block: number): void {
+    this.#corrections.set(t, block);
+  }
+
   later(ms: number): void {
     this.#now += ms;
   }
@@ -694,11 +755,11 @@ export class World {
       typed: msg.typed === true,
     }));
     const marking = this.#guard.marks === null ? [] : parts.flatMap((p) => {
-      const kind = this.#guard.marks!(p, tab.id, msg.seen, msg.sub);
+      const kind = this.#guard.marks!(p, tab.key, msg.seen, msg.sub);
       return kind === null ? [] : [{ p, kind }];
     });
     if (nothing && msg.copy) {
-      this.#mark(marking, this.#numbersNow(), tab.id);
+      this.#mark(marking, this.#numbersNow());
       destroy();
       tab.inbox.push({ t: "accepted", n: msg.n });
       return;
@@ -711,7 +772,7 @@ export class World {
       added.map((a) => a.id),
       deleted,
     );
-    const { answer, commit } = this.#guard.check({ copy: msg.copy, from: tab.id, sub: msg.sub, seen: msg.seen, last: this.#subs.get(msg.sub)?.no ?? 0, rev: msg.rev, parts, action });
+    const { answer, commit } = this.#guard.check({ copy: msg.copy, from: tab.key, sub: msg.sub, seen: msg.seen, last: this.#subs.get(msg.sub)?.no ?? 0, rev: msg.rev, parts, action });
     this.counts[`${msg.copy ? "copy" : "live"}${action === null ? "" : "Action"}` as keyof Counts][answer]++;
     this.log.push(`room ${answer} tab ${tab.id - 1}'s ${msg.copy ? "copy " : ""}edit ${msg.n}${action === null ? "" : " (action)"} of ${[...msg.parts.map((p) => p.doc), ...added.map((a) => `+${a.id}`), ...deleted.map((d) => `-${d}`)].join(",")}`);
     if (answer !== "pass") {
@@ -719,10 +780,18 @@ export class World {
       return this.#refuse(tab, msg, answer);
     }
     if (nothing) {
-      this.#mark(marking, this.#numbersNow(), tab.id);
+      this.#mark(marking, this.#numbersNow());
       destroy();
       tab.inbox.push({ t: "accepted", n: msg.n });
       return;
+    }
+    const fix = this.#corrections.get(tab.id - 1);
+    const bodyScratch = scratches.get("body");
+    let roomWrote = false;
+    if (fix !== undefined && bodyScratch !== undefined) {
+      this.#corrections.delete(tab.id - 1);
+      roomWrote = rewriteBlock(bodyScratch, fix);
+      if (roomWrote) this.log.push(`room rewrites block ${fix} of tab ${tab.id - 1}'s edit ${msg.n}`);
     }
     const relayParts: Array<{ doc: string; update: Uint8Array }> = [];
     for (const p of parts) {
@@ -756,8 +825,8 @@ export class World {
     const open = [...this.#subs.values()].filter((s) => s.open);
     // Each subscription's own next number, which the relay carries and its record keeps (D-261225-36).
     const numbers = open.map((s) => [s.key, ++s.no] as const);
-    this.#mark(marking, new Map(numbers), tab.id);
-    commit(numbers);
+    this.#mark(marking, new Map(numbers));
+    commit(numbers, roomWrote);
     for (const s of open) if (!(this.#skip && s.no === 3)) s.tab.inbox.push({ t: "relay", no: s.no, parts: relayParts, added: addedStates, deleted, rev: action === null ? null : this.#rev, took: action === null ? [] : [...action.takes.keys()] });
     tab.inbox.push({ t: "accepted", n: msg.n });
     this.#claim(`after tab ${tab.id - 1}'s edit ${msg.n}`);
@@ -769,12 +838,10 @@ export class World {
   }
 
   /** Sets or moves each document's mark to the room's state now, as of the relay numbered `no` on each subscription. */
-  #mark(marking: ReadonlyArray<{ p: GuardPart; kind: "set" | "move" }>, no: ReadonlyMap<number, number>, from: number): void {
-    for (const { p, kind } of marking) {
+  #mark(marking: ReadonlyArray<{ p: GuardPart }>, no: ReadonlyMap<number, number>): void {
+    for (const { p } of marking) {
       if (!this.#docs.has(p.doc)) continue;
-      const holders = new Set(this.#marks.get(p.doc)?.holders ?? []);
-      if (kind === "set") holders.add(from);
-      this.#marks.set(p.doc, { sv: Y.decodeStateVector(Y.encodeStateVector(this.#docs.get(p.doc)!)), relay: no, holders });
+      this.#marks.set(p.doc, { sv: Y.decodeStateVector(Y.encodeStateVector(this.#docs.get(p.doc)!)), relay: no });
     }
   }
 
@@ -903,7 +970,7 @@ export class World {
     const before = viewCounts(tab);
     run();
     for (const off of offs) off();
-    for (const [c, n] of viewCounts(tab)) if (n > 1 && n > (before.get(c) ?? 0)) this.#copied.add(c);
+    if (!this.#strict) for (const [c, n] of viewCounts(tab)) if (n > 1 && n > (before.get(c) ?? 0)) this.#copied.add(c);
     const parts = new Map<string, { update: Uint8Array; pre: Y.Snapshot; own: DeleteSet }>();
     for (const [id, cap] of caps) if (cap.updates.length > 0) parts.set(id, { update: Y.mergeUpdates(cap.updates), pre: cap.pre, own: Y.mergeDeleteSets(cap.deletions) });
     if (parts.size === 0 && (action === null || (action.added.size === 0 && action.deleted.length === 0))) return false;
@@ -1065,6 +1132,20 @@ function textOf(fragment: Y.XmlFragment | Y.XmlElement): string {
 }
 
 /** Whether a scratch holds a struct its room does not. */
+/** A block's words deleted and written again in the scratch under the room's client. Whether it wrote anything. */
+function rewriteBlock(scratch: Scratch, block: number): boolean {
+  if (scratch.fragment.length === 0) return false;
+  const el = scratch.fragment.get(block % scratch.fragment.length);
+  const text = el instanceof Y.XmlElement ? el.get(0) : null;
+  if (!(text instanceof Y.XmlText) || text.length === 0) return false;
+  const words = text.toString();
+  scratch.ydoc.transact(() => {
+    text.delete(0, text.length);
+    text.insert(0, words);
+  }, ROOM_ORIGIN);
+  return true;
+}
+
 function gains(room: Y.Doc, scratch: Scratch): boolean {
   const held = Y.decodeStateVector(Y.encodeStateVector(room));
   for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(scratch.ydoc))) if (clock > (held.get(client) ?? 0)) return true;

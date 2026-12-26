@@ -41,7 +41,15 @@ export const RECORDS_MAX_BYTES = 128 * 1024;
 
 /** A relay's record before the room packs it. */
 export type RelayRecord = {
-  /** The sending tab's key, as the room numbers its tabs, or 0 for the room's own relay. */
+  /**
+   * The sending tab's key, as the room numbers its tabs, or 0 for the
+   * room's own relay and for one whose scratch the room wrote into, by a
+   * correction or by the conversion's own write. Its sender has not seen
+   * what the room wrote until the relay comes back, as a correction that
+   * drops a mention writes the words after it anew, so that relay is news
+   * to its sender too (EDIT-FABLE-18). A write that sets a label to what it
+   * was writes nothing and keeps the sender's key.
+   */
   from: number;
   /** Each writer subscription's key and the number this relay took for it. */
   numbers: ReadonlyArray<readonly [sub: number, n: number]>;
@@ -163,7 +171,8 @@ export class GuardRecords {
    * The guard on a live edit: `waiting` when a relay above its `seen` from
    * another tab or the room has lost its record, changed a document the
    * edit's secret action takes from, or was a secret action taking from a
-   * document the edit names. A tab's own relays are never news to it. An
+   * document the edit names. A tab's own relays are never news to it, but
+   * for one the room wrote into, recorded as the room's. An
    * edit that changes nothing is asked too: a cut of words an unseen action
    * took changes nothing, and the paste after it alone would read as
    * typing.
@@ -187,7 +196,8 @@ export class GuardRecords {
   /**
    * Whether a subscription had seen everything up to relay `upTo` once it
    * took `seen`: every relay between is its own tab's, whose changes it
-   * holds already. A lost record answers no. A tab's own relays reach it
+   * holds already, none of them one the room wrote into. A lost record
+   * answers no. A tab's own relays reach it
    * after it sends its next edit, so without this a holder's every edit
    * would count as not having seen the mark its last one moved.
    */
@@ -351,8 +361,7 @@ export type CopyPart = {
   secretRev: number;
   /** The document's mark, or null. */
   mark: DocMark | null;
-  /** The sending tab's key, and whether the copy adds structs to the document. */
-  from: number;
+  /** Whether the copy adds structs to the document. */
   gains: boolean;
   /** Whether the copy carries `typed`: its tab says every change in it came from typing or deleting. */
   typed: boolean;
@@ -361,14 +370,14 @@ export type CopyPart = {
 /**
  * A document's mark (D-261225-33): the room's state vector just after the
  * last relay that may have finished a second copy of words two moves took
- * without seeing each other, that relay's number on each subscription it
- * went to, since each counts its own (D-261225-36), and the tabs whose
- * deletions met words the room held deleted already, which may hold those
- * words still. A subscription the relay did not reach opened after it, so
- * its state holds it. The room keeps it in memory alone, so a reload
- * forgets it.
+ * without seeing each other, and that relay's number on each subscription
+ * it went to, since each counts its own (D-261225-36). A subscription the
+ * relay did not reach opened after it, so its state holds it. The room
+ * keeps it in memory alone, so a reload forgets it. It names no tab: the
+ * words a cut took wait on a device's clipboard, which every tab of that
+ * device pastes from, a reloaded one under a new key too (EDIT-OPUS-11).
  */
-export type DocMark = { sv: ReadonlyMap<number, number>; relay: ReadonlyMap<number, number>; holders: ReadonlySet<number> };
+export type DocMark = { sv: ReadonlyMap<number, number>; relay: ReadonlyMap<number, number> };
 
 /**
  * The guard on a copy's edit, by items (D-261225-33, D-261222-159,
@@ -402,7 +411,7 @@ export function checkCopy(parts: readonly CopyPart[], rev: number, action: Actio
     const drawn = action?.secrets.includes(part.doc) ?? false;
     if (!takes && !drawn && part.secretRev <= rev) continue;
     if (takes && part.mark !== null && !holds(part.base.sv, part.mark.sv)) return "stale";
-    if (part.secretRev > rev && movesMark({ gains: part.gains, from: part.from, sawMark: false, typed: part.typed, base: part.base, mark: part.mark })) return "stale";
+    if (part.secretRev > rev && movesMark({ gains: part.gains, sawMark: false, typed: part.typed, base: part.base, mark: part.mark })) return "stale";
     const view = new CopyView(part);
     if (view.ownMeetsUnseen() || view.newNamesUnseen()) return "stale";
     if (takes && view.unseenNamesOwn()) return "stale";
@@ -411,21 +420,18 @@ export function checkCopy(parts: readonly CopyPart[], rev: number, action: Actio
   return "pass";
 }
 
-/** An applied edit of one document, as `markAfter()` reads it. */
+/** An edit of one document, as `readMark()` reads it before the room takes it. */
 export type MarkFacts = {
+  /** The room's live document as it stands before the edit, never the edit's scratch. */
   room: Y.Doc;
   /** A live edit's delete set, or a copy's own deletions. */
   deletions: DeleteSet;
-  /** Whether the edit adds structs to the document. */
-  gains: boolean;
-  /** The sending tab's key. */
-  from: number;
   /**
    * Whether a live edit's tab had seen the mark, by `GuardRecords.saw()`
    * up to the mark's relay. A copy's `base` says it instead.
    */
   sawMark: boolean;
-  /** The edit's update to the document. */
+  /** The edit's own update to the document, before any correction the room writes. */
   update: Uint8Array;
   /** A copy's base, or null for a live edit. */
   base: Y.Snapshot | null;
@@ -434,38 +440,85 @@ export type MarkFacts = {
   typed: boolean;
 };
 
+// Made only by `readMark()`, so no caller builds a reading from the room as it stands after the edit.
+const READING = Symbol("mark reading");
+
 /**
- * What an applied edit, or one the room accepts as changing nothing, does
- * to its document's mark (D-261225-33). `set` when its own deletions meet
- * IDs the room holds deleted already, which a second move of the same
- * words does when it had not seen the first: its tab joins the holders. A
- * live edit's delete set names only what its tab saw standing. For a copy,
- * a deleted block stands for what it held, and only deletions its `base`
- * had not seen count. `move` when it adds structs and might be the paste
- * of such a move, or a cut of one undone, which can come in an edit of its
- * own after the cut: from a tab that had not seen the mark, `typed` or
- * not, or from a holder whose edit does not carry `typed` (ruling 32). The
- * flag says when an edit is safe, never when it is dangerous, so a way of
- * bringing words back that nobody listed, or a tab that does not know the
- * flag, moves the mark. Without it, two people who once deleted the same
- * words at once put one of them into the conflict words at every **Make
- * secret** of the other, for as long as the other types. The server
- * believes the flag: a changed client that lies leaks only words its
- * writer can read and type in public anyway.
+ * What `markAfter()` decides by, read from the room before it takes the
+ * edit: whether the edit's deletions meet IDs the room holds deleted
+ * already, and whether it adds structs the room lacks, counted from the
+ * edit's own update, so a correction the room writes into the scratch adds
+ * none (EDIT-FABLE-20).
  */
-export function markAfter(edit: MarkFacts): "set" | "move" | null {
-  if (meetsDeleted(edit.room, edit.deletions, edit.base === null ? null : { update: edit.update, base: edit.base })) return "set";
+export class MarkReading {
+  readonly meets: boolean;
+  readonly gains: boolean;
+  readonly sawMark: boolean;
+  readonly typed: boolean;
+  readonly base: Y.Snapshot | null;
+  readonly mark: DocMark | null;
+
+  constructor(token: typeof READING, meets: boolean, gains: boolean, edit: MarkFacts) {
+    if (token !== READING) throw new Error("a mark reading comes from readMark()");
+    this.meets = meets;
+    this.gains = gains;
+    this.sawMark = edit.sawMark;
+    this.typed = edit.typed;
+    this.base = edit.base;
+    this.mark = edit.mark;
+  }
+}
+
+/**
+ * Reads an edit against the room before the room takes it. Read after, a
+ * live edit's own deletions would all meet IDs the room holds deleted, so
+ * every deleting edit would set the mark, and its structs would add
+ * nothing. A live edit whose structs the room holds already was taken, so
+ * that order throws. A copy may come again with structs the room holds,
+ * and a deletion carries no struct to tell by, so the room reads both
+ * before it applies anything (Appendix L step 6).
+ */
+export function readMark(edit: MarkFacts): MarkReading {
+  const held = Y.decodeStateVector(Y.encodeStateVector(edit.room));
+  const added = [...Y.parseUpdateMeta(edit.update).to];
+  const gains = added.some(([client, clock]) => clock > (held.get(client) ?? 0));
+  if (edit.base === null && added.length > 0 && !gains) throw new Error("the mark is read after the room took the edit");
+  return new MarkReading(READING, meetsDeleted(edit.room, edit.deletions, edit.base === null ? null : { update: edit.update, base: edit.base }), gains, edit);
+}
+
+/**
+ * What an edit, applied or accepted as changing nothing, does to its
+ * document's mark (D-261225-33), by what `readMark()` read of it. `set` when its own deletions meet
+ * IDs the room holds deleted already, which a second move of the same
+ * words does when it had not seen the first. A live edit's delete set
+ * names only what its tab saw standing. For a copy, a deleted block stands
+ * for what it held, and only deletions its `base` had not seen count.
+ * `move` when it adds structs and might be the paste of such a move, or a
+ * cut of one undone, which can come in an edit of its own after the cut:
+ * any edit without `typed`, whoever sends it, and a `typed` one from a tab
+ * that had not seen the mark. Either person's clipboard may hold the
+ * words, and any tab of their device may paste them, so the mark follows
+ * no tab (EDIT-OPUS-11, EDIT-OPUS-12). The flag says when an edit is safe,
+ * never when it is dangerous, so a way of bringing words back that nobody
+ * listed, or a tab that does not know the flag, moves the mark. Typing
+ * alone never moves it, so two people who once deleted the same words at
+ * once meet the conflict words only around a paste. The server believes
+ * the flag: a changed client that lies leaks only words its writer can
+ * read and type in public anyway.
+ */
+export function markAfter(edit: MarkReading): "set" | "move" | null {
+  if (edit.meets) return "set";
   return movesMark(edit) ? "move" : null;
 }
 
-function movesMark(edit: { gains: boolean; from: number; sawMark: boolean; typed: boolean; base: Y.Snapshot | null; mark: DocMark | null }): boolean {
+function movesMark(edit: { gains: boolean; sawMark: boolean; typed: boolean; base: Y.Snapshot | null; mark: DocMark | null }): boolean {
   if (!edit.gains || edit.mark === null) return false;
-  if (edit.mark.holders.has(edit.from) && !edit.typed) return true;
+  if (!edit.typed) return true;
   return edit.base === null ? !edit.sawMark : !holds(edit.base.sv, edit.mark.sv);
 }
 
 function meetsDeleted(room: Y.Doc, deletions: DeleteSet, copy: { update: Uint8Array; base: Y.Snapshot } | null): boolean {
-  if (copy !== null) return new CopyView({ doc: "", room, update: copy.update, base: copy.base, own: deletions, secretRev: 0, mark: null, from: 0, gains: false, typed: false }).ownMeetsUnseen();
+  if (copy !== null) return new CopyView({ doc: "", room, update: copy.update, base: copy.base, own: deletions, secretRev: 0, mark: null, gains: false, typed: false }).ownMeetsUnseen();
   for (const range of rangesOf(deletions)) {
     let met = false;
     structsIn(room.store, range, (s) => {
