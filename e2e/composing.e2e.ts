@@ -448,6 +448,7 @@ test("a key right after the cursor left what was selected acts where the cursor 
     { what: "a link's last word and on", line: gate(), from: 13, to: 19 },
     { what: "a whole line", line: letters("Hello there"), from: 0, to: 11 },
     { what: "words of two lines", line: gate(), from: 8, to: 4, over: true },
+    { what: "a bold link's first letter", line: letters("cde", { page: handles.one, bold: true }), from: 0, to: 1 },
     { what: "a name right before another", line: [name(handles.port), name(handles.mira)], from: 0, to: 1 },
   ];
   const keys: ReadonlyArray<{ key: string; made: string; first: () => Promise<unknown> }> = [
@@ -489,6 +490,39 @@ test("a key right after the cursor left what was selected acts where the cursor 
         }
       }
     }
+  }
+});
+
+test("a letter or a word at a cursor between two dividers leaves both, where the editor still has all of the text as selected", async () => {
+  type Made = { StaticRange: new (at: object) => unknown; InputEvent: new (type: string, init: object) => unknown; CompositionEvent: new (type: string, init: object) => unknown; getSelection(): { collapse(node: object, at: number): void } };
+  const divider = { type: "horizontalRule" };
+  for (const kind of ["beforeinput", "compositionstart"] as const) {
+    await setText({ type: "doc", content: [divider, { type: "paragraph" }, divider] });
+    await page.evaluate(() => ((globalThis as unknown as Dom).document.querySelector(".hoard-editor")!.editor.commands as unknown as { selectAll(): void }).selectAll());
+    // The bar is drawn anew for it, which sets the browser's selection once more.
+    await sleep(100);
+    // By hand and in one turn: the cursor is in the line while ProseMirror holds that move back, which it undoes a turn later.
+    const said = await page.evaluate((type) => {
+      const dom = globalThis as unknown as Dom & Made;
+      const root = dom.document.querySelector(".hoard-editor")!;
+      const { editor } = root;
+      const { domObserver, state } = editor.view as unknown as { domObserver: { suppressSelectionUpdates(): void }; state: { selection: { from: number; to: number } } };
+      const line = root.querySelector("p")!;
+      const selected = state.selection.to - state.selection.from;
+      domObserver.suppressSelectionUpdates();
+      dom.getSelection().collapse(line, 0);
+      const range = new dom.StaticRange({ startContainer: line, startOffset: 0, endContainer: line, endOffset: 0 });
+      const event = (type === "beforeinput" ? new dom.InputEvent(type, { inputType: "insertText", data: "X", targetRanges: [range], bubbles: true, cancelable: true }) : new dom.CompositionEvent(type, { bubbles: true, data: "" })) as { getTargetRanges?(): unknown[] };
+      // WebKit 2388, CI's, leaves them out of an event a page makes.
+      if (event.getTargetRanges?.().length === 0) event.getTargetRanges = () => [range];
+      (line as unknown as Target).dispatchEvent(event);
+      const blocks: string[] = [];
+      editor.state.doc.forEach((node) => blocks.push(node.type.name));
+      if (type === "compositionstart") (line as unknown as Target).dispatchEvent(new dom.CompositionEvent("compositionend", { bubbles: true, data: "" }));
+      return { selected, blocks };
+    }, kind);
+    assert.deepEqual(said, { selected: 4, blocks: ["horizontalRule", "paragraph", "horizontalRule"] }, kind);
+    await sleep(100);
   }
 });
 

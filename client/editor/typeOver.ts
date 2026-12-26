@@ -108,6 +108,8 @@ function shownSelected(view: EditorView, range: StaticRange | undefined): boolea
   const places = placesOf(view, range);
   if (places === null) return false;
   const { doc, selection } = view.state;
+  // A cursor shows nothing as selected, though in an empty line between two dividers its place in the text is all of the text's.
+  if (range?.collapsed === true && !selection.empty) return false;
   // Two places with no letter between them, as a line's start and the page's own, are one.
   const inText = (from: number, to: number) => TextSelection.between(doc.resolve(from), doc.resolve(to));
   const [shown, held] = [inText(places.from, places.to), inText(selection.from, selection.to)];
