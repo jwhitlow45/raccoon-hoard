@@ -107,11 +107,19 @@ const TYPED: readonly string[] = ["XYZ", "PQR", "UVW", "KLM"];
  */
 export type Step = { at: number; over: number; away: "left" | "right" | null; does: "type" | "compose" | "compose and type" | "backspace" | "delete" };
 
+/**
+ * Whether the right arrow key takes the cursor further than the end of a
+ * selection that ends there. From a letter before a line break with a name
+ * or another break right after it, Chrome goes on over that break by
+ * itself, where the writer sees the cursor and the next letter goes.
+ */
+const goesOverBreak = (line: readonly Unit[], end: number): boolean => isText(line[end - 1]!) && line[end]?.is === "\n" && end + 1 < line.length && !isText(line[end + 1]!);
+
 /** What a step does to a line, the `nth` of its run, and how: what it selects and whether the cursor moves away from there, from where to where the keys then act, with which word composed, and with which letters typed after it. */
 export function step(line: readonly Unit[], { at, over, away: moves, does }: Step, nth: number): { selected: { from: number; to: number }; away: Step["away"]; from: number; to: number; word: Composed | null; text: string; back: boolean; after: Unit[] } {
   const start = at % (line.length + 1);
   const selected = { from: start, to: Math.min(line.length, start + over) };
-  const away = selected.from < selected.to ? moves : null;
+  const away = selected.from < selected.to && !(moves === "right" && goesOverBreak(line, selected.to)) ? moves : null;
   const from = away === "right" ? selected.to : selected.from;
   const to = away === "left" ? selected.from : selected.to;
   if (does === "backspace" || does === "delete") {
