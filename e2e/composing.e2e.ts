@@ -183,9 +183,9 @@ function statusMarks(line: readonly Unit[]): number {
   return words.filter((unit, i) => unit.page === handles.one && words[i - 1]?.page !== handles.one).length;
 }
 
-/** Checks that the first line comes to `expected`, in the document and on the page alike, with the line below as it was. */
-async function comesTo(expected: readonly Unit[], what: string): Promise<void> {
-  const wanted = { held: spelled(expected), drawn: spelled(drawnAs(expected)), marks: statusMarks(expected), below: `${BELOW}\n` };
+/** Checks that the first line comes to `expected`, in the document and on the page alike, with the line below as it was, or as given. */
+async function comesTo(expected: readonly Unit[], what: string, under = BELOW): Promise<void> {
+  const wanted = { held: spelled(expected), drawn: spelled(drawnAs(expected)), marks: statusMarks(expected), below: `${under}\n` };
   let seen = wanted;
   const same = async () => {
     const { held, drawn, marks, below } = await read();
@@ -206,6 +206,21 @@ async function compose({ shows, leaves }: Composed, between: () => Promise<void>
   }
   await cdp!.send("Input.insertText", { text: leaves });
 }
+
+/** Keys the tests press, by their codes. */
+const KEYS = { ArrowLeft: 37, ArrowRight: 39, Backspace: 8, Delete: 46 } as const;
+type Key = keyof typeof KEYS;
+
+/** Presses a key, or types a letter, and answers once the page has taken it. In Chrome, one who waits for none of several sends them as a writer's keys come while the page is busy. */
+async function press(key: Key | (string & {})): Promise<void> {
+  if (cdp === null) return page.keyboard.press(key);
+  const known = KEYS[key as Key];
+  const what = known === undefined ? { key, code: `Key${key}`, windowsVirtualKeyCode: key.charCodeAt(0) } : { key, code: key, windowsVirtualKeyCode: known };
+  await Promise.all([cdp.send("Input.dispatchKeyEvent", known === undefined ? { type: "keyDown", ...what, text: key } : { type: "rawKeyDown", ...what }), cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...what })]);
+}
+
+/** Begins a word as an input method does with its first key, and answers once the page has it. */
+const begin = (text: string) => cdp!.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
 
 const [KANA, FLOWER] = [WORDS[0]!, WORDS[1]!];
 /** "At the old <Port Ash> gate, at dusk", all of "the old <Port Ash> gate" one page link to a dead person's page. */
@@ -353,6 +368,57 @@ test("a letter typed over words up to a bold page link or into it, or a word com
     await select(from, to);
     await compose(KANA);
     await comesTo(typed(line, from, to, KANA.leaves), `composed ${where}`);
+  }
+});
+
+test("a key right after the cursor left what was selected acts where the cursor is, and nothing that was selected goes", { skip: WEBKIT && "Playwright's WebKit waits for each key" }, async () => {
+  /** What is selected: from a place in the first line to one in it, or to one in the line under it. */
+  const selections: ReadonlyArray<{ what: string; line: Unit[]; from: number; to: number; over?: true }> = [
+    { what: "words up to a name", line: gate(), from: 7, to: 12 },
+    { what: "a link's last word and on", line: gate(), from: 13, to: 19 },
+    { what: "a whole line", line: letters("Hello there"), from: 0, to: 11 },
+    { what: "words of two lines", line: gate(), from: 8, to: 4, over: true },
+    { what: "a name right before another", line: [name(handles.port), name(handles.mira)], from: 0, to: 1 },
+  ];
+  const keys: ReadonlyArray<{ key: string; made: string; first: () => Promise<unknown> }> = [
+    { key: "a letter", made: "X", first: () => press("X") },
+    { key: "a word", made: KANA.leaves, first: () => begin(KANA.shows[0]!) },
+    { key: "Backspace", made: "", first: () => press("Backspace") },
+  ];
+  let turn = 0;
+  for (const { what, line, from, to, over } of selections) {
+    for (const how of ["ArrowRight", "ArrowLeft", "a click"] as const) {
+      for (const { key, made, first } of keys) {
+        // At once, while the page is busy, and while ProseMirror holds a move of the selection back, as it does on Android after a
+        // Backspace. A phone's keyboard sends no such key for the Backspace itself.
+        for (const when of ["", ", the page busy", ...(key === "Backspace" || line.length === 2 ? [] : [", the move held back"])]) {
+          await setLine(line);
+          const under = (place: number) => line.length + 2 + place;
+          await select(from, over ? under(to) : to);
+          // Each click has a spot of its own, since two on one are a double click.
+          const clicked = 1 + ((turn++ * 5) % BELOW.length);
+          const spot = await page.evaluate((at) => {
+            const { view } = (globalThis as unknown as Dom).document.querySelector(".hoard-editor")!.editor as unknown as { view: { coordsAtPos(at: number): { left: number; top: number; bottom: number } } };
+            const { left, top, bottom } = view.coordsAtPos(at);
+            return { x: left, y: (top + bottom) / 2 };
+          }, under(clicked) + 1);
+          const click = () => Promise.all((["mousePressed", "mouseReleased"] as const).map((type) => cdp!.send("Input.dispatchMouseEvent", { type, ...spot, button: "left", clickCount: 1 })));
+          if (when.endsWith("back")) await page.evaluate(() => ((globalThis as unknown as Dom).document.querySelector(".hoard-editor")!.editor.view as unknown as { domObserver: { suppressSelectionUpdates(): void } }).domObserver.suppressSelectionUpdates());
+          const working = when.endsWith("busy") ? page.evaluate(() => {
+            for (const start = Date.now(); Date.now() - start < 150; );
+          }) : null;
+          if (working !== null) await sleep(30);
+          await Promise.all([working, how === "a click" ? click() : press(how), first()]);
+          if (key === "a word") await compose({ shows: KANA.shows.slice(1), leaves: made });
+          const cursor: { under: number } | { first: number } = how === "a click" ? { under: clicked } : how === "ArrowRight" ? (over ? { under: to } : { first: to }) : { first: from };
+          const said = `${key} after ${how}, ${what} selected${when}`;
+          if ("under" in cursor) await comesTo(line, said, BELOW.slice(0, cursor.under - (made === "" ? 1 : 0)) + made + BELOW.slice(cursor.under));
+          else await comesTo(made === "" ? deleted(line, cursor.first, cursor.first, true) : typed(line, cursor.first, cursor.first, made), said);
+          // The 50 ms for which it holds a move back.
+          if (when.endsWith("back")) await sleep(50);
+        }
+      }
+    }
   }
 });
 
@@ -528,26 +594,36 @@ test("the editor's signs stay in it: no copy, drag or save holds one, a Select a
 
 test("any run of typing, composing, replacing and deleting leaves what the same steps give a plain line, and nothing outside the selection changes", async () => {
   const { seed, runs } = runSettings(process.env);
-  let broken = false;
+  let ready = false;
   const property = fc.asyncProperty(lines(handles, ADDRESS), steps(WEBKIT ? ["type", "backspace", "delete"] : ["type", "compose", "compose and type", "backspace", "delete"]), async (line, run) => {
     // A word that broke off can leave Chrome composing nothing more in that page.
-    if (broken) await open();
-    broken = true;
+    if (!ready) {
+      await open();
+      await setLine(line);
+      // For 200 ms after its focus ProseMirror undoes a move to the text's start, which a browser can make by itself then.
+      await sleep(200);
+    }
+    ready = false;
     faults.length = 0;
     await setLine(line);
     let expected = line;
     for (const [nth, each] of run.entries()) {
-      const { from, to, word, text, back, after: left } = step(expected, each, nth);
-      await select(from, to);
-      if (word !== null) await compose(word, () => sleep(15));
-      if (text !== "") await type(text);
-      if (word === null && text === "" && expected.length > 0) await page.keyboard.press(back ? "Backspace" : "Delete");
-      await comesTo(left, `${each.does} ${from === to ? `at ${from}` : `over ${from} to ${to}`} of ${spelled(expected)}`);
+      const { selected, away, from, to, word, text, back, after: left } = step(expected, each, nth);
+      await select(selected.from, selected.to);
+      const first = word !== null ? () => begin(word.shows[0]!) : text !== "" ? () => press(text[0]!) : () => press(back ? "Backspace" : "Delete");
+      // The first key comes right behind the one that takes the cursor away, before the page has told of the move.
+      await Promise.all([...(away === null ? [] : [press(away === "left" ? "ArrowLeft" : "ArrowRight")]), ...(word === null && text === "" && expected.length === 0 ? [] : [first()])]);
+      if (word !== null) {
+        await sleep(15);
+        await compose({ shows: word.shows.slice(1), leaves: word.leaves }, () => sleep(15));
+      }
+      if (text !== "") await type(word === null ? text.slice(1) : text);
+      await comesTo(left, `${each.does} ${away === null ? "" : `right after the cursor went ${away} `}${from === to ? `at ${from}` : `over ${from} to ${to}`} of ${spelled(expected)}`);
       expected = left;
       // Nobody moves the cursor in the 20 ms ProseMirror takes to put a word away, while the next letter does come that soon.
       if (word !== null) await sleep(30);
     }
-    broken = false;
+    ready = true;
   });
   await fc.assert(property, { seed, numRuns: runs ?? 150 });
 });

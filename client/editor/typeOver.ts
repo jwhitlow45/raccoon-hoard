@@ -1,5 +1,5 @@
 import { Mark, type ResolvedPos } from "@tiptap/pm/model";
-import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
+import { AllSelection, Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { APART, linkAround, linkOver } from "./linkRange.ts";
 
@@ -42,13 +42,57 @@ function takesMore({ $from, $to }: TextSelection): boolean {
   return !first.isText || $to.pos > end || ($from.pos === start && $to.pos === end);
 }
 
+/** What reads the page for ProseMirror, which its types leave out. */
+type PageReader = { readonly domObserver: { readonly flushingSoon: number; flush(): void; forceFlush(): void } };
+
+/**
+ * Has ProseMirror read the page now. The browser moves its selection at
+ * once and tells of it in a later turn, so a key pressed right after an
+ * arrow key, or while the page is busy, meets the selection from before.
+ */
+function readPage(view: EditorView): void {
+  const { domObserver } = view as unknown as PageReader;
+  // `flush()` does nothing while a later one is planned.
+  if (domObserver.flushingSoon > -1) domObserver.forceFlush();
+  else domObserver.flush();
+}
+
+/** The places between which the browser itself shows a range, or null for one that is not in the text. */
+function placesOf(view: EditorView, range: StaticRange | undefined): { from: number; to: number } | null {
+  if (range === undefined || !view.dom.contains(range.startContainer) || !view.dom.contains(range.endContainer)) return null;
+  const from = view.posAtDOM(range.startContainer, range.startOffset, range.collapsed ? 1 : -1);
+  const to = view.posAtDOM(range.endContainer, range.endOffset, 1);
+  return from < 0 || to < 0 ? null : { from, to };
+}
+
+/**
+ * Whether the browser shows the very words as selected that the editor's
+ * state does. The app takes away only what the writer sees selected: where
+ * the two differ, as while ProseMirror holds a move of the selection back,
+ * the key is the browser's to act on.
+ */
+function shownSelected(view: EditorView, range: StaticRange | undefined): boolean {
+  const places = placesOf(view, range);
+  if (places === null) return false;
+  const { doc, selection } = view.state;
+  // Two places with no letter between them, as a line's start and the page's own, are one.
+  const inText = (from: number, to: number) => TextSelection.between(doc.resolve(from), doc.resolve(to));
+  const [shown, held] = [inText(places.from, places.to), inText(selection.from, selection.to)];
+  return shown.from === held.from && shown.to === held.to;
+}
+
+/** What the browser shows as selected now. */
+function browserRange(view: EditorView): StaticRange | undefined {
+  const selection = view.dom.ownerDocument.getSelection();
+  return selection !== null && selection.rangeCount > 0 ? selection.getRangeAt(0) : undefined;
+}
+
 /** Corrects a word that stands whole in a link, and answers whether it did. */
 function correct(view: EditorView, event: InputEvent): boolean {
   const text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
-  const [range] = event.getTargetRanges();
-  if (text === "" || range === undefined || !view.dom.contains(range.startContainer) || !view.dom.contains(range.endContainer)) return false;
-  const from = view.posAtDOM(range.startContainer, range.startOffset);
-  const to = view.posAtDOM(range.endContainer, range.endOffset);
+  const places = placesOf(view, event.getTargetRanges()[0]);
+  if (text === "" || places === null) return false;
+  const { from, to } = places;
   const { doc, tr } = view.state;
   const link = from < to ? linkOver({ $from: doc.resolve(from), $to: doc.resolve(to) }) : null;
   if (link === null) return false;
@@ -57,9 +101,11 @@ function correct(view: EditorView, event: InputEvent): boolean {
 }
 
 /** Types over a selection that takes more than some letters of one text, as ProseMirror types over one of several lines, and answers whether it did. */
-function typeOverMore(view: EditorView, text: string): boolean {
+function typeOverMore(view: EditorView, event: InputEvent): boolean {
+  const text = event.data ?? "";
   const { selection } = view.state;
   if (text === "" || /[\r\n]/.test(text) || !(selection instanceof TextSelection) || !takesMore(selection)) return false;
+  if (!shownSelected(view, event.getTargetRanges()[0])) return false;
   const typed = () => view.state.tr.insertText(text).scrollIntoView();
   if (!view.someProp("handleTextInput", (handle) => handle(view, selection.from, selection.to, text, typed))) view.dispatch(typed());
   return true;
@@ -72,15 +118,29 @@ export function typeOver(): Plugin {
       handleDOMEvents: {
         beforeinput(view, event) {
           if (!view.editable || view.composing) return false;
+          if (event.inputType === "insertReplacementText" || event.inputType === "insertText") readPage(view);
           const done =
             // A word the browser corrects, by itself or from its menu, stays in its link, the link's last word too, where new
             // words typed over that one start plain text.
             event.inputType === "insertReplacementText"
               ? correct(view, event)
               : // Chrome takes what is left of a bold link out of it as the text before it goes with its first words.
-                event.inputType === "insertText" && typeOverMore(view, event.data ?? "");
+                event.inputType === "insertText" && typeOverMore(view, event);
           if (done) event.preventDefault();
           return done;
+        },
+        // ProseMirror's own keys act on what its state has as selected: **Backspace**, **Delete** and **Enter**, and a letter
+        // over several lines. On a phone each key is 229 and tells of itself in `beforeinput` or as a word begins.
+        keydown(view, event) {
+          if (view.editable && !view.composing && event.keyCode !== 229) readPage(view);
+          return false;
+        },
+        keypress(view) {
+          if (!view.editable || view.composing) return false;
+          readPage(view);
+          const { selection } = view.state;
+          // Answering yes leaves the letter to the browser.
+          return (selection instanceof TextSelection || selection instanceof AllSelection) && !shownSelected(view, browserRange(view));
         },
         // Over a selection that starts or ends at a name Chrome composes nothing, and leaves letters of its first try behind.
         // Over the end of a link it puts the first letter in the link's element and the next ones after it, and drops only
@@ -88,8 +148,10 @@ export function typeOver(): Plugin {
         // for a typed letter, and over a line break it can leave the first letter before the word. So the selection goes first,
         // and the word is composed at a cursor, with the marks typing over it would take.
         compositionstart(view) {
+          if (!view.editable || view.composing) return false;
+          readPage(view);
           const { selection, storedMarks, tr } = view.state;
-          if (!view.editable || view.composing || !(selection instanceof TextSelection)) return false;
+          if (!(selection instanceof TextSelection) || !shownSelected(view, browserRange(view))) return false;
           let marks = storedMarks ?? selection.$from.marks();
           if (!selection.empty) {
             if (!atName(selection.$from) && !atName(selection.$to) && !endsLink(selection) && !takesMore(selection)) return false;
@@ -103,7 +165,10 @@ export function typeOver(): Plugin {
           }
           const { $from: $at } = tr.selection;
           marks = besideLink($at, marks);
-          tr.setStoredMarks(Mark.sameSet(marks, $at.marks()) ? null : marks);
+          // Before a name with no letter in front of it, where the cursor came a moment ago, Chrome can put the word's second
+          // letter after the name. Stored marks have ProseMirror hold a place for the word, as it does there on Windows.
+          const beforeName = $at.nodeAfter?.type.name === "pageMention" && $at.nodeBefore?.isText !== true;
+          tr.setStoredMarks(Mark.sameSet(marks, $at.marks()) && !beforeName ? null : marks);
           if (tr.docChanged || tr.storedMarks !== storedMarks) view.dispatch(tr);
           return false;
         },

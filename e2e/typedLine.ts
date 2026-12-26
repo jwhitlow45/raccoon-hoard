@@ -100,21 +100,28 @@ export const WORDS: readonly Composed[] = [
 ];
 const TYPED: readonly string[] = ["XYZ", "PQR", "UVW", "KLM"];
 
-/** One thing a writer does: at which place, over how much of what follows it, and what. */
-export type Step = { at: number; over: number; does: "type" | "compose" | "compose and type" | "backspace" | "delete" };
+/**
+ * One thing a writer does: at which place, over how much of what follows
+ * it, and what. `away` moves the cursor to one end of what was selected
+ * first, so nothing is selected any more as the next key comes.
+ */
+export type Step = { at: number; over: number; away: "left" | "right" | null; does: "type" | "compose" | "compose and type" | "backspace" | "delete" };
 
-/** What a step does to a line, the `nth` of its run, and how: from where to where, with which word composed, and then with which letters typed. */
-export function step(line: readonly Unit[], { at, over, does }: Step, nth: number): { from: number; to: number; word: Composed | null; text: string; back: boolean; after: Unit[] } {
-  const from = at % (line.length + 1);
-  const to = Math.min(line.length, from + over);
+/** What a step does to a line, the `nth` of its run, and how: what it selects and whether the cursor moves away from there, from where to where the keys then act, with which word composed, and with which letters typed after it. */
+export function step(line: readonly Unit[], { at, over, away: moves, does }: Step, nth: number): { selected: { from: number; to: number }; away: Step["away"]; from: number; to: number; word: Composed | null; text: string; back: boolean; after: Unit[] } {
+  const start = at % (line.length + 1);
+  const selected = { from: start, to: Math.min(line.length, start + over) };
+  const away = selected.from < selected.to ? moves : null;
+  const from = away === "right" ? selected.to : selected.from;
+  const to = away === "left" ? selected.from : selected.to;
   if (does === "backspace" || does === "delete") {
     // At the line's own end there is nothing of it to take, so the key is the other one.
     const back = from === to && (from === 0 || from === line.length) ? from > 0 : does === "backspace";
-    return { from, to, word: null, text: "", back, after: line.length === 0 ? [] : deleted(line, from, to, back) };
+    return { selected, away, from, to, word: null, text: "", back, after: line.length === 0 ? [] : deleted(line, from, to, back) };
   }
   const word = does === "type" ? null : WORDS[nth % WORDS.length]!;
   const text = does === "compose" ? "" : TYPED[nth % TYPED.length]!;
-  return { from, to, word, text, back: false, after: typed(line, from, to, (word?.leaves ?? "") + text) };
+  return { selected, away, from, to, word, text, back: false, after: typed(line, from, to, (word?.leaves ?? "") + text) };
 }
 
 /** Lines of plain words, words of two page links and an outside link, bold ones, names and line breaks. */
@@ -125,8 +132,8 @@ export function lines(handles: Handles, address: string): fc.Arbitrary<Unit[]> {
   return fc.array(fc.oneof({ weight: 3, arbitrary: words }, { weight: 2, arbitrary: others }), { minLength: 1, maxLength: 6 }).map((pieces) => pieces.flat());
 }
 
-/** Runs of what a writer does, half of them at a cursor and half over a selection. */
+/** Runs of what a writer does, half of them at a cursor and half over a selection, some of which the cursor leaves right before. */
 export function steps(does: readonly Step["does"][]): fc.Arbitrary<Step[]> {
-  const one = fc.record({ at: fc.nat(60), over: fc.oneof(fc.constant(0), fc.integer({ min: 1, max: 8 })), does: fc.constantFrom(...does) });
+  const one = fc.record({ at: fc.nat(60), over: fc.oneof(fc.constant(0), fc.integer({ min: 1, max: 8 })), away: fc.constantFrom<Step["away"]>(null, null, "left", "right"), does: fc.constantFrom(...does) });
   return fc.array(one, { minLength: 1, maxLength: 4 });
 }
