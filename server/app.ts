@@ -287,8 +287,12 @@ export async function buildApp({
     return reply.code(500).send({ error: "internal" satisfies ApiErrorCode });
   });
 
+  // The slow limits every route counts against and the disk the page routes write to, made before the live socket,
+  // whose room stores meet both as a save does.
+  const limits = new SlowLimits(pool);
+  const disk = new FreeDisk(config.DATABASE_DISK_DIR, measureDisk);
   // The live socket's plugin before every hook, so an upgrade any hook refuses still has its connection closed.
-  const { route: liveRoute, holds } = await registerLive(app, { config, pool, sessions, connections, ...(liveOptions ? { options: liveOptions } : {}) });
+  const { route: liveRoute, holds } = await registerLive(app, { config, pool, sessions, connections, pages: { limits, config, disk }, ...(liveOptions ? { options: liveOptions } : {}) });
 
   // An answer sent before the request's body was wholly read closes the
   // connection, whichever hook or route sent it, as the CSRF check's, the
@@ -336,7 +340,6 @@ export async function buildApp({
   // a crash or a failed batch left open (D-261223-44), one minute after
   // the start and hourly, when the server passes its times. Unref'd so the
   // timers never keep a test process alive.
-  const limits = new SlowLimits(pool);
   const imageCleanup = new ImageCleanup({ pool, dir: config.IMAGE_DIR, log: app.log, measureDisk, hold: (campaign, fn) => holds.system(campaign, fn) });
   cleanups.set(app, imageCleanup);
   app.addHook("onClose", () => imageCleanup.close());
@@ -415,7 +418,7 @@ export async function buildApp({
   await registerCampaignRoutes(app, auth);
   await registerMemberRoutes(app, auth);
   await registerInviteRoutes(app, auth);
-  await registerPageRoutes(app, auth, { disk: new FreeDisk(config.DATABASE_DISK_DIR, measureDisk) });
+  await registerPageRoutes(app, auth, { disk });
   // Images: a folder the server cannot write stops the build, as a start (docs/design/m4b-images.md, section 3).
   const images = await Images.open({ config, pool, log: app.log, way, measureDisk, ...imageParts });
   app.addHook("onClose", () => images.close());

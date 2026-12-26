@@ -518,7 +518,7 @@ describe("a first load", () => {
     await builder.next("opened");
     builder.ws.close();
     await until("the builder gone", () => liveOf(app).sockets.size === 0);
-    liveOf(app).rooms.unload(w.campaign, page);
+    liveOf(app).rooms.unload(w.campaign, page, "unknown");
     const player = await connect(w, w.player);
     player.open(page);
     assert.notEqual(((await player.next("opened")).body as { state: string | null }).state, null, "the Player holds the body's state");

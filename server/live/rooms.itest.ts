@@ -19,6 +19,7 @@ import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { LogCapture } from "../testing.ts";
 import { asOneRequest, workDoneInRequest } from "../auth/tx.ts";
+import { SYSTEM } from "./executor.ts";
 import { liveOf } from "./socket.ts";
 import { loadRoom, type RoomLog } from "./rooms.ts";
 import { boundedApply, ConflictsPastBound } from "./conflicts.ts";
@@ -969,5 +970,97 @@ describe("a room", () => {
     const hid = await storedPage(page);
     assert.ok(hid.ydoc_id !== null && hid.ydoc_id !== named.ydoc_id, "the rewrite gave the body a new history");
     assert.equal((third.body as Doc).history, hid.ydoc_id);
+  });
+});
+
+describe("a room's stores, as the app wires them", () => {
+  /** Applies an edit to the room's document `id` and accepts it as `who`'s, in a task on the campaign's executor, as an edit message would. */
+  async function edit(w: World, who: TestSession, page: string, id: string, words: string): Promise<void> {
+    const { rows } = await owner.query<{ at: string }>("select clock_timestamp()::text as at");
+    const live = liveOf(app);
+    const ran = await live.executors.run(w.campaign, SYSTEM, 0, async () => {
+      const room = live.rooms.get(w.campaign, page);
+      assert.ok(room, "the room is loaded");
+      const held = id === "body" ? room.body : room.secrets.get(id)!;
+      ((held.ydoc.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, words);
+      return live.rooms.accepted(room, { account: who.account, tab: randomUUID(), n: 1, at: rows[0]!.at, docs: new Map([[id, { urgent: false }]]) });
+    });
+    assert.deepEqual(ran, { value: true });
+  }
+
+  const unloadedLines = (page: string) => log.entries().filter((l) => l.msg === "live store unloaded" && l.pageId === page);
+
+  test("an accepted edit stores on its document's timer and the room stays loaded", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const dm = await connect(w, w.dm);
+    const built = await answer(dm, dm.open(page));
+    const before = await storedPage(page);
+    await edit(w, w.dm, page, "body", "Old ");
+    await until("the store", async () => (await storedPage(page)).body_rev > before.body_rev);
+    const row = await storedPage(page);
+    assert.ok(contentOf(row.body_ydoc!.toString("base64")).includes("Old Harbor lights"));
+    assert.equal(row.ydoc_id, (built.body as Doc).history, "the store keeps the room's history");
+    await settled(dm);
+    assert.ok(!dm.messages.some((m) => m.t === "closed"), "no subscription closed");
+    assert.ok(liveOf(app).rooms.get(w.campaign, page) !== null);
+    assert.deepEqual(unloadedLines(page), []);
+  });
+
+  test("a store that meets the trash unloads the room, and only the subscriptions holding a document with unstored changes close busy", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const hidden = await insertSecret(owner, { campaign: w.campaign, page, at: 0, body: doc(paragraph(text("Only the DMs"))) });
+    const dm = await connect(w, w.dm);
+    const editing = await answer(dm, dm.open(page));
+    const player = await connect(w, w.player);
+    const reading = await answer(player, player.open(page));
+    assert.equal(reading.t, "opened");
+    await edit(w, w.dm, page, hidden, "Old ");
+    // Trashed with no recheck after it, so the store is what meets it.
+    await owner.query("update pages set trashed_at = now() where id = $1", [page]);
+    await until("the room unloaded", () => liveOf(app).rooms.get(w.campaign, page) === null);
+    await settled(dm);
+    await settled(player);
+    assert.deepEqual(dm.messages.filter((m) => m.t === "closed" && m.page === page), [{ t: "closed", page, o: editing.o, why: "busy", retry: BUSY_RETRY_S }]);
+    assert.ok(!player.messages.some((m) => m.t === "closed"), "a reader of the body alone learns nothing of the secret's changes");
+    const lines = unloadedLines(page);
+    assert.equal(lines.length, 1);
+    assert.deepEqual({ why: lines[0]!.why, closed: lines[0]!.closed, level: lines[0]!.level }, { why: "trashed", closed: 1, level: 40 });
+  });
+
+  test("a store that finds another revision closes the holders of its unstored documents busy and loads the room again in its own task, resetting the others", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const hidden = await insertSecret(owner, { campaign: w.campaign, page, at: 0, body: doc(paragraph(text("Only the DMs"))) });
+    const dm = await connect(w, w.dm);
+    const editing = await answer(dm, dm.open(page));
+    const player = await connect(w, w.player);
+    await answer(player, player.open(page));
+    const from = player.messages.length;
+    await edit(w, w.dm, page, hidden, "Old ");
+    // A write of the body outside the room that no recheck followed, before the secret's timer.
+    await owner.query(
+      `update pages set body = $2::jsonb, body_rev = body_rev + 1, body_ydoc = null, ydoc_id = gen_random_uuid(), ydoc_structs = null, ydoc_build_structs = null where id = $1`,
+      [page, JSON.stringify(doc(paragraph(text("Tide changed"))))],
+    );
+    await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
+    await until("the room reset", () => log.entries().some((l) => l.msg === "room reset" && l.pageId === page));
+    await settled(dm);
+    await settled(player);
+    assert.deepEqual(dm.messages.filter((m) => m.t === "closed" && m.page === page), [{ t: "closed", page, o: editing.o, why: "busy", retry: BUSY_RETRY_S }]);
+    const after = player.messages.slice(from);
+    assert.ok(!after.some((m) => m.t === "closed"), "the reader stays");
+    const resets = after.filter((m) => m.t === "reset");
+    assert.deepEqual(
+      resets.map((m) => m.doc),
+      ["body"],
+    );
+    assert.ok(contentOf(resets[0]!.state as string).includes("Tide changed"));
+    assert.equal(resets[0]!.history, (await storedPage(page)).ydoc_id, "the history the reload stored");
+    const line = log.entries().find((l) => l.msg === "room reset" && l.pageId === page)!;
+    assert.equal(line.why, "guard");
+    assert.ok((line.bytes as number) > 0);
+    assert.deepEqual(unloadedLines(page), [], "a changed store is no unload");
   });
 });

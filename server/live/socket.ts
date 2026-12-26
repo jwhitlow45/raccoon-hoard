@@ -13,6 +13,7 @@ import { ipKey } from "../auth/ipKey.ts";
 import { onSessionsEnded, type SessionStore } from "../auth/sessions.ts";
 import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { Config } from "../config.ts";
+import type { PageDeps } from "../pages/pages.ts";
 import { RateGate, type Clock } from "./budgets.ts";
 import type { HttpConnections } from "./connections.ts";
 import { cut, deliver, LatestAnswer, ping, pong, SendBuffers, shut, type SendLimits } from "./deliver.ts";
@@ -23,6 +24,7 @@ import { Rechecks } from "./rechecks.ts";
 import { isStateVector, loadRoom, Rooms } from "./rooms.ts";
 import { SeatRegistry, type Caps, type Seat } from "./registry.ts";
 import { Settler, type SettleOptions } from "./settle.ts";
+import { roomStore } from "./stores.ts";
 
 /**
  * The live socket, `GET /api/campaigns/:id/live` (docs/design/m5-coediting.md,
@@ -88,7 +90,8 @@ export type LiveOptions = {
   rooms?: { leftMs?: number; idleMs?: number; draw?: () => number };
 };
 
-export type LiveDeps = { config: Config; pool: pg.Pool; sessions: SessionStore; connections: HttpConnections; options?: LiveOptions };
+/** `pages` is the page routes' own budget, limits and disk, which a room's store meets as a save does (section 5.8). */
+export type LiveDeps = { config: Config; pool: pg.Pool; sessions: SessionStore; connections: HttpConnections; pages: PageDeps; options?: LiveOptions };
 
 /** One open socket. */
 export class LiveSocket implements PageSocket {
@@ -252,7 +255,22 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   const settler = new Settler(pool.options, app.log, opts.settle);
   // The holds are made below, from the rechecks these pages feed, and asked only once a socket opens a page.
   const { draw, ...roomTimers } = opts.rooms ?? {};
-  const rooms = new Rooms({ load: loadRoom(pool, app.log, undefined, draw), executors, log: app.log, ...roomTimers });
+  const rooms = new Rooms({
+    load: loadRoom(pool, app.log, undefined, draw),
+    executors,
+    log: app.log,
+    ...roomTimers,
+    // A store runs as a writer of the page, each checked again under the campaign's lock: an author of its edits, an
+    // account with the page open in edit mode, its loader, and for a DM page's last store a DM among the members with a
+    // socket on the campaign (section 2, D-261222-19).
+    store: roomStore({
+      pool,
+      pages: deps.pages,
+      editors: (campaign, page) => [...new Set(checks.socketsOf(campaign).flatMap((s) => (s.pages.get(page)?.mode === "edit" ? [s.account] : [])))],
+      members: (campaign) => [...new Set(checks.socketsOf(campaign).map((s) => s.account))],
+    }),
+    told: { lost: (room, docs) => pages.lost(room, docs), changed: (room, docs) => pages.changed(room, docs) },
+  });
   const pages = new LivePages({
     read: readAccess(pool),
     followed: (campaign, page) => holds.followed(campaign, page),

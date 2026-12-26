@@ -106,7 +106,7 @@ describe("rooms", () => {
     const t = rooms({ leftMs: 30, idleMs: 30 });
     await t.rooms.open(CAMPAIGN, "a1", PAGE);
     t.rooms.editors(CAMPAIGN, PAGE, 0);
-    t.rooms.unload(CAMPAIGN, PAGE);
+    t.rooms.unload(CAMPAIGN, PAGE, "rewritten");
     await t.rooms.open(CAMPAIGN, "a1", PAGE);
     t.rooms.editors(CAMPAIGN, PAGE, 1);
     await wait(15);
@@ -187,9 +187,10 @@ describe("a document as a subscription takes it", () => {
 describe("a room's stores", () => {
   type Told = Array<[string, ...unknown[]]>;
 
-  function storing(opts: { outcome?: (ask: StoreAsk) => StoreOutcome; secrets?: string[]; leftMs?: number; idleMs?: number; retryMs?: number } = {}) {
+  function storing(opts: { outcome?: (ask: StoreAsk) => StoreOutcome; secrets?: string[]; leftMs?: number; idleMs?: number; retryMs?: number; closed?: number; changed?: () => Promise<void> } = {}) {
     const asks: StoreAsk[] = [];
     const told: Told = [];
+    const lines: Array<[string, Record<string, unknown>]> = [];
     let rev = 1;
     const outcome =
       opts.outcome ??
@@ -200,14 +201,20 @@ describe("a room's stores", () => {
     const tells: RoomTold = {
       stored: (_room, at, docs, marks) => told.push(["stored", at, [...docs.keys()], Object.fromEntries(marks)]),
       unstored: (_room, doc, why) => told.push(["unstored", doc, why]),
-      lost: (_room, docs) => told.push(["lost", [...docs]]),
-      changed: () => told.push(["changed"]),
+      lost: (_room, docs) => {
+        told.push(["lost", [...docs]]);
+        return opts.closed ?? 0;
+      },
+      changed: async (_room, docs) => {
+        told.push(["changed", [...docs]]);
+        await opts.changed?.();
+      },
     };
     const executors = new Executors();
     const r = new Rooms({
       load: async (_c, _a, page): Promise<Loaded> => ({ room: room(page, opts.secrets ?? []), changed: new Set(), anchors: new Map(), rev: 1 }),
       executors,
-      log: { warn: () => undefined, error: () => undefined },
+      log: { warn: (fields, msg) => lines.push([msg, fields]), error: () => undefined },
       store: async (ask) => {
         asks.push(ask);
         return outcome(ask);
@@ -219,7 +226,7 @@ describe("a room's stores", () => {
       leftMs: opts.leftMs ?? 10_000,
       idleMs: opts.idleMs ?? 10_000,
     });
-    return { r, asks, told, executors };
+    return { r, asks, told, lines, executors };
   }
 
   async function opened(r: Rooms, page = PAGE): Promise<Room> {
@@ -352,7 +359,7 @@ describe("a room's stores", () => {
     t.r.accepted(rm, edit("a1", 1, { body: true }));
     await wait(10);
     assert.equal(t.r.size, 0);
-    assert.deepEqual(t.told, [["changed"]]);
+    assert.deepEqual(t.told, [["changed", ["body"]]]);
     assert.ok(rm.body.ydoc.isDestroyed);
     await t.r.stop();
   });
@@ -396,10 +403,84 @@ describe("a room's stores", () => {
     const t = storing();
     const rm = await opened(t.r);
     t.r.accepted(rm, edit("a1", 1, { body: false }));
-    t.r.unload(CAMPAIGN, PAGE);
+    t.r.unload(CAMPAIGN, PAGE, "rewritten");
     assert.deepEqual(t.told, [["lost", ["body"]]]);
     await wait(50);
     assert.equal(t.asks.length, 0, "its timer went with it");
+    await t.r.stop();
+  });
+
+  test("log each refused try of each document with its reason and its count, the body by name and a secret as one, until a store writes it", async () => {
+    // Each document's first try is its own, and the retry takes both: two refusals each, then a store. The two first
+    // refusals set the retry to 60 ms, and the third to 120.
+    let refusals = 3;
+    const t = storing({ secrets: ["s1"], retryMs: 30, outcome: (ask) => (refusals-- > 0 ? { refused: "page_space" } : { stored: 5, svs: new Map([...ask.docs].map((d) => [d, new Uint8Array([0])])) }) });
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: true, s1: true }));
+    await wait(260);
+    const unstored = t.lines.filter(([msg]) => msg === "live store unstored").map(([, fields]) => fields);
+    assert.deepEqual(unstored, [
+      { campaignId: CAMPAIGN, pageId: PAGE, doc: "body", why: "page_space", tries: 1 },
+      { campaignId: CAMPAIGN, pageId: PAGE, doc: "secret", why: "page_space", tries: 1 },
+      { campaignId: CAMPAIGN, pageId: PAGE, doc: "body", why: "page_space", tries: 2 },
+      { campaignId: CAMPAIGN, pageId: PAGE, doc: "secret", why: "page_space", tries: 2 },
+    ]);
+    assert.ok(!JSON.stringify(unstored).includes("s1"), "no secret's ID");
+    assert.deepEqual(t.told, [["unstored", "body", "page_space"], ["unstored", "s1", "page_space"], ["stored", 5, ["body", "s1"], { "t-a1": 1 }]], "each reason told once");
+    assert.equal(t.r.unstoredOf(rm).size, 0);
+    await t.r.stop();
+  });
+
+  test("log an unload that loses changes with why and the subscriptions it closed, for each way a room goes, and none for a room that held nothing", async () => {
+    const unloaded = async (t: ReturnType<typeof storing>) => t.lines.filter(([msg]) => msg === "live store unloaded").map(([, fields]) => fields);
+    const ways: Array<[string, Parameters<typeof storing>[0], (t: ReturnType<typeof storing>, rm: Room) => Promise<unknown>, string]> = [
+      ["left", { leftMs: 10, outcome: () => ({ refused: "storage_full" }) }, async (t) => {
+        t.r.editors(CAMPAIGN, PAGE, 0);
+        await wait(30);
+      }, "left"],
+      ["idle", { idleMs: 20, outcome: () => ({ refused: "page_space" }) }, async () => wait(40), "idle"],
+      ["a trash", { outcome: () => ({ ended: "page_in_trash" }) }, async () => wait(50), "trashed"],
+      ["an archive", { outcome: () => ({ ended: "campaign_archived" }) }, async () => wait(50), "archived"],
+      ["no writer, the last try refused", { outcome: () => ({ ended: "no_writer", why: "storage_full" }) }, async () => wait(50), "storage_full"],
+      ["no writer", { outcome: () => ({ ended: "no_writer" }) }, async () => wait(50), "no_writer"],
+      ["a write outside", {}, async (t) => t.r.unload(CAMPAIGN, PAGE, "rewritten"), "rewritten"],
+      ["the shutdown", { outcome: () => ({ refused: "storage_full" }) }, async (t) => t.r.stop(), "shutdown"],
+    ];
+    for (const [name, opts, go, why] of ways) {
+      const t = storing({ ...opts, closed: 3 });
+      const rm = await opened(t.r);
+      t.r.accepted(rm, edit("a1", 1, { body: false }));
+      await go(t, rm);
+      assert.equal(t.r.size, 0, name);
+      assert.deepEqual(await unloaded(t), [{ campaignId: CAMPAIGN, pageId: PAGE, why, closed: 3 }], name);
+      await t.r.stop();
+    }
+    const clean = storing({ leftMs: 10 });
+    await opened(clean.r);
+    clean.r.editors(CAMPAIGN, PAGE, 0);
+    await wait(30);
+    assert.equal(clean.r.size, 0);
+    assert.deepEqual(await unloaded(clean), [], "a room that held nothing goes without a line");
+  });
+
+  test("pass a store that found another revision the documents it held unstored, and finish its page's load before the executor's next task", async () => {
+    const order: string[] = [];
+    let t: ReturnType<typeof storing>;
+    t = storing({
+      secrets: ["s1"],
+      outcome: () => ({ changed: true }),
+      changed: async () => {
+        // A task queued while the page loads again waits for the load, as an edit or an open behind it does.
+        void t.executors.run(CAMPAIGN, "a2", 0, async () => order.push("next task"));
+        await wait(20);
+        order.push("loaded again");
+      },
+    });
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: false, s1: true }));
+    await wait(80);
+    assert.deepEqual(t.told, [["changed", ["body", "s1"]]]);
+    assert.deepEqual(order, ["loaded again", "next task"]);
     await t.r.stop();
   });
 

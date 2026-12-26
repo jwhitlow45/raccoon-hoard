@@ -338,7 +338,7 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
             s.send({ t: "ping" });
             await until("the early builder's close", () => s.messages.filter((m) => m.t === "pong").length > pongs, WAIT_MS);
           }
-          if (early) for (const t of [a, b]) liveOf(t.app).rooms.unload(c.campaign, early.id);
+          if (early) for (const t of [a, b]) liveOf(t.app).rooms.unload(c.campaign, early.id, "unknown");
 
           // A party page whose body state was stored as the fixed client 1 with no history, as 4c's saves stored it for a
           // page that holds a secret, and a copy Duplicate made: each holds a secret only the DMs read in twin B alone, so
@@ -409,7 +409,7 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
               assert.deepStrictEqual(comparableStream(opens[1]!), comparableStream(opens[0]!), `${VIEWER_LABELS[name]}: a page 4c stored and a copy Duplicate made are alike`);
             } finally {
               for (const [t, pages] of made) {
-                for (const page of pages) liveOf(t.app).rooms.unload(c.campaign, page);
+                for (const page of pages) liveOf(t.app).rooms.unload(c.campaign, page, "unknown");
                 await t.owner.query("delete from pages where id = any($1::uuid[])", [pages]);
               }
             }
@@ -586,7 +586,7 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
                 s.send({ t: "ping" });
                 await until("the builder's close", () => s.messages.filter((m) => m.t === "pong").length > pongs, WAIT_MS);
               }
-              for (const t of [a, b]) liveOf(t.app).rooms.unload(c.campaign, secret.page);
+              for (const t of [a, b]) liveOf(t.app).rooms.unload(c.campaign, secret.page, "unknown");
               await both((t, side) => call(t, dms[side], "10.9.0.1", "POST", `${route(named.target!)}/properties`, { alias: "The Harbormaster" }), "an alias");
               await settle(p);
               const third = await dmDocument(b, dms[1]!, "10.9.0.1", c.campaign, secret.page);

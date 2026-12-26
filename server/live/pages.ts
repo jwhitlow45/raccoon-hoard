@@ -224,12 +224,68 @@ export class LivePages {
    */
   async recheck(campaign: string, sockets: readonly PageSocket[], page: string | null): Promise<void> {
     const loads = await this.#refresh(campaign, page);
-    await this.#applyAll(campaign, sockets, page, loads);
+    const states = new Map<RoomDoc, string>();
+    await this.#applyAll(campaign, sockets, page, loads, states);
+    for (const load of loads.values()) this.#resetLine(load, "save", states);
     for (const room of this.#d.rooms.list(campaign, page)) this.#editors(campaign, room.page, null);
   }
 
+  /**
+   * A room unloaded holding changes no store took, in `docs`: each subscription holding one of them ends `busy`, so a
+   * writer opens again and sends its changes anew and a reader takes what the server holds, while one holding only
+   * stored documents notices nothing, so a body's reader learns nothing of a hidden secret's changes (M5D-ASTRA-33,
+   * M5D-OPUS-56). One with an open of the page queued goes without a word, since that open answers for itself. Answers
+   * how many it ended.
+   */
+  lost(room: Room, docs: ReadonlySet<string>): number {
+    let closed = 0;
+    for (const s of this.#d.socketsOf(room.campaign)) {
+      const sub = s.pages.get(room.page);
+      if (!sub || ![...docs].some((doc) => sub.docs.has(doc))) continue;
+      closed++;
+      if (s.opening.has(room.page)) s.pages.delete(room.page);
+      else this.#lost(s, room.page, sub.o, "busy", BUSY_RETRY_S);
+    }
+    return closed;
+  }
+
+  /**
+   * A room's store found another revision (section 5.8): the room is out of the registry, with its changes no store
+   * took in `docs`, whose holders end as at an unload. The page then loads again from what is stored, under the scope
+   * of a writer who still writes it, and each subscription takes the `reset` of each document the load built that its
+   * viewer's access, read again, still lists, in the store's own task. A failed read or load leaves the room unloaded,
+   * and the next recheck ends the subscriptions whose documents no longer match what is stored.
+   */
+  async changed(room: Room, docs: ReadonlySet<string>): Promise<void> {
+    this.lost(room, docs);
+    const { campaign, page } = room;
+    try {
+      const { account, now } = await this.#writerOf(campaign, room);
+      if (!now?.edit || this.#d.rooms.get(campaign, page) !== null) return;
+      const loaded = await this.#d.rooms.open(campaign, account, page);
+      if ("refused" in loaded) return;
+      const states = new Map<RoomDoc, string>();
+      await this.#applyAll(campaign, this.#d.socketsOf(campaign), page, new Map([[page, loaded]]), states);
+      this.#resetLine(loaded, "guard", states);
+      this.#editors(campaign, page, null);
+    } catch (err) {
+      if (!(err instanceof PoolBusy)) this.#d.log.error({ err, campaignId: campaign, pageId: page }, "room load failed");
+    }
+  }
+
+  /** `room reset`, for a load that followed a write outside the room or a store's guard, with the bytes of the states its resets sent. */
+  #resetLine(load: Extract<Loaded, { room: Room }>, why: "save" | "guard", states: ReadonlyMap<RoomDoc, string>): void {
+    let bytes = 0;
+    for (const doc of load.changed) {
+      const held = doc === "body" ? load.room.body : load.room.secrets.get(doc);
+      const state = held === undefined ? undefined : states.get(held);
+      if (state !== undefined) bytes += Buffer.byteLength(state, "base64");
+    }
+    this.#d.log.warn({ campaignId: load.room.campaign, pageId: load.room.page, why, bytes }, "room reset");
+  }
+
   /** Applies each viewer's access, read again, to the subscriptions of `sockets` on the page, or on every page with `page` null, with the `reset`s of `loads`. */
-  async #applyAll(campaign: string, sockets: readonly PageSocket[], page: string | null, loads: ReadonlyMap<string, Extract<Loaded, { room: Room }>>): Promise<void> {
+  async #applyAll(campaign: string, sockets: readonly PageSocket[], page: string | null, loads: ReadonlyMap<string, Extract<Loaded, { room: Room }>>, states = new Map<RoomDoc, string>()): Promise<void> {
     const viewers = new Map<string, { viewer: Viewer; subs: Array<{ s: PageSocket; sub: Subscription }> }>();
     for (const s of sockets) {
       if (s.closing || s.seat.ended) continue;
@@ -241,7 +297,6 @@ export class LivePages {
         group.subs.push({ s, sub });
       }
     }
-    const states = new Map<RoomDoc, string>();
     for (const { viewer, subs } of viewers.values()) await this.#apply(campaign, viewer, subs, loads, states);
   }
 
@@ -251,7 +306,7 @@ export class LivePages {
    * serves the text from before it (ROOMS-OPUS-2).
    */
   unload(campaign: string, page: string | null): void {
-    for (const room of this.#d.rooms.list(campaign, page)) this.#d.rooms.unload(campaign, room.page);
+    for (const room of this.#d.rooms.list(campaign, page)) this.#d.rooms.unload(campaign, room.page, "unknown");
   }
 
   /**
@@ -263,8 +318,6 @@ export class LivePages {
    * nothing here tells a hidden page from a missing one (D-261225-2).
    */
   drop(campaign: string, sockets: readonly PageSocket[], page: string): number {
-    // The write may have changed the page's JSON, so no later open takes the room as it was.
-    this.#d.rooms.unload(campaign, page);
     let dropped = 0;
     for (const s of sockets) {
       const held = s.pages.get(page);
@@ -273,6 +326,9 @@ export class LivePages {
       if (s.opening.has(page)) s.pages.delete(page);
       else this.#lost(s, page, held.o, "busy", BUSY_RETRY_S);
     }
+    // The write may have changed the page's JSON, so no later open takes the room as it was. After the ends above, which
+    // the unload's own ends of the holders of its unstored documents would otherwise take from this count.
+    this.#d.rooms.unload(campaign, page, "unknown");
     return dropped;
   }
 
@@ -469,28 +525,24 @@ export class LivePages {
    * scope (section 6, rule 3, D-261225-6). Answers each load by page, whose `reset`s `#apply()` sends each
    * subscription only after its viewer's access is read again, and only for the documents that access still lists, so
    * a write that took a document from a viewer never sends that viewer its new text first (ROOMS-OPUS-3,
-   * ROOMS-FABLE-2). A page its writer no longer writes, as after a trash or an archive, unloads alone. A load that fails
-   * leaves the room unloaded, and the subscriptions whose documents no longer match what is stored close `busy` in the
-   * recheck that follows (D-261225-12).
+   * ROOMS-FABLE-2). A trash or an archive unloads the room, an event every writer sees (D-261222-30). A room whose
+   * writers no longer write the page or no longer read it, as after a demotion, a hide or a **Delete now**, stays, so
+   * its edits store on its timers under a writer who still writes it, or go at its last store with none left
+   * (D-261222-13, D-261222-19). A load that fails leaves the room unloaded, and the subscriptions whose documents no
+   * longer match what is stored close `busy` in the recheck that follows (D-261225-12).
    */
   async #refresh(campaign: string, page: string | null): Promise<Map<string, Extract<Loaded, { room: Room }>>> {
     const loads = new Map<string, Extract<Loaded, { room: Room }>>();
     for (const room of this.#d.rooms.list(campaign, page)) {
-      // Each editor's account in turn, until one still writes the page, so one editor's demotion leaves the room to
-      // the others (ROOMS-OPUS-11).
-      const editors = [...new Set(this.#d.socketsOf(campaign).flatMap((s) => (s.pages.get(room.page)?.mode === "edit" ? [s.account] : [])))];
-      let account = room.loader;
-      let now: LiveAccess | undefined;
-      for (const a of editors.length > 0 ? editors : [room.loader]) {
-        account = a;
-        const read = await this.#d.read(campaign, { account, preview: null }, [room.page], () => []);
-        now = read?.access.get(room.page);
-        if (now?.edit) break;
+      const { account, now } = await this.#writerOf(campaign, room);
+      if (this.#d.rooms.get(campaign, room.page) !== room || now === undefined) continue;
+      if (now.why === "trashed" || now.why === "archived") {
+        this.#d.rooms.unload(campaign, room.page, now.why);
+        continue;
       }
-      if (now && now.edit && sameHistories(room, now.histories)) continue;
-      if (this.#d.rooms.get(campaign, room.page) !== room) continue;
-      this.#d.rooms.unload(campaign, room.page);
-      if (!now?.edit) continue;
+      if (sameHistories(room, now.histories)) continue;
+      this.#d.rooms.unload(campaign, room.page, "rewritten");
+      if (!now.edit) continue;
       let loaded: Loaded;
       try {
         loaded = await this.#d.rooms.open(campaign, account, room.page);
@@ -503,6 +555,24 @@ export class LivePages {
       this.#editors(campaign, room.page, null);
     }
     return loads;
+  }
+
+  /**
+   * The room's page as each account with it open in edit mode reads it, in turn until one still writes it, or with none
+   * open its loader's, so one editor's demotion leaves the room to the others (ROOMS-OPUS-11). Answers the last account
+   * read and its access, undefined for a page that account no longer reads.
+   */
+  async #writerOf(campaign: string, room: Room): Promise<{ account: string; now: LiveAccess | undefined }> {
+    const editors = [...new Set(this.#d.socketsOf(campaign).flatMap((s) => (s.pages.get(room.page)?.mode === "edit" ? [s.account] : [])))];
+    let account = room.loader;
+    let now: LiveAccess | undefined;
+    for (const a of editors.length > 0 ? editors : [room.loader]) {
+      account = a;
+      const read = await this.#d.read(campaign, { account, preview: null }, [room.page], () => []);
+      now = read?.access.get(room.page);
+      if (now?.edit) break;
+    }
+    return { account, now };
   }
 
   /** Tells the rooms how many subscriptions in edit mode the page keeps, `gone` no longer among them. */

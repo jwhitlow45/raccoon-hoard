@@ -126,17 +126,33 @@ export type StoreOutcome =
 
 export type RoomStore = (ask: StoreAsk) => Promise<StoreOutcome>;
 
-/** What a room's stores tell its page's subscriptions, which server/live/pages.ts sends. */
+/**
+ * What a room's stores tell its page's subscriptions, which server/live/pages.ts sends. `stored` and `unstored` have
+ * no message yet, so the socket leaves them out until those messages come (section 5.8, Appendix A).
+ */
 export type RoomTold = {
   /** A store committed: its revision, each document it wrote with its state vector, and each tab's highest accepted edit number. */
-  stored(room: Room, rev: number, docs: ReadonlyMap<string, Uint8Array>, marks: ReadonlyMap<string, number>): void;
+  stored?(room: Room, rev: number, docs: ReadonlyMap<string, Uint8Array>, marks: ReadonlyMap<string, number>): void;
   /** A document's store was refused, once for each new reason, until a store writes it. */
-  unstored(room: Room, doc: string, why: UnstoredWhy): void;
-  /** The room unloaded holding changes no store holds, in these documents, after it took them out of the registry. */
-  lost(room: Room, docs: ReadonlySet<string>): void;
-  /** A store found another revision: the room is out of the registry, and its page's subscriptions load it again. */
-  changed(room: Room): void;
+  unstored?(room: Room, doc: string, why: UnstoredWhy): void;
+  /**
+   * The room unloaded holding changes no store holds, in these documents, after it took them out of the registry.
+   * Answers how many subscriptions it closed.
+   */
+  lost(room: Room, docs: ReadonlySet<string>): number;
+  /**
+   * A store found another revision: the room is out of the registry, with what no store holds in `docs`, and its page
+   * loads again, in the store's own task, so no edit or open falls between the two.
+   */
+  changed(room: Room, docs: ReadonlySet<string>): Promise<void>;
 };
+
+/**
+ * Why a room unloaded, as `live store unloaded` names it (Appendix D): the last try's refusal or `no_writer` when no
+ * writer was left for its store (D-261222-19), its own timers, the shutdown, an archive or a trash, a write outside it
+ * that gave one of its documents another history, or a recheck whose read failed or whose write's outcome stayed unknown.
+ */
+export type UnloadWhy = UnstoredWhy | "no_writer" | "left" | "idle" | "shutdown" | "archived" | "trashed" | "rewritten" | "unknown";
 
 export type RoomsDeps = {
   load: RoomLoad;
@@ -193,6 +209,8 @@ type Unstored = {
   authors: Map<string, number>;
   /** The last store's refusal, until a store writes it. A refused document tries again on the room's retry alone. */
   refused: UnstoredWhy | null;
+  /** The stores refused since one last wrote it, which `live store unstored` counts. */
+  tries: number;
   timer: ReturnType<typeof setTimeout> | null;
 };
 
@@ -301,7 +319,7 @@ export class Rooms {
     }
     for (const [doc, { urgent }] of edit.docs) {
       let u = held.unstored.get(doc);
-      if (!u) held.unstored.set(doc, (u = { first: now, last: now, changedAt: edit.at, authors: new Map(), refused: null, timer: null }));
+      if (!u) held.unstored.set(doc, (u = { first: now, last: now, changedAt: edit.at, authors: new Map(), refused: null, tries: 0, timer: null }));
       u.last = now;
       u.changedAt = edit.at;
       u.authors.set(edit.account, seq);
@@ -327,19 +345,20 @@ export class Rooms {
       return;
     }
     if (held.left !== null) return;
-    const left: ReturnType<typeof setTimeout> = setTimeout(() => this.#unloadLater(held, () => held.left === left), this.#d.leftMs ?? ROOM_LEFT_MS);
+    const left: ReturnType<typeof setTimeout> = setTimeout(() => this.#unloadLater(held, () => held.left === left, "left"), this.#d.leftMs ?? ROOM_LEFT_MS);
     left.unref();
     held.left = left;
   }
 
   /**
    * Unloads the page's room at once, as a write of one of its documents'
-   * JSON outside it needs. What no store holds goes with it, and the
-   * subscriptions holding those documents hear of it (M5D-ASTRA-33).
+   * JSON outside it needs, for `why`. What no store holds goes with it,
+   * and the subscriptions holding those documents hear of it
+   * (M5D-ASTRA-33).
    */
-  unload(campaign: string, page: string): void {
+  unload(campaign: string, page: string, why: UnloadWhy): void {
     const held = this.#rooms.get(key(campaign, page));
-    if (held) this.#lose(held);
+    if (held) this.#lose(held, why);
   }
 
   /**
@@ -354,7 +373,7 @@ export class Rooms {
    */
   async stop(): Promise<void> {
     this.#stopped = true;
-    await Promise.all([...this.#rooms.values()].map((held) => this.#storeAndUnload(held, () => true)));
+    await Promise.all([...this.#rooms.values()].map((held) => this.#storeAndUnload(held, () => true, "shutdown")));
   }
 
   #writing(held: Held): void {
@@ -363,7 +382,7 @@ export class Rooms {
   }
 
   #idleTimer(held: Held): ReturnType<typeof setTimeout> {
-    const idle: ReturnType<typeof setTimeout> = setTimeout(() => this.#unloadLater(held, () => held.idle === idle), this.#d.idleMs ?? ROOM_IDLE_MS);
+    const idle: ReturnType<typeof setTimeout> = setTimeout(() => this.#unloadLater(held, () => held.idle === idle, "idle"), this.#d.idleMs ?? ROOM_IDLE_MS);
     idle.unref();
     return idle;
   }
@@ -373,21 +392,21 @@ export class Rooms {
    * in that turn: an editor's open that ran first, in the task ahead, cleared the left timer, which was already due,
    * and holds the room now (ROOMS-OPUS-8). A room holding unstored changes stores them first.
    */
-  #unloadLater(held: Held, due: () => boolean): void {
-    void this.#storeAndUnload(held, due);
+  #unloadLater(held: Held, due: () => boolean, why: UnloadWhy): void {
+    void this.#storeAndUnload(held, due, why);
   }
 
-  async #storeAndUnload(held: Held, due: () => boolean): Promise<void> {
+  async #storeAndUnload(held: Held, due: () => boolean, why: UnloadWhy): Promise<void> {
     const { campaign, page } = held.room;
     try {
       await this.#d.executors.run(campaign, SYSTEM, 0, async () => {
         if (this.#rooms.get(key(campaign, page)) !== held || !due()) return;
         if (held.unstored.size > 0 && this.#d.store !== undefined) await this.#store(held, new Set(held.unstored.keys()));
-        if (this.#rooms.get(key(campaign, page)) === held) this.#lose(held);
+        if (this.#rooms.get(key(campaign, page)) === held) this.#lose(held, why);
       });
     } catch (err) {
       this.#d.log.error({ err, campaignId: campaign, pageId: page }, "room unload failed");
-      if (this.#rooms.get(key(campaign, page)) === held && this.#stopped) this.#lose(held);
+      if (this.#rooms.get(key(campaign, page)) === held && this.#stopped) this.#lose(held, why);
     }
   }
 
@@ -450,25 +469,29 @@ export class Rooms {
         held.unstored.delete(doc);
         written.set(doc, sv);
       }
-      this.#d.told?.stored(held.room, outcome.stored, written, new Map(held.marks));
+      this.#d.told?.stored?.(held.room, outcome.stored, written, new Map(held.marks));
       return;
     }
     if ("refused" in outcome) {
       for (const doc of docs) {
         const u = held.unstored.get(doc);
-        if (!u || u.refused === outcome.refused) continue;
+        if (!u) continue;
+        u.tries++;
+        this.#d.log.warn({ campaignId: held.room.campaign, pageId: held.room.page, doc: doc === "body" ? "body" : "secret", why: outcome.refused, tries: u.tries }, "live store unstored");
+        if (u.refused === outcome.refused) continue;
         u.refused = outcome.refused;
-        this.#d.told?.unstored(held.room, doc, outcome.refused);
+        this.#d.told?.unstored?.(held.room, doc, outcome.refused);
       }
       this.#retry(held);
       return;
     }
     if ("changed" in outcome) {
+      const lost = new Set(held.unstored.keys());
       this.#drop(held);
-      this.#d.told?.changed(held.room);
+      await this.#d.told?.changed(held.room, lost);
       return;
     }
-    this.#lose(held);
+    this.#lose(held, outcome.ended === "no_writer" ? (outcome.why ?? "no_writer") : outcome.ended === "page_in_trash" ? "trashed" : "archived");
   }
 
   /**
@@ -489,11 +512,16 @@ export class Rooms {
     held.retryTimer = timer;
   }
 
-  /** Takes the room out, telling its page's subscriptions which documents held changes no store took. */
-  #lose(held: Held): void {
+  /**
+   * Takes the room out, telling its page's subscriptions which documents held changes no store took, and logs the loss
+   * with `why` and how many subscriptions it closed. A room that held none goes without a line, as most unloads do.
+   */
+  #lose(held: Held, why: UnloadWhy): void {
     const lost = new Set(held.unstored.keys());
     this.#drop(held);
-    if (lost.size > 0) this.#d.told?.lost(held.room, lost);
+    if (lost.size === 0) return;
+    const closed = this.#d.told?.lost(held.room, lost) ?? 0;
+    this.#d.log.warn({ campaignId: held.room.campaign, pageId: held.room.page, why, closed }, "live store unloaded");
   }
 
   #drop(held: Held): void {

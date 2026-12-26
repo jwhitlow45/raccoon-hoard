@@ -13,7 +13,7 @@ import { Executors, SYSTEM, WaitingInput } from "./executor.ts";
 import { LivePages, type AccessRead, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
 import { buildDocument } from "../pages/secrets.ts";
-import { Rooms, type Loaded } from "./rooms.ts";
+import { Rooms, type Loaded, type Room, type StoreOutcome } from "./rooms.ts";
 
 /**
  * The access table's own counts, bounds and orders
@@ -461,6 +461,167 @@ describe("a recheck of a room", () => {
     assert.equal(sockets[1]!.pages.get("p1")?.mode, "edit");
     assert.notEqual(rooms.get(CAMPAIGN, "p1"), null, "the room stays for the editor who still writes the page");
     rooms.stop();
+  });
+});
+
+/**
+ * A room that unloads or reloads holding changes no store took (section 5.8): who of its page's subscriptions ends,
+ * what a recheck keeps, and the lines it writes.
+ */
+describe("a room's unload and its page's subscriptions", () => {
+  type Lines = Array<[string, Record<string, unknown>]>;
+
+  /**
+   * A page with a secret whose room each load builds anew, under the history `h<loads>`, and the access `access()`
+   * gives each viewer, with what the rooms and the pages log. `store` answers the rooms' stores, none by default.
+   */
+  function unloading(opts: { access: (account: string) => LiveAccess | undefined; store?: () => StoreOutcome }) {
+    const lines: Lines = [];
+    const log = { warn: (fields: Record<string, unknown>, msg: string) => lines.push([msg, fields]), error: () => undefined };
+    let loads = 0;
+    const executors = new Executors();
+    let pages: LivePages | null = null;
+    const rooms = new Rooms({
+      load: async (campaign, account, page): Promise<Loaded> => {
+        loads++;
+        const ydoc = buildDocument({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: `load ${loads}` }] }] }, 42);
+        const secret = new Y.Doc();
+        const room: Room = { campaign, page, loader: account, client: 2 ** 28, owner: null, body: { ydoc, history: `h${loads}`, storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map([["s1", { ydoc: secret, history: "h-s1", storedSv: Y.encodeStateVector(secret), anchor: new Uint8Array([0]), place: 0 }]]), handles: new Map() };
+        return { room, changed: new Set(loads > 1 ? ["body"] : []), anchors: new Map(), rev: loads };
+      },
+      executors,
+      log,
+      ...(opts.store ? { store: async () => opts.store!() } : {}),
+      told: { lost: (room, docs) => pages!.lost(room, docs), changed: (room, docs) => pages!.changed(room, docs) },
+      quietMs: 1,
+      firstMs: 1,
+    });
+    const sockets: Array<ReturnType<typeof socket>> = [];
+    pages = new LivePages({
+      read: async (_campaign, viewer, ids, factsFor) => {
+        const found = new Map<string, LiveAccess>();
+        for (const id of ids) {
+          const a = opts.access(viewer.account);
+          if (a) found.set(id, a);
+        }
+        return { access: found, facts: new Map(factsFor(found).map((id) => [id, { links: {}, images: [] }] as const)), docs: new Map() };
+      },
+      followed: () => false,
+      executors,
+      rooms,
+      socketsOf: () => sockets,
+      buffers: new SendBuffers(),
+      log,
+      close: () => undefined,
+      now: () => 0,
+    });
+    /** A socket of `account` holding the page with `docs`, in edit mode or read. */
+    const holder = (account: string, docs: Record<string, string | null>, mode: "edit" | "read" = "read") => {
+      const s = socket(account);
+      s.pages.set("p1", { page: "p1", o: 7, preview: null, mode, why: mode === "edit" ? null : "role", secrets: "s1" in docs ? ["s1"] : [], anchors: new Map(), bodyState: true, docs: new Map(Object.entries(docs)), facts: "" });
+      sockets.push(s);
+      return s;
+    };
+    const loaded = async () => {
+      const got = await rooms.open(CAMPAIGN, "dm", "p1");
+      assert.ok("room" in got);
+      return got.room;
+    };
+    const edit = (room: Room, docs: string[], urgent = false) =>
+      assert.ok(rooms.accepted(room, { account: "dm", tab: "t1", n: 1, at: "2026-12-26 10:00:00+00", docs: new Map(docs.map((doc) => [doc, { urgent }])) }));
+    const busy = (s: ReturnType<typeof socket>) => s.ws.sent.some((m) => m.t === "closed" && m.why === "busy" && m.retry === BUSY_RETRY_S);
+    const line = (msg: string) => lines.filter(([m]) => m === msg).map(([, fields]) => fields);
+    return { rooms, pages, lines, line, holder, loaded, edit, busy, loads: () => loads };
+  }
+
+  const writes = (histories: LiveAccess["histories"]): LiveAccess => ({ edit: true, why: null, rev: 1, secrets: [{ id: "s1", anchor: "AA==" }], histories });
+  const H1: LiveAccess["histories"] = { body: "h1", secrets: new Map([["s1", "h-s1"]]) };
+
+  test("ends only the subscriptions holding a document whose changes went, one with an open queued without a word, and logs how many (M5D-ASTRA-33, M5D-OPUS-56)", async () => {
+    const t = unloading({ access: () => writes(H1) });
+    const dm = t.holder("dm", { body: "h1", s1: "h-s1" }, "edit");
+    const player = t.holder("p", { body: "h1" });
+    const queued = t.holder("dm2", { body: "h1", s1: "h-s1" });
+    queued.opening.set("p1", { o: 8, leave: () => true });
+    const room = await t.loaded();
+    t.edit(room, ["s1"]);
+    t.rooms.unload(CAMPAIGN, "p1", "rewritten");
+    assert.ok(t.busy(dm), "the DM holding the secret ends busy");
+    assert.ok(!dm.pages.has("p1"));
+    assert.deepEqual(player.ws.sent, [], "the Player, who holds only the stored body, notices nothing");
+    assert.ok(player.pages.has("p1"));
+    assert.ok(!queued.pages.has("p1") && queued.ws.sent.length === 0, "one with an open queued goes without a word");
+    assert.deepEqual(t.line("live store unloaded"), [{ campaignId: CAMPAIGN, pageId: "p1", why: "rewritten", closed: 2 }]);
+
+    const again = await t.loaded();
+    t.edit(again, ["body"]);
+    t.rooms.unload(CAMPAIGN, "p1", "rewritten");
+    assert.ok(t.busy(player), "a body's changes end every holder of the page");
+    t.rooms.stop();
+  });
+
+  test("a dropped page counts every holder it ends, before the unload's own ends take any", async () => {
+    const t = unloading({ access: () => writes(H1) });
+    const holders = [t.holder("dm", { body: "h1" }, "edit"), t.holder("p", { body: "h1" })];
+    const room = await t.loaded();
+    t.edit(room, ["body"]);
+    assert.equal(t.pages.drop(CAMPAIGN, holders, "p1"), 2);
+    assert.equal(t.rooms.get(CAMPAIGN, "p1"), null);
+    assert.deepEqual(t.line("live store unloaded"), [{ campaignId: CAMPAIGN, pageId: "p1", why: "unknown", closed: 0 }]);
+    t.rooms.stop();
+  });
+
+  test("a recheck keeps a room whose writers were demoted or no longer read the page, unloads one in the trash or an archived campaign, and reloads one a write outside rewrote (D-261222-13, D-261222-30)", async () => {
+    let access: LiveAccess | undefined = { edit: false, why: "role", rev: null, secrets: [], histories: H1 };
+    const t = unloading({ access: () => access });
+    const reader = t.holder("p", { body: "h1" });
+    const room = await t.loaded();
+    t.edit(room, ["body"]);
+    await t.pages.recheck(CAMPAIGN, [reader], "p1");
+    assert.equal(t.rooms.get(CAMPAIGN, "p1"), room, "a demotion keeps the room, whose timers store its changes");
+    assert.equal(t.rooms.unstoredOf(room).size, 1);
+    access = undefined;
+    await t.pages.recheck(CAMPAIGN, [], "p1");
+    assert.equal(t.rooms.get(CAMPAIGN, "p1"), room, "so does a page its loader no longer reads");
+    for (const why of ["trashed", "archived"] as const) {
+      access = { edit: false, why, rev: null, secrets: [], histories: H1 };
+      const rm = t.rooms.get(CAMPAIGN, "p1") ?? (await t.loaded());
+      t.edit(rm, ["body"]);
+      await t.pages.recheck(CAMPAIGN, [], "p1");
+      assert.equal(t.rooms.get(CAMPAIGN, "p1"), null, why);
+      assert.equal(t.line("live store unloaded").at(-1)?.why, why);
+    }
+    const rewritten = await t.loaded();
+    const n = t.loads();
+    access = writes({ body: `h${n + 1}`, secrets: new Map([["s1", "h-s1"]]) });
+    const writer = t.holder("dm", { body: `h${n}`, s1: "h-s1" }, "edit");
+    await t.pages.recheck(CAMPAIGN, [writer], "p1");
+    assert.notEqual(t.rooms.get(CAMPAIGN, "p1"), rewritten);
+    assert.equal(t.rooms.get(CAMPAIGN, "p1")?.body.history, `h${n + 1}`, "loaded again under the writer");
+    assert.ok(writer.ws.sent.some((m) => m.t === "reset" && m.doc === "body" && m.history === `h${n + 1}`));
+    const reset = t.line("room reset");
+    assert.equal(reset.length, 1);
+    assert.deepEqual({ ...reset[0], bytes: 0 }, { campaignId: CAMPAIGN, pageId: "p1", why: "save", bytes: 0 });
+    assert.ok((reset[0]!.bytes as number) > 0, "the bytes of the state its reset sent");
+    t.rooms.stop();
+  });
+
+  test("a store that found another revision ends the holders of what it lost, loads the page again, and resets the others (section 5.8)", async () => {
+    let access = writes(H1);
+    const t = unloading({ access: () => access, store: () => ({ changed: true }) });
+    const dm = t.holder("dm", { body: "h1", s1: "h-s1" }, "edit");
+    const player = t.holder("p", { body: "h1" });
+    const room = await t.loaded();
+    access = writes({ body: "h2", secrets: new Map([["s1", "h-s1"]]) });
+    t.edit(room, ["s1"], true);
+    for (let i = 0; i < 20 && t.line("room reset").length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(t.busy(dm), "the DM, holding the secret whose changes went, ends busy");
+    assert.ok(player.ws.sent.some((m) => m.t === "reset" && m.doc === "body" && m.history === "h2"), "the Player takes the body loaded again");
+    assert.equal(player.pages.get("p1")?.docs.get("body"), "h2");
+    assert.equal(t.rooms.get(CAMPAIGN, "p1")?.body.history, "h2");
+    assert.deepEqual(t.line("room reset").map((f) => f.why), ["guard"]);
+    assert.deepEqual(t.line("live store unloaded"), [], "no unload line: the page loaded again");
+    t.rooms.stop();
   });
 });
 
