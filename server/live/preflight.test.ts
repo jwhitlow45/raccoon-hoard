@@ -167,6 +167,22 @@ describe("an update's delete set", () => {
   });
 });
 
+describe("a delete set out of order", () => {
+  /** An update of no structs whose delete set names client 9's ranges as written. */
+  const ranges = (pairs: Array<[number, number]>) => Uint8Array.from([0, 1, 9, pairs.length, ...pairs.flat()]);
+
+  test("is invalid: last first, overlapping, touching, or a range of length 0 (EDIT-FABLE-21)", () => {
+    assert.deepEqual(countUpdate(ranges([[2, 1], [4, 1], [6, 1]]), Infinity), { ok: true, structs: 0, ranges: 3 }, "in order and apart");
+    assert.deepEqual(countUpdate(ranges([[6, 1], [4, 1], [2, 1]]), Infinity), INVALID, "last first");
+    assert.deepEqual(countUpdate(ranges([[2, 3], [4, 1]]), Infinity), INVALID, "overlapping");
+    assert.deepEqual(countUpdate(ranges([[2, 2], [4, 1]]), Infinity), INVALID, "touching, which Yjs merges into one");
+    assert.deepEqual(countUpdate(ranges([[2, 0]]), Infinity), INVALID, "of length 0");
+    assert.deepEqual(countSnapshot(Uint8Array.from([1, 9, 2, 6, 1, 2, 1, 0]), Infinity), INVALID, "a snapshot's too");
+    // Each client's group stands alone: another client's ranges may start anywhere.
+    assert.deepEqual(countUpdate(Uint8Array.from([0, 2, 9, 1, 6, 1, 8, 1, 2, 1]), Infinity), { ok: true, structs: 0, ranges: 2 });
+  });
+});
+
 describe("a snapshot", () => {
   test("counts its delete set's ranges and its state vector's entries, as Y.decodeSnapshot reads them, and no structs (LIVE-ASTRA-03)", () => {
     const { doc } = changedBody(false);

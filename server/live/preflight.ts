@@ -20,6 +20,18 @@
  * (LIVE-ASTRA-02). A state vector's entries, and a client's group of no
  * structs, count as ranges do, since Yjs makes an entry for each
  * (LIVE-ASTRA-03). A struct of length 0 answers `invalid` (EDIT-OPUS-5).
+ *
+ * A delete set's ranges must stand in order within each client, each
+ * starting past the end of the one before, and none of length 0, or the
+ * bytes answer `invalid` (EDIT-FABLE-21). Yjs splits an item for each
+ * range that cuts it and splices the client's struct array there, so
+ * ranges written last first move every piece made so far at each cut:
+ * 73,000 one-letter ranges took 13 to 15 seconds where the same in order
+ * took 0.2. Every writer in Yjs 13.6 writes them so: a transaction's
+ * update and `mergeUpdates()` sort and merge them (`sortAndMergeDeleteSet`),
+ * a document's state and a snapshot read them from the struct store in
+ * clock order, adjacent deleted structs merged, and `diffUpdate()` passes
+ * on what it read. The property test holds every one of them to it.
  */
 
 /** The largest client or clock an ID may hold, and one past it the furthest a range or a client's structs may end. */
@@ -353,9 +365,13 @@ function readDeleteSet(r: Reader, tally: Tally): void {
     readId(r);
     const ranges = r.uint();
     if (ranges === 0) tally.range();
+    let end = -1;
     for (let i = 0; i < ranges; i++) {
       tally.range();
-      if (readId(r) + r.uint() > ID_MAX + 1) throw INVALID;
+      const clock = readId(r);
+      const len = r.uint();
+      if (len === 0 || clock <= end || clock + len > ID_MAX + 1) throw INVALID;
+      end = clock + len;
     }
   }
 }
