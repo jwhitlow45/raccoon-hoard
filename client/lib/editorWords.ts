@@ -25,6 +25,7 @@ export const EDITOR_WORDS = {
   notSaved: "Not saved",
   notSavedYet: "Not saved yet",
   notSavedInBar: "Not saved. The reason is at the top of the page.",
+  notSavedYetInBar: "Not saved yet. What waits is at the top of the page.",
   hint: (touch: boolean) => `${touch ? "Tap" : "Click"} any text to edit it. Type / for blocks, @ to link a page`,
   addText: "Add text",
   /** On the one empty line of a page without text. */
@@ -130,11 +131,13 @@ export function statusWords(status: ShownStatus, kept = true): string {
  * out of sight: all but "Saved", and but a plain "Saving…", which comes and
  * goes at each pause and would cover a line of the text each time. Of a
  * save that has stopped it says where the reason stands, since the line
- * over the text is out of sight too.
+ * over the text is out of sight too. Of a title or a field that waits it
+ * says where, since the text right under the bar is saved (WORDS-FABLE-19).
  */
 export function barSays(status: { words: string; detail: string | null } | null): string | null {
   if (status === null || status.words === EDITOR_WORDS.saved) return null;
   if (status.words === EDITOR_WORDS.notSaved) return EDITOR_WORDS.notSavedInBar;
+  if (status.words === EDITOR_WORDS.notSavedYet) return EDITOR_WORDS.notSavedYetInBar;
   if (status.detail !== null) return `${status.words} ${status.detail}`;
   return status.words === EDITOR_WORDS.saving ? null : status.words;
 }

@@ -13,6 +13,7 @@ test("the formatting bar says every state of the save but Saved and a plain Savi
   assert.equal(says(statusWords("unreached")), "Can't reach the server, saved on this device");
   assert.equal(says(statusWords("unreached", false)), "Can't reach the server, and this device couldn't keep a copy. Keep this page open until it's saved.");
   assert.equal(says(statusWords("not_saved")), "Not saved. The reason is at the top of the page.");
+  assert.equal(says(EDITOR_WORDS.notSavedYet), "Not saved yet. What waits is at the top of the page.");
 });
 
 test("the status says that the server can't be reached from the second try in a row without an answer on, for the text and for a field alike (D-261225-25)", () => {

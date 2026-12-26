@@ -427,7 +427,7 @@ describe("unsaved edits kept on the device", () => {
         await page.keyboard.press("Enter");
         await page.getByText("Class and level isn't part of a Lore page any more", { exact: false }).waitFor();
         await last.click();
-        await barSays.getByText("Not saved yet", { exact: true }).waitFor();
+        await barSays.getByText("Not saved yet. What waits is at the top of the page.", { exact: true }).waitFor();
       } finally {
         await context.close();
       }
