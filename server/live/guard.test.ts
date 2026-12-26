@@ -296,6 +296,32 @@ describe("a copy's edit", () => {
     assert.equal(checkCopy([{ doc: "body", room: o.room, update, base: o.base, own: o.own(), secretRev: 0 }], 4, actionBlocks(action)), "stale");
   });
 
+  test("reads a large history in time, each range found by a binary search (LIVE-ASTRA-04)", () => {
+    const room = seeded("x");
+    const a = tabOf(room, 11);
+    // 20,000 characters each typed before the last, so no two merge, and every other one deleted before the copy's base.
+    Y.applyUpdate(room, change(a, () => {
+      for (let i = 0; i < 20_000; i++) textOf(a, 0).insert(0, "y");
+    }));
+    Y.applyUpdate(room, change(a, () => {
+      for (let i = 0; i < 10_000; i++) textOf(a, 0).delete(i, 1);
+    }));
+    const copy = tabOf(room, 21);
+    const base = Y.snapshot(copy);
+    const own: DeleteSet[] = [];
+    copy.on("afterTransaction", (tr: Y.Transaction) => own.push(tr.deleteSet));
+    fragmentOf(copy).delete(0, 1);
+    const update = Y.encodeStateAsUpdate(copy, Y.encodeStateVector(room));
+    const scratch = scratchOf(room, update);
+    const action = secretAction([{ doc: "body", fragment: scratch.fragment, deletions: Y.mergeDeleteSets(own), gains: false }], [SECRET], []);
+    assert.ok(action !== null);
+    assert.ok(rangeCount(base.ds) >= 10_000 && rangeCount(Y.mergeDeleteSets(own)) >= 10_000);
+    const started = performance.now();
+    assert.equal(checkCopy([{ doc: "body", room, update, base, own: Y.mergeDeleteSets(own), secretRev: 5 }], 4, actionBlocks(action)), "pass");
+    const took = performance.now() - started;
+    assert.ok(took < 2_000, `${Math.round(took)} ms for 20,000 structs and 10,000 ranges a side`);
+  });
+
   test("holding a secret action is stale when a secret it draws from holds an item it had not seen", () => {
     const o = offline();
     Y.applyUpdate(o.room, change(o.a, () => textOf(o.a, 4).insert(1, "X")));
@@ -321,6 +347,12 @@ describe("the blocks an edit touched", () => {
     assert.ok(inserted.has(key(three!)) && inserted.has(key(four!)) && !inserted.has(key(one!)) && inserted.size === 3, "the new block and the two it sits between");
   });
 });
+
+function rangeCount(ds: DeleteSet): number {
+  let n = 0;
+  for (const ranges of ds.clients.values()) n += ranges.length;
+  return n;
+}
 
 /** A delete set naming exactly `ranges`, as a tab's `own` names a deleted block once for all it held. */
 function deleteSetOf(ranges: Array<{ client: number; clock: number; len: number }>): DeleteSet {

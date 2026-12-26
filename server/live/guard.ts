@@ -481,8 +481,7 @@ export function checkCopy(parts: readonly CopyPart[], rev: number, action: Actio
       }
     }
     if (part.secretRev <= rev) continue;
-    const roomState = Y.encodeStateVector(part.room);
-    const held = Y.decodeStateVector(roomState);
+    const held = Y.decodeStateVector(Y.encodeStateVector(part.room));
     const decoded = Y.decodeUpdate(part.update);
     for (const s of decoded.structs) {
       if (!(s instanceof Y.Item) || s.id.clock + s.length <= (held.get(s.id.client) ?? 0)) continue;
@@ -492,22 +491,74 @@ export function checkCopy(parts: readonly CopyPart[], rev: number, action: Actio
         if (named !== null && isGone(named) && !view.seenGone(named)) return "stale";
       }
     }
-    const roomDs = Y.createDeleteSetFromStructStore(part.room.store);
-    for (const r of rangesOf(part.own)) if (overlapMinus(roomDs, r, part.base.ds)) return "stale";
+    const roomDeleted = new RangeIndex(rangesOf(Y.createDeleteSetFromStructStore(part.room.store)));
+    for (const r of rangesOf(part.own)) if (roomDeleted.someOutside(r, view.base)) return "stale";
   }
   return "pass";
 }
 
+/**
+ * ID ranges by client, sorted and joined, so a question about one range is
+ * a binary search, never a walk of them all (LIVE-ASTRA-04). Joined ranges
+ * hold a range wholly only when one of them does.
+ */
+class RangeIndex {
+  readonly #by = new Map<number, { starts: number[]; ends: number[] }>();
+
+  constructor(ranges: readonly IdRange[]) {
+    for (const r of mergeRanges(ranges)) {
+      let at = this.#by.get(r.client);
+      if (at === undefined) this.#by.set(r.client, (at = { starts: [], ends: [] }));
+      at.starts.push(r.clock);
+      at.ends.push(r.clock + r.len);
+    }
+  }
+
+  /** Whether the ranges hold every ID of `len` from `clock`. */
+  covers(client: number, clock: number, len: number): boolean {
+    const at = this.#by.get(client);
+    if (at === undefined) return false;
+    const i = lastAtOrBefore(at.starts, clock);
+    return i >= 0 && clock + len <= at.ends[i]!;
+  }
+
+  /** Whether these ranges hold an ID of `range` that `minus` does not. */
+  someOutside(range: IdRange, minus: RangeIndex): boolean {
+    const at = this.#by.get(range.client);
+    if (at === undefined) return false;
+    const end = range.clock + range.len;
+    for (let i = Math.max(0, lastAtOrBefore(at.starts, range.clock)); i < at.starts.length && at.starts[i]! < end; i++) {
+      const from = Math.max(at.starts[i]!, range.clock);
+      const to = Math.min(at.ends[i]!, end);
+      if (from < to && !minus.covers(range.client, from, to - from)) return true;
+    }
+    return false;
+  }
+}
+
+/** The index of the last value at or below `value` in an ascending list, or -1. */
+function lastAtOrBefore(values: readonly number[], value: number): number {
+  let [low, high] = [0, values.length - 1];
+  let found = -1;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    if (values[mid]! <= value) {
+      found = mid;
+      low = mid + 1;
+    } else high = mid - 1;
+  }
+  return found;
+}
+
 /** What a copy had seen of one document. */
-function copyView(part: CopyPart): { unseen: (s: Y.Item | Y.GC) => boolean; seenGone: (s: Y.Item | Y.GC) => boolean; baseGone: (s: Y.Item | Y.GC) => boolean } {
-  const made = namedBy(part.update).structs;
-  const base = mergeRanges(rangesOf(part.base.ds));
-  const seenDeleted = mergeRanges([...rangesOf(part.base.ds), ...rangesOf(part.own)]);
-  const covered = (ranges: readonly IdRange[], client: number, clock: number, len: number) => ranges.some((r) => r.client === client && r.clock <= clock && clock + len <= r.clock + r.len);
+function copyView(part: CopyPart): { unseen: (s: Y.Item | Y.GC) => boolean; seenGone: (s: Y.Item | Y.GC) => boolean; baseGone: (s: Y.Item | Y.GC) => boolean; base: RangeIndex } {
+  const made = new RangeIndex(namedBy(part.update).structs);
+  const base = new RangeIndex(rangesOf(part.base.ds));
+  const seenDeleted = new RangeIndex([...rangesOf(part.base.ds), ...rangesOf(part.own)]);
   // A struct, or a deleted block it went with, that `ranges` holds.
-  const heldBy = (ranges: readonly IdRange[], s: Y.Item | Y.GC): boolean => {
+  const heldBy = (ranges: RangeIndex, s: Y.Item | Y.GC): boolean => {
     for (let at: Y.Item | Y.GC | null = s; at !== null; at = at instanceof Y.Item && at.parent instanceof Y.AbstractType ? at.parent._item : null) {
-      if (covered(ranges, at.id.client, at.id.clock, at.length)) return true;
+      if (ranges.covers(at.id.client, at.id.clock, at.length)) return true;
     }
     return false;
   };
@@ -518,11 +569,11 @@ function copyView(part: CopyPart): { unseen: (s: Y.Item | Y.GC) => boolean; seen
     const end = s.id.clock + s.length;
     if (end > known) {
       const from = Math.max(known, s.id.clock);
-      if (!covered(made, s.id.client, from, end - from)) return true;
+      if (!made.covers(s.id.client, from, end - from)) return true;
     }
     return isGone(s) && !seenGone(s);
   };
-  return { unseen, seenGone, baseGone };
+  return { unseen, seenGone, baseGone, base };
 }
 
 function isGone(s: Y.Item | Y.GC): boolean {
@@ -547,19 +598,4 @@ function structAt(doc: Y.Doc, id: Y.ID): Y.Item | Y.GC | null {
 function itemAt(doc: Y.Doc, block: BlockId): Y.Item | null {
   const s = structAt(doc, Y.createID(block.client, block.clock));
   return s instanceof Y.Item ? s : null;
-}
-
-/** Whether `ds` holds part of `range` that `minus` does not. */
-function overlapMinus(ds: DeleteSet, range: IdRange, minus: DeleteSet): boolean {
-  const out = mergeRanges(rangesOf(minus)).filter((r) => r.client === range.client);
-  for (const d of ds.clients.get(range.client) ?? []) {
-    let from = Math.max(d.clock, range.clock);
-    const to = Math.min(d.clock + d.len, range.clock + range.len);
-    for (const m of out) {
-      if (from >= to) break;
-      if (m.clock <= from && from < m.clock + m.len) from = m.clock + m.len;
-    }
-    if (from < to) return true;
-  }
-  return false;
 }
