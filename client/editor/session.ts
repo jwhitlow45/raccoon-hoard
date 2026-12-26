@@ -1,5 +1,6 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { checkDocument } from "#shared/editor/check.ts";
+import { ANSWER_MS } from "../lib/api.ts";
 import { Autosave, type Halt, type Prepared, type SaveOutcome, type SaveRequest, type SaveStatus, type Temporary } from "../lib/autosave.ts";
 import type { CopyState, PageCopy } from "../lib/pageCopy.ts";
 import { saveFailure } from "../lib/saveOutcome.ts";
@@ -13,9 +14,6 @@ import { renewSharedInJson, type HandleTargets } from "./sharedHandles.ts";
  * (section 5.6, client/lib/pageCopy.ts) in step: every edit, the document
  * each save carries, and each save's answer.
  */
-
-/** How long a save waits for an answer before it counts as none. */
-const ANSWER_MS = 30_000;
 
 /** How long a handoff waits for the holder's saves before the holder keeps the page. */
 const FLUSH_MS = 10_000;

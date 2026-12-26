@@ -1795,6 +1795,32 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
     }
   });
 
+  test("a save whose answer never comes is given up after 30 seconds, so the one behind it goes, and then it goes again (WYS-SOL-13)", async () => {
+    const w = await shared(LAPTOP);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
+    try {
+      await editorReady(page);
+      await page.clock.install();
+      let sent = 0;
+      await page.route("**/properties", async (route) => {
+        if (++sent > 1) await route.continue();
+      });
+      await page.getByRole("complementary", { name: "Properties" }).getByLabel("Class and level, only you").fill("Duelist Two");
+      await page.keyboard.press("Enter");
+      await page.getByRole("textbox", { name: "Title", exact: true }).fill("Lio Two");
+      await page.keyboard.press("Enter");
+      await page.clock.fastForward(29_000);
+      await says(page, "Saving…");
+      assert.deepEqual([sent, await w.stored()], [1, { title: "Lio Vell", class: "Duelist 3" }]);
+      await page.clock.fastForward(2_000);
+      await waitFor("both stored", async () => JSON.stringify(await w.stored()) === JSON.stringify({ title: "Lio Two", class: "Duelist Two" }) || null);
+      await says(page, "Saved");
+      assert.equal(sent, 3);
+    } finally {
+      await done(context);
+    }
+  });
+
   test("a DM alone on two devices is asked only over what they shared on the other one while they typed", async () => {
     const w = await shared(LAPTOP);
     const [one, two] = [await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm), await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm)];

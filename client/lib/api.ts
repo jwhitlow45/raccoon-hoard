@@ -124,6 +124,24 @@ export function changesWaitsNow(): number {
   return changesListeners.size;
 }
 
+/** How long a write of a page waits for its answer before it counts as one that met none. */
+export const ANSWER_MS = 30_000;
+
+/** `send` with a signal that aborts as `signal` does, or after `ANSWER_MS`, so a write whose answer never comes holds back none behind it for good (WYS-SOL-13). */
+async function inTime<T>(send: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const abort = new AbortController();
+  const stop = () => abort.abort();
+  const late = setTimeout(stop, ANSWER_MS);
+  signal?.addEventListener("abort", stop);
+  if (signal?.aborted) stop();
+  try {
+    return await send(abort.signal);
+  } finally {
+    clearTimeout(late);
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
 function request<T>(method: string, path: string, json?: unknown, extra: Record<string, string> = {}, signal?: AbortSignal): Promise<T> {
   const send = () => sent<T>(method, path, json, extra, signal);
   return method === "GET" ? send() : counted(send);
@@ -496,7 +514,7 @@ export async function getPage(session: string, campaignId: string, pageId: strin
 
 /** A writer's change to the title, Other names or fields, which answers the properties and the link map. */
 export function setPageProperties(session: string, campaignId: string, pageId: string, body: PropertiesInput, signal?: AbortSignal): Promise<{ properties: PageProperties; links: LinkMap; labels?: Record<string, string> }> {
-  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/properties`, body, bound(session), signal);
+  return inTime((late) => request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/properties`, body, bound(session), late), signal);
 }
 
 /**
@@ -508,22 +526,22 @@ export function setPageProperties(session: string, campaignId: string, pageId: s
  * (docs/design/m4-audiences.md, section 5.10, B3-FABLE-17).
  */
 export function setPageCover(session: string, campaignId: string, pageId: string, cover: { image: string; x: number; y: number; description: string } | null, sawAlias: boolean): Promise<CoverAnswer> {
-  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/cover`, sawAlias ? { cover, sawAlias } : { cover }, bound(session));
+  return inTime((late) => request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/cover`, sawAlias ? { cover, sawAlias } : { cover }, bound(session), late));
 }
 
 /** **Change type**, which answers the fields it dropped beside the properties. */
 export function changePageType(session: string, campaignId: string, pageId: string, type: PageType): Promise<{ properties: PageProperties; links: LinkMap; labels?: Record<string, string>; dropped: string[] }> {
-  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/type`, { type }, bound(session));
+  return inTime((late) => request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/type`, { type }, bound(session), late));
 }
 
 /**
  * A body save (docs/design/m3-pages.md, section 5.5), which answers the
  * body's new revision and the page's link map. An answer that is not JSON
  * throws as it is, not as an ApiError, so autosave can tell it from a
- * refusal and send the save again. `signal` ends a save with no answer.
+ * refusal and send the save again.
  */
 export function savePageBody(session: string, campaignId: string, pageId: string, body: SaveBodyInput, signal?: AbortSignal): Promise<SaveBodyAnswer> {
-  return request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/body`, body, bound(session), signal);
+  return inTime((late) => request("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/body`, body, bound(session), late), signal);
 }
 
 /**
@@ -613,7 +631,7 @@ export function deletePageForGood(session: string, campaignId: string, pageId: s
  * nothing.
  */
 export async function changeAudience(session: string, campaignId: string, pageId: string, body: AudienceInput): Promise<AudienceAnswer["audience"]> {
-  return (await request<AudienceAnswer>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/audience`, body, bound(session))).audience;
+  return (await inTime((late) => request<AudienceAnswer>("POST", `/api/campaigns/${encodeURIComponent(campaignId)}/pages/${encodeURIComponent(pageId)}/audience`, body, bound(session), late))).audience;
 }
 
 /** A page's changes of audience, newest first, and whether the campaign's history ever lost one to its trim, for its DMs (section 5.5, B4-FABLE-20). */
