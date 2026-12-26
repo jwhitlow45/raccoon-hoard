@@ -237,6 +237,26 @@ describe("the scratch", () => {
     assert.deepEqual(makeScratch(state, deletion, ROOM_CLIENT), { ok: false, why: "stale" }, "a deletion of a struct the room lacks");
   });
 
+  test("writes as the room's client when the room's state already holds its corrections, and refuses a tab's struct under that client (LIVE-ASTRA-05)", () => {
+    const room = roomDoc();
+    const corrector = tabOf(room, ROOM_CLIENT);
+    const before = Y.encodeStateVector(corrector);
+    firstText(corrector.getXmlFragment(BODY_FRAGMENT)).insert(0, "a correction ");
+    Y.applyUpdate(room, Y.encodeStateAsUpdate(corrector, before));
+    assert.ok(Y.getState(room.store, ROOM_CLIENT) > 0);
+    const held = Y.getState(room.store, ROOM_CLIENT);
+    const scratch = scratchOf(room, editOf(room, (f) => firstText(f).insert(0, "typed ")));
+    assert.equal(scratch.ydoc.clientID, ROOM_CLIENT);
+    firstText(scratch.fragment).insert(0, "another ");
+    assert.equal(Y.getState(scratch.ydoc.store, ROOM_CLIENT), held + "another ".length, "the scratch's own write is the room's");
+    assert.deepEqual(makeScratch(Y.encodeStateAsUpdate(room), editOf(room, (f, tab) => {
+      tab.clientID = ROOM_CLIENT;
+      firstText(f).insert(0, "forged ");
+    }), ROOM_CLIENT), { ok: false, why: "invalid" });
+    assert.ok(makeScratch(Y.encodeStateAsUpdate(room), Y.encodeStateAsUpdate(room), ROOM_CLIENT).ok, "the room's own structs, sent again");
+    assert.deepEqual(makeScratch(null, Y.encodeStateAsUpdate(corrector), ROOM_CLIENT), { ok: false, why: "invalid" }, "a new secret's state holding the room's client");
+  });
+
   test("reads the same as the room for an empty update and one the room already holds, and not for a new deletion", () => {
     const room = roomDoc();
     assert.ok(sameAsRoom(room, scratchOf(room, Y.encodeStateAsUpdate(new Y.Doc()))));

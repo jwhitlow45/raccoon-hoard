@@ -39,14 +39,16 @@ export type ScratchMade = { ok: true; scratch: Scratch } | { ok: false; why: "in
 /**
  * Makes a scratch as `clientId`, the room's own client, so a correction
  * written into it reads as the room's. `state` is the room's state of the
- * document, or null for a secret the edit adds.
+ * document, or null for a secret the edit adds. An update holding a struct
+ * of the room's client that the room lacks answers `invalid`: only the
+ * room writes as it, and a tab's struct there would pass for a correction.
  */
 export function makeScratch(state: Uint8Array | null, update: Uint8Array, clientId: number): ScratchMade {
   const ydoc = new Y.Doc({ gc: false });
-  ydoc.clientID = clientId;
   // Defined first, so an update naming the fragment by its root name finds this type.
   const fragment = ydoc.getXmlFragment(BODY_FRAGMENT);
   if (state !== null) Y.applyUpdate(ydoc, state);
+  const roomHeld = Y.getState(ydoc.store, clientId);
   try {
     Y.applyUpdate(ydoc, update);
   } catch {
@@ -57,6 +59,13 @@ export function makeScratch(state: Uint8Array | null, update: Uint8Array, client
     ydoc.destroy();
     return { ok: false, why: "stale" };
   }
+  if (Y.getState(ydoc.store, clientId) !== roomHeld) {
+    ydoc.destroy();
+    return { ok: false, why: "invalid" };
+  }
+  // Set last: Yjs gives a document a new client when an update it applies writes as the document's own, as the
+  // room's state does once the room has corrected anything (LIVE-ASTRA-05).
+  ydoc.clientID = clientId;
   return { ok: true, scratch: { ydoc, fragment } };
 }
 
