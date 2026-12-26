@@ -83,7 +83,7 @@ const inner = (view: EditorView): Inner => view as unknown as Inner;
  * once and tells of it in a later turn, so a key pressed right after an
  * arrow key, or while the page is busy, meets the selection from before.
  */
-function readPage(view: EditorView): void {
+export function readPage(view: EditorView): void {
   const { domObserver } = inner(view);
   // `flush()` does nothing while a later one is planned.
   if (domObserver.flushingSoon > -1) domObserver.forceFlush();

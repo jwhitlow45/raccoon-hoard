@@ -75,6 +75,7 @@ import { useClickBelow } from "./useClickBelow.ts";
 import { usePageText } from "./usePageText.ts";
 import { secretExtension } from "./secretNode.tsx";
 import { addSecret, afterCursor, DeletedLinks, linkHandles, makeSecret, restoreSecret, roomForSecret, runDeleteSecret, SecretRules, showKept, type RemovedSecret, type Returned } from "./secrets.ts";
+import { readPage } from "./typeOver.ts";
 
 /*
  * A page's body (docs/design/m3-pages.md, sections 5.4 and 5.5, Appendix
@@ -1566,6 +1567,15 @@ function EditorSurface({
     const tr = removed === null ? forgetDeleted(editor.state) : null;
     if (tr !== null) editor.view.dispatch(tr);
   }, [editor, removed]);
+
+  // A letter the browser put in a moment ago and the editor hasn't read yet goes in the closing save too. TipTap draws the
+  // text anew as the screen leaves, before the session closes, and the letter would be gone from it.
+  useLayoutEffect(
+    () => () => {
+      if (!editor.isDestroyed) readPage(editor.view);
+    },
+    [editor],
+  );
 
   useEffect(() => {
     onEditor(editor);

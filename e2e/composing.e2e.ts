@@ -776,6 +776,24 @@ test("a word the browser corrects stays in its link, the link's last word too", 
   }
 });
 
+test("a letter that stands in the page and that the editor hasn't read yet is in the save that goes as the page closes", async () => {
+  const id = await newNotes("Closing");
+  await open(id, (route) => route.continue());
+  const stored = page.waitForResponse((res) => res.url().endsWith("/body"));
+  await setLine(letters("Hello there"));
+  await stored;
+  const closing = page.waitForRequest((req) => req.url().endsWith("/body"));
+  await page.evaluate(() => {
+    const { document: doc } = globalThis as unknown as Dom;
+    const root = doc.querySelector(".hoard-editor")!;
+    // ProseMirror reads nothing while a later look at the page is planned, which here never comes.
+    (root.editor.view as unknown as { domObserver: { flushingSoon: number } }).domObserver.flushingSoon = 1e9;
+    root.querySelector("p")!.childNodes[0]!.data += "X";
+    (doc.querySelector('nav[aria-label="Breadcrumb"] a[href$="/lore"]') as unknown as { click(): void }).click();
+  });
+  assert.match((await closing).postData() ?? "", /"Hello thereX"/);
+});
+
 test("a letter the browser puts in whatever the page says goes in once", async () => {
   await setLine(letters("Hello there"));
   await select(0, 11);
