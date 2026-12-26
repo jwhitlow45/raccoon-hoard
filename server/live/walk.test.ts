@@ -239,6 +239,13 @@ describe("an anchor", () => {
     for (const bytes of cases) assert.equal(checkAnchor(room, bytes), null, `${Buffer.from(bytes).toString("hex")}`);
     assert.deepEqual([...room.share.keys()], [BODY_FRAGMENT]);
   });
+
+  test("refuses a root's name whose bytes stand past its own, in the buffer it is a view of (EDIT-FABLE-14, which lib0 0.2.120 refuses too)", () => {
+    const room = roomDoc();
+    const buffer = Buffer.from([1, BODY_FRAGMENT.length, ...Buffer.from(BODY_FRAGMENT)]);
+    assert.ok(checkAnchor(room, buffer) !== null, "the whole name resolves");
+    assert.equal(checkAnchor(room, buffer.subarray(0, 2)), null, "its first two bytes alone do not");
+  });
 });
 
 describe("the scratch", () => {
