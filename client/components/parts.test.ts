@@ -239,14 +239,14 @@ describe("Foot", () => {
   });
 
   test("in a narrow column, and over a phone's page, the main step fills what the way out leaves, whose letters stand on the edge", () => {
-    for (const props of [{ over: true, phone: true, column: true }, { phone: true, column: true }, { column: true }, { over: true, oneLine: true, column: true }]) {
+    for (const props of [{ over: true, phone: true, column: true }, { phone: true, column: true }, { column: true }, { over: true, oneLine: true, phone: true, column: true }]) {
       const { markup } = foot(props);
       assert.match(markup, /margin-left:-12px[^>]*><i>Cancel/);
       assert.match(markup, /<span data-main-fills=""[^>]*justify-content:flex-end/);
     }
     // A dialog over a laptop's page is as narrow, and its button stays as wide as its words, as in a wide form and on a
     // phone held sideways.
-    for (const props of [{ over: true }, { over: true, column: true }, { over: true, phone: true }, { over: true, oneLine: true }, { phone: true }, {}]) assert.doesNotMatch(foot(props).markup, /data-main-fills/);
+    for (const props of [{ over: true }, { over: true, column: true }, { over: true, phone: true }, { over: true, oneLine: true }, { over: true, oneLine: true, column: true }, { phone: true }, {}]) assert.doesNotMatch(foot(props).markup, /data-main-fills/);
     // Without a way out nothing says which end, and what isn't a main step starts where the words do.
     const alone = html(FootOn, { phone: true, column: true, children: createElement("b", null, "Restore") });
     assert.match(alone, /data-main-fills=""[^>]*justify-content:flex-start/);
@@ -271,6 +271,9 @@ describe("Foot", () => {
     assert.deepEqual(order, ["Cancel", "Save"]);
     assert.equal(line["justify-content"], "flex-end");
     assert.match(markup, /margin-left:-12px[^>]*><i>Cancel.*justify-content:flex-end[^>]*flex:1 1 0/);
+    // Never nearer than that on a laptop. On a phone it fills what the way out leaves, where a thumb is.
+    for (const column of [false, true]) assert.equal(foot({ over: true, oneLine: true, column }).line["column-gap"], "100px");
+    assert.equal(foot({ over: true, oneLine: true, phone: true, column: true }).line["column-gap"], "8px");
   });
 
   test("a way out alone has its letters on the edge the others would stand on", () => {

@@ -351,11 +351,18 @@ describe("where a form ends", () => {
         assert.equal(new Set(seen).size, 1, `Cancel stands where it does from the sheet's first frame: ${seen}`);
         assert.ok(near(cancel.left + 12, heading.left), `Cancel's letters stand on the sheet's left edge: ${JSON.stringify([heading, cancel])}`);
         const line = await ends(sheet.locator("fieldset ~ div").last());
-        assert.ok(near(step.right, line.right - 20) && step.left - cancel.right <= 8, `the main step fills the rest: ${JSON.stringify([line, first])}`);
+        // A laptop's is as wide as its words, and never near enough to be pressed on the way back to Cancel.
+        const apart = (left: number) => (size.phone ? left - cancel.right <= 8 : left - cancel.right >= 100);
+        assert.ok(near(step.right, line.right - 20) && apart(step.left), `the main step fills the rest of a phone's line: ${JSON.stringify([line, first])}`);
         for (const choose of [() => sheet.getByRole("radio").nth(1).click(), () => sheet.getByRole("checkbox").first().click()]) {
           await choose();
           await waitFor("a choice to share", async () => (await main.getAttribute("aria-disabled")) === null || null);
-          assert.deepEqual(await read(), first, `nothing moves with "${await main.innerText()}"`);
+          const [stays, now] = await read();
+          const said = await main.innerText();
+          assert.deepEqual([stays, now.right, now.top, size.phone ? now.left : null], [cancel, step.right, step.top, size.phone ? step.left : null], `nothing moves with "${said}"`);
+          assert.ok(apart(now.left), `${said}: ${JSON.stringify([cancel, now])}`);
+          // Only a name can be too long for the room that leaves.
+          if (!said.includes(LONG)) assert.equal(await main.locator("[data-words]").evaluate((el) => (el as unknown as { scrollWidth: number }).scrollWidth > (el as unknown as { clientWidth: number }).clientWidth), false, `${said} shows whole`);
         }
       } finally {
         await context.close();
@@ -385,7 +392,7 @@ describe("where a form ends", () => {
         await sheet.getByRole("checkbox").first().waitFor();
         await sheet.getByText(/^Now: .*\. Hidden /).waitFor();
         const [cancel, step] = [await ends(button(sheet, "Cancel")), await ends(main)];
-        assert.ok(near(cancel.top, step.top) && step.left - cancel.right <= 8, `one line: ${JSON.stringify([cancel, step])}`);
+        assert.ok(near(cancel.top, step.top) && (size.phone ? step.left - cancel.right <= 8 : step.left - cancel.right >= 100), `one line: ${JSON.stringify([cancel, step])}`);
         const cut = await main.locator("[data-words]").evaluate((el) => {
           const words = el as unknown as { scrollWidth: number; clientWidth: number };
           return words.scrollWidth > words.clientWidth;
