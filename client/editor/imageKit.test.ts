@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as settled } from "node:timers/promises";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { DecorationSet } from "@tiptap/pm/view";
@@ -42,7 +42,10 @@ function reactRoot() {
   const container = { ...listeners, nodeType: 1, nodeName: "DIV", tagName: "DIV", ownerDocument: doc, namespaceURI: "http://www.w3.org/1999/xhtml", firstChild: null, lastChild: null, childNodes: [], appendChild: () => undefined, removeChild: () => undefined, insertBefore: () => undefined };
   const React = require("react") as typeof import("react");
   const { createRoot } = require("react-dom/client") as typeof import("react-dom/client");
-  return { React, root: createRoot(container as unknown as Element) };
+  g.IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot(container as unknown as Element);
+  // Each returns once the effects have run, however busy the machine is.
+  return { React, render: (el: Parameters<typeof root.render>[0]) => React.act(() => root.render(el)), unmount: () => React.act(() => root.unmount()) };
 }
 
 /** A queue whose requests never answer, and the endings it tells. */
@@ -59,45 +62,40 @@ function queue() {
 }
 
 test("under StrictMode, whose second mount runs the effect's cleanup first, the queue is open once the editor shows, and closed as it goes (M4B3-FABLE-05)", async () => {
-  const { React, root } = reactRoot();
+  const { React, render, unmount } = reactRoot();
   const { adds, ended } = queue();
   function Surface() {
     useImageQueue(adds);
     return null;
   }
-  root.render(React.createElement(React.StrictMode, null, React.createElement(Surface)));
-  await delay(50);
+  render(React.createElement(React.StrictMode, null, React.createElement(Surface)));
   let shown = false;
   adds.add([{ kind: "file", file: new Blob(["x"]) }], () => (shown = true));
   assert.equal(shown, true, "the adding state shows, so the paste's transaction is dispatched");
   assert.equal(adds.pending(), 1);
-  root.unmount();
-  await delay(10);
+  unmount();
   assert.deepEqual(ended, [{ id: 1, kind: "closed" }]);
 });
 
 test("once this tab stops editing the page, every image on its way ends with the interrupted words, and the queue takes new ones when it edits again (D-261211-23)", async () => {
-  const { React, root } = reactRoot();
+  const { React, render, unmount } = reactRoot();
   const { adds, ended } = queue();
   function Surface({ editing }: { editing: boolean }) {
     useImageQueue(adds);
     useStopWhenNotEditing(adds, editing);
     return null;
   }
-  root.render(React.createElement(Surface, { editing: true }));
-  await delay(20);
+  render(React.createElement(Surface, { editing: true }));
   adds.add([{ kind: "file", file: new Blob(["x"]) }, { kind: "file", file: new Blob(["y"]) }]);
-  root.render(React.createElement(Surface, { editing: false }));
-  await delay(20);
+  render(React.createElement(Surface, { editing: false }));
   assert.deepEqual(ended, [
     { id: 1, kind: "refused", words: IMAGE_WORDS.interrupted },
     { id: 2, kind: "refused", words: IMAGE_WORDS.interrupted },
   ]);
-  root.render(React.createElement(Surface, { editing: true }));
-  await delay(20);
+  render(React.createElement(Surface, { editing: true }));
   adds.add([{ kind: "file", file: new Blob(["z"]) }]);
   assert.equal(adds.pending(), 1);
-  root.unmount();
+  unmount();
 });
 
 /** An editor's state with the adding states' plugin, a view that applies what it is sent, and a kit whose uploads answer when told. */
@@ -129,7 +127,7 @@ test("an answer that lands while this tab no longer edits the page places nothin
   assert.deepEqual(addingIds(run.view.state), [1]);
   editing = false;
   run.answers[0]!(facts);
-  await delay(10);
+  await settled();
   assert.equal(run.placed(), 0);
   assert.deepEqual(addingIds(run.view.state), []);
   assert.deepEqual(run.notes, [IMAGE_WORDS.interrupted]);
@@ -138,7 +136,7 @@ test("an answer that lands while this tab no longer edits the page places nothin
 test("an answer that lands while the tab edits places the image, and a picked one asks for its description with the focus", async () => {
   const run = kitOf(() => true);
   run.answers[0]!(facts);
-  await delay(10);
+  await settled();
   assert.equal(run.placed(), 1);
   assert.deepEqual(run.kit.deps.asks.get(ID), { focus: true });
   assert.deepEqual(run.notes, []);
@@ -179,7 +177,7 @@ test("an answer that lands while a handoff writes the device's copy places nothi
   const handing = session.handOff();
   assert.equal(session.live(), false, "from the handoff's start, before the render that makes the editor read only");
   run.answers[0]!(facts);
-  await delay(10);
+  await settled();
   assert.equal(run.placed(), 0, "nothing lands in a document no save carries");
   assert.deepEqual(addingIds(run.view.state), []);
   assert.deepEqual(run.notes, [IMAGE_WORDS.interrupted]);
@@ -189,7 +187,7 @@ test("an answer that lands while a handoff writes the device's copy places nothi
   assert.equal(session.live(), true);
   run.kit.editorImages.add(run.view, run.view.state.tr, [{ place: { pos: 5 }, source: { kind: "file", file: new Blob(["y"], { type: "image/png" }) }, alt: "", focus: false }]);
   run.answers[1]!(facts);
-  await delay(10);
+  await settled();
   assert.equal(run.placed(), 1);
   // A handoff the device took ends the session, and nothing places after it.
   const again = session.handOff();
@@ -247,7 +245,7 @@ test("an image added from its address shows no picture while the server fetches 
     assert.ok(!elements.some((e) => e.tag === "img"), "no picture");
     assert.ok(elements.some((e) => e.textContent === IMAGE_WORDS.fetching));
     refusals[0]!(new ApiError(422, "unsupported_avif", null));
-    await delay(10);
+    await settled();
     assert.deepEqual(notes, ["That address gives an AVIF or HEIC image, which the server can't read. Download it, then upload it from your device."]);
   } finally {
     URL.createObjectURL = realCreate;

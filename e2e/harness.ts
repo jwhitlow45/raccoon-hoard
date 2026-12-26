@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach } from "node:test";
@@ -39,15 +40,27 @@ export type Server = {
   stop(): Promise<number | null>;
 };
 
+/** Whether something takes connections on `port` here. */
+function portTaken(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ port, host: "127.0.0.1" });
+    socket.once("connect", () => (socket.destroy(), resolve(true)));
+    socket.once("error", () => resolve(false));
+  });
+}
+
 /**
  * Starts `node server/main.ts` serving dist/, as the image does, and waits
- * for /healthz. It runs in development so the server takes a plain HTTP
+ * until it says that it listens, and for /healthz. A port that another
+ * server holds is refused, since that one answers /healthz too, and the
+ * tests would run against its build. It runs in development so the server takes a plain HTTP
  * origin, the address the browser opens. `env` adds settings, such as
  * DEV_MAIL_DIR for a server with email. Its app role is the tests' shared
  * one, so no run leaves a role behind for the database it is given, and its
  * IMAGE_DIR is its own (`newImageDir()`), removed once the process exits.
  */
 export async function startServer(opts: { port: number; databaseUrl: string; env?: Record<string, string> }): Promise<Server> {
+  if (await portTaken(opts.port)) throw new Error(`Port ${opts.port} is another server's: stop that one, or set E2E_PORT to a free port`);
   if (!existsSync(path.join(ROOT, "dist", "index.html"))) throw new Error("dist/ has no build: run `pnpm build` first (`pnpm test:e2e` does)");
   const origin = `http://localhost:${opts.port}`;
   const imageDir = newImageDir();
@@ -73,8 +86,7 @@ export async function startServer(opts: { port: number; databaseUrl: string; env
       throw new Error(`The server exited during startup:\n${out}`);
     }
     try {
-      const res = await fetch(`http://127.0.0.1:${opts.port}/healthz`);
-      if (res.ok) break;
+      if (out.includes("Server listening at ") && (await fetch(`http://127.0.0.1:${opts.port}/healthz`)).ok) break;
     } catch {
       // Not listening yet.
     }

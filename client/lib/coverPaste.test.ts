@@ -104,11 +104,13 @@ test("a tag the paste never closes, or a quoted value it never ends, reads as no
 test("a paste full of unclosed img tags, or of decorations, is read in one pass, in linear time (COV2-OPUS-5)", () => {
   for (const unit of ['<img "', "<img x='", "<img ", "<img x=", "<img a b ", '<img width="1">', '<img class="emoji" alt=":x:">']) {
     const hostile = unit.repeat(Math.ceil(262_144 / unit.length));
-    const start = performance.now();
+    const start = process.cpuUsage();
     firstImageTag(hostile);
     coverPaste({ files: [], html: hostile }, here);
-    const took = performance.now() - start;
-    // The old pattern took seconds on 256 KB of these. One pass takes a few milliseconds, so the bound is generous.
+    const spent = process.cpuUsage(start);
+    const took = (spent.user + spent.system) / 1_000;
+    // The old pattern took seconds on 256 KB of these. One pass takes a few milliseconds, so the bound is generous. The
+    // processor's time and not the clock's, which goes on while a busy machine runs something else.
     assert.ok(took < 250, `${JSON.stringify(unit)} × ${hostile.length / unit.length}: ${took.toFixed(1)} ms`);
   }
 });

@@ -153,6 +153,8 @@ describe("the look", () => {
       lines.filter((l) => l.msg === "look changed").map((l) => l.accountId),
       [who.id],
     );
-    assert.doesNotMatch(JSON.stringify(lines), /scale|easyFont|easy_font|\b130\b/);
+    // A host's name or a process's number may hold the size's digits.
+    const said = lines.map(({ hostname: _host, pid: _pid, time: _time, reqId: _req, ...line }) => line);
+    assert.doesNotMatch(JSON.stringify(said), /scale|easyFont|easy_font|\b130\b/);
   });
 });

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -12,7 +14,7 @@ import type { Page } from "playwright-core";
 // reach neither, so any will do, and the import waits until they are set.
 process.env.DATABASE_URL ||= "postgres://hoard@127.0.0.1:1/unused";
 process.env.E2E_PORT ||= "1";
-const { newImageDir, ROOT, serverErrorLines, serverEnv, TALLEST_WINDOW, wholePage } = await import("./harness.ts");
+const { newImageDir, ROOT, serverErrorLines, serverEnv, startServer, TALLEST_WINDOW, wholePage } = await import("./harness.ts");
 
 /*
  * The browser tests' servers each run on a database of the test's own, and
@@ -44,6 +46,17 @@ test("each browser test's server gets an empty image folder of its own, outside 
     for (const dir of [one, two]) rmSync(dir, { recursive: true, force: true });
   }
   assert.ok(!existsSync(one));
+});
+
+test("the tests' server never starts on a port where another one answers, whose build the tests would run against", async () => {
+  const other = createServer((_req, res) => void res.end("ok"));
+  await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
+  const { port } = other.address() as AddressInfo;
+  try {
+    await assert.rejects(startServer({ port, databaseUrl: process.env.DATABASE_URL! }), new RegExp(`^Error: Port ${port} is another server's`));
+  } finally {
+    other.close();
+  }
 });
 
 /*
