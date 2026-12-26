@@ -117,7 +117,7 @@ type Change = {
    * copy's difference in place of the updates, keeping in `wrote` the IDs
    * each change wrote, so the tab still knows which ones the room holds.
    */
-  docs: Map<string, { update: Uint8Array; pre: Y.Snapshot; own: DeleteSet; wrote?: Array<[number, number]> }>;
+  docs: Map<string, { update: Uint8Array; pre: Y.Snapshot; own: DeleteSet; wrote?: Array<[number, number, number]> }>;
   stamp: number;
   rev: number;
   action: { added: Map<string, Uint8Array>; deleted: string[] } | null;
@@ -176,13 +176,14 @@ class Tab {
   readonly storedSv = new Map<string, Uint8Array>();
   /**
    * Each document's device copy as it stood before the last relay or
-   * `opened` that took words of an unanswered change no earlier one took,
-   * kept until no change of the document waits (EDIT-OPUS-23,
-   * EDIT-FABLE-34, section 5.11).
+   * `opened` that took a letter an unanswered change wrote, still standing
+   * until then, kept until no change of the document waits (EDIT-OPUS-23,
+   * EDIT-FABLE-34, LIVE-ASTRA-19, section 5.11).
    */
   readonly kept = new Map<string, { difference: Uint8Array; sv: Uint8Array; renewed: boolean }>();
   copies: EditMsg[] = [];
-  readonly edits = new Map<number, { changes: number[]; copy: boolean; action: boolean }>();
+  /** Each edit sent: its changes, its kind, and the letters its parts and added secrets put in, for what a refusal tells. */
+  readonly edits = new Map<number, { changes: number[]; copy: boolean; action: boolean; words: string }>();
   readonly outbox: ToRoom[] = [];
   readonly inbox: ToTab[] = [];
 
@@ -261,6 +262,12 @@ export class World {
   markLost = false;
   /** Tab reloads whose device copy held a difference a second relay or `opened` had renewed, which the properties count (EDIT-FABLE-34). */
   reloadsRenewed = 0;
+  /**
+   * What each refusal that met the conflict words showed its person, by the tab's place: the letters the refused edit
+   * put in and the text of the copy it left on the device. A word counts as told only where one of them holds it
+   * (LIVE-ASTRA-19), not for every word of a tab refused once.
+   */
+  readonly told = new Map<number, string[]>();
   readonly tabs: Tab[];
   readonly #factory: GuardFactory;
   readonly #skip: boolean;
@@ -606,6 +613,7 @@ export class World {
         // A copy's edit that waits again meets the conflict words, as the guard's `stale` does (section 5.11).
         const fresh = msg.t === "stale" || sent?.copy === true;
         this.log.push(`tab ${t} answered ${msg.t}${sent?.action ? " (action)" : ""}${sent?.copy ? " (copy)" : ""}`);
+        if (fresh) this.#tell(tab, sent?.words ?? "");
         tab.waitingAction = null;
         tab.opening = true;
         tab.fresh = fresh;
@@ -647,10 +655,10 @@ export class World {
    * The copy holds one difference a document, encoded through a collected
    * document, with each change's stamp, `base`, `own` and flag (section
    * 5.11): never the changes' own bytes. Where a relay or an `opened` took
-   * words of an unanswered change, the copy holds the difference as it
-   * stood before the last that took words of a change not lost before, so
+   * letters an unanswered change wrote, the copy holds the difference as
+   * it stood before the last that took such a letter still standing, so
    * the room still sees those words and the tab is told (EDIT-OPUS-23,
-   * EDIT-FABLE-34), with what the document took after it.
+   * EDIT-FABLE-34, LIVE-ASTRA-19), with what the document took after it.
    */
   reloadTab(t: number): void {
     const tab = this.tabs[t]!;
@@ -1033,8 +1041,15 @@ export class World {
 
   #edit(tab: Tab, copy: boolean, parts: EditMsg["parts"], added: EditMsg["added"], deleted: string[], changes: number[], seen: number, rev: number, action: boolean, typed: boolean): EditMsg {
     const n = ++tab.nextEdit;
-    tab.edits.set(n, { changes, copy, action });
+    tab.edits.set(n, { changes, copy, action, words: [...parts.map((p) => p.update), ...added.map((a) => a.state)].map(wordsIn).join("") });
     return { t: "edit", n, sub: tab.sub, copy, seen, rev, parts, added, deleted, changes, ...(typed ? { typed: true as const } : {}) };
+  }
+
+  /** Records what a refusal shows: `words`, the letters its edit put in, and the copy on the device as it stands. */
+  #tell(tab: Tab, words: string): void {
+    const copy = [...[...tab.docs.values()].map((d) => textOf(d.getXmlFragment(BODY_FRAGMENT))), ...[...tab.kept.values()].map((k) => wordsIn(k.difference))];
+    const t = this.tabs.indexOf(tab);
+    this.told.set(t, [...(this.told.get(t) ?? []), words + copy.join("")]);
   }
 
   /** The room's `opened`: changes it holds leave, the rest go again as copies' edits taken against its state vectors before it applies (D-261222-164). */
@@ -1042,6 +1057,8 @@ export class World {
     tab.opening = false;
     tab.sub = msg.sub;
     if (tab.fresh) {
+      // The person's copy is kept as text when the fresh state replaces it, with what they typed since the refusal.
+      this.#tell(tab, "");
       for (const id of [...tab.docs.keys()]) this.#drop(tab, id);
       tab.pending = [];
       tab.kept.clear();
@@ -1206,6 +1223,13 @@ function whole(doc: Y.Doc, updates: readonly Uint8Array[], own: DeleteSet): bool
   );
 }
 
+/** The letters an update's strings put in. */
+function wordsIn(update: Uint8Array): string {
+  return Y.decodeUpdate(update)
+    .structs.map((s) => (s instanceof Y.Item && s.content instanceof Y.ContentString ? s.content.str : ""))
+    .join("");
+}
+
 /** A word's letters at most, and in a script written without spaces, where a run is soon a phrase (D-261225-37). */
 const WORD_MAX = 40;
 const UNSPACED_MAX = 10;
@@ -1277,11 +1301,11 @@ function mineOf(changes: readonly Change[], doc: string): Set<number> {
   return new Set(changes.flatMap((c) => c.docs.get(doc)!.wrote ?? wroteBy(c.docs.get(doc)!.update)).map(([client]) => client));
 }
 
-/** The first ID of each struct an update writes. */
-function wroteBy(update: Uint8Array): Array<[number, number]> {
+/** The IDs each struct of an update writes, as its client, first clock and length. */
+function wroteBy(update: Uint8Array): Array<[number, number, number]> {
   return Y.decodeUpdate(update)
     .structs.filter((s) => !(s instanceof Y.Skip))
-    .map((s) => [s.id.client, s.id.clock]);
+    .map((s) => [s.id.client, s.id.clock, s.length]);
 }
 
 /** The state vector of no state. */
@@ -1304,16 +1328,19 @@ function holdsAll(doc: Y.Doc, waiting: readonly Change[], id: string): boolean {
 
 /**
  * Applies a relay's or an `opened`'s bytes to a tab's document. When they
- * take words of a waiting change no earlier bytes took, the device copy
- * is kept as it stood just before them: the copy kept before, joined with
- * the document's difference since, or the whole difference when none was
- * kept (EDIT-OPUS-23, EDIT-OPUS-32, EDIT-FABLE-34). Kept only at the first
- * relay, a second relay's taking of other words would leave them out of
- * the copy, and a reloaded tab's edit would pass without them. Words any
- * waiting change deleted itself are taken by nothing: after a reload each
- * waiting change holds the one difference, so a word the tab's own action
- * moved would read as taken from all of them already, and bytes that then
- * took another word kept no copy.
+ * delete a struct the tab itself wrote in a change still waiting, which
+ * stood in its document until then and which the tab did not delete
+ * itself, the device copy is renewed as it stood just before them: the
+ * copy kept before, joined with the document's difference since, or the
+ * whole difference when none was kept (EDIT-OPUS-23, EDIT-OPUS-32,
+ * EDIT-FABLE-34). The test asks of letters, never of whole changes: after
+ * a reload each waiting change holds the document's one difference, so
+ * once bytes had taken one word, every change read as lost already, and
+ * bytes that then took a word typed after kept no copy, which left it
+ * standing nowhere with nobody told (LIVE-ASTRA-19, ruling 94). A letter
+ * counts as deleted by the bytes when it is deleted once they apply,
+ * since bytes that delete a block name its own structs alone, never the
+ * letters another tab typed into it that their writer had not seen.
  */
 function applyKept(tab: Tab, id: string, doc: Y.Doc, update: Uint8Array): void {
   const waiting = tab.pending.filter((c) => c.docs.has(id));
@@ -1322,13 +1349,31 @@ function applyKept(tab: Tab, id: string, doc: Y.Doc, update: Uint8Array): void {
     Y.applyUpdate(doc, update, REMOTE);
     return;
   }
-  const own = Y.mergeDeleteSets(waiting.map((c) => c.docs.get(id)!.own));
-  const lost = (c: Change) => !whole(doc, [c.docs.get(id)!.update], own);
-  const lostBefore = new Set(waiting.filter(lost));
+  const gone = Y.createDeleteSetFromStructStore(doc.store);
   const kept = tab.kept.get(id);
-  const before = waiting.length > lostBefore.size ? { difference: kept === undefined ? deviceDifference(tab, id) : Y.mergeUpdates([kept.difference, deviceDifference(tab, id, kept.sv)]), sv: Y.encodeStateVector(doc), renewed: kept !== undefined } : null;
+  const before = { difference: kept === undefined ? deviceDifference(tab, id) : Y.mergeUpdates([kept.difference, deviceDifference(tab, id, kept.sv)]), sv: Y.encodeStateVector(doc), renewed: kept !== undefined };
   Y.applyUpdate(doc, update, REMOTE);
-  if (before !== null && waiting.some((c) => !lostBefore.has(c) && lost(c))) tab.kept.set(id, before);
+  if (tookWritten(waiting, id, gone, Y.createDeleteSetFromStructStore(doc.store))) tab.kept.set(id, before);
+}
+
+/**
+ * Whether an ID the waiting changes wrote went between `gone` and `now`,
+ * read in ID ranges: written by them, kept through a reload in `wrote`,
+ * less what the document had deleted before and what the tab deleted
+ * itself, cut with what it has deleted now.
+ */
+function tookWritten(waiting: readonly Change[], id: string, gone: DeleteSet, now: DeleteSet): boolean {
+  const own = Y.mergeDeleteSets(waiting.map((c) => c.docs.get(id)!.own));
+  return waiting.some((c) => {
+    const part = c.docs.get(id)!;
+    return (part.wrote ?? wroteBy(part.update)).some(([client, clock, length]) => {
+      for (let k = clock; k < clock + length; k++) {
+        const at = Y.createID(client, k);
+        if (Y.isDeleted(now, at) && !Y.isDeleted(gone, at) && !Y.isDeleted(own, at)) return true;
+      }
+      return false;
+    });
+  });
 }
 
 /** Forgets each kept copy of a document no change waits on any more. */

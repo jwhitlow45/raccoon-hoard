@@ -188,10 +188,12 @@ test("with reloads, a word made secret stands in public only where a reload forg
 /**
  * Two tabs that only type, make blocks secret, send, take what the room
  * sends and reload: nobody deletes a word, so a word that stands nowhere
- * at the end went silently, unless its tab was refused and met the
- * conflict words (EDIT-OPUS-32, EDIT-FABLE-34). Several relays can take a
- * tab's waiting words before it reloads, and half the runs play ruling
- * 89's order, so they reach that often.
+ * at the end went silently, unless a refusal that met the conflict words
+ * showed it: the refused edit put it in, or the copy left on the device
+ * holds it (EDIT-OPUS-32, EDIT-FABLE-34). Excusing every word of a tab
+ * refused once hid a word a later relay took (LIVE-ASTRA-19). Several
+ * relays can take a tab's waiting words before it reloads, and half the
+ * runs play ruling 89's order, so they reach that often.
  */
 const SILENT = { ...Object.fromEntries(KINDS.map(([k]) => [k, 0])), type: 30, makeSecret: 8, send: 17, process: 20, deliver: 20, reloadTab: 5 };
 
@@ -203,12 +205,15 @@ const SILENT = { ...Object.fromEntries(KINDS.map(([k]) => [k, 0])), type: 30, ma
  * almost never, since a tab sends its words long before two actions pass.
  * Where only actions take words, the copy's first word is refused whether
  * or not the copy was renewed, so what the renewal saves shows only after
- * a plain removal, which the model's fixed test of ruling 89 plays.
+ * a plain removal, which the model's fixed test of ruling 89 plays. With
+ * up to two reloads and opens between the second word and the action that
+ * takes it (ruling 94), a renewal asked of whole changes keeps no copy
+ * though actions alone take words, which this order finds by itself.
  */
 function renewalOrders(): fc.Arbitrary<Op[]> {
   const n = fc.nat();
   const noise = fc.array(fc.tuple(fc.nat({ max: 12 }), ops(SILENT).map((l) => l[0]!)), { maxLength: 10 });
-  return fc.tuple(n, n, n, n, fc.nat({ max: 2 }), fc.nat({ max: 2 }), fc.boolean(), noise).map(([i, x, j, y, early, late, sendFirst, extra]) => {
+  return fc.tuple(n, n, n, n, fc.nat({ max: 2 }), fc.nat({ max: 2 }), fc.boolean(), fc.nat({ max: 2 }), noise).map(([i, x, j, y, early, late, sendFirst, reloads, extra]) => {
     const at = (kind: Kind, tab: number, b = 0, c = 0): Op => ({ kind, tab, a: 0, b, c, d: 0 });
     const steps: Op[][] = [
       [at("type", 1, i, x)],
@@ -216,6 +221,8 @@ function renewalOrders(): fc.Arbitrary<Op[]> {
       [at("makeSecret", 0, i), at("send", 0), at("process", 0)],
       Array.from({ length: early + 1 }, () => at("deliver", 1)),
       [at("type", 1, j, y)],
+      // Ruling 94's reloads and opens between the second word and the action that takes it.
+      Array.from({ length: reloads }, () => [at("reloadTab", 1), at("process", 1), at("deliver", 1)]).flat(),
       Array.from({ length: early + 1 }, () => at("deliver", 0)),
       [at("makeSecret", 0, j), at("send", 0), at("process", 0)],
       Array.from({ length: late + 1 }, () => at("deliver", 1)),
@@ -248,10 +255,10 @@ test("tabs that only type, make secrets and reload never lose a word with nobody
         else step(w, { ...op, tab: t });
       }
       assert.ok(w.drain(), "the room settles");
-      const told = [0, 1].map((t) => w.log.some((line) => new RegExp(`^tab ${t} answered (stale|waiting .*copy)`).test(line)));
+      const shown = (word: string, t: number) => (w.told.get(t) ?? []).some((s) => s.includes(word));
       const text = w.docs.map((d) => w.text(d)).join("");
       assert.deepEqual(
-        [...typedBy].filter(([word, t]) => !text.includes(word) && !told[t]),
+        [...typedBy].filter(([word, t]) => !text.includes(word) && !shown(word, t)),
         [],
         w.log.join("\n"),
       );

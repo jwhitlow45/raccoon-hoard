@@ -159,6 +159,40 @@ describe("the guard refuses", () => {
     assert.deepEqual(secrets(w), ["gh"]);
   });
 
+  test("a plain removal took one letter, then one or two reloads and opens, then an action takes a letter typed after: the copy is renewed for that letter, so the reloaded copy carries it and is refused (LIVE-ASTRA-19)", () => {
+    for (const reloads of [1, 2]) {
+      const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh", "ijkl", "mn"] });
+      assert.ok(w.type(B, "body", 1, 2, "x"));
+      assert.ok(w.removeBlock(A, "body", 1));
+      w.send(A);
+      w.process(A);
+      w.send(B);
+      w.process(B);
+      // B takes A's removal alone, which takes x in its tab.
+      w.deliver(B);
+      assert.ok(w.type(B, "body", 2, 2, "y"));
+      // From the first reload on, each of B's waiting changes holds the one difference, which reads x as taken already.
+      for (let i = 0; i < reloads; i++) {
+        w.reloadTab(B);
+        w.process(B);
+        catchUp(w, B);
+      }
+      catchUp(w, A);
+      const ijkl = [0, 1, 2, 3].find((i) => w.blockText(A, "body", i) === "ijkl")!;
+      assert.ok(w.makeSecret(A, ijkl, 0, null));
+      w.send(A);
+      w.process(A);
+      catchUp(w, B);
+      assert.ok(!w.tabText(B, "body").includes("y"), `${reloads}: A's action took y in B's tab`);
+      w.reloadTab(B);
+      holds(w, []);
+      assert.ok(
+        w.docs.some((d) => w.text(d).includes("y")) || (w.told.get(B) ?? []).some((shown) => shown.includes("y")),
+        `${reloads}: y stands, or B's refusal shows it\n${w.log.join("\n")}`,
+      );
+    }
+  });
+
   test("an action whose tab reloads after another tab's letter in its block reached it: the copy sends only what the room lacks, so the letter counts as unseen (EDIT-OPUS-32)", () => {
     for (const how of ["stays online", "goes offline and comes back", "reloads"]) {
       for (const own of [false, true]) {
