@@ -65,7 +65,9 @@ async function newPage(type: string, title: string): Promise<string> {
   return ((await (await api("POST", "/pages", { type, title })).json()) as { page: PageAnswer }).page.id;
 }
 
-const docOf = (line: readonly Unit[]) => ({ type: "doc", content: [{ type: "paragraph", content: line.map((unit) => nodeOf(unit, (handle) => (handle === handles.mira ? MIRA : "Port Ash"))) }, { type: "paragraph", content: [{ type: "text", text: BELOW }] }] });
+const paragraphOf = (line: readonly Unit[]) => ({ type: "paragraph", content: line.map((unit) => nodeOf(unit, (handle) => (handle === handles.mira ? MIRA : "Port Ash"))) });
+/** A text of `line` with another under it, or none. */
+const docOf = (line: readonly Unit[], under: readonly Unit[] | null = letters(BELOW)) => ({ type: "doc", content: [line, ...(under === null ? [] : [under])].map(paragraphOf) });
 const name = (handle: string): Unit => ({ is: handle, name: true });
 
 /**
@@ -117,14 +119,17 @@ beforeEach(async () => {
   await open();
 });
 
-/** Makes `line` the first line of the text, with `BELOW` under it. */
-async function setLine(line: readonly Unit[]): Promise<void> {
+/** Makes `line` the first line of the text, with `BELOW` under it, or another line, or none. */
+const setLine = (line: readonly Unit[], under?: readonly Unit[] | null): Promise<void> => setText(docOf(line, under));
+
+/** Puts a whole text in the editor. */
+async function setText(text: object): Promise<void> {
   await page.evaluate((json) => {
     const { editor } = (globalThis as unknown as Dom).document.querySelector(".hoard-editor")!;
     const { state, view } = editor;
     view.focus();
     view.dispatch(state.tr.replaceWith(0, state.doc.content.size, state.schema.nodeFromJSON(json).content).setMeta("addToHistory", false));
-  }, docOf(line));
+  }, text);
 }
 
 /** Selects from one place of the line to another, a letter, a name and a line break counting as one each. */
@@ -183,9 +188,9 @@ function statusMarks(line: readonly Unit[]): number {
   return words.filter((unit, i) => unit.page === handles.one && words[i - 1]?.page !== handles.one).length;
 }
 
-/** Checks that the first line comes to `expected`, in the document and on the page alike, with the line below as it was, or as given. */
-async function comesTo(expected: readonly Unit[], what: string, under = BELOW): Promise<void> {
-  const wanted = { held: spelled(expected), drawn: spelled(drawnAs(expected)), marks: statusMarks(expected), below: `${under}\n` };
+/** Checks that the first line comes to `expected`, in the document and on the page alike, with the line below as it was, or as given, or none. */
+async function comesTo(expected: readonly Unit[], what: string, under: string | null = BELOW): Promise<void> {
+  const wanted = { held: spelled(expected), drawn: spelled(drawnAs(expected)), marks: statusMarks(expected), below: under === null ? "" : `${under}\n` };
   let seen = wanted;
   const same = async () => {
     const { held, drawn, marks, below } = await read();
@@ -320,6 +325,53 @@ describe("a word composed around links and names", { skip: NO_COMPOSING }, () =>
         await compose(KANA);
         await comesTo(typed(line, from, to, KANA.leaves), `${where} of ${spelled(line)}`);
       }
+    }
+  });
+
+  test("over several lines or all of the text it takes their place, a name among them, and one Undo brings them back", async () => {
+    const mira = name(handles.mira);
+    const [link, her] = [{ page: handles.one }, letters("her", { page: handles.two })];
+    /** What is selected, all of the text or from a place in the first line to one in the second, and what is left. */
+    const rows: ReadonlyArray<[string, Unit[], Unit[] | null, [number, number] | null, Unit[]]> = [
+      ["all of a line that ends with a name", [...letters("At "), mira], null, null, letters(KANA.leaves)],
+      ["all of a link and a name", [...letters("the gate", link), mira], null, null, letters(KANA.leaves)],
+      ["all of two lines, the last ending with a name", letters("Hello"), [...letters("At "), mira], null, letters(KANA.leaves)],
+      ["from inside a link over a name in the next line", [...letters("At "), ...letters("gate", link)], [...letters("the "), mira, ...letters(" and "), ...her, ...letters(" yes")], [5, 7], [...letters("At "), ...letters("ga", link), ...letters(KANA.leaves), ...letters("nd "), ...her, ...letters(" yes")]],
+      ["two lines of plain words", letters("At the gate"), letters("Ash keeps watch."), [3, 4], letters(`At ${KANA.leaves}keeps watch.`)],
+    ];
+    for (const [where, line, under, places, left] of rows) {
+      await open();
+      await setLine(line, under);
+      const before = await read();
+      if (places === null) await page.keyboard.press("ControlOrMeta+a");
+      else await select(places[0], line.length + 2 + places[1]);
+      await compose(KANA);
+      await comesTo(left, where, null);
+      await page.keyboard.press("ControlOrMeta+z");
+      await waitFor(`${where}, undone`, async () => JSON.stringify(await read()) === JSON.stringify(before)).catch(() => undefined);
+      assert.deepEqual(await read(), before, `${where}, undone`);
+    }
+  });
+
+  test("over all of a text with a secret in it the page stays as it was, and the line that says why shows once", async () => {
+    const secret = { type: "secret", attrs: { id: randomUUID() }, content: [paragraphOf(letters("Under the mill"))] };
+    const named = paragraphOf([...letters("At dusk "), name(handles.mira)]);
+    const rows = { last: [named, secret], first: [secret, named], "in the middle": [named, secret, paragraphOf(letters(BELOW))] };
+    for (const [where, content] of Object.entries(rows)) {
+      // The rule for secrets keeps this one in the text, so no other text can take its place there.
+      await open(await newNotes(`A secret ${where}`));
+      await setText({ type: "doc", content });
+      const shows = () => page.evaluate(() => {
+        const root = (globalThis as unknown as Dom).document.querySelector(".hoard-editor")!;
+        return [JSON.stringify((root.editor as unknown as { getJSON(): unknown }).getJSON()), (root as unknown as { innerText: string }).innerText];
+      });
+      const before = await shows();
+      await page.keyboard.press("ControlOrMeta+a");
+      await compose(KANA);
+      await sleep(100);
+      assert.deepEqual(await shows(), before, `a secret ${where}`);
+      assert.equal(await page.getByText("A secret stays until you choose Delete secret, the bin on its first line.", { exact: true }).count(), 1, `a secret ${where}`);
+      assert.deepEqual(faults, [], where);
     }
   });
 

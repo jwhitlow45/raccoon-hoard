@@ -33,6 +33,17 @@ function besideLink($at: ResolvedPos, marks: readonly Mark[]): readonly Mark[] {
   return $at.textOffset === 0 || !Mark.sameSet(marks, $at.marks()) ? link.removeFromSet(marks) : marks;
 }
 
+/**
+ * Whether a selection goes before a word is composed over it: one that
+ * starts or ends at a name, holds the end of a link, takes more than some
+ * letters of one text, or goes on over several lines or over all of the
+ * text (`compositionstart`).
+ */
+function goesFirst(selection: TextSelection | AllSelection): boolean {
+  if (!(selection instanceof TextSelection) || !selection.$from.sameParent(selection.$to)) return true;
+  return atName(selection.$from) || atName(selection.$to) || endsLink(selection) || takesMore(selection);
+}
+
 /** Whether a selection in a line takes more than some letters of one text: all of it, as the words right before a bold link, some of the next one too, or a line break. */
 function takesMore({ $from, $to }: TextSelection): boolean {
   const first = $from.parent.maybeChild($from.index());
@@ -42,8 +53,9 @@ function takesMore({ $from, $to }: TextSelection): boolean {
   return !first.isText || $to.pos > end || ($from.pos === start && $to.pos === end);
 }
 
-/** What reads the page for ProseMirror, which its types leave out. */
-type PageReader = { readonly domObserver: { readonly flushingSoon: number; flush(): void; forceFlush(): void } };
+/** What reads the page for ProseMirror and what it knows of a word being composed, which its types leave out. */
+type Inner = { readonly domObserver: { readonly flushingSoon: number; flush(): void; forceFlush(): void }; readonly input: { readonly compositionID: number } };
+const inner = (view: EditorView): Inner => view as unknown as Inner;
 
 /**
  * Has ProseMirror read the page now. The browser moves its selection at
@@ -51,7 +63,7 @@ type PageReader = { readonly domObserver: { readonly flushingSoon: number; flush
  * arrow key, or while the page is busy, meets the selection from before.
  */
 function readPage(view: EditorView): void {
-  const { domObserver } = view as unknown as PageReader;
+  const { domObserver } = inner(view);
   // `flush()` does nothing while a later one is planned.
   if (domObserver.flushingSoon > -1) domObserver.forceFlush();
   else domObserver.flush();
@@ -125,8 +137,12 @@ function typeOverMore(view: EditorView, event: InputEvent): boolean {
 }
 
 export function typeOver(): Plugin {
+  /** The word composed over a selection the editor's rules keep, as one that holds a secret. */
+  let refused: number | null = null;
   return new Plugin({
     key: new PluginKey("hoardTypeOver"),
+    // It changes nothing, as a letter typed there does not. Chrome would go on with the word over less of the selection.
+    filterTransaction: (tr) => refused === null || !tr.docChanged || tr.getMeta("composition") !== refused,
     props: {
       handleDOMEvents: {
         beforeinput(view, event) {
@@ -160,16 +176,18 @@ export function typeOver(): Plugin {
         // Over a selection that starts or ends at a name Chrome composes nothing, and leaves letters of its first try behind.
         // Over the end of a link it puts the first letter in the link's element and the next ones after it, and drops only
         // those as the word goes on. Over words up to a bold link or into it, it takes the rest out of the link, as it does
-        // for a typed letter, and over a line break it can leave the first letter before the word. So the selection goes first,
-        // and the word is composed at a cursor, with the marks typing over it would take.
+        // for a typed letter. Over a line break and over several lines it can leave the first letter before the word, and over
+        // all of the text a name that ends it. So the selection goes first, and the word is composed at a cursor, with the
+        // marks typing over it would take.
         compositionstart(view) {
           if (!view.editable || view.composing) return false;
+          refused = null;
           readPage(view);
-          const { selection, storedMarks, tr } = view.state;
-          if (!(selection instanceof TextSelection) || !shownSelected(view, browserRange(view))) return false;
+          const { doc, selection, storedMarks, tr } = view.state;
+          if (!(selection instanceof TextSelection || selection instanceof AllSelection) || !shownSelected(view, browserRange(view))) return false;
           let marks = storedMarks ?? selection.$from.marks();
           if (!selection.empty) {
-            if (!atName(selection.$from) && !atName(selection.$to) && !endsLink(selection) && !takesMore(selection)) return false;
+            if (!goesFirst(selection)) return false;
             const across = selection.$from.marksAcross(selection.$to) ?? [];
             // In place of a name in a link it is one of the link's words (`typedInLink()`).
             const link = linkAround(selection);
@@ -185,6 +203,7 @@ export function typeOver(): Plugin {
           const beforeName = $at.nodeAfter?.type.name === "pageMention" && $at.nodeBefore?.isText !== true;
           tr.setStoredMarks(Mark.sameSet(marks, $at.marks()) && !beforeName ? null : marks);
           if (tr.docChanged || tr.storedMarks !== storedMarks) view.dispatch(tr);
+          if (tr.docChanged && view.state.doc === doc) refused = inner(view).input.compositionID;
           return false;
         },
       },
