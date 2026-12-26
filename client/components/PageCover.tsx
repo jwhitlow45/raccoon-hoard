@@ -23,7 +23,7 @@ import { sectionIcon } from "./sectionIcons.ts";
 /*
  * A page's cover in its header (docs/design/m4b-covers.md, sections 5.3
  * and 8, Appendix A): the picture in its type's shape, which a writer taps
- * for its menu, **Change cover…**, **Move…**, **Description** and **Remove
+ * for its menu, **Change cover…**, **Move…**, **Description…** and **Remove
  * cover**, each off offline with words, and the line a removal leaves
  * with **Undo**, or a refusal's words. A reader, and a tab in **Preview
  * as**, sees the picture alone. client/lib/covers.ts holds what the
@@ -208,7 +208,7 @@ export type CoverAction = "change" | "move" | "description" | "remove";
 
 /**
  * The lines of the cover's menu (section 8, Appendix A): **Change
- * cover…**, **Move…**, **Description** and, set apart, **Remove cover**, no
+ * cover…**, **Move…**, **Description…** and, set apart, **Remove cover**, no
  * primary among them. Offline each is off, though not `disabled`, so a tap
  * still says why.
  */
@@ -234,7 +234,7 @@ export function CoverActions({ act, online, busy }: { act: (action: CoverAction)
         {COVER_WORDS.moveLine}
       </MenuLine>
       <MenuLine sign="text" aria-disabled={off} onClick={press("description")}>
-        {COVER_WORDS.description}
+        {COVER_WORDS.descriptionLine}
       </MenuLine>
       <MenuDivider />
       <MenuLine kind="remove" sign="trash-2" aria-disabled={off} aria-busy={busy || undefined} onClick={press("remove")}>
