@@ -62,41 +62,48 @@ export function secretAction(parts: readonly ActionPart[], added: readonly strin
 /**
  * The top-level items of a fragment that deletions hold, deleted ones
  * included. A collected document can merge deleted neighbors into one
- * item, so an item counts when any of its IDs is held.
+ * item, so an item counts when any of its IDs is held. Each item finds its
+ * client's ranges by a binary search, so a long history of blocks and a
+ * delete set of many ranges read in time.
  */
 function topLevelIn(fragment: Y.XmlFragment, deletions: DeleteSet): Y.Item[] {
   const taken: Y.Item[] = [];
   if (deletions.clients.size === 0) return taken;
+  const byClient = new Map<number, { starts: number[]; ends: number[] }>();
+  for (const [client, ranges] of deletions.clients) byClient.set(client, joined(ranges));
   for (let item = fragment._start; item !== null; item = item.right) {
-    const ranges = deletions.clients.get(item.id.client);
+    const ranges = byClient.get(item.id.client);
     if (ranges === undefined) continue;
     const start = item.id.clock;
     const end = start + item.length;
-    if (ranges.some((r) => r.clock < end && start < r.clock + r.len)) taken.push(item);
+    // The last range starting before the item's end holds one of its IDs exactly when it ends past the item's start.
+    let lo = 0;
+    let hi = ranges.starts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (ranges.starts[mid]! < end) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0 && ranges.ends[lo - 1]! > start) taken.push(item);
   }
   return taken;
 }
 
+/** A client's ranges in clock order, those that overlap or touch joined, whatever order the update gave them in. */
+function joined(ranges: ReadonlyArray<{ clock: number; len: number }>): { starts: number[]; ends: number[] } {
+  const sorted = ranges.filter((r) => r.len > 0).sort((a, b) => a.clock - b.clock);
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (const r of sorted) {
+    const last = ends.length - 1;
+    if (last >= 0 && r.clock <= ends[last]!) ends[last] = Math.max(ends[last]!, r.clock + r.len);
+    else {
+      starts.push(r.clock);
+      ends.push(r.clock + r.len);
+    }
+  }
+  return { starts, ends };
+}
+
 /** An ID range: a client, its first clock and its length. */
 export type IdRange = { client: number; clock: number; len: number };
-
-/**
- * Every struct in a block, the block's own item, each child's and each
- * attribute's, deleted ones and overwritten attributes included, as ID
- * ranges, which the guard's record of an action keeps. Read before the
- * scratch is collected: a collected block keeps only its own ID. A loop
- * with a stack of its own, so a deep block never recurses.
- */
-export function blockStructs(block: Y.Item): IdRange[] {
-  const ranges: IdRange[] = [];
-  const stack: Y.Item[] = [block];
-  while (stack.length > 0) {
-    const item = stack.pop()!;
-    ranges.push({ client: item.id.client, clock: item.id.clock, len: item.length });
-    if (!(item.content instanceof Y.ContentType)) continue;
-    const type = item.content.type;
-    for (let child = type._start; child !== null; child = child.right) stack.push(child);
-    for (const entry of type._map.values()) for (let old: Y.Item | null = entry; old !== null; old = old.left) stack.push(old);
-  }
-  return ranges;
-}
