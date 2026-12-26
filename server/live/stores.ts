@@ -169,6 +169,9 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
     // A store set off by a secret writes no body change the body's own timer has not reached: the body stays as
     // stored, and each secret's index is read in the stored body's state.
     const stored = await projectDocuments(tx, room.campaign, room.page, { json: true, secrets: [], lock: false });
+    // Another revision answers here, before the body it left is read: a save outside the room leaves the body no state.
+    // At the room's own revision the body has one, since a rewrite, which keeps the revision, unloads the room first.
+    if (stored !== null && stored.rev !== ask.rev) throw new HttpError(409, "page_changed");
     if (stored === null || stored.body.json === null || stored.body.state === null) throw new Error("a room's store read no stored body");
     bodyJson = stored.body.json;
     const storedBody = liveDoc();

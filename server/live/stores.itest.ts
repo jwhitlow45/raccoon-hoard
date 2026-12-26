@@ -184,6 +184,25 @@ describe("a room's store answers", () => {
     assert.deepEqual((await store(full.room, ["body"], [dm], { disk: fullDisk })).outcome, { refused: "storage_full" });
     for (const w of [archived, trashed, full]) assert.deepEqual((await storedBody(w.page)).body, doc(paragraph(text("Harbor lights"))));
   });
+
+  test("another revision as changed for a store set off by a secret, though the write outside the room left the body no state", async () => {
+    const dm = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+    const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+    const secret = await insertSecret(owner, { campaign, page, at: 0, body: doc(paragraph(text("Secret"))) });
+    const room = await load(campaign, dm, page);
+    firstText(room.secrets.get(secret)!.ydoc).insert(0, "Old ");
+    const rev = (await storedBody(page)).body_rev;
+    // A save's write: a new revision and history for the body, and no state.
+    await owner.query("update pages set body = $2::jsonb, body_rev = body_rev + 1, body_ydoc = null, ydoc_id = gen_random_uuid(), ydoc_structs = null, ydoc_build_structs = null where id = $1", [
+      page,
+      JSON.stringify(doc(paragraph(text("Tide changed")))),
+    ]);
+    const runStore = roomStore({ pool, pages: pageDeps(freeDisk), editors: () => [], members: () => [] });
+    assert.deepEqual(await runStore({ room, rev, docs: new Set([secret]), times: new Map([[secret, await now()]]), authors: [dm] }), { changed: true });
+    const row = await owner.query<{ body: BodyJson }>("select body from page_secrets where id = $1", [secret]);
+    assert.deepEqual(row.rows[0]!.body, doc(paragraph(text("Secret"))), "nothing stored");
+  });
 });
 
 describe("a room's store", () => {
