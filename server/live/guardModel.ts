@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { type DeleteSet, secretAction, type SecretAction } from "#shared/live/secretAction.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
-import { actionDocs, checkCopy, type DocMark, GuardRecords, markAfter, readMark, tookDocs } from "./guard.ts";
+import { actionDocs, checkCopy, type DocMark, GuardRecords, markAfter, readMark, roomTook, tookDocs } from "./guard.ts";
 import { collect, makeScratch, ROOM_ORIGIN, sameAsRoom, type Scratch } from "./scratch.ts";
 
 /*
@@ -803,6 +803,7 @@ export class World {
       collect(p.scratch);
       const update = Y.encodeStateAsUpdate(p.scratch.ydoc, Y.encodeStateVector(p.room!));
       Y.applyUpdate(p.room!, update);
+      roomTook(p.room!, p.update);
       relayParts.push({ doc: p.doc, update });
     }
     const addedStates: Array<{ id: string; state: Uint8Array }> = [];

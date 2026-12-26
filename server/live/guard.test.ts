@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 import * as Y from "yjs";
 import { secretAction, type DeleteSet } from "#shared/live/secretAction.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
-import { actionDocs, checkCopy, GuardRecords, markAfter, readMark, mergeRanges, NAME_BYTES, readersKept, RECORD_BYTES, RECORD_MS, RECORDS_MAX_BYTES, type CopyPart, type DocMark, type RelayRecord } from "./guard.ts";
+import { actionDocs, checkCopy, GuardRecords, markAfter, readMark, mergeRanges, NAME_BYTES, readersKept, RECORD_BYTES, RECORD_MS, RECORDS_MAX_BYTES, roomTook, type CopyPart, type DocMark, type RelayRecord } from "./guard.ts";
 import { makeScratch, type Scratch } from "./scratch.ts";
 
 /** The merge-loss guard (docs/design/m5-coediting.md, section 5.5 and Appendix L step 6, D-261225-33). */
@@ -484,17 +484,37 @@ describe("the mark", () => {
     assert.equal(markAfter(facts(room, change(deleting, () => fragmentOf(deleting).delete(0, 1)), { seen: 9, mark })), null, "a deletion adds nothing");
   });
 
-  test("is read from the room before it takes the edit: a live edit the room took already throws, and a correction adds no structs (EDIT-FABLE-20)", () => {
+  test("is read from the room before it takes the edit: one the room took throws, and a correction adds no structs (EDIT-FABLE-20)", () => {
     const room = seeded("one", "two");
     const t = tabOf(room, 21);
     const typing = change(t, () => textOf(t, 0).insert(1, "X"));
     const mark: DocMark = { sv: svOf(room), relay: new Map([[B, 4]]) };
     assert.equal(markAfter(facts(room, typing, { seen: 4, mark })), "move", "before the apply");
     Y.applyUpdate(room, typing);
+    roomTook(room, typing);
     assert.throws(() => facts(room, typing, { seen: 4, mark }), /after the room took the edit/);
     const d = tabOf(room, 31);
     const cut = change(d, () => fragmentOf(d).delete(1, 1));
     assert.equal(markAfter(facts(room, cut, { seen: 4, mark })), null, "a cut's own update adds no structs, and its scratch, which a correction writes into, is never read");
+  });
+
+  test("reads a live edit that comes again with structs the room holds as adding nothing, with no throw, and its deletions as meeting the room's (EDIT-FABLE-29)", () => {
+    const room = seeded("one", "two");
+    const t = tabOf(room, 21);
+    const typing = change(t, () => textOf(t, 0).insert(1, "X"));
+    const mark: DocMark = { sv: svOf(room), relay: new Map([[B, 4]]) };
+    Y.applyUpdate(room, typing);
+    roomTook(room, typing);
+    // The same bytes sent again by a changed client: another array, as a second frame's is.
+    const replayed = typing.slice();
+    const reading = facts(room, replayed, { seen: 4, mark });
+    assert.equal(reading.gains, false);
+    assert.equal(markAfter(reading), null, "typing that adds nothing moves no mark");
+    const d = tabOf(room, 31);
+    const cut = change(d, () => fragmentOf(d).delete(1, 1));
+    Y.applyUpdate(room, cut);
+    roomTook(room, cut);
+    assert.equal(markAfter(facts(room, cut.slice(), { seen: 4, mark })), "set", "a deletion sent again meets the room's, the safe side");
   });
 
   test("reads a copy by its base: its own deletions the base had not seen, and its added structs against the mark's state", () => {
