@@ -41,6 +41,13 @@ export function linkAround({ $from, $to }: { $from: ResolvedPos; $to: ResolvedPo
   return inside?.mark ?? null;
 }
 
+/** The link that holds all of a range, its first and last words too, or null. */
+export function linkOver({ $from, $to }: { $from: ResolvedPos; $to: ResolvedPos }): Mark | null {
+  const { pageLink, link } = $from.doc.type.schema.marks;
+  const over = [pageLink!, link!].map((type) => linkRange($from, type)).find((range) => range !== null && range.from <= $from.pos && $to.pos <= range.to);
+  return over?.mark ?? null;
+}
+
 /** Where the next letter stays out of the link around it, since it comes in place of words between two runs of that link, or null. */
 export const APART = new PluginKey<number | null>("hoardTypedInLink");
 

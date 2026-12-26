@@ -1,7 +1,7 @@
 import { Mark, type ResolvedPos } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
-import { APART, linkAround } from "./linkRange.ts";
+import { APART, linkAround, linkOver } from "./linkRange.ts";
 
 /*
  * What the editor does itself where a link or a name stands at the text a
@@ -42,6 +42,20 @@ function takesMore({ $from, $to }: TextSelection): boolean {
   return !first.isText || $to.pos > end || ($from.pos === start && $to.pos === end);
 }
 
+/** Corrects a word that stands whole in a link, and answers whether it did. */
+function correct(view: EditorView, event: InputEvent): boolean {
+  const text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
+  const [range] = event.getTargetRanges();
+  if (text === "" || range === undefined || !view.dom.contains(range.startContainer) || !view.dom.contains(range.endContainer)) return false;
+  const from = view.posAtDOM(range.startContainer, range.startOffset);
+  const to = view.posAtDOM(range.endContainer, range.endOffset);
+  const { doc, tr } = view.state;
+  const link = from < to ? linkOver({ $from: doc.resolve(from), $to: doc.resolve(to) }) : null;
+  if (link === null) return false;
+  view.dispatch(tr.insertText(text, from, to).addMark(from, from + text.length, link).scrollIntoView());
+  return true;
+}
+
 /** Types over a selection that takes more than some letters of one text, as ProseMirror types over one of several lines, and answers whether it did. */
 function typeOverMore(view: EditorView, text: string): boolean {
   const { selection } = view.state;
@@ -58,8 +72,13 @@ export function typeOver(): Plugin {
       handleDOMEvents: {
         beforeinput(view, event) {
           if (!view.editable || view.composing) return false;
-          // Chrome takes what is left of a bold link out of it as the text before it goes with its first words.
-          const done = event.inputType === "insertText" && typeOverMore(view, event.data ?? "");
+          const done =
+            // A word the browser corrects, by itself or from its menu, stays in its link, the link's last word too, where new
+            // words typed over that one start plain text.
+            event.inputType === "insertReplacementText"
+              ? correct(view, event)
+              : // Chrome takes what is left of a bold link out of it as the text before it goes with its first words.
+                event.inputType === "insertText" && typeOverMore(view, event.data ?? "");
           if (done) event.preventDefault();
           return done;
         },

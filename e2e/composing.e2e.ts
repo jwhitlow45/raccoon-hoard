@@ -354,6 +354,26 @@ test("a letter typed over words up to a bold page link or into it, or a word com
   }
 });
 
+test("a word the browser corrects stays in its link, the link's last word too", async () => {
+  type Correcting = { StaticRange: new (at: object) => unknown; InputEvent: new (type: string, init: object) => unknown };
+  for (const [where, from, to] of [["the last word", 13, 17], ["the first word", 3, 6]] as const) {
+    await setLine(gate());
+    const [node, start] = from === 13 ? [" gate", 1] : ["the old ", 0];
+    await page.evaluate(
+      ([words, at, length]) => {
+        const dom = globalThis as unknown as Dom & Correcting;
+        const link = Array.from(dom.document.querySelectorAll(".hoard-editor a.hoard-page-link")).find((a) => a.childNodes[0]?.data === words)!;
+        const range = new dom.StaticRange({ startContainer: link.childNodes[0], startOffset: at, endContainer: link.childNodes[0], endOffset: at + length });
+        (link as unknown as { dispatchEvent(e: unknown): void }).dispatchEvent(new dom.InputEvent("beforeinput", { inputType: "insertReplacementText", data: "Gates", targetRanges: [range], bubbles: true, cancelable: true }));
+      },
+      [node, start, to - from] as const,
+    );
+    const corrected = gate();
+    corrected.splice(from, to - from, ...letters("Gates", { page: handles.one }));
+    await comesTo(corrected, where);
+  }
+});
+
 describe("what the app changes in the text while a word is put together", { skip: NO_COMPOSING }, () => {
   /** Waits until a save of the page is answered, which one is a second after the last key. */
   const answered = () => page.waitForResponse((res) => res.url().endsWith("/body"));
