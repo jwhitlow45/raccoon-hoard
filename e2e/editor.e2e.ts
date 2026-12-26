@@ -1311,6 +1311,18 @@ describe("autosave", () => {
           await waitFor("the menu over a taller keyboard, which covers its line", async () => (await seen("Blocks")).bottom <= inView - 100 || null);
           await keyboardLeaves(inView);
         }
+        // The page scrolls under it, and it stays beside its line.
+        const apart = async () => {
+          const [menu, line] = [await seen("Blocks"), await cursorLine(page)];
+          return Math.min(Math.abs(line.top - menu.bottom), Math.abs(menu.top - line.bottom));
+        };
+        assert.ok((await apart()) < 12);
+        await page.evaluate(() => {
+          const win = globalThis as unknown as { document: { body: { style: { paddingBottom: string } } }; scrollBy(x: number, y: number): void };
+          win.document.body.style.paddingBottom = "1000px";
+          win.scrollBy(0, 60);
+        });
+        await waitFor("the menu beside its line once the page is scrolled", async () => (await apart()) < 12 || null);
         await page.keyboard.press("Backspace");
         await page.keyboard.type("@Harbor");
         await page.getByRole("listbox", { name: "Pages" }).getByRole("option", { name: /^Harbor 1/ }).waitFor();
