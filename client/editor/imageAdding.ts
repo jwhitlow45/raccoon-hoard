@@ -5,7 +5,9 @@ import { NodeSelection, Plugin, PluginKey, type EditorState, type Transaction } 
 import { dropPoint, insertPoint } from "@tiptap/pm/transform";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import { BODY_MAX_IMAGES } from "#shared/editor/check.ts";
+import { drawElement } from "../lib/drawnElement.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
+import { drawn, kinds } from "../lib/kinds.ts";
 
 /*
  * The adding state of each image on its way (docs/design/m4b-images.md,
@@ -66,8 +68,11 @@ function widget(adding: Adding): HTMLElement {
   words.textContent = adding.fetching === true ? IMAGE_WORDS.fetching : IMAGE_WORDS.uploading;
   const cancel = document.createElement("button");
   cancel.type = "button";
-  cancel.className = "hoard-image-adding-cancel";
-  cancel.textContent = IMAGE_WORDS.cancel;
+  drawElement(cancel, drawn(kinds.leave));
+  const label = document.createElement("span");
+  label.setAttribute("data-words", "");
+  label.textContent = IMAGE_WORDS.cancel;
+  cancel.append(label);
   cancel.addEventListener("click", () => adding.cancel());
   box.append(words, cancel);
   return box;
