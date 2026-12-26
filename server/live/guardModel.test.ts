@@ -621,6 +621,29 @@ describe("a clipboard belongs to a device, so any of its tabs moves the mark (ED
     up(A);
     holds(w, [/room stale tab 0's copy edit \d+ of body/]);
   });
+
+  test("a paste in another tab of the device, of a cut the room has not passed, is the person's copy: the words may stand twice (EDIT-FABLE-63, ruling 146)", () => {
+    const w = new World({ guard: newGuard, tabs: 3, devices: [0, 1, 1], body: ["ab", "cdef", "gh"], secrets: { s1: ["xy"] } });
+    const up = (t: number) => {
+      w.send(t);
+      while (w.tabs[t]!.outbox.length > 0) w.process(t);
+    };
+    assert.ok(w.makeSecret(C, 1, 0, "s1"));
+    assert.ok(w.cut(B, "body", 1, 0, 1));
+    w.reloadTab(C);
+    // C cuts c where its own waiting action put it, so the device's clipboard says cut in s1, and B pastes it there.
+    assert.equal(w.blockText(C, "s1", 1), "cdef");
+    assert.ok(w.cut(C, "s1", 1, 0, 1));
+    assert.ok(w.paste(B, "s1", 0, 0));
+    // A's join writes c anew, so B's own cut takes nothing, and C's action, with its cut, is refused.
+    assert.ok(w.join(A, "body", 0));
+    up(A);
+    up(B);
+    up(C);
+    holds(w, [/^room stale tab 2's copy edit 1 \(action\)/]);
+    assert.deepEqual(w.blockTexts("body"), ["abcdef", "gh"]);
+    assert.deepEqual(w.blockTexts("s1"), ["cxy"]);
+  });
 });
 
 describe("a relay the room wrote into is news to its sender (EDIT-FABLE-18)", () => {

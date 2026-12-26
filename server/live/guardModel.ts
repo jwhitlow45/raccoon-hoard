@@ -148,8 +148,12 @@ type ToTab =
   | { t: "accepted" | "waiting" | "stale"; n: number }
   | { t: "opened"; sub: number; last: number; rev: number; states: Map<string, Uint8Array>; deleted: string[] };
 
-/** What a tab cut or copied, with the revision it knew then: pasted after a secret action it learned of since, the words are the person's copy. */
-type Clipboard = { chars: string; cut: boolean; pasted: number; doc: string; rev: number };
+/**
+ * What a tab cut or copied, with the revision it knew then: pasted after a secret action it learned of since, the
+ * words are the person's copy. A cut keeps the tab that made it and its change, and whether a refusal dropped that
+ * change.
+ */
+type Clipboard = { chars: string; cut: boolean; pasted: number; doc: string; rev: number; tab: Tab; change: number; refused: boolean };
 
 /** A device, whose one clipboard every tab on it cuts to and pastes from, a reloaded tab too (EDIT-OPUS-11). */
 type Device = { clipboard: Clipboard | null };
@@ -287,6 +291,8 @@ export class World {
   readonly #marks = new Map<string, DocMark>();
   readonly #subs = new Map<number, Sub>();
   readonly #copied = new Set<string>();
+  /** Each change the room passed, by its ID, which tells a paste in another tab whether the cut it pastes took the words already. */
+  readonly #passed = new Set<number>();
   readonly #seen = new Set<string>();
   #rev = 0;
   #relayNo = 0;
@@ -451,17 +457,21 @@ export class World {
     if (pm === null || pm.node.childCount < 2) return false;
     const chars = pm.node.child(block % pm.node.childCount).textContent;
     if (!this.removeBlock(t, doc, block, "cut block")) return false;
-    tab.clipboard = { chars, cut: true, pasted: 0, doc, rev: tab.rev };
+    tab.clipboard = { chars, cut: true, pasted: 0, doc, rev: tab.rev, tab, change: tab.pending.at(-1)!.id, refused: false };
     return true;
   }
 
   cut(t: number, doc: string, block: number, from: number, to: number): boolean {
-    return this.#inBlock(t, doc, block, (b, start) => {
+    const tab = this.tabs[t]!;
+    let chars = "";
+    const done = this.#inBlock(t, doc, block, (b, start) => {
       const [x, y] = span(b.node.content.size, from, to);
       if (x === y) return null;
-      this.tabs[t]!.clipboard = { chars: b.node.textBetween(x, y), cut: true, pasted: 0, doc, rev: this.tabs[t]!.rev };
+      chars = b.node.textBetween(x, y);
       return new Transform(b.doc).delete(start + x, start + y).doc;
     }, "cut", true);
+    if (done) tab.clipboard = { chars, cut: true, pasted: 0, doc, rev: tab.rev, tab, change: tab.pending.at(-1)!.id, refused: false };
+    return done;
   }
 
   copy(t: number, doc: string, block: number, from: number, to: number): boolean {
@@ -471,18 +481,28 @@ export class World {
     const b = pm.node.child(block % pm.node.childCount);
     const [x, y] = span(b.content.size, from, to);
     if (x === y) return false;
-    tab.clipboard = { chars: b.textBetween(x, y), cut: false, pasted: 0, doc, rev: tab.rev };
+    tab.clipboard = { chars: b.textBetween(x, y), cut: false, pasted: 0, doc, rev: tab.rev, tab, change: 0, refused: false };
     this.log.push(`tab ${t} copy ${tab.clipboard.chars}`);
     return false;
   }
 
-  /** The clipboard pasted. Only the first paste of a cut in its own document moves words: any other copies them. */
+  /**
+   * The clipboard pasted. Only the first paste of a cut in its own document moves words, by the tab that cut them or
+   * by another tab of the device once the room passed that cut, and while no refusal dropped it: any other copies
+   * them. The paste is the person's own act. In another tab it goes beside the cut, not after it, so while the cut
+   * waits nothing may ever take the words away, and once a refusal dropped the cut nothing did, so they stand twice
+   * by the person's choice, as with a copy (EDIT-FABLE-63). Once the room passed the cut, another tab's paste moves
+   * words: counted as a copy, it would excuse the words the cut did take, and the second tab's half of EDIT-OPUS-11's
+   * property could never fail.
+   */
   paste(t: number, doc: string, block: number, at: number): boolean {
-    const clip = this.tabs[t]!.clipboard;
+    const tab = this.tabs[t]!;
+    const clip = tab.clipboard;
     if (clip === null || clip.chars === "") return false;
     const done = this.#inBlock(t, doc, block, (b, start) => new Transform(b.doc).insert(start + (at % (b.node.content.size + 1)), editorSchema.text(clip.chars)).doc, `paste ${clip.chars}`);
     if (!done) return false;
-    if (!clip.cut || clip.pasted > 0 || clip.doc !== doc || this.tabs[t]!.rev > clip.rev) for (const c of clip.chars) this.#copied.add(c);
+    const moves = clip.cut && (clip.tab === tab || this.#passed.has(clip.change)) && !clip.refused && clip.pasted === 0 && clip.doc === doc && tab.rev <= clip.rev;
+    if (!moves) for (const c of clip.chars) this.#copied.add(c);
     clip.pasted++;
     return true;
   }
@@ -854,6 +874,7 @@ export class World {
     if (nothing && msg.copy) {
       this.#mark(marking, this.#numbersNow());
       destroy();
+      for (const c of msg.changes) this.#passed.add(c);
       tab.inbox.push({ t: "accepted", n: msg.n });
       return;
     }
@@ -875,6 +896,7 @@ export class World {
     if (nothing) {
       this.#mark(marking, this.#numbersNow());
       destroy();
+      for (const c of msg.changes) this.#passed.add(c);
       tab.inbox.push({ t: "accepted", n: msg.n });
       return;
     }
@@ -917,6 +939,7 @@ export class World {
     this.#mark(marking, new Map(numbers));
     commit(numbers, roomWrote);
     for (const s of open) if (!(this.#skip && s.no === 3)) s.tab.inbox.push({ t: "relay", no: s.no, parts: relayParts, added: addedStates, deleted, rev: action === null ? null : this.#rev, took: action === null ? [] : [...action.takes.keys()] });
+    for (const c of msg.changes) this.#passed.add(c);
     tab.inbox.push({ t: "accepted", n: msg.n });
     this.#claim(`after tab ${tab.id - 1}'s edit ${msg.n}`);
   }
@@ -1100,6 +1123,8 @@ export class World {
     if (tab.fresh) {
       // The person's copy is kept as text when the fresh state replaces it, with what they typed since the refusal.
       this.#tell(tab);
+      const clip = tab.clipboard;
+      if (clip !== null && clip.tab === tab && tab.pending.some((c) => c.id === clip.change)) clip.refused = true;
       for (const id of [...tab.docs.keys()]) this.#drop(tab, id);
       tab.pending = [];
       tab.kept.clear();
