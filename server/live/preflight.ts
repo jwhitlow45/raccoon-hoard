@@ -55,6 +55,20 @@ import { editorSchema } from "#shared/editor/schema.ts";
  * one struct still pass, as honest tabs send them. And a format's key must
  * be a mark of the editor's schema, compared as bytes and never decoded:
  * marks of 24,000 names cost the apply 6.9 seconds (EDIT-OPUS-17).
+ *
+ * An update's struct groups name at most 1,000 clients, or it answers
+ * `invalid` (EDIT-OPUS-28, ruling 79). Yjs filters its list of clients
+ * once for each client whose structs wait on something missing, by the
+ * square in clients, inside its reading of the update, where no struct is
+ * integrated, deleted or joined and so neither the conflict bound nor the
+ * clock looks: 40,000 such clients in 400 KB cost 3.4 seconds, and 48,000
+ * cost 7.5 under a clock of 200 ms. An honest edit names few: its own
+ * tab's client, one more for each time the tab or another tab of the same
+ * device loaded the page since the copy's oldest change, and those of the
+ * few writers whose relayed edits a server that went down never stored,
+ * which the copy sends again. A delete set names any number, since its
+ * clients cost Yjs nothing of the kind: 48,000 deletions of unknown
+ * clients cost 14 ms. A room's state and `opened` never pass here.
  */
 
 /** The format keys the editor's schema has, as the UTF-8 bytes an update holds them in. */
@@ -62,6 +76,9 @@ const MARK_KEYS: readonly Uint8Array[] = Object.keys(editorSchema.marks).map((na
 
 /** The largest client or clock an ID may hold, and one past it the furthest a range or a client's structs may end. */
 const ID_MAX = 2 ** 32 - 1;
+
+/** The most clients an update's struct groups may name (EDIT-OPUS-28). */
+export const STRUCT_CLIENTS_MAX = 1_000;
 
 /** What a preflight found: the counts, or why it stopped. */
 export type Counted = { ok: true; structs: number; ranges: number } | { ok: false; why: "invalid" | "past" };
@@ -259,6 +276,7 @@ class Reader {
  */
 function readStructs(r: Reader, tally: Tally): void {
   const clients = r.uint();
+  if (clients > STRUCT_CLIENTS_MAX) throw INVALID;
   let last = ID_MAX + 1;
   for (let c = 0; c < clients; c++) {
     const structs = r.uint();
