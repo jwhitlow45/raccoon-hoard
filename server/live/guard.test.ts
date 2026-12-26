@@ -147,6 +147,34 @@ test("a document's name goes with the last record naming it, and its index then 
   assert.equal(records.names, 0);
 });
 
+test("a record that names a document again keeps it when the only other record naming it goes to make room (LIVE-ASTRA-08)", () => {
+  const records = new GuardRecords(() => 1000);
+  records.meet(A, 0);
+  records.meet(B, 0);
+  records.record({ from: 9, numbers: [[B, 1]], changed: [SECRET], took: [] });
+  const one = records.bytes;
+  let n = 0;
+  while (records.bytes + one <= RECORDS_MAX_BYTES) records.record({ from: 9, numbers: [[A, ++n]], changed: ["body"], took: [] });
+  records.record({ from: 9, numbers: [[A, ++n]], changed: [SECRET], took: [] });
+  assert.equal(records.checkLive({ sub: A, from: 3, seen: n - 1, last: n, docs: ["body", SECRET], took: [SECRET] }), "waiting", "the new record still names the secret");
+  assert.equal(records.names, 2);
+  records.record({ from: 9, numbers: [[A, ++n]], changed: ["22222222-2222-4222-8222-222222222222"], took: [] });
+  assert.equal(records.checkLive({ sub: A, from: 3, seen: n - 2, last: n, docs: [SECRET], took: [SECRET] }), "waiting", "and a new name took another index");
+  assert.equal(records.names, 3);
+});
+
+test("a lost record that names one document as changed and as taken frees its index once (LIVE-ASTRA-08)", () => {
+  const records = new GuardRecords(() => 1000);
+  records.meet(A, 0);
+  records.record({ from: 9, numbers: [[A, 2 ** 40]], changed: ["x"], took: ["x"] });
+  records.meet(B, 0);
+  records.record({ from: 9, numbers: [[B, 1]], changed: ["a"], took: [] });
+  records.record({ from: 9, numbers: [[B, 2]], changed: ["b"], took: [] });
+  assert.equal(records.slots, 2, "two names, two indices");
+  assert.equal(records.checkLive({ sub: B, from: 3, seen: 1, last: 2, docs: ["a"], took: ["a"] }), "pass", "b's record does not name a");
+  assert.equal(records.checkLive({ sub: B, from: 3, seen: 0, last: 2, docs: ["a"], took: ["a"] }), "waiting");
+});
+
 describe("a live edit", () => {
   function records() {
     const r = new GuardRecords(() => 0);
