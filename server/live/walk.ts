@@ -35,11 +35,13 @@ const ELEMENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
     .map(([name, type]) => [name, new Set(Object.keys(type.spec.attrs ?? {}))]),
 );
 
-/** Each schema mark, with the attributes it may hold. */
+/**
+ * Each schema mark, with the attributes it may hold, by the key a text's
+ * format takes. Every mark excludes itself, so y-prosemirror writes each
+ * under its bare name, and its hashed key for a mark that may overlap
+ * itself, the name, `--` and 8 characters, names no mark here.
+ */
 const MARKS: ReadonlyMap<string, ReadonlySet<string>> = new Map(Object.entries(editorSchema.marks).map(([name, type]) => [name, new Set(Object.keys(type.spec.attrs ?? {}))]));
-
-/** y-prosemirror's key for a mark that may overlap itself: its name, `--` and 8 characters (`hashedMarkNameRegex`). */
-const HASHED_MARK = /^(.*)--[a-zA-Z0-9+/=]{8}$/;
 
 /** A plain value an attribute holds: null, a string, a finite number or a boolean. JSON holds no other number. */
 function isScalar(value: unknown): boolean {
@@ -58,10 +60,6 @@ function isMarkValue(mark: ReadonlySet<string>, value: unknown): boolean {
   const proto = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) return false;
   return Object.entries(value).every(([key, attr]) => mark.has(key) && isPlainValue(attr));
-}
-
-function markOf(key: string): ReadonlySet<string> | undefined {
-  return MARKS.get(HASHED_MARK.exec(key)?.[1] ?? key);
 }
 
 /**
@@ -112,7 +110,7 @@ function itemPasses(item: Y.Item, fragment: Y.XmlFragment, depths: Map<AnyType, 
   if (parent.constructor === Y.XmlText) {
     if (content instanceof Y.ContentDeleted || content instanceof Y.ContentString) return true;
     if (!(content instanceof Y.ContentFormat)) return false;
-    const mark = markOf(content.key);
+    const mark = MARKS.get(content.key);
     return mark !== undefined && isMarkValue(mark, content.value);
   }
   if (parent !== fragment && parent.constructor !== Y.XmlElement) return false;
