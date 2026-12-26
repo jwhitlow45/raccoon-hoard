@@ -205,6 +205,20 @@ describe("the page's menu", () => {
         await change.tap();
         await sent;
         assert.equal(await change.getAttribute("aria-busy"), "true");
+        const list = menu.getByLabel("Change type", { exact: true });
+        // Its list takes no other choice until the answer, by a finger, a key or a screen reader, and keeps the focus.
+        await list.focus();
+        for (const key of ["ArrowDown", "l"]) await page.keyboard.press(key);
+        const reached = await list.evaluate((el) => {
+          type List = { value: string; dispatchEvent(e: Event): void; getBoundingClientRect(): { x: number; y: number; width: number; height: number } };
+          const own = el as unknown as List;
+          const box = own.getBoundingClientRect();
+          own.value = "lore";
+          own.dispatchEvent(new Event("change", { bubbles: true }));
+          return (globalThis as unknown as { document: { elementFromPoint(x: number, y: number): unknown } }).document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === el;
+        });
+        const holdsFocus = () => list.evaluate((el) => (globalThis as unknown as { document: { activeElement: unknown } }).document.activeElement === el);
+        assert.deepEqual([reached, await list.inputValue(), await holdsFocus()], [false, "place", true]);
         const at = await under(page, menu);
         // The answer comes later than the press, whose own moment the page counts by a timer.
         await pastDoubleTap(page);
@@ -216,6 +230,9 @@ describe("the page's menu", () => {
         } else {
           await menu.getByRole("status").waitFor();
           assert.equal(await change.getAttribute("aria-busy"), null);
+          assert.deepEqual([await list.inputValue(), await holdsFocus()], ["place", true]);
+          await list.selectOption("lore");
+          assert.equal(await list.inputValue(), "lore");
         }
       } finally {
         await context.close();

@@ -187,8 +187,22 @@ export function MenuLink({ sign, style, children, ...rest }: AnchorHTMLAttribute
   );
 }
 
-/** A line with a list to pick from at its end, whose `options` it holds. Where its words don't fit beside the list, it fills the line under them. */
-export function MenuPick({ sign, id, label, options, disabled = false, ...select }: SelectHTMLAttributes<HTMLSelectElement> & { sign: IconName; id: string; label: string; options: ReactNode }) {
+/** A list that waits: it takes no choice, and no key but those that leave it. */
+const WAITS = {
+  "aria-disabled": true,
+  onChange: () => {},
+  onKeyDown: (e) => {
+    if (e.key !== "Tab" && e.key !== "Escape") e.preventDefault();
+  },
+} satisfies SelectHTMLAttributes<HTMLSelectElement>;
+
+/**
+ * A line with a list to pick from at its end, whose `options` it holds.
+ * Where its words don't fit beside the list, it fills the line under them.
+ * While it `waits` for the answer to a choice it takes no other. It isn't
+ * `disabled` then, which would take the focus from it.
+ */
+export function MenuPick({ sign, id, label, options, disabled = false, waits = false, ...select }: SelectHTMLAttributes<HTMLSelectElement> & { sign: IconName; id: string; label: string; options: ReactNode; waits?: boolean }) {
   const { box, off } = menuLines.actLine;
   return (
     <div style={{ ...across, display: "flex", boxSizing: "border-box", paddingInline: `${box.paddingInline + 1}px ${MENU_STEP_EDGE}px`, fontSize: box.fontSize, fontWeight: box.fontWeight, color: disabled ? off.color : undefined }}>
@@ -201,7 +215,7 @@ export function MenuPick({ sign, id, label, options, disabled = false, ...select
         </label>
         {/* Beside the words, which take a thousand times as much of the room that is left, it stays as wide as it is, and on a line of its own it fills that.
             120 px hold the longest type, and leave it beside the words on a 320 px phone. */}
-        <select {...select} disabled={disabled} id={id} style={{ ...selectStyle, flex: "1 0 120px", minWidth: 0, ...(disabled ? selectOff(off.color) : {}) }}>
+        <select {...select} {...(waits ? WAITS : {})} disabled={disabled} id={id} style={{ ...selectStyle, flex: "1 0 120px", minWidth: 0, pointerEvents: waits ? "none" : undefined, ...(disabled ? selectOff(off.color) : {}) }}>
           {options}
         </select>
       </span>

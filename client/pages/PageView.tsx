@@ -867,6 +867,7 @@ function PageActions({
         id="change-type"
         label="Change type"
         disabled={copying}
+        waits={sent !== null}
         value={to ?? page.type}
         // Its own type is no choice, also once the page has another one.
         onChange={(e) => setPicked(e.target.value === page.type ? null : (e.target.value as PageType))}
