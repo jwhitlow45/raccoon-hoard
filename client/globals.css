@@ -410,11 +410,6 @@ dialog[data-hoard-sheet="index"]::backdrop {
     forced-color-adjust: auto;
   }
 
-  [data-chosen][data-kind="view"] {
-    border-color: transparent !important;
-    box-shadow: inset 0 -3px 0 Highlight !important;
-  }
-
   /* The system dims only what is `disabled`, which these are not, since they keep the focus. */
   [data-off] {
     border-color: GrayText !important;

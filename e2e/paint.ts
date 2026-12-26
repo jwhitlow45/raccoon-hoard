@@ -114,9 +114,9 @@ function spell([root, FIELD, also]: [string, string, string | null]): Spelled {
   // Each field's place is taken by its copy, since React puts back what one of its own held as soon as anything is drawn anew.
   for (const under of dom.document.querySelectorAll(root)) for (const el of [...under.querySelectorAll(FIELD)]) el.replaceWith(el.cloneNode());
   const all = [...dom.document.querySelectorAll(root)].flatMap((under) => [...under.querySelectorAll(`[data-kind], ${FIELD}, label:has(> span > input[type="checkbox"]), :has(> svg):has(> [data-words]):not([data-kind], [data-kind] *)${also === null ? "" : `, ${also}`}`)]).filter((el) => seen(el) && el.getBoundingClientRect().height > 1);
-  // A link in a sentence is part of its line, and what only a screen reader hears stands nowhere.
+  // What only a screen reader hears stands nowhere.
   const loose = all.map((el) => {
-    if (el.matches('[data-kind="goLink"], label') || ![...el.querySelectorAll("svg")].some(seen)) return "";
+    if (el.matches("label") || ![...el.querySelectorAll("svg")].some(seen)) return "";
     const texts = dom.document.createTreeWalker(el, 4);
     let found = "";
     for (let t = texts.nextNode(); t; t = texts.nextNode()) if (t.parentElement !== null && !t.parentElement.closest("[data-words], [role=tooltip]") && seen(t.parentElement) && t.parentElement.getBoundingClientRect().width > 1) found += t.nodeValue ?? "";

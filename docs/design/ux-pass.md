@@ -352,11 +352,12 @@ same kinds and signs, so someone who uses both apps learns them once.
   inside the secret's frame or right over its field, and a second box there
   would weigh more than what it labels.
 - **In a bar, one icon in two forms** says whether a thing is on, before words
-  that stay, with the yellow ring as well while it is on (`turnOnBar`). A
+  that stay, with the yellow ring as well while it is on. A
   switch never stands inside a box, where it reads as two controls. Where no
-  icon has two such forms the switch stands after the words, without a box
-  (`turnOnWords`).
-- **A pill** puts one of many in or out (`pick`). Picked, a check of 14 px
+  icon has two such forms the switch stands after the words, without a box.
+  No bar has either yet.
+- **A pill** puts one of many in or out. Nothing in the app is one yet.
+  Picked, a check of 14 px
   stands 6 px before the words, and the two together in the middle, with 12 px
   to the edge on both sides. The pill gives the check that room from the
   start, so it keeps its width. Where a long name meets the narrowest phone,

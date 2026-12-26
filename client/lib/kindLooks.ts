@@ -30,8 +30,6 @@ export type KindColors = {
   words: string;
   /** Words and signs one step back. At least 4.5:1. */
   wordsQuiet: string;
-  /** Words in a sentence that lead somewhere. */
-  link: string;
   /** What cannot act now: its words at 3:1 or more, dimmer than `wordsQuiet`, and its edge too faint to pass for `edge`. That edge also draws a card or a bar's box, whose sign is something else. */
   off: { words: string; edge: string };
   /** The main action, and what is chosen or on. `words` stand on the solid `fill`, and `tint` lies behind the fill's own color as words. */
@@ -64,43 +62,18 @@ export type KindSizes = {
   sign: number;
   /** How far the tap area of words without a box reaches past them. The first in a line hangs by it, so its letters stand on the edge of what is above. */
   hang: number;
-  /** Between two tap areas where one has no box. */
-  between: number;
 };
 
 /** One size of a compact panel. An app passes its own, or a part of one, for a roomier place. */
-export const KIND_SIZES: Readonly<KindSizes> = { height: 44, side: 12, letters: 14, name: 16, typed: 16, corner: 10, line: 48, sign: 20, hang: 12, between: 4 };
-
-/** From the letters of a control without a box to the box beside it. */
-export function besideBox(sizes: Pick<KindSizes, "hang" | "between"> = KIND_SIZES): number {
-  return sizes.hang + sizes.between;
-}
-
-/**
- * The room between things, which says what belongs together. The larger gap
- * is what tells that a new thing starts, so nothing stands between two of
- * these steps.
- */
-export const GAPS = {
-  /** A label and its field, a title and the line under it: they read as one thing. */
-  label: 4,
-  /** Inside a group: boxes in a row, rows of a list, a heading and what it heads. */
-  group: 8,
-  /** One group and the next: a field and the next field, words and the buttons under them. */
-  groups: 16,
-  /** One section and the next. */
-  sections: 24,
-  /** In place of `group` in the few dense places an app names. */
-  dense: 4,
-} as const;
+export const KIND_SIZES: Readonly<KindSizes> = { height: 44, side: 12, letters: 14, name: 16, typed: 16, corner: 10, line: 48, sign: 20, hang: 12 };
 
 /**
  * The states. `chosen` is the kind's own lasting state: open, on, picked,
- * or the place you are at. `off` cannot act now, and words nearby say why
- * (`reasonLook`), and `offChosen` is what stays chosen while it cannot
- * change. `armed` asks for the second tap. A kind that never has a state
- * draws its `rest` there, so a component can look any state up, and
- * `KIND_STATES` says which are its own.
+ * or the place you are at. `off` cannot act now, and words nearby say why,
+ * and `offChosen` is what stays chosen while it cannot change. `armed` asks
+ * for the second tap. A kind that never has a state draws its `rest` there,
+ * so a component can look any state up, and `KIND_STATES` says which are its
+ * own.
  */
 export type KindState = "rest" | "hover" | "pressed" | "focus" | "chosen" | "off" | "offChosen" | "busy" | "armed";
 export const ALL_KIND_STATES: readonly KindState[] = ["rest", "hover", "pressed", "focus", "chosen", "off", "offChosen", "busy", "armed"];
@@ -112,7 +85,7 @@ export type StateLook = {
   color: string;
   /** The ring's color, which is the words' where the accent would lie on itself. It shows only with `outlineStyle`. */
   outlineColor: string;
-  /** A second pixel of edge inside the border, the line under a view, or a line's fill past its words: none of them moves anything. */
+  /** A second pixel of edge inside the border, or a line's fill past its words: none of them moves anything. */
   boxShadow?: string;
   outlineWidth?: number;
   outlineStyle?: "solid";
@@ -128,9 +101,8 @@ export type BoxLook = {
   borderRadius: number;
   borderWidth: number;
   borderStyle: "solid" | "dashed";
-  fontSize?: number;
-  fontWeight?: number;
-  textDecorationLine?: "underline";
+  fontSize: number;
+  fontWeight: number;
 };
 
 export type KindLook = Readonly<Record<KindState, Readonly<StateLook>>> & {
@@ -199,21 +171,12 @@ export const KIND_STATES = {
   open: ["chosen"],
   openIcon: ["chosen"],
   openLine: ["chosen"],
-  go: ["chosen"],
   goRow: ["chosen", "busy"],
   goLine: ["chosen", "busy"],
-  goLink: [],
-  view: ["chosen"],
   choose: ["chosen", "offChosen"],
-  chooseApart: ["chosen", "offChosen"],
-  pick: ["chosen", "offChosen"],
-  turnOn: ["chosen", "offChosen", "busy"],
-  turnOnBar: ["chosen", "offChosen", "busy"],
-  turnOnWords: ["chosen", "offChosen", "busy"],
   turnOnIcon: ["chosen", "offChosen"],
   type: [],
   fillIn: [],
-  step: [],
 } as const satisfies Record<string, readonly KindState[]>;
 
 export type KindName = keyof typeof KIND_STATES;
@@ -226,20 +189,10 @@ export function kindLooks(c: KindColors, own: Partial<KindSizes> = {}): Readonly
   const picked: StateLook = { backgroundColor: accent.tint, borderColor: accent.fill, color: accent.fill, outlineColor: c.words, boxShadow: secondPixel(accent.fill) };
   /** What stays chosen while it cannot change keeps an edge, in the color of its words, and loses the accent. */
   const pickedOff: StateLook = { ...flat(c).off, borderColor: c.off.words };
-  /** The place you are at: the edge alone, since its words stay what they are. */
-  const here: StateLook = { ...picked, backgroundColor: CLEAR, color: c.words };
   const armed: StateLook = { backgroundColor: danger.tint, borderColor: danger.edge, color: danger.words, outlineColor: accent.fill };
   const acts: OwnStates = flat(c);
   /** Armed, a Remove without a box takes the edge all the same. */
   const removes: OwnStates = { ...flat(c, danger.words), armed };
-  /** A box that lights when it is on. At rest it is clear inside, where a box that acts is filled. */
-  const lights: OwnStates = {
-    ...boxed(c),
-    rest: { ...boxed(c).rest, backgroundColor: CLEAR },
-    off: { ...boxed(c).off, backgroundColor: CLEAR },
-    chosen: picked,
-    offChosen: pickedOff,
-  };
   const line = (own: Partial<BoxLook> = {}) => box(sizes, { minHeight: sizes.line, paddingInline: 0, borderRadius: 0, borderWidth: 0, fontSize: sizes.name, ...own });
   const patch = (borderColor: string): StateLook => ({ ...flat(c).rest, backgroundColor: c.patch, borderColor });
   const main: StateLook = { backgroundColor: accent.fill, borderColor: accent.fill, color: accent.words, outlineColor: c.words };
@@ -298,68 +251,26 @@ export function kindLooks(c: KindColors, own: Partial<KindSizes> = {}): Readonly
     /** Puts in an empty place to fill, and saves nothing yet. Sign: a plus before quiet words, on the edge of the things it adds to. */
     add: words(sizes, flat(c, c.wordsQuiet)),
     /**
-     * Takes you to something else, and changes nothing. Sign: an arrow right
-     * after the words, or an arrow out of a box where it leaves the app.
+     * Takes you to something else, and changes nothing: a card of a list.
+     * Sign: an arrow right at its end. A Go in a sentence is a link, whose
+     * underline is every link's.
      */
-    go: words(sizes, { ...flat(c), chosen: here }),
-    /** A Go that is a card of a list. */
     goRow: kind(box(sizes, { paddingBlock: 8, fontSize: sizes.name }), { ...boxed(c, c.words, c.off.edge), off: flat(c).off, chosen: { ...picked, color: c.words } }),
-    /** A Go that is a line of its column, with no box. */
+    /** The same as a line of its column, with no box. */
     goLine: kind(line({ paddingBlock: 4 }), { ...lined(c), chosen: { ...lined(c).rest, color: accent.fill } }),
-    /** A Go in a sentence. Sign: the underline. It keeps the type of its sentence. */
-    goLink: kind(
-      { minHeight: 0, minWidth: 0, paddingBlock: 0, paddingInline: 0, borderRadius: 0, borderWidth: 0, borderStyle: "solid", textDecorationLine: "underline" },
-      { rest: { ...flat(c, c.link).rest }, hover: { ...flat(c).rest }, pressed: { ...flat(c).rest }, off: flat(c).off },
-    ),
-    /**
-     * Shows another part in the same place, and sets nothing. Sign: a line
-     * under the one shown. No box, or it would pass for a Choose one.
-     */
-    view: kind(box(sizes, { borderRadius: 0 }), { ...flat(c, c.wordsQuiet), chosen: { ...flat(c).rest, boxShadow: `inset 0 -3px 0 ${accent.fill}` } }, { ring: FOCUS_INSIDE }),
     /**
      * Moves the pick: exactly one always holds, at once. Sign: one frame
      * around all (`kindParts`), and a ring on the picked one, with no check.
      */
     choose: kind(box(sizes), { ...joined(c), chosen: picked, offChosen: pickedOff }, { ring: FOCUS_INSIDE }),
-    /**
-     * The same where none picked is a usual state and a second tap clears the
-     * pick, such as Adv and Dis. Sign: boxes 4 px apart (`GAPS.dense`), since
-     * a frame says that one always holds.
-     */
-    chooseApart: kind(box(sizes), lights),
-    /**
-     * Puts one of many in or out: a filter, a person. Sign: a pill, with a
-     * check before the words when in. Each side keeps half of the check's
-     * room (`CHECK`). Once in, an app takes that half off both sides and puts
-     * the check there, so check and words stand in the middle as one group
-     * and a pill never changes width.
-     */
-    pick: kind(box(sizes, { paddingInline: sizes.side + CHECK_ROOM, borderRadius: 999 }), lights),
-    /** Turns one thing on or off, at once, and is named for what on means. Sign: a switch at the end of its line. */
-    turnOn: kind(line({ paddingBlock: 4 }), { ...lined(c), chosen: { ...lined(c).rest, outlineColor: c.words } }),
-    /**
-     * The same in a tool's bar. Sign: one icon in two forms before words that
-     * stay, such as an eye and a crossed eye. On also has the ring and the
-     * tint.
-     */
-    turnOnBar: kind(box(sizes), lights),
-    /** The same in a bar where no icon has two such forms. Sign: a small switch after the words, and no box around the two, since a switch in a button reads as two controls. */
-    turnOnWords: words(sizes, flat(c)),
-    /** The same as an icon in a text's bar, such as bold. Sign: the lit icon. */
+    /** Turns one thing on or off, at once, and is named for what on means: an icon in a text's bar, such as bold. Sign: the lit icon. A form's box and a switch are parts (`kindParts`). */
     turnOnIcon: kind(box(sizes, { paddingInline: 0 }), { ...flat(c), chosen: picked, offChosen: pickedOff }),
     /** Takes words or a number. Sign: a field in the ground's color with a clear edge. */
     type: kind(box(sizes, { minWidth: 0, fontSize: sizes.typed, fontWeight: 400 }), { ...boxed(c), rest: typed(c), hover: { ...typed(c), borderColor: c.wordsQuiet }, pressed: { ...typed(c), borderColor: c.wordsQuiet }, off: { ...boxed(c).off, backgroundColor: c.ground } }),
     /** Types a ready value into the field beside it, and never stays marked. Sign: a flat patch with no edge. The patch stays under a mouse, since the raised fill is the ground itself on a raised card. */
     fillIn: kind(box(sizes), { rest: patch(CLEAR), hover: patch(c.edge), pressed: patch(c.words), off: flat(c).off }),
-    /** Moves one number up or down: the minus and the plus of one frame (`kindParts`) around the value. */
-    step: kind(box(sizes, { paddingInline: 0 }), joined(c), { ring: FOCUS_INSIDE }),
   };
 }
-
-/** A pill's check, or its cross, and the room from it to the words, in px. It never shrinks: a name too long for the line ends in dots. */
-export const CHECK = { size: 14, gap: 6 } as const;
-/** What each side of a pill keeps of that room while no check is in it. */
-export const CHECK_ROOM = (CHECK.size + CHECK.gap) / 2;
 
 /** Words with no box: clear at rest, the raised fill under a mouse, and an edge as well under a press. */
 function flat(c: KindColors, words: string = c.words) {
@@ -391,12 +302,12 @@ export type OnOff = "rest" | "chosen";
 /**
  * The parts that belong to a kind and are no control of their own.
  *
- * `frame` is the one outline around a Choose one or a Step. `wrong` is a
- * Type whose value cannot be, with an edge as red as the words below that say
- * why. The switch's `knob` stands at its start while off and at its end while
- * on. `tick` is the box of a form that waits for its button, with a check in
- * it once ticked. `circle` is the sign of a Choose one whose choices take a
- * line each, too long for one frame, with a dot in the picked one.
+ * `frame` is the one outline around a Choose one. `wrong` is a Type whose
+ * value cannot be, with an edge as red as the words below that say why. The
+ * switch's `knob` stands at its start while off and at its end while on.
+ * `tick` is the box of a form that waits for its button, with a check in it
+ * once ticked. `circle` is the sign of a Choose one whose choices take a line
+ * each, too long for one frame, with a dot in the picked one.
  */
 export function kindParts(c: KindColors) {
   const { accent } = c;
@@ -436,9 +347,4 @@ function opens(c: KindColors, sizes: KindSizes, audience?: AudienceColors): Kind
 export function audienceLooks(c: KindColors & Required<Pick<KindColors, "audiences">>, own: Partial<KindSizes> = {}): Readonly<Record<AudienceName, KindLook>> {
   const of = (name: AudienceName) => opens(c, { ...KIND_SIZES, ...own }, c.audiences[name]);
   return { private: of("private"), party: of("party"), chosen: of("chosen") };
-}
-
-/** The words that say why something is off or what is missing, near it. */
-export function reasonLook(c: Pick<KindColors, "wordsQuiet">): { color: string; fontSize: number } {
-  return { color: c.wordsQuiet, fontSize: 13 };
 }
