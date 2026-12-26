@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, beforeEach, describe, test } from "node:test";
+import fc from "fast-check";
 import type { Browser, BrowserContext, CDPSession, Page, Route } from "playwright-core";
+import { runSettings } from "#core/testing/property.ts";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { newCampaign } from "./campaigns.ts";
 import { DATABASE_URL, E2E_PORT, launchBrowser, sleep, startServer, waitFor, type Server } from "./harness.ts";
-import { deleted, letters, nodeOf, spelled, typed, WORDS, type Composed, type Handles, type Unit } from "./typedLine.ts";
+import { deleted, letters, lines, nodeOf, spelled, step, steps, typed, WORDS, type Composed, type Handles, type Unit } from "./typedLine.ts";
 
 /**
  * Typing, composing and deleting around links in the browser
@@ -522,4 +524,30 @@ test("the editor's signs stay in it: no copy, drag or save holds one, a Select a
     }
   }
   none((await sent).postData() ?? "", "a save");
+});
+
+test("any run of typing, composing, replacing and deleting leaves what the same steps give a plain line, and nothing outside the selection changes", async () => {
+  const { seed, runs } = runSettings(process.env);
+  let broken = false;
+  const property = fc.asyncProperty(lines(handles, ADDRESS), steps(WEBKIT ? ["type", "backspace", "delete"] : ["type", "compose", "compose and type", "backspace", "delete"]), async (line, run) => {
+    // A word that broke off can leave Chrome composing nothing more in that page.
+    if (broken) await open();
+    broken = true;
+    faults.length = 0;
+    await setLine(line);
+    let expected = line;
+    for (const [nth, each] of run.entries()) {
+      const { from, to, word, text, back, after: left } = step(expected, each, nth);
+      await select(from, to);
+      if (word !== null) await compose(word, () => sleep(15));
+      if (text !== "") await type(text);
+      if (word === null && text === "" && expected.length > 0) await page.keyboard.press(back ? "Backspace" : "Delete");
+      await comesTo(left, `${each.does} ${from === to ? `at ${from}` : `over ${from} to ${to}`} of ${spelled(expected)}`);
+      expected = left;
+      // Nobody moves the cursor in the 20 ms ProseMirror takes to put a word away, while the next letter does come that soon.
+      if (word !== null) await sleep(30);
+    }
+    broken = false;
+  });
+  await fc.assert(property, { seed, numRuns: runs ?? 150 });
 });
