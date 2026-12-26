@@ -338,6 +338,22 @@ test("typing and deleting over words that touch a page link or a name leave the 
   }
 });
 
+test("a letter typed over words up to a bold page link or into it, or a word composed there, leaves the rest of that link as it was", async () => {
+  const rest = letters("old gate", { page: handles.one, bold: true });
+  for (const [where, line, from, to] of [["from the line's start", [...letters("At the "), ...rest], 0, 11], ["from further on, with words after", [...letters("At the "), ...rest, ...letters(" at dusk")], 3, 9], ["from another link", [...letters("At "), ...letters("the ", { page: handles.two }), ...rest], 3, 11], ["up to the link", [...letters("the ", { page: handles.two }), ...rest, name(handles.mira)], 0, 4], ["over a line break before it", [...letters("At the"), { is: "\n" }, ...rest], 6, 7]] as const) {
+    await open();
+    await setLine(line);
+    await select(from, to);
+    await type("X");
+    await comesTo(typed(line, from, to, "X"), `typed ${where}`);
+    if (WEBKIT) continue;
+    await setLine(line);
+    await select(from, to);
+    await compose(KANA);
+    await comesTo(typed(line, from, to, KANA.leaves), `composed ${where}`);
+  }
+});
+
 describe("what the app changes in the text while a word is put together", { skip: NO_COMPOSING }, () => {
   /** Waits until a save of the page is answered, which one is a second after the last key. */
   const answered = () => page.waitForResponse((res) => res.url().endsWith("/body"));
