@@ -3,7 +3,7 @@ import { campaignNameProblem } from "#shared/campaigns.ts";
 import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { card, muted, StatusLine, TextField, useFocusOnError, type FormError } from "../components/Form.tsx";
-import { openAfterPress } from "../components/openAfterPress.ts";
+import { backAfterPress, openAfterPress } from "../components/openAfterPress.ts";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { commonWords } from "../lib/accountWords.ts";
 import { ApiError, createCampaign } from "../lib/api.ts";
@@ -15,7 +15,8 @@ import { DOING } from "../lib/working.ts";
 /**
  * **New campaign**, `/campaigns/new` (docs/design/m2-campaigns.md,
  * sections 5.1 and 8, Appendix F): the name only, then **Create campaign**
- * opens the new campaign on Day one. The name is checked here first, so
+ * opens the new campaign on Day one, and **Cancel** goes back to where the
+ * person came from and drops the name. The name is checked here first, so
  * each way it can be wrong has its own words, and the server checks it
  * again. Whether the address is confirmed is the server's to say: this
  * tab's copy of the account can be older than a confirmation made in
@@ -84,7 +85,13 @@ export function NewCampaign({ narrow }: { narrow: boolean }) {
           }
         />
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
-        <Foot>
+        <Foot
+          leave={
+            <Button kind="leave" onClick={() => backAfterPress("/campaigns")}>
+              Cancel
+            </Button>
+          }
+        >
           <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.create}>
             Create campaign
           </Button>

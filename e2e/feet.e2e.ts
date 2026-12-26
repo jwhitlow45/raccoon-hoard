@@ -311,7 +311,9 @@ describe("where a form ends", () => {
       }
       const { context, page } = await open(size, "/campaigns/new", dm);
       try {
-        await endsUnder(page.locator("#campaignName"), button(page, "Create campaign"), size.phone);
+        const [named, make, back] = [await ends(page.locator("#campaignName")), await ends(button(page, "Create campaign")), await ends(button(page, "Cancel"))];
+        const placed = size.phone ? near(make.right, named.right) && back.right <= make.left && back.left < named.left + 12 : near(make.left, named.left) && make.right < back.left;
+        assert.ok(placed && near(make.top, back.top), `Cancel, then the main step to the line's end, or on a wide form the main step first: ${JSON.stringify([named, make, back])}`);
         await page.goto(`${server.origin}/c/${id}/settings`);
         const field = page.getByRole("textbox", { name: "Name", exact: true });
         await endsUnder(field, button(page, "Save"), size.phone);

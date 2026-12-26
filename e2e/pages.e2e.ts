@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
 import { clearLoopbackLimits, newAddress, signedUpAccount, signInCookie, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, detailsOf, longCampaignName, newCampaign } from "./campaigns.ts";
-import { ConsoleWatch, DATABASE_URL, E2E_PORT, homeStep, launchChrome, SHOT_DIR, Shots, startServer, stopClock, tapTwice, waitFor, type Server } from "./harness.ts";
+import { ConsoleWatch, DATABASE_URL, E2E_PORT, homeStep, launchChrome, SHOT_DIR, Shots, sleep, startServer, stopClock, tapTwice, waitFor, type Server } from "./harness.ts";
 import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 
 /**
@@ -468,6 +468,69 @@ describe("a DM's pages, end to end", () => {
 });
 
 describe("the breadcrumb", () => {
+  test("Cancel on New page and New campaign takes the browser's own step back to where the person came from, or goes to the list where the tab showed nothing before", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const forms = [
+      { from: `/c/${campaign.id}/people`, opener: "New person", form: `/c/${campaign.id}/pages/new?type=person`, create: "Create page", otherwise: `/c/${campaign.id}/people` },
+      { from: "/campaigns", opener: "New campaign", form: "/campaigns/new", create: "Create campaign", otherwise: "/campaigns" },
+    ];
+    for (const size of [PHONE, LAPTOP]) {
+      for (const { from, opener, form, create, otherwise } of forms) {
+        const { context, page } = await open(size, from, dm);
+        const steps = () => page.evaluate(() => (globalThis as unknown as { history: { length: number } }).history.length);
+        const name = page.getByLabel("Name", { exact: true });
+        const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+        try {
+          await press(size, page.getByRole("link", { name: opener, exact: true }));
+          await page.waitForURL(server.origin + form);
+          await name.fill("Mira Vell");
+          await page.getByRole("button", { name: create }).waitFor();
+          await layoutOk(page, size, `cancel-${opener.split(" ")[1]}`);
+          const before = await steps();
+          await press(size, cancel);
+          await page.waitForURL(server.origin + from);
+          assert.equal(await steps(), before, "a step back, not one more");
+          // The browser's Forward finds the form there, with nothing typed.
+          await page.goForward();
+          await page.waitForURL(server.origin + form);
+          assert.equal(await name.inputValue(), "");
+
+          await page.goto("about:blank");
+          const alone = await context.newPage();
+          await alone.goto(server.origin + form);
+          await press(size, alone.getByRole("button", { name: "Cancel", exact: true }));
+          await alone.waitForURL(server.origin + otherwise);
+        } finally {
+          await context.close();
+        }
+      }
+    }
+  });
+
+  test("a page made after Cancel leaves the person where they went", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const { context, page } = await open(PHONE, `/c/${campaign.id}/people`, dm);
+    try {
+      await page.getByRole("link", { name: "New person", exact: true }).tap();
+      await page.getByLabel("Name", { exact: true }).fill("Mira Vell");
+      const create = await hold(page, `${server.origin}/api/campaigns/${campaign.id}/pages`, "POST", "first");
+      await page.getByRole("button", { name: "Create page" }).tap();
+      await create.sent;
+      await page.getByRole("button", { name: "Cancel", exact: true }).tap();
+      await page.waitForURL(`${server.origin}/c/${campaign.id}/people`);
+      const answered = page.waitForResponse((res) => res.request().method() === "POST" && res.url().endsWith(`/api/campaigns/${campaign.id}/pages`));
+      create.release();
+      await answered;
+      await sleep(300);
+      assert.equal(new URL(page.url()).pathname, `/c/${campaign.id}/people`);
+      assert.equal((await db.query("select 1 from pages where campaign_id = $1", [campaign.id])).rowCount, 1, "the page is made");
+    } finally {
+      await context.close();
+    }
+  });
+
   test("on a phone a page still loading shows none, so its first crumb never turns from where you are into the way back (SPACING-OPUS-7)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");

@@ -1,11 +1,11 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Campaign, Role } from "#shared/campaigns.ts";
 import { PAGE_TYPE_KEYS, PAGE_TYPES, type PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { Field, selectStyle } from "../components/Field.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { card, StatusLine, TextField, type FormError } from "../components/Form.tsx";
-import { openAfterPress } from "../components/openAfterPress.ts";
+import { backAfterPress, openAfterPress } from "../components/openAfterPress.ts";
 import { PageColumn, PageTitle } from "../components/PageColumn.tsx";
 import { TryAgain } from "../components/TryAgain.tsx";
 import { makePage, makesPages } from "../lib/newPage.ts";
@@ -13,13 +13,15 @@ import { pageMade } from "../lib/pageMade.ts";
 import { useBoundScreen } from "../lib/pageSession.ts";
 import { newPageAudienceWords, PAGE_WORDS, pageReadWords } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
+import { HOME, sectionOfType, sectionPath } from "../lib/sections.ts";
 import { color, leading } from "../lib/theme.ts";
 import { DOING } from "../lib/working.ts";
 
 /**
  * **New page** (section 8, Appendix G): **Name** and **Type**, the type
  * starting at the list's own or at Person, the audience line, and
- * **Create page**, which opens the new page. It takes its session as it
+ * **Create page**, which opens the new page, with **Cancel**, which goes
+ * back to where the person came from and drops the name. It takes its session as it
  * mounts and opens its form only once that is bound, with **Try again**
  * when asking failed, and stops for good when another sign-in took over
  * (D-261202-34, M3B-SEC-13).
@@ -33,6 +35,14 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
   const [stopped, setStopped] = useState(false);
   const titleRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  // As on New campaign: a page made after the person left the form does not take them to it.
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -52,7 +62,7 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
     );
     setBusy(false);
     if (page === "stopped") setStopped(true);
-    else if (page) {
+    else if (page && shown.current) {
       pageMade(page.id);
       openAfterPress(pagePath(campaign.id, page.id));
     }
@@ -97,7 +107,13 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
             </Field>
             <p style={{ margin: 0, color: color.textMuted, lineHeight: leading.body }}>{newPageAudienceWords(role === "dm" ? "dm" : "player", dmCount)}</p>
             <StatusLine message={error?.text ?? null} drawn={error !== null && error.field === null} statusRef={statusRef} />
-            <Foot>
+            <Foot
+              leave={
+                <Button kind="leave" onClick={() => backAfterPress(sectionPath(campaign.id, startType === null ? HOME : sectionOfType(startType)))}>
+                  Cancel
+                </Button>
+              }
+            >
               <Button kind="main" type="submit" aria-busy={busy || undefined} doing={DOING.create}>
                 Create page
               </Button>
