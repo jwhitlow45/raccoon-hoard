@@ -54,7 +54,7 @@ export function NewCampaign({ narrow }: { narrow: boolean }) {
       const campaign = await session.run((id) => createCampaign(id, name));
       if (since === sessionGeneration() && shown.current) openAfterPress(`/c/${campaign.id}`);
     } catch (err) {
-      setBusy(false);
+      if (shown.current) setBusy(false);
       if (err instanceof ApiError && err.code === "no_session") {
         signedOut(since);
         return;

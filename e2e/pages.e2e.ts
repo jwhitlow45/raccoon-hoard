@@ -573,7 +573,8 @@ describe("the breadcrumb", () => {
           await cancel.tap();
           await waitFor("the step back asked for", () => page.evaluate(() => (globalThis as unknown as Held).goesBack !== undefined || null));
           const card = page.locator("form");
-          const before = [await card.innerText(), await page.evaluate(() => (globalThis as unknown as Held).document.activeElement?.textContent)];
+          const now = async () => [await card.innerText(), await makes.getAttribute("aria-busy"), await page.evaluate(() => (globalThis as unknown as Held).document.activeElement?.textContent)];
+          const before = await now();
           if (late) {
             // The form is left, so neither its button nor Enter in its field sends anything.
             await sleep(600);
@@ -588,7 +589,7 @@ describe("the breadcrumb", () => {
           await sleep(300);
           assert.equal(requests, late ? 0 : 1, `${create}, ${answer}`);
           assert.equal(page.url(), server.origin + form, `${create}, ${answer}: still on the way back`);
-          assert.deepEqual([await card.innerText(), await page.evaluate(() => (globalThis as unknown as Held).document.activeElement?.textContent)], before, `${create}, ${answer}`);
+          assert.deepEqual(await now(), before, `${create}, ${answer}`);
           await page.evaluate(() => (globalThis as unknown as Held).goesBack!());
           await page.waitForURL(server.origin + from);
           await sleep(300);
