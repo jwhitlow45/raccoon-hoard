@@ -141,7 +141,13 @@ test("for every generated document, built and changed by two clients, the counts
       for (const c of ours) a.transact(() => apply(a, c));
       for (const c of theirs) b.transact(() => apply(b, c));
       Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
-      for (const u of [Y.encodeStateAsUpdate(a), Y.encodeStateAsUpdate(a, before), ...updates]) {
+      // Every writer of Yjs a tab or the server uses: each passes the preflight's order of a delete set's ranges.
+      const whole = Y.encodeStateAsUpdate(a);
+      const writers = [whole, Y.encodeStateAsUpdate(a, before), ...updates, Y.mergeUpdates(updates), Y.mergeUpdates([...updates].reverse()), Y.diffUpdate(whole, before)];
+      for (const snapshot of [Y.snapshot(a), Y.createSnapshot(Y.mergeDeleteSets(updates.map((u) => Y.decodeUpdate(u).ds)), Y.decodeStateVector(before))]) {
+        assert.ok(countSnapshot(Y.encodeSnapshot(snapshot), Infinity).ok, "a snapshot's delete set");
+      }
+      for (const u of writers) {
         const want = decoded(u);
         assert.deepEqual(countUpdate(u, Infinity), want);
         assert.ok(want.ok);
@@ -251,7 +257,8 @@ const struct: fc.Arbitrary<Part> = fc.oneof(
 const written = fc
   .tuple(
     fc.array(fc.tuple(fc.nat({ max: 2 ** 32 - 1 }), fc.nat({ max: 1000 }), fc.array(struct, { maxLength: 4 })), { maxLength: 3 }),
-    fc.array(fc.tuple(fc.nat({ max: 2 ** 32 - 1 }), fc.array(fc.tuple(fc.nat({ max: 1000 }), fc.nat({ max: 50 })), { maxLength: 3 })), { maxLength: 3 }),
+    // Each range as the gap before it and its length, so they stand in order and apart, as Yjs writes them.
+    fc.array(fc.tuple(fc.nat({ max: 2 ** 32 - 1 }), fc.array(fc.tuple(fc.nat({ max: 1000 }), fc.integer({ min: 1, max: 50 })), { maxLength: 3 })), { maxLength: 3 }),
   )
   .map(([clients, deletes]) => {
     const bytes = varuint(clients.length);
@@ -270,7 +277,12 @@ const written = fc
     let ranges = 0;
     for (const [client, pairs] of deletes) {
       bytes.push(...varuint(client), ...varuint(pairs.length));
-      for (const [clock, length] of pairs) bytes.push(...varuint(clock), ...varuint(length));
+      let end = -1;
+      for (const [gap, length] of pairs) {
+        const clock = end + 1 + gap;
+        bytes.push(...varuint(clock), ...varuint(length));
+        end = clock + length;
+      }
       ranges += pairs.length;
       if (pairs.length === 0) empty++;
     }
