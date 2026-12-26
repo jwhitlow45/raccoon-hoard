@@ -125,20 +125,23 @@ export type SentenceMark = [string, number, number];
  * own words, when they are a generated label, become `own`, the title the
  * viewer reads for the page it names, and each other mention its marks
  * place, whose handle `titles` names, that title, the rest as stored. The
- * link's own place moves with the text before it. A mention a cut sentence
+ * link's own place moves with the text before it, and a page link's typed
+ * words grow or shrink with the names in them. A mention a cut sentence
  * splits has no mark, and a sentence stored before milestone 4c has none,
  * so those mentions keep their stored labels.
  */
 export function viewerSentence(sentence: { text: string; at: number; length: number }, own: string | null, marks: readonly SentenceMark[] | null, titles: ReadonlyMap<string, string>): { text: string; at: number; length: number } {
   type Swap = { at: number; length: number; text: string; own: boolean };
+  const end = sentence.at + sentence.length;
   const swaps: Swap[] = [];
   if (own !== null && sentence.length > 0) swaps.push({ at: sentence.at, length: sentence.length, text: own, own: true });
   for (const mark of marks ?? []) {
     const [handle, at, length] = mark;
     const title = titles.get(handle);
     if (title === undefined || at < 0 || length <= 0 || at + length > sentence.text.length) continue;
-    // A mark that overlaps the link's own words, which no save stores, is left alone.
-    if (at < sentence.at + sentence.length && sentence.at < at + length) continue;
+    // A name in a page link's typed words reads as any other. A mark that overlaps words `own` replaces whole, or that
+    // reaches past the link's words, which no save stores, is left alone.
+    if (at < end && sentence.at < at + length && (own !== null || at < sentence.at || at + length > end)) continue;
     swaps.push({ at, length, text: title, own: false });
   }
   swaps.sort((a, b) => a.at - b.at);
@@ -152,17 +155,15 @@ export function viewerSentence(sentence: { text: string; at: number; length: num
     if (swap.own) {
       at = text.length;
       length = swap.text.length;
+    } else if (own === null) {
+      // The link's own words were typed, so what changed before them moves them, and what changed in them resizes them.
+      if (swap.at + swap.length <= sentence.at) at += swap.text.length - swap.length;
+      else if (swap.at < end) length += swap.text.length - swap.length;
     }
     text += swap.text;
     from = swap.at + swap.length;
   }
-  text += sentence.text.slice(from);
-  if (own === null) {
-    // The link's own words were not replaced, so they moved by what changed before them.
-    const before = swaps.filter((s) => s.at + s.length <= sentence.at).reduce((sum, s) => sum + s.text.length - s.length, 0);
-    at = sentence.at + before;
-  }
-  return { text, at, length };
+  return { text: text + sentence.text.slice(from), at, length };
 }
 
 /** Whether a stored `sentence_marks` value is a list of marks, as a save writes it, else null for a row stored before them. */

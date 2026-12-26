@@ -1629,6 +1629,27 @@ describe("labels a save sets", () => {
     assert.ok((await words(t.dm)).some(([sentence, own]) => sentence === "Ask her." && own === "her"), JSON.stringify(await words(t.dm)));
   });
 
+  test("Linked from marks a page link's words whole over a name and a line break in them, the name as each reader reads it, and a row stored with half of them is whole again after its page's next save (D-261225-27)", async () => {
+    const t = await table();
+    const mira = await made(t.dm, t.campaign, "Mira Vell");
+    const corvin = await made(t.dm, t.campaign, "Corvin");
+    const page = await made(t.dm, t.campaign, "Notes", "lore");
+    for (const p of [mira, corvin, page]) await share(t.dm, t.campaign, p.id);
+    await written(t.dm, t.campaign, mira.id, { alias: ALIAS });
+    const [l, m] = [randomUUID(), randomUUID()];
+    const body = doc(paragraph(text("At "), text("the old ", pageLink(l)), mention(m, "Mira Vell"), text(" gate", pageLink(l)), { type: "hardBreak" }, text("by the sea", pageLink(l)), { type: "hardBreak" }, text("at dusk.")));
+    await saved(t.dm, t.campaign, page.id, newSave(0, body, { [l]: corvin.id, [m]: mira.id }));
+    const words = async (who: Who) => (await linkedFrom(who, t.campaign, corvin.id)).map((x) => [x.sentence, x.sentence.slice(x.at, x.at + x.length)]);
+    const whole = (title: string) => [[`At the old ${title} gate by the sea at dusk.`, `the old ${title} gate by the sea`]];
+    assert.deepEqual(await words(t.dm), whole("Mira Vell"), "a DM reads the real name");
+    assert.deepEqual(await words(t.bree), whole(ALIAS), "a Player reads the alias");
+    await owner.query("update page_links set sentence_len = 8 where source_page_id = $1 and id = $2", [page.id, l]);
+    assert.equal((await words(t.bree))[0]?.[1], "the old ", "a row stored with half of them reads as it was stored");
+    await saved(t.dm, t.campaign, page.id, newSave(1, body));
+    assert.deepEqual(await words(t.bree), whole(ALIAS));
+    await bytesHold(t.campaign);
+  });
+
   test("a forged label stores the server's, a new mention picked by a page-wide Other name stores that name, and one whose text matches none stores the title (D-261206-46, D-261206-49)", async () => {
     const t = await table();
     const mira = await made(t.dm, t.campaign, "Mira Vell");

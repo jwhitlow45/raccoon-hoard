@@ -5,6 +5,7 @@ import fc from "fast-check";
 import { runSettings } from "#core/testing/property.ts";
 import { checkBody } from "#shared/editor/check.ts";
 import { SENTENCE_MAX, SENTENCE_MAX_BYTES } from "#shared/pages.ts";
+import { viewerSentence } from "./labels.ts";
 import { bodySentences, cutAround, fieldSentences, segmentSentences, utf8Bytes, type Segment } from "./sentences.ts";
 
 /**
@@ -13,7 +14,8 @@ import { bodySentences, cutAround, fieldSentences, segmentSentences, utf8Bytes, 
  * joins under 80 code points, the cut around the link to 300 code points
  * and 256 bytes, a cut sentence keeping the marks of the mentions it
  * holds whole and none of one it splits (M4C4-SOL-05), every sentence its own
- * block's alone, the bodies astra and sol built past the old 128 KiB
+ * block's alone, a link's words whole as its viewer reads them over the
+ * names in it, the bodies astra and sol built past the old 128 KiB
  * allowance kept within it by the bound on each row, and a 256 KiB body
  * with 500 links in one paragraph inside a time bound.
  */
@@ -205,7 +207,8 @@ describe("sentences", () => {
           assert.ok(utf8Bytes(s.sentence) <= SENTENCE_MAX_BYTES);
           assert.ok(s.at >= 0 && s.len >= 0 && s.at + s.len <= s.sentence.length);
           assert.ok(link.words.startsWith(marked(s)), "the marked words are the link's, or their start");
-          // Each mark, cut sentence or not, places another mention's whole stored text, clear of the link's own words.
+          // Each mark, cut sentence or not, places another mention's whole stored text, clear of the link's own words,
+          // since each link here is one text of its own.
           for (const [handle, at, length] of link.marks) {
             assert.ok(handle !== link.handle && at >= 0 && at + length <= s.sentence.length, "a mark inside the sentence");
             assert.ok(at + length <= s.at || at >= s.at + s.len, "clear of the link's words");
@@ -226,5 +229,60 @@ describe("sentences", () => {
       }),
       { seed, numRuns: runs ?? 300 },
     );
+  });
+
+  test("a page link's marked words are the whole link's as its viewer reads them, each name in it by the title they read, over names and line breaks to its last words (D-261225-27, D-261206-35)", () => {
+    type Piece = { words: string; name: string | null; link: string | null };
+    const [a, b] = [randomUUID(), randomUUID()];
+    const names = Array.from({ length: 4 }, () => randomUUID());
+    const words = fc.constantFrom("the old ", " gate", "docks", " ", "Dr. ", "ends. ", "東京。", "\u{1D400} ");
+    const piece: fc.Arbitrary<Piece> = fc.oneof(
+      { weight: 2, arbitrary: words.map((w) => ({ words: w, name: null, link: null })) },
+      { weight: 5, arbitrary: fc.tuple(words, fc.constantFrom(a, a, a, b)).map(([w, link]) => ({ words: w, name: null, link })) },
+      // A body saved before names lost their marks can hold a name with the link's.
+      { weight: 4, arbitrary: fc.tuple(fc.constantFrom("Bree", "Mira Vell", "東"), fc.constantFrom(...names), fc.constantFrom(null, null, null, a)).map(([w, name, link]) => ({ words: w, name, link })) },
+      { weight: 2, arbitrary: fc.constant({ words: "\n", name: null, link: null }) },
+    );
+    const node = ({ words: w, name, link }: Piece) => ({ ...(name !== null ? mention(name, w) : w === "\n" ? { type: "hardBreak" } : text(w)), ...(link === null ? {} : { marks: pageLink(link) }) });
+    const titled = fc.dictionary(fc.constantFrom(...names), fc.constantFrom("The Harbormaster", "V", "\u{1D400}ria"));
+    let over = 0;
+    fc.assert(
+      fc.property(fc.array(piece, { minLength: 1, maxLength: 12 }), titled, (line, titles) => {
+        const read = (p: Piece) => (p.name !== null && Object.hasOwn(titles, p.name) ? titles[p.name]! : p.words === "\n" ? " " : p.words);
+        const links = bodySentences(doc(paragraph(...line.map(node))));
+        fc.pre(utf8Bytes(line.map((p) => p.words).join("")) <= SENTENCE_MAX_BYTES);
+        for (const handle of [a, b]) {
+          const first = line.findIndex((p) => p.link === handle);
+          const link = links.find((l) => l.handle === handle);
+          assert.equal(link !== undefined, first >= 0);
+          if (link === undefined) continue;
+          // The first thing after the link's start that is no name, no line break and no part of the link ends it.
+          const stop = line.findIndex((p, i) => i > first && p.link !== handle && (p.link !== null || (p.name === null && p.words !== "\n")));
+          const run = line.slice(first, stop < 0 ? line.length : stop);
+          const whole = run.slice(0, run.findLastIndex((p) => p.link === handle) + 1);
+          if (whole.some((p) => p.name !== null && p.link === null)) over++;
+          const seen = viewerSentence({ text: link.full.sentence, at: link.full.at, length: link.full.len }, null, link.marks, new Map(Object.entries(titles)));
+          assert.equal(seen.text.slice(seen.at, seen.at + seen.length), whole.map(read).join(""));
+          assert.ok(line.map(read).join("").includes(seen.text), "and the sentence is the line's, as they read it");
+        }
+      }),
+      { seed, numRuns: runs ?? 1_000 },
+    );
+    assert.ok(over > 0, "some links went on over a name");
+  });
+
+  test("a mention's words become its viewer's title whole, and a mark that reaches past a link's words, or into words replaced whole, is left alone", () => {
+    const h = randomUUID();
+    const titles = new Map([[h, "The Harbormaster"]]);
+    const read = (at: number, length: number, own: string | null) => {
+      const seen = viewerSentence({ text: "Ask the old Bree gate.", at, length }, own, [[h, 12, 4]], titles);
+      return [seen.text, seen.text.slice(seen.at, seen.at + seen.length)];
+    };
+    assert.deepEqual(read(4, 17, null), ["Ask the old The Harbormaster gate.", "the old The Harbormaster gate"]);
+    assert.deepEqual(read(4, 10, null), ["Ask the old Bree gate.", "the old Br"]);
+    assert.deepEqual(read(14, 7, null), ["Ask the old Bree gate.", "ee gate"]);
+    assert.deepEqual(read(17, 4, null), ["Ask the old The Harbormaster gate.", "gate"]);
+    assert.deepEqual(read(4, 8, null), ["Ask the old The Harbormaster gate.", "the old "]);
+    assert.deepEqual(read(4, 17, "Corvin"), ["Ask Corvin.", "Corvin"]);
   });
 });
