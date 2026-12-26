@@ -1614,6 +1614,35 @@ describe("the controls at every interface size", () => {
           await waitFor(`${size.width} px: why Image is off, said again`, async () => (await says.textContent()) !== save || null);
           await page.keyboard.type("y");
           await waitFor(`${size.width} px: the words of the save after a letter`, async () => (await says.textContent()) === save || null);
+          // It goes as the connection is back.
+          await press(bar.getByRole("button", { name: "Image", exact: true }), true);
+          await waitFor(`${size.width} px: why Image is off, the last time`, async () => (await says.textContent()) !== save || null);
+          await context.setOffline(false);
+          await says.waitFor({ state: "detached" });
+          if (size.phone) {
+            // A retry's seconds are no news, so the reason stays through them. A save that has failed for good is.
+            let status = 503;
+            await page.route("**/body", async (route) => {
+              if (status === 400) refusedHere.push(route.request().url());
+              await route.fulfill({ status, json: { error: status === 503 ? "busy" : "bad_request" } });
+            });
+            await page.keyboard.type("z");
+            const next = (seconds: number) => page.getByText(new RegExp(`Trying again in ${seconds} seconds`)).first().waitFor({ state: "attached" });
+            await next(4);
+            await press(bar.getByRole("button", { name: "Make secret", exact: true }), true);
+            await waitFor("why Make secret is off, during a countdown", async () => (await says.textContent()) === "Select some text first." || null);
+            await next(2);
+            assert.equal(await says.textContent(), "Select some text first.", "two seconds later");
+            status = 400;
+            const failed = "Not saved. The reason is at the top of the page.";
+            await waitFor("the save that failed for good", async () => (await says.textContent()) === failed || null);
+            // The connection's return ends the reason also where the words of the save are the same as before.
+            await context.setOffline(true);
+            await press(bar.getByRole("button", { name: "Image", exact: true }), true);
+            await waitFor("why Image is off, over a save that failed", async () => (await says.textContent()) === "You can add images once you're back online." || null);
+            await context.setOffline(false);
+            await waitFor("the save that failed, once back online", async () => (await says.textContent()) === failed || null);
+          }
         } finally {
           await context.close();
         }
@@ -1915,7 +1944,7 @@ describe("without a sign-in provider", () => {
 });
 
 test("no page logged an error of its own, a refusal by its policy included", () => {
-  // Signed out, the account's route answers 401, another account's sign-in 409, a cancelled trip to the provider 400, and one test 503. The test provider, at an address of its own, has no icon. One test takes the network away, which each browser says in its own words.
+  // Signed out, the account's route answers 401, another account's sign-in 409, a cancelled trip to the provider 400, and two tests 503. The test provider, at an address of its own, has no icon. One test takes the network away, which each browser says in its own words.
   const asked = /Failed to load resource: (the server responded with a status of (401|409|503|400 \(Bad Request\) \(\S+\/api\/sso\/finish|404 \(Not Found\) \(http:\/\/127\.0\.0\.1:\d+\/favicon\.ico)|net::ERR_INTERNET_DISCONNECTED|WebKit encountered an internal error)/;
   const lines = consoles.flatMap((c) => [...c.errors, ...c.warnings]).filter((line) => !asked.test(line));
   // One line for each, so a refusal by the server itself still counts, on the same page too.

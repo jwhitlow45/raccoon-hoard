@@ -1289,7 +1289,7 @@ function EditorSurface({
   // The status line under the halts: a paste's words, an image's refusal, the offline words (Appendix C).
   const [said, setSaid] = useState<string | null>(null);
   // Why a button of the bar that was pressed is off, which the bar says too while the status line is out of sight. It answers
-  // the press just made, so it goes before what the bar says of the save, whose words are back once the person goes on.
+  // the press just made, so it goes before what the bar says of the save, whose words are back once the person goes on, or the save has other news.
   const [off, setOff] = useState<string | null>(null);
   const saidLine = useRef<HTMLParagraphElement>(null);
   const saidInSight = useInView(saidLine, said !== null);
@@ -1568,6 +1568,9 @@ function EditorSurface({
   }, [editor]);
   editorRef.current = editor;
   const online = useOnline();
+  // A save that starts to fail shows, and "once you're back online" goes as the connection is back.
+  const saveKind = barStatus?.kind ?? null;
+  useEffect(() => setOff(null), [saveKind, online]);
   const barImage: BarImage | null =
     images.calls === null
       ? null

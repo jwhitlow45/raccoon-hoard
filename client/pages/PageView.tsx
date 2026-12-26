@@ -628,7 +628,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
               saveBody={(req, signal, after) => store.saveBody(req, signal, after)}
               beforeClose={(run) => store.beforeClose(run)}
               onStatus={setSaveStatus}
-              barStatus={barWords === null || statusSeen ? null : { words: barWords, warns: autosave?.tone === "warning" }}
+              barStatus={autosave === null || barWords === null || statusSeen ? null : { words: barWords, warns: autosave.tone === "warning", kind: autosave.words }}
               campaignMoved={retry}
               keepKey={keepKey}
               copies={!preview}

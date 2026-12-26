@@ -141,7 +141,7 @@ export type BarSecret = { make: () => void };
  * end of the line they cover (WORDS-FABLE-3). A screen reader heard it
  * from the page's own.
  */
-export type BarStatus = { words: string; warns: boolean };
+export type BarStatus = { words: string; warns: boolean; /** What it says of the save without the seconds that count down to the next try, none for why a button is off. */ kind?: string };
 
 export function FormattingBar({ editor, narrow, finger, links, image = null, secret = null, status = null, say, cover }: { editor: Editor; narrow: boolean; finger: boolean; links: BarLinks | null; image?: BarImage | null; secret?: BarSecret | null; status?: BarStatus | null; say: (words: string) => void; cover: (covered: BarCover) => void }) {
   const inset = useVisualViewport(keyboardInset);
