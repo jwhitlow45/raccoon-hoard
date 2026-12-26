@@ -177,10 +177,11 @@ export type Op =
   | { id: number; epoch: number; kind: "body"; req: SaveRequest; ask: number; follows?: string; again?: true }
   /**
    * A device copy's title and fields, sent again as one write, settling the
-   * sender's call `ask` (section 5.6). `names` sends the intended Other
-   * names with them, as the copy's list joined it.
+   * sender's call `ask` (section 5.6), which `again` says, or a page picked
+   * in a field, the person's own. `names` sends the intended Other names
+   * with a copy's, as its list joined it.
    */
-  | { id: number; epoch: number; kind: "props"; input: CopyProps; ask: number; names?: true; kept?: true }
+  | { id: number; epoch: number; kind: "props"; input: CopyProps; ask: number; names?: true; again?: true; kept?: true }
   /**
    * A DM's alias or a value only the DMs see (client/lib/trueValues.ts),
    * settling its caller's `ask` with the route's answer or its error. It
@@ -1112,7 +1113,7 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       if (!mayQueue(state)) return state;
       // The person's own, as a pages field's pick, is an edit made now, and goes over any of its fields waiting or owed.
       if (event.again !== true && event.input.typed !== undefined) state = supersede({ ...state, typed: latestOf(state.typed, event.input.typed) }, event.input.typed);
-      return enqueue(state, { kind: "props", input: event.input, ask: event.ask, ...(event.names === true ? { names: true } : {}) });
+      return enqueue(state, { kind: "props", input: event.input, ask: event.ask, ...(event.names === true ? { names: true } : {}), ...(event.again === true ? { again: true } : {}) });
     case "supersede": {
       // Another tab sends those, in no order with this screen's queue.
       const goes: Goes = (key, edit) => later(event.by[key], edit);

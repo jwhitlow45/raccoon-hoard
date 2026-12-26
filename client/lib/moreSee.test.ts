@@ -561,6 +561,27 @@ test("a text whose copy is let go and taken again while its write asks whether t
   }
 });
 
+test("a page picked in a field whose copy is let go and taken again while its write asks whether the first one still stands is stored once (NEVER-OPUS-3)", async () => {
+  for (const stands of [true, false]) {
+    const s = await copied(new Server());
+    const asked: Array<(stands: boolean) => void> = [];
+    s.store.keepCopies({ ...KEEPS, current: () => new Promise((resolve) => asked.push(resolve)) });
+    const picked = [{ link: "h1", text: "Saltmere" }];
+    const outcome = s.store.sendProperties({ fields: { home: picked } }).then(() => "stored", String);
+    await settled();
+    const { props, drafts } = s.device.held;
+    s.device.end();
+    s.store.keepCopies(null);
+    s.stop();
+    const again = copy();
+    s.store.keepCopies(KEEPS);
+    followProps(s.store, again.hooks, { props, drafts });
+    asked[0]!(stands);
+    await settled();
+    assert.deepEqual([await outcome, s.writes.length, s.server.plain.home, again.held.props], ["stored", 1, picked, null]);
+  }
+});
+
 test("a text refused on a closed page whose tab kept no copy waits in the tab, counted, and asks on the page's next screen", async () => {
   for (const part of PARTS) {
     const server = new Server();

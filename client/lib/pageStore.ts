@@ -889,14 +889,16 @@ export class PageStore {
    * write made or held while this tab kept the copy. A copy let go
    * meanwhile sends nothing, and one replaced on the same hold is asked in
    * its turn (M3D-ASTRA-13, M3D-ASTRA-22). A copy's properties sent again
-   * carry the signal that letting the copy go aborts (`abortable`), as the
-   * next copy brings its own. The person's own write is asked of that copy
-   * too, since the copy leaves it to this screen (WYS-SOL-16), and once it
-   * went it is left to land, as the copy that let it go may not hold it.
+   * carry the signal that letting the copy go aborts, as the next copy
+   * brings its own. The person's own write, a page picked too, is asked of
+   * that copy, since the copy leaves it to this screen (WYS-SOL-16,
+   * NEVER-OPUS-3), and once it went it is left to land, as the copy that let
+   * it go may not hold it.
    * One of an edit that another tab took out of the copy, as that check
    * hears, never goes.
    */
-  async #copyWrite(op: Op, body: PropertiesInput, abortable: boolean): Promise<{ properties: PageProperties; links: LinkMap }> {
+  async #copyWrite(op: Op, body: PropertiesInput): Promise<{ properties: PageProperties; links: LinkMap }> {
+    const again = op.kind === "props" && op.again === true;
     for (;;) {
       const copy = this.#copy;
       const abort = this.#copyAbort;
@@ -904,10 +906,10 @@ export class PageStore {
       const go = await copy.current();
       // As a body save does, it waits out a preview that started while it asked, then checks again (M4E-SOL-01).
       if (go) await this.#released();
-      if (this.#copy !== copy && this.#copy !== null && !(abortable && abort.signal.aborted)) continue;
+      if (this.#copy !== copy && this.#copy !== null && !(again && abort.signal.aborted)) continue;
       if (!go || this.#copy !== copy || abort.signal.aborted || !this.#live()) throw new CopyEnded(this.#recorded());
       if (this.#isGone(typedOf(op))) throw new TakenOut(new Set(Object.values(typedOf(op)).map(({ id }) => id)));
-      return this.#deps.transport.write(body, abortable ? abort.signal : undefined);
+      return this.#deps.transport.write(body, again ? abort.signal : undefined);
     }
   }
 
@@ -953,7 +955,7 @@ export class PageStore {
         request.kind === "read"
           ? transport.read(this.#state.server !== null).then((page) => ({ page }))
           : request.kind === "write"
-            ? this.#settled(request.ask, request.ask === undefined && request.copy !== true ? transport.write(request.body) : this.#copyWrite(op, request.body, request.ask !== undefined))
+            ? this.#settled(request.ask, request.ask === undefined && request.copy !== true ? transport.write(request.body) : this.#copyWrite(op, request.body))
             : request.kind === "body"
               ? this.#sendBody(request)
               : request.kind === "values"
