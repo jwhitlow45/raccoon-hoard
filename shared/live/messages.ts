@@ -347,7 +347,7 @@ export type RefusedPart = "body" | "secret" | "document" | "history";
  * secret action the store's. Every one but `busy` drops the subscription's
  * later edits until the tab opens the page again.
  */
-export type EditRefusal = "invalid" | "too_big" | "too_many_secrets" | "stale" | "gone" | "read_only" | "busy" | "page_space" | "storage_full" | "page_too_big" | "secret_limit" | "campaign_archived" | "page_in_trash";
+export type EditRefusal = "invalid" | "too_big" | "too_many_secrets" | "stale" | "gone" | "read_only" | "busy" | "page_space" | "storage_full" | "secret_limit" | "campaign_archived" | "page_in_trash";
 
 /**
  * An edit refused, by its number. `part` comes with `too_big` alone. `doc`
@@ -373,8 +373,12 @@ export type RefusedMessage = { t: "refused"; page: string; n: number; why: EditR
  */
 export type StoredMessage = { t: "stored"; page: string; rev: number; docs: Record<string, { sv: string; n?: number }> };
 
-/** Why a document's store is refused while its writer may still write it (section 6). */
-export type UnstoredWhy = "page_space" | "storage_full" | "page_too_big";
+/**
+ * Why a document's store is refused while its writer may still write it
+ * (section 5.8): the budget or the disk. A part's bound never refuses a
+ * room's store, which takes what the room accepted (LIVE-ASTRA-09).
+ */
+export type UnstoredWhy = "page_space" | "storage_full";
 
 /** A document's store refused, sent to each edit-mode subscription holding it until its `stored`. */
 export type UnstoredMessage = { t: "unstored"; page: string; doc: string; why: UnstoredWhy };

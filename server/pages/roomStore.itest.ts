@@ -103,6 +103,8 @@ type Store = {
   took?: ReadonlySet<string>;
   baseRev?: number;
   disk?: FreeDisk;
+  /** New mention handles the documents hold, each with its target. */
+  newLinks?: Record<string, string>;
 };
 
 /** Stores the room's documents `writes` names, as the room's store gives them to `storeRoomPage()`. */
@@ -132,11 +134,77 @@ async function store(w: World, s: Store): Promise<number> {
   const baseRev = s.baseRev ?? (await storedBody(w.page)).body_rev;
   return withScope(pool, { account: w.dm, campaign: w.campaign }, (tx) =>
     storeRoomPage(tx, deps(s.disk ?? freeDisk), { account: w.dm, campaign: w.campaign }, w.page, async () => ({
-      save: { baseRev, saveId: randomUUID(), body, secrets, newLinks: {}, deleted: [...deleted] },
+      save: { baseRev, saveId: randomUUID(), body, secrets, newLinks: s.newLinks ?? {}, deleted: [...deleted] },
       room,
     })),
   );
 }
+
+/** A paragraph of `bytes` letters, about that many bytes of JSON. */
+const filler = (bytes: number) => paragraph(text("x".repeat(bytes)));
+
+describe("a room's store takes what the room accepted (LIVE-ASTRA-09)", () => {
+  async function pastBound(secret = false): Promise<World> {
+    const dm = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+    // Past 256 KiB, as a body a save left near its bound and a rename lengthened can be.
+    const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights")), ...Array.from({ length: 5 }, () => filler(54_000))) });
+    const ids = secret ? [await insertSecret(owner, { campaign, page, at: 1, place: 0, body: doc(paragraph(text("Secret 0"))) })] : [];
+    const loaded = await loadRoom(pool, { warn: () => undefined, error: () => undefined })(campaign, dm, page);
+    assert.ok("room" in loaded);
+    return { campaign, dm, page, room: loaded.room, secrets: ids };
+  }
+
+  test("stores a body past its bound that an edit made smaller but not small enough", async () => {
+    const w = await pastBound();
+    const before = await storedBody(w.page);
+    assert.ok(JSON.stringify(before.body).length > 256 * 1024);
+    ((fragmentOf(w.room.body.ydoc).get(1) as Y.XmlElement).get(0) as Y.XmlText).delete(0, 1_000);
+    const rev = await store(w, { writes: new Map([["body", new Date()]]) });
+    assert.equal(rev, before.body_rev + 1);
+    assert.deepEqual((await storedBody(w.page)).body, jsonOf(w.room.body.ydoc));
+  });
+
+  test("stores an edit of a secret on a page whose body stays past its bound", async () => {
+    const w = await pastBound(true);
+    const before = await storedBody(w.page);
+    firstText(w.room.secrets.get(w.secrets[0]!)!.ydoc).insert(0, "Old ");
+    const rev = await store(w, { writes: new Map([[w.secrets[0]!, new Date()]]) });
+    assert.equal(rev, before.body_rev + 1);
+    assert.deepEqual((await storedSecret(w.secrets[0]!))!.body.content?.[0], paragraph(text("Old Secret 0")));
+    assert.deepEqual((await storedBody(w.page)).body, before.body, "the body as it was");
+  });
+
+  test("stores a body a rename's longer label puts past its bound", async () => {
+    const dm = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+    const mira = await insertPage(owner, { campaign, title: "Mira" });
+    // A new mention whose target is renamed before the store, its label the target's title as the store reads it.
+    // Titles are at most 80 code points, so the body stands 40 bytes inside its bound with the old one.
+    const handle = randomUUID();
+    const head = [paragraph(text("Harbor"), { type: "pageMention", attrs: { link: handle, text: "Mira" } }), ...Array.from({ length: 4 }, () => filler(65_000))];
+    const room = 256 * 1024 - 40 - JSON.stringify(doc(...head, filler(0))).length;
+    const body = doc(...head, filler(room));
+    assert.equal(JSON.stringify(body).length, 256 * 1024 - 40);
+    const page = await insertPage(owner, { campaign, body });
+    const loaded = await loadRoom(pool, { warn: () => undefined, error: () => undefined })(campaign, dm, page);
+    assert.ok("room" in loaded);
+    const w: World = { campaign, dm, page, room: loaded.room, secrets: [] };
+    const longer = "Mira Vell of the Harbor, Keeper of the Western Lights and the Old Salt Road".padEnd(80, "!");
+    await owner.query("update pages set title = $2 where id = $1", [mira, longer]);
+    // The store's corrections write the label into the document, as the save writes it into its JSON.
+    ((fragmentOf(w.room.body.ydoc).get(0) as Y.XmlElement).get(1) as Y.XmlElement).setAttribute("text", longer);
+    const size = JSON.stringify(jsonOf(w.room.body.ydoc)).length;
+    assert.ok(size > 256 * 1024, `${size} bytes, past the bound by the rename's label`);
+    await store(w, { writes: new Map([["body", new Date()]]), newLinks: { [handle]: mira } });
+    const stored = (await storedBody(page)).body;
+    // y-prosemirror gives attributes a null prototype, which the stored JSON does not keep.
+    assert.deepEqual(stored, JSON.parse(JSON.stringify(jsonOf(w.room.body.ydoc))));
+    assert.deepEqual((stored.content?.[0] as { content: unknown[] }).content[1], { type: "pageMention", attrs: { link: handle, text: longer } }, "the rename's label");
+    const row = await owner.query<{ label: string; target: string }>("select label, target_page_id::text as target from page_links where source_page_id = $1 and id = $2", [page, handle]);
+    assert.deepEqual(row.rows, [{ label: longer, target: mira }]);
+  });
+});
 
 describe("a room's store", () => {
   test("writes the body's state and count under its history, and moves its time to its last change's, never back", async () => {
