@@ -51,6 +51,7 @@ import "../editor.css";
 import { addTextAtEnd, isEmptyLine, mentionsOf, refusedHandles, removeImages, removeMentions, startingContent } from "./content.ts";
 import { DeletedSecret, deletedIndex, forgetDeleted, markDeleted } from "./deletedSecret.ts";
 import { followProps, type Replay } from "../lib/copyProps.ts";
+import { useInView } from "../lib/useInView.ts";
 import { useNarrow } from "../lib/useNarrow.ts";
 import { DOING } from "../lib/working.ts";
 import { copyBody, discardCopy, keptBody, keptText, nodeOf, readCopy, recordEdits, recordKnown, stillKnown, takeUpCopy, withoutBody, type TakenCopy } from "./deviceCopy.ts";
@@ -1287,6 +1288,15 @@ function EditorSurface({
   sessionRef.current = session;
   // The status line under the halts: a paste's words, an image's refusal, the offline words (Appendix C).
   const [said, setSaid] = useState<string | null>(null);
+  // Why a button of the bar that was pressed is off, which the bar says too while the status line is out of sight.
+  const [off, setOff] = useState<string | null>(null);
+  const saidLine = useRef<HTMLParagraphElement>(null);
+  const saidInSight = useInView(saidLine, said !== null);
+  const offStatus: BarStatus | null = off === null || said !== off || saidInSight ? null : { words: off, warns: false };
+  const sayOff = (words: string) => {
+    setSaid(words);
+    setOff(words);
+  };
   const [addOpen, setAddOpen] = useState(false);
   // A halt can show the page again in a new editor, so the status line's words go with the old one to the next, and an
   // image the halt stopped still says why (D-261211-23). The images' words reach the ref at once, since the old editor
@@ -1562,7 +1572,6 @@ function EditorSurface({
           open: addOpen,
           setOpen: setAddOpen,
           offline: !online,
-          offlineNote: () => setSaid(IMAGE_WORDS.offline),
           choose: (file) => {
             try {
               checkImageFile(file);
@@ -1679,7 +1688,7 @@ function EditorSurface({
       ))}
       {note && !halt && <Line tone={note.over ? "warning" : "quiet"}>{note.text}</Line>}
       {(said !== null || busy) && (
-        <p role="status" style={{ margin: 0, color: color.textMuted, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body) }}>
+        <p ref={saidLine} role="status" style={{ margin: 0, color: color.textMuted, fontSize: font.small, lineHeight: wholeLine(font.small, leading.body) }}>
           {busy ? IMAGE_WORDS.busyRetrying : said}
         </p>
       )}
@@ -1698,7 +1707,7 @@ function EditorSurface({
       {/* The bar sticks to the window's top only while its own box holds text to work on, so it leaves with the end of the
           text and never lies over the buttons under it, where a tap meant for **Add text** would hit the bar. */}
       <div style={{ display: "flex", flexDirection: "column", gap: gap.between }}>
-        {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} status={barStatus} cover={coverBy} />}
+        {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} status={barStatus ?? offStatus} say={sayOff} cover={coverBy} />}
         <div role="region" aria-label="Page text" data-reads={reads ? "" : undefined} data-write-here={editable && oneEmptyLine ? "" : undefined} style={{ minHeight: 96, color: color.text, lineHeight: leading.body, ...writeHere }}>
           <EditorContent editor={editor} />
         </div>

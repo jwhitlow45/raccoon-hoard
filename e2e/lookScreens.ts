@@ -389,6 +389,17 @@ export const LOOK_LAYERS: readonly LookLayer[] = [
     },
   },
   {
+    name: "table-menu",
+    screen: "page-plain",
+    phoneOnly: true,
+    async open(page) {
+      await newLine(page);
+      await press(page, "Table");
+      await press(page, "More for this table");
+      await page.getByRole("button", { name: "Delete table", exact: true }).waitFor();
+    },
+  },
+  {
     name: "blocks",
     screen: "page-plain",
     async open(page) {

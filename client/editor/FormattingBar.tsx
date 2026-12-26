@@ -11,26 +11,27 @@ import { Button } from "../components/Button.tsx";
 import { fieldStyle, selectGround, selectStyle } from "../components/Field.tsx";
 import { linkTarget } from "../components/Form.tsx";
 import { Icon, type BarIconName } from "../components/Icon.tsx";
+import { IconButton } from "../components/IconButton.tsx";
 import { Link } from "../components/Link.tsx";
 import { MarkedName } from "../components/MarkedName.tsx";
+import { Menu, MenuDivider, MenuLine, UNDER_BUTTON } from "../components/Menu.tsx";
 import { PageMenuList, useMenuCombobox } from "../components/PageMenuList.tsx";
 import { usePressGuard, type Guard } from "../components/rowsInPlace.ts";
 import { guardDoubleTap } from "../components/doubleTap.ts";
 import { Words } from "../components/Words.tsx";
 import { barRows, leastIcon } from "../lib/barRows.ts";
 import { cutInside } from "../lib/cutInside.ts";
-import { linkProblemWords } from "../lib/editorWords.ts";
+import { EDITOR_WORDS, linkProblemWords } from "../lib/editorWords.ts";
 import type { LinkCalls } from "../lib/linkCalls.ts";
 import { LINK_WORDS } from "../lib/linkWords.ts";
 import { PageMenu, rememberType } from "../lib/pageMenu.ts";
 import { markOf, pageRefusal } from "../lib/pageWords.ts";
 import { pagePath } from "../lib/router.ts";
 import { drawn, kinds, stateOf } from "../lib/kinds.ts";
-import { inLayout, layoutBox, safeArea, useScale } from "../lib/scale.ts";
-import { color, fade, font, gap, leading, space, touch, wholeLine } from "../lib/theme.ts";
+import { inLayout, layoutBox, safeArea, useLayoutFrom, useScale } from "../lib/scale.ts";
+import { color, fade, font, gap, layout, leading, space, touch, wholeLine } from "../lib/theme.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
-import { useNarrowest } from "../lib/useNarrow.ts";
 import { watchSize } from "../lib/watchSize.ts";
 import { DOING } from "../lib/working.ts";
 import { SAVES_ITSELF } from "../live/reload.ts";
@@ -48,10 +49,10 @@ export type BarLinks = { view: LinkView; calls: LinkCalls; canCreate: boolean; a
 /**
  * **Image** and **Add an image** (docs/design/m4b-images.md, section 5.6):
  * whether Add an image is open, whether the browser is offline, when
- * **Image** is off and says why, and what a picked file does, which
+ * **Image** is off, and what a picked file does, which
  * answers the words that refuse it before it is sent, or null.
  */
-export type BarImage = { open: boolean; setOpen: (open: boolean) => void; offline: boolean; offlineNote: () => void; choose: (file: File) => string | null; address: ((address: string) => string | null) | null };
+export type BarImage = { open: boolean; setOpen: (open: boolean) => void; offline: boolean; choose: (file: File) => string | null; address: ((address: string) => string | null) | null };
 
 /*
  * The formatting bar (docs/design/m3-pages.md, sections 5.4 and 8,
@@ -66,15 +67,14 @@ export type BarImage = { open: boolean; setOpen: (open: boolean) => void; offlin
  * takes no room in the page, so the line somebody tapped stays where it
  * was. Its buttons take a second row when they do not fit one, so none
  * hides past the edge, but where they would take three: there, as on a
- * 320 px phone, they are one row that scrolls sideways (`OneRow`), as the
- * table's menu is on the narrowest phones. A link's address with **Open**, **Edit** and
- * **Remove**, the link field, **Add an image** from 1,024 px, and the
- * table's menu while the cursor is in a table come in on the side that
- * leaves the icons where they are, so a second quick click on **Table**
- * never lands on **Delete row**: under them on a laptop, over them on a
- * phone. There the bar is never higher than what the keyboard leaves of
- * the page, so rows that need more, as a list of pages does, scroll over
- * the icons, which stay.
+ * 320 px phone, they are one row that scrolls sideways (`OneRow`). A
+ * link's address with **Open**, **Edit** and **Remove**, the link field,
+ * **Add an image** from 1,024 px, and the table's tools while the cursor
+ * is in a table come in on the side that leaves the icons where they are,
+ * so a second quick click on **Table** never lands on one of them: under
+ * the icons on a laptop, over them on a phone. There the bar is never
+ * higher than what the keyboard leaves of the page, so rows that need
+ * more, as a list of pages does, scroll over the icons, which stay.
  */
 
 /** How far the on-screen keyboard reaches up from the bottom of the layout viewport, so a bar fixed to the bottom sits above it. */
@@ -132,20 +132,21 @@ export type BarSecret = { make: () => void };
 /**
  * What the page's status says of the save while it is out of sight
  * (`barSays` in client/lib/editorWords.ts), as further down a page nothing
- * else says that the text waits on this device. It moves nothing: on a
- * phone it stands at the bar's top, and on a laptop in a row of the bar's
- * own under the icons, over the text. A row as wide as the bar, since words
- * at its end alone read as the end of the line they cover (WORDS-FABLE-3).
- * A screen reader heard it from the page's own.
+ * else says that the text waits on this device, or why the button of the
+ * bar that was just pressed is off, while the line over the text that says
+ * so is out of sight. It moves nothing: on a phone it stands at the bar's
+ * top, and on a laptop in a row of the bar's own under the icons, over the
+ * text. A row as wide as the bar, since words at its end alone read as the
+ * end of the line they cover (WORDS-FABLE-3). A screen reader heard it
+ * from the page's own.
  */
 export type BarStatus = { words: string; warns: boolean };
 
-export function FormattingBar({ editor, narrow, finger, links, image = null, secret = null, status = null, cover }: { editor: Editor; narrow: boolean; finger: boolean; links: BarLinks | null; image?: BarImage | null; secret?: BarSecret | null; status?: BarStatus | null; cover: (covered: BarCover) => void }) {
+export function FormattingBar({ editor, narrow, finger, links, image = null, secret = null, status = null, say, cover }: { editor: Editor; narrow: boolean; finger: boolean; links: BarLinks | null; image?: BarImage | null; secret?: BarSecret | null; status?: BarStatus | null; say: (words: string) => void; cover: (covered: BarCover) => void }) {
   const inset = useVisualViewport(keyboardInset);
   const keyboard = useVisualViewport(keyboardHeight);
   const inView = useVisualViewport(heightInView);
   const scale = useScale();
-  const narrowest = useNarrowest();
   const bar = useRef<HTMLDivElement>(null);
   const [linkOpen, setLinkOpen] = useState(false);
   const [tablesMade, setTablesMade] = useState(0);
@@ -167,6 +168,7 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
       secretOff: makeSecretOff(e.state),
     }),
   });
+  const secretOff = state.secretOff === null ? undefined : SECRET_WORDS.makeSecretOff[state.secretOff];
   const focused = useBarFocus(editor, bar);
   const shown = !narrow || focused;
   // A bar that went took the link field with it, which would come back empty with the next tap in the text.
@@ -237,12 +239,12 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
       onClickCapture={rowsGuard.onClickCapture}
       // After the bar's own, which hears each press before what stands in it.
       onPointerDownCapture={() => (pressed.current = "rows")}
-      // Where the keyboard leaves too little even for the icons and one field or two lines of buttons, the whole bar scrolls.
-      style={narrow ? { flex: "0 1 auto", minHeight: linkOpen || state.table ? 2 * touch : showLink ? touch : 0, overflowY: "auto", overscrollBehavior: "contain" } : undefined}
+      // Where the keyboard leaves too little even for the icons and one field or one line of buttons, the whole bar scrolls.
+      style={narrow ? { flex: "0 1 auto", minHeight: linkOpen ? 2 * touch : showLink || state.table ? touch : 0, overflowY: "auto", overscrollBehavior: "contain" } : undefined}
     >
       {showLink && <LinkRow editor={editor} href={state.link ? state.href : ""} handle={state.pageLink ? state.handle : null} links={links} editing={linkOpen} close={() => setLinkOpen(false)} edit={() => setLinkOpen(true)} over={narrow} />}
       {!narrow && addImage}
-      {state.table && <TableRow editor={editor} over={narrow} oneRow={narrowest} />}
+      {state.table && <TableRow editor={editor} narrow={narrow} inset={inset} inView={inView} say={say} />}
     </div>
   );
   const icons = (
@@ -275,14 +277,14 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
         ))}
       <span data-second-part="" style={{ display: "var(--bar-part, none)", flexBasis: "100%" }} />
       <BarButton kind="open" icon="link" label="Link" beside={narrow} guard={linkGuard} on={showLink} onMouseDown={keep} onClick={() => setLinkOpen(!linkOpen)} />
-      {secret !== null && <BarButton kind="act" icon="lock" label={SECRET_WORDS.makeSecret} beside={narrow} disabled={state.secretOff !== null} why={state.secretOff === null ? undefined : SECRET_WORDS.makeSecretOff[state.secretOff]} onMouseDown={keep} onClick={secret.make} />}
+      {secret !== null && <BarButton kind="act" icon="lock" label={SECRET_WORDS.makeSecret} beside={narrow} disabled={secretOff !== undefined} why={secretOff} whenOff={() => secretOff !== undefined && say(secretOff)} onMouseDown={keep} onClick={secret.make} />}
       {BLOCKS.filter(hasIcon)
         .filter((b) => b.key === "table")
         .map((b) => (
           <BarButton key={b.key} kind="act" icon={BLOCK_ICONS[b.key]} label={b.label} beside={narrow} guard={tableGuard} onMouseDown={keep} onClick={() => makeBlock(editor, b) && setTablesMade(tablesMade + 1)} />
         ))}
       {image !== null && (
-        <BarButton kind="open" icon="image" label={IMAGE_WORDS.image} beside={narrow} guard={imageGuard} on={image.open} disabled={image.offline} whenOff={image.offlineNote} onMouseDown={keep} onClick={() => image.setOpen(!image.open)} />
+        <BarButton kind="open" icon="image" label={IMAGE_WORDS.image} beside={narrow} guard={imageGuard} on={image.open} disabled={image.offline} whenOff={() => say(IMAGE_WORDS.offline)} onMouseDown={keep} onClick={() => image.setOpen(!image.open)} />
       )}
       {BLOCKS.filter(hasIcon)
         .filter((b) => b.key === "divider")
@@ -374,7 +376,7 @@ class HoldLine extends Component<{ rows: string; line: () => number | null }> {
   }
 }
 
-/** The bar's buttons and each line of the table's menu wrap, so every button is in sight. */
+/** The bar's buttons and each line of a laptop's table tools wrap, so every button is in sight. */
 const buttonRow: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space(1), padding: space(1) };
 const tableLine: CSSProperties = { display: "flex", flexWrap: "wrap", gap: space(1) };
 
@@ -434,7 +436,7 @@ const sides = (narrow: boolean): number => (narrow ? space(1) : 0);
 function IconRow({ narrow, way, least, children }: { narrow: boolean; children: ReactNode } & Icons) {
   const own = { "--bar-icon": `${least}px`, "--bar-part": way === "parted" ? "block" : "none" } as CSSProperties;
   return (
-    <OneRow apart={0} wraps={way === "scroll" ? undefined : { ...own, gap: 0, padding: `${space(1)}px ${sides(narrow)}px` }}>
+    <OneRow wraps={way === "scroll" ? undefined : { ...own, gap: 0, padding: `${space(1)}px ${sides(narrow)}px` }}>
       {children}
     </OneRow>
   );
@@ -446,8 +448,8 @@ const iconBox: CSSProperties = { flex: `1 1 var(--bar-icon, ${touch}px)`, minWid
 /**
  * Buttons in one row that scrolls sideways, where they would take so many
  * lines that little of the text is left above the keyboard. The buttons
- * stand `apart`, and so much further that the row ends inside one and never
- * between two, which would look like the end. That one's icon dims over its
+ * stand so far apart that the row ends inside one and never between two,
+ * which would look like the end. That one's icon dims over its
  * last 8 px while more come, and no more once the last is there. Cut off at
  * its whole strength, the list's looks like a narrow icon that is all there,
  * and under half of it, like one switched off. An arrow in its place would
@@ -457,7 +459,7 @@ const iconBox: CSSProperties = { flex: `1 1 var(--bar-icon, ${touch}px)`, minWid
  * row stays the same element, so what has the focus in it keeps it, and a
  * list open in it stays open, as a phone is turned on its side.
  */
-function OneRow({ apart, wraps, children }: { apart: number; wraps?: CSSProperties | undefined; children: ReactNode }) {
+function OneRow({ wraps, children }: { wraps?: CSSProperties | undefined; children: ReactNode }) {
   const row = useRef<HTMLDivElement>(null);
   const scrolls = wraps === undefined;
   const [more, setMore] = useState(false);
@@ -470,7 +472,7 @@ function OneRow({ apart, wraps, children }: { apart: number; wraps?: CSSProperti
   const lay = () => {
     const el = row.current;
     if (el === null) return;
-    const given = parseFloat(getComputedStyle(el).columnGap) - apart;
+    const given = parseFloat(getComputedStyle(el).columnGap);
     // Without what is not drawn, which has no gap beside it.
     const buttons = Array.from(el.children as HTMLCollectionOf<HTMLElement>).filter((one) => one.offsetWidth > 0);
     const first = buttons[0]?.offsetLeft ?? 0;
@@ -501,7 +503,7 @@ function OneRow({ apart, wraps, children }: { apart: number; wraps?: CSSProperti
       style={{
         ...buttonRow,
         flex: "0 0 auto",
-        ...(wraps ?? { minWidth: 0, gap: apart + further, flexWrap: "nowrap", overflowX: "auto", overscrollBehaviorX: "contain", scrollPaddingInline: `${space(1)}px ${fade}px`, maskImage: more ? `linear-gradient(to left, rgb(0 0 0 / 0.5), #000 ${space(2)}px)` : undefined }),
+        ...(wraps ?? { minWidth: 0, gap: further, flexWrap: "nowrap", overflowX: "auto", overscrollBehaviorX: "contain", scrollPaddingInline: `${space(1)}px ${fade}px`, maskImage: more ? `linear-gradient(to left, rgb(0 0 0 / 0.5), #000 ${space(2)}px)` : undefined }),
       }}
     >
       {children}
@@ -510,12 +512,14 @@ function OneRow({ apart, wraps, children }: { apart: number; wraps?: CSSProperti
 }
 
 /**
- * The text style's select, as narrow as "Heading 3" allows, so the whole
- * row fits. A finger's keeps the 16 px letters under which iOS zooms the
- * page, in a little less room. Its width is set, so the bar wraps the same
- * before the page's font arrives, and in `em` but for its padding and
- * border, so it grows with the letters where they keep that size at 85%,
- * and a reader who enlarges the letters alone still reads the whole word.
+ * The text style's select, a list since four words in view have no room
+ * beside the icons (D-261225-45). It is as narrow as "Heading 3" allows, so
+ * the whole row fits. A finger's keeps the 16 px letters under which iOS
+ * zooms the page, in a little less room. Its width is set, so the bar wraps
+ * the same before the page's font arrives, and in `em` but for its padding
+ * and border, so it grows with the letters where they keep that size at
+ * 85%, and a reader who enlarges the letters alone still reads the whole
+ * word.
  */
 function textStyle(finger: boolean): CSSProperties {
   const own: CSSProperties = finger
@@ -542,7 +546,8 @@ function hasIcon(block: BlockItem): block is IconBlock {
  * open. Undo and Redo with nothing to take back, and Make secret with
  * nothing it can move, stay focusable and named, `aria-disabled` rather
  * than `disabled`, so their names still show on hover, focus and a long
- * press, and a click does nothing, or `whenOff`, as Image offline says why.
+ * press, and a click does nothing but `whenOff`, as Image offline and Make
+ * secret say why.
  * `why` is what is missing, for one that can say it in a few words: the
  * tooltip has it after the name, and a screen reader hears it as the
  * button's description.
@@ -591,19 +596,94 @@ function BarButton({ kind, icon, label, beside, guard, on, disabled = false, why
 
 const TABLE_SIGNS = { add: "plus", remove: "trash-2" } as const;
 
-/** A button of the table's menu, by its words, as Appendix G gives them, after the sign of its kind. */
-function TableButton({ label, kind, disabled, onClick }: { label: string; kind: keyof typeof TABLE_SIGNS; disabled: boolean; onClick: () => void }) {
+/** A button of the table's tools, by its words, as Appendix G gives them, after the sign of its kind. `short` is what shows of the words where there is no room for all. `off` is why it can't act now. */
+function TableButton({ label, short = label, kind, off, onClick }: { label: string; short?: string; kind: keyof typeof TABLE_SIGNS; off?: string | undefined; onClick: () => void }) {
+  const reason = useId();
   return (
     <button
       type="button"
-      aria-disabled={disabled || undefined}
+      aria-label={short === label ? undefined : label}
+      aria-disabled={off !== undefined || undefined}
+      aria-describedby={off === undefined ? undefined : reason}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
-      {...drawn(kind === "add" ? kinds.add : kinds.removeQuiet, stateOf({ off: disabled }), { flex: "0 0 auto", paddingInline: space(2.5), gap: space(1.5) })}
+      {...drawn(kind === "add" ? kinds.add : kinds.removeQuiet, stateOf({ off: off !== undefined }), { flex: "0 0 auto", paddingInline: space(2.5), gap: space(1.5) })}
     >
       <Icon name={TABLE_SIGNS[kind]} size={16} />
-      <Words>{label}</Words>
+      <Words>{short}</Words>
+      {off !== undefined && (
+        <span id={reason} hidden>
+          {off}
+        </span>
+      )}
     </button>
+  );
+}
+
+/**
+ * A phone's one line of table tools. Its three dots open the rest over the
+ * page, right above the line, or lower, over the bar, where the keyboard
+ * leaves too little room for the whole list. The list's place counts from
+ * the keyboard and not from the bar, which would cut it off at its edge
+ * where the bar scrolls.
+ */
+function PhoneTableRow({ editor, below, right, adds, deletes, press, inset, inView }: { editor: Editor; below: TableTool; right: TableTool; adds: TableTool[]; deletes: TableTool[]; press: (tool: TableTool) => unknown; inset: number; inView: number }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const line = useRef<HTMLDivElement>(null);
+  const dots = useRef<HTMLButtonElement>(null);
+  const guard = usePressGuard([open ? "open" : ""]);
+  const roomy = useLayoutFrom(layout.smallestPhone);
+  // From the bar's foot, which stands on the keyboard, up to the line.
+  const [under, setUnder] = useState(0);
+  useLayoutEffect(() => {
+    const bar = line.current?.closest("[role=toolbar]");
+    if (!open || line.current === null || !bar) return;
+    const measure = () => line.current !== null && setUnder(layoutBox(bar.getBoundingClientRect()).bottom - layoutBox(line.current.getBoundingClientRect()).top);
+    measure();
+    return watchSize(bar, measure);
+  }, [open]);
+  // The list is about the table that the cursor was in, so writing on shuts it.
+  useEffect(() => {
+    if (!open) return;
+    const shut = () => setOpen(false);
+    editor.on("update", shut).on("selectionUpdate", shut);
+    return () => void editor.off("update", shut).off("selectionUpdate", shut);
+  }, [open, editor]);
+  const pick = (tool: TableTool) => () => {
+    setOpen(false);
+    press(tool);
+    // The text lies behind the list, where the second tap of a double tap would put the cursor.
+    guardDoubleTap();
+  };
+  return (
+    <div ref={line} role="group" aria-label="Table" style={{ display: "flex", alignItems: "center", gap: space(1), padding: space(1), ...edge(true) }}>
+      {/* Letters twice as large take a second line here, and leave the dots in view. */}
+      <div style={{ flex: "1 1 0", minWidth: 0, display: "flex", flexWrap: "wrap", gap: space(1) }}>
+        <TableButton label={below.label} short={roomy ? "Add row" : "Row"} kind="add" off={below.off} onClick={() => press(below)} />
+        <TableButton label={right.label} short={roomy ? "Add column" : "Column"} kind="add" off={right.off} onClick={() => press(right)} />
+      </div>
+      <IconButton ref={dots} kind="open" icon="ellipsis" label="More for this table" hangs={false} aria-expanded={open} aria-controls={id} onClickCapture={guard.onClickCapture} onClick={() => setOpen(!open)} />
+      {open && (
+        <div style={{ position: "fixed", insetInline: 0, bottom: inLayout(inset), zIndex: 21, boxSizing: "border-box", height: inLayout(inView), display: "flex", flexDirection: "column", justifyContent: "flex-end", alignItems: "flex-end", padding: space(2), pointerEvents: "none" }}>
+          <Menu id={id} label="More for this table" button={dots} close={() => setOpen(false)} style={{ position: "relative", top: 0, flex: "0 1 auto", minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", pointerEvents: "auto" }}>
+            {adds.map((tool) => (
+              <MenuLine key={tool.label} sign="plus" aria-disabled={tool.off === undefined ? undefined : true} onClick={pick(tool)}>
+                {tool.label}
+              </MenuLine>
+            ))}
+            <MenuDivider />
+            {deletes.map((tool) => (
+              <MenuLine key={tool.label} kind="remove" sign="trash-2" onClick={pick(tool)}>
+                {tool.label}
+              </MenuLine>
+            ))}
+          </Menu>
+          {/* What keeps the list over the line gives way first. */}
+          <span style={{ flex: `0 1000 ${Math.max(0, under + UNDER_BUTTON - space(2))}px` }} />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -880,8 +960,19 @@ function editorWords(editor: Editor, handle: string): string {
 
 const noSubscribe = () => () => undefined;
 
-/** The table's menu while the cursor is in one (Appendix G), each add refused at the table's bounds. */
-function TableRow({ editor, over, oneRow }: { editor: Editor; over: boolean; oneRow: boolean }) {
+/** What a table's button does: the one its words name. */
+type TableTool = { label: string; run: () => boolean; off?: string | undefined };
+
+/**
+ * The table's tools while the cursor is in one (Appendix G), each add
+ * refused at the table's bounds, which says why on a press (`say`). A
+ * laptop's bar has them all in sight, what deletes on a line of its own at
+ * the right end, so no red button stands beside one that adds. A phone's
+ * has one line over the icons, since more of them left little of the text
+ * above the keyboard: a row under the cursor's, a column at its right, and
+ * three dots at the right end that open the rest (D-261225-46).
+ */
+function TableRow({ editor, narrow, inset, inView, say }: { editor: Editor; narrow: boolean; inset: number; inView: number; say: (words: string) => void }) {
   const size = useEditorState({
     editor,
     selector: ({ editor: e }) => {
@@ -896,33 +987,24 @@ function TableRow({ editor, over, oneRow }: { editor: Editor; over: boolean; one
       return { rows: 0, columns: 0 };
     },
   });
-  const items: Array<[string, () => boolean, boolean, keyof typeof TABLE_SIGNS]> = [
-    ["Add row above", () => editor.chain().focus().addRowBefore().run(), size.rows < TABLE_MAX_ROWS, "add"],
-    ["Add row below", () => editor.chain().focus().addRowAfter().run(), size.rows < TABLE_MAX_ROWS, "add"],
-    ["Add column left", () => editor.chain().focus().addColumnBefore().run(), size.columns < TABLE_MAX_COLUMNS, "add"],
-    ["Add column right", () => editor.chain().focus().addColumnAfter().run(), size.columns < TABLE_MAX_COLUMNS, "add"],
-    ["Delete row", () => editor.chain().focus().deleteRow().run(), true, "remove"],
-    ["Delete column", () => editor.chain().focus().deleteColumn().run(), true, "remove"],
-    ["Delete table", () => editor.chain().focus().deleteTable().run(), true, "remove"],
+  const rowsFull = size.rows < TABLE_MAX_ROWS ? undefined : EDITOR_WORDS.tableRowsFull;
+  const columnsFull = size.columns < TABLE_MAX_COLUMNS ? undefined : EDITOR_WORDS.tableColumnsFull;
+  const above: TableTool = { label: "Add row above", run: () => editor.chain().focus().addRowBefore().run(), off: rowsFull };
+  const below: TableTool = { label: "Add row below", run: () => editor.chain().focus().addRowAfter().run(), off: rowsFull };
+  const left: TableTool = { label: "Add column left", run: () => editor.chain().focus().addColumnBefore().run(), off: columnsFull };
+  const right: TableTool = { label: "Add column right", run: () => editor.chain().focus().addColumnAfter().run(), off: columnsFull };
+  const deletes: TableTool[] = [
+    { label: "Delete row", run: () => editor.chain().focus().deleteRow().run() },
+    { label: "Delete column", run: () => editor.chain().focus().deleteColumn().run() },
+    { label: "Delete table", run: () => editor.chain().focus().deleteTable().run() },
   ];
-  const those = (which: keyof typeof TABLE_SIGNS): ReactNode[] => items.filter(([, , , kind]) => kind === which).map(([label, run, allowed, kind]) => <TableButton key={label} label={label} kind={kind} disabled={!allowed} onClick={() => allowed && run()} />);
-  if (oneRow) {
-    return (
-      <div role="group" aria-label="Table" style={edge(over)}>
-        <OneRow apart={space(1)}>
-          {those("add")}
-          {/* Between what adds and what deletes, as the lines of the wider menu are. */}
-          <span style={{ flex: "0 0 auto", width: 1, alignSelf: "stretch", marginInline: gap.within, background: color.border }} />
-          {those("remove")}
-        </OneRow>
-      </div>
-    );
-  }
+  const press = (tool: TableTool) => (tool.off === undefined ? tool.run() : say(tool.off));
+  if (narrow) return <PhoneTableRow editor={editor} below={below} right={right} adds={[above, left]} deletes={deletes} press={press} inset={inset} inView={inView} />;
+  const those = (kind: keyof typeof TABLE_SIGNS, tools: TableTool[]) => tools.map((tool) => <TableButton key={tool.label} label={tool.label} kind={kind} off={tool.off} onClick={() => press(tool)} />);
   return (
-    // What deletes starts a line of its own, so no red button stands beside one that adds.
-    <div role="group" aria-label="Table" style={{ display: "flex", flexDirection: "column", gap: space(1), padding: space(1), ...edge(over) }}>
-      <div style={tableLine}>{those("add")}</div>
-      <div style={tableLine}>{those("remove")}</div>
+    <div role="group" aria-label="Table" style={{ display: "flex", flexDirection: "column", gap: space(1), padding: space(1), ...edge(false) }}>
+      <div style={tableLine}>{those("add", [above, below, left, right])}</div>
+      <div style={{ ...tableLine, justifyContent: "flex-end" }}>{those("remove", deletes)}</div>
     </div>
   );
 }

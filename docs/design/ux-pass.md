@@ -201,7 +201,7 @@ something that can't be taken back. So:
   left the field would miss what it was made on.
 - What a control brings in comes on the side where it moves neither the
   control nor the ones beside it. The formatting bar's rows, a link's
-  address or the table's menu, stand under its buttons, and over them where
+  address or the table's tools, stand under its buttons, and over them where
   the bar rides above a phone's keyboard, since either way the buttons stay.
 - What an answer moves can't hold room, such as a list whose row goes or a
   refusal that comes in. Where the next tap could then show, give back or
@@ -311,6 +311,9 @@ RaccoonVTT has the same file, so someone who uses both apps learns it once.
   dim edge, a gray check where the item is done, and "Done:" or "Not done:"
   for a screen reader. A box that is drawn like one to tap makes a reader afraid of
   changing somebody's list.
+- **A few to pick from stand in view, in one frame.** Status and the text
+  style are lists all the same: the details panel and the bar over the text
+  have no room for all their answers (D-261225-45).
 - **One solid yellow button is in view at a time**, a card, a banner and a
   step counted together, but for two whole ways to one thing (rule 5). An
   open line of a card of lines counts as an area of its own, since its person
