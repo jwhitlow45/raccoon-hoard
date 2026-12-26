@@ -108,7 +108,12 @@ const NOTHING = new Uint8Array([0, 0]);
 
 type Change = {
   id: number;
-  docs: Map<string, { update: Uint8Array; pre: Y.Snapshot; own: DeleteSet }>;
+  /**
+   * Each document's update, `pre` and `own`. A reload puts the device
+   * copy's difference in place of the updates, keeping in `wrote` the IDs
+   * each change wrote, so the tab still knows which ones the room holds.
+   */
+  docs: Map<string, { update: Uint8Array; pre: Y.Snapshot; own: DeleteSet; wrote?: Array<[number, number]> }>;
   stamp: number;
   rev: number;
   action: { added: Map<string, Uint8Array>; deleted: string[] } | null;
@@ -162,6 +167,14 @@ class Tab {
   waitingAction: number | null = null;
   nextEdit = 0;
   pending: Change[] = [];
+  /** Each document's state vector at its last `opened` or adoption, which the device copy's difference is taken against, as against a `stored` one. */
+  readonly storedSv = new Map<string, Uint8Array>();
+  /**
+   * Each document's device copy as it stood before a relay took words of an
+   * unanswered change, kept until no change of the document waits
+   * (EDIT-OPUS-23, section 5.11).
+   */
+  readonly kept = new Map<string, { difference: Uint8Array; sv: Uint8Array }>();
   copies: EditMsg[] = [];
   readonly edits = new Map<number, { changes: number[]; copy: boolean; action: boolean }>();
   readonly outbox: ToRoom[] = [];
@@ -560,7 +573,11 @@ export class World {
         }
         for (const part of msg.parts) {
           const doc = tab.docs.get(part.doc);
-          if (doc !== undefined) Y.applyUpdate(doc, part.update, REMOTE);
+          if (doc === undefined) continue;
+          const waiting = tab.pending.filter((c) => c.docs.has(part.doc));
+          const before = waiting.length > 0 && !tab.kept.has(part.doc) && holdsAll(doc, waiting, part.doc) ? { difference: deviceDifference(tab, part.doc), sv: Y.encodeStateVector(doc) } : null;
+          Y.applyUpdate(doc, part.update, REMOTE);
+          if (before !== null && !holdsAll(doc, waiting, part.doc)) tab.kept.set(part.doc, before);
         }
         for (const a of msg.added) if (!tab.docs.has(a.id)) this.#adopt(tab, a.id, a.state);
         for (const d of msg.deleted) this.#drop(tab, d);
@@ -575,6 +592,7 @@ export class World {
         const sent = tab.edits.get(msg.n);
         if (sent === undefined) return;
         tab.pending = tab.pending.filter((c) => !sent.changes.includes(c.id));
+        forgetKept(tab);
         if (tab.waitingAction === msg.n) tab.waitingAction = null;
         return;
       }
@@ -621,13 +639,29 @@ export class World {
 
   /**
    * F5: the tab's undo stacks go, and it comes back under a new key as the
-   * room's newly met tab, its device copy (its documents and unanswered
-   * changes) and its device's clipboard kept.
+   * room's newly met tab, its device copy and its device's clipboard kept.
+   * The copy holds one difference a document, encoded through a collected
+   * document, with each change's stamp, `base`, `own` and flag (section
+   * 5.11): never the changes' own bytes. Where a relay took words of an
+   * unanswered change, the copy holds the difference as it stood before
+   * that relay, so the room still sees those words and the tab is told
+   * (EDIT-OPUS-23), with what the document took after it.
    */
   reloadTab(t: number): void {
     const tab = this.tabs[t]!;
     const online = tab.online;
     this.offline(t);
+    for (const id of tab.docs.keys()) {
+      const waiting = tab.pending.filter((c) => c.docs.has(id));
+      if (waiting.length === 0) continue;
+      const before = tab.kept.get(id);
+      const difference = before === undefined ? deviceDifference(tab, id) : Y.mergeUpdates([before.difference, deviceDifference(tab, id, before.sv)]);
+      for (const [i, c] of waiting.entries()) {
+        const part = c.docs.get(id)!;
+        part.wrote ??= wroteBy(part.update);
+        part.update = i === 0 ? difference : NOTHING;
+      }
+    }
     for (const manager of tab.undo.values()) manager.clear();
     tab.key = ++this.#tabKeys;
     this.log.push(`tab ${t} reloads as key ${tab.key}`);
@@ -890,12 +924,15 @@ export class World {
     const fragment = doc.getXmlFragment(BODY_FRAGMENT);
     if (state !== null) Y.applyUpdate(doc, state, REMOTE);
     tab.docs.set(id, doc);
+    tab.storedSv.set(id, state === null ? NO_STATE : Y.encodeStateVectorFromUpdate(state));
     tab.undo.set(id, new Y.UndoManager(fragment, { trackedOrigins: new Set([LOCAL]), captureTimeout: 0 }));
   }
 
   #drop(tab: Tab, id: string): void {
     tab.undo.get(id)?.destroy();
     tab.undo.delete(id);
+    tab.storedSv.delete(id);
+    tab.kept.delete(id);
     tab.docs.get(id)?.destroy();
     tab.docs.delete(id);
   }
@@ -1003,12 +1040,14 @@ export class World {
     if (tab.fresh) {
       for (const id of [...tab.docs.keys()]) this.#drop(tab, id);
       tab.pending = [];
+      tab.kept.clear();
       tab.copies = [];
       tab.fresh = false;
       for (const [id, state] of msg.states) this.#adopt(tab, id, state);
     } else {
       const held = new Map([...msg.states].map(([id, state]) => [id, Y.decodeStateVector(Y.encodeStateVectorFromUpdate(state))]));
       tab.pending = tab.pending.filter((c) => !heldByRoom(c, held));
+      forgetKept(tab);
       tab.copies = this.#copyEdits(tab, held);
       for (const c of tab.pending) {
         c.copy = true;
@@ -1018,6 +1057,7 @@ export class World {
         const doc = tab.docs.get(id);
         if (doc !== undefined) Y.applyUpdate(doc, state, REMOTE);
         else this.#adopt(tab, id, state);
+        tab.storedSv.set(id, Y.encodeStateVectorFromUpdate(state));
       }
       for (const id of msg.deleted) this.#drop(tab, id);
     }
@@ -1220,7 +1260,37 @@ function heldByRoom(change: Change, held: Map<string, Map<number, number>>): boo
   for (const [doc, part] of change.docs) {
     const sv = held.get(doc);
     if (sv === undefined) continue;
-    for (const s of Y.decodeUpdate(part.update).structs) if (!(s instanceof Y.Skip) && s.id.clock < (sv.get(s.id.client) ?? 0)) return true;
+    for (const [client, clock] of part.wrote ?? wroteBy(part.update)) if (clock < (sv.get(client) ?? 0)) return true;
   }
   return false;
+}
+
+/** The first ID of each struct an update writes. */
+function wroteBy(update: Uint8Array): Array<[number, number]> {
+  return Y.decodeUpdate(update)
+    .structs.filter((s) => !(s instanceof Y.Skip))
+    .map((s) => [s.id.client, s.id.clock]);
+}
+
+/** The state vector of no state. */
+const NO_STATE = Y.encodeStateVector(new Y.Doc());
+
+/** A document of the tab as its device copy keeps it: its difference from `against`, encoded through a fresh collected document with no undo manager (section 5.11, M5D-ASTRA-20). */
+function deviceDifference(tab: Tab, id: string, against: Uint8Array = tab.storedSv.get(id) ?? NO_STATE): Uint8Array {
+  const fresh = new Y.Doc();
+  Y.applyUpdate(fresh, Y.encodeStateAsUpdate(tab.docs.get(id)!));
+  const difference = Y.encodeStateAsUpdate(fresh, against);
+  fresh.destroy();
+  return difference;
+}
+
+/** Whether a document still holds every struct its waiting changes wrote, but for their own deletions. */
+function holdsAll(doc: Y.Doc, waiting: readonly Change[], id: string): boolean {
+  const parts = waiting.map((c) => c.docs.get(id)!);
+  return whole(doc, parts.map((p) => p.update), Y.mergeDeleteSets(parts.map((p) => p.own)));
+}
+
+/** Forgets each kept copy of a document no change waits on any more. */
+function forgetKept(tab: Tab): void {
+  for (const id of [...tab.kept.keys()]) if (!tab.pending.some((c) => c.docs.has(id))) tab.kept.delete(id);
 }

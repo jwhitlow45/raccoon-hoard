@@ -64,6 +64,42 @@ describe("the guard refuses", () => {
     assert.deepEqual(secrets(w), ["cdef"]);
   });
 
+  test("D1 with typing and a reload before the answer: the device copy keeps the difference from before the relay that took the letter, so the copy's edit is refused and the letter never goes silently (EDIT-OPUS-23)", () => {
+    for (const later of [false, true]) {
+      const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh"] });
+      assert.ok(w.type(B, "body", 1, 2, "x"));
+      assert.ok(w.makeSecret(A, 1, 0, null));
+      w.send(A);
+      w.process(A);
+      w.send(B);
+      w.process(B);
+      w.deliver(B);
+      assert.equal(w.tabText(B, "body"), "abgh", "A's relay took the block and the letter in B's tab");
+      // Typing after that relay stays in the copy too.
+      if (later) assert.ok(w.type(B, "body", 0, 0, "y"));
+      w.reloadTab(B);
+      holds(w, [/room stale tab 1's copy edit/, /tab 1 answered stale \(copy\)/]);
+      assert.equal(w.text("body"), "abgh");
+      assert.deepEqual(secrets(w), ["cdef"]);
+    }
+  });
+
+  test("a reload whose relays took no unanswered words sends the device copy's one difference, and every letter stands (section 5.11)", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh"] });
+    assert.ok(w.type(B, "body", 0, 1, "x"));
+    assert.ok(w.makeSecret(A, 1, 0, null));
+    w.send(A);
+    w.process(A);
+    w.send(B);
+    w.process(B);
+    w.deliver(B);
+    assert.ok(w.type(B, "body", 1, 0, "y"));
+    w.reloadTab(B);
+    holds(w, []);
+    assert.equal(w.text("body"), "axbygh");
+    assert.deepEqual(secrets(w), ["cdef"]);
+  });
+
   test("D2: an action on a block whose words a second move it had not seen put back in public", () => {
     const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh", "ij"] });
     w.cut(A, "body", 1, 0, 4);
