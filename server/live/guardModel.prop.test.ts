@@ -122,6 +122,40 @@ test("three tabs never leave a word made secret in public unless one copied it",
   holds(fc.property(ops(UNDO), claim(3)), 300);
 });
 
+/**
+ * Two tabs that cut the same words at once, one then pasting its copy
+ * and making it secret while the other brings its copy back, by a paste,
+ * an undo, or a paste sent with typing: the holder's way back is what the
+ * mark is for (ruling 32), and random lists reach the race too seldom to
+ * test the typed flag. Random ops stand between the steps.
+ */
+function holderPastes(): fc.Arbitrary<Op[]> {
+  const n = fc.nat();
+  const noise = fc.array(fc.tuple(fc.nat({ max: 15 }), ops(UNDO).map((l) => l[0]!)), { maxLength: 12 });
+  return fc.tuple(n, n, n, n, n, n, n, fc.nat({ max: 3 }), fc.nat({ max: 3 }), fc.boolean(), fc.nat({ max: 2 }), noise).map(([b, c, d, p, q, r, s, early, late, aFirst, back, extra]) => {
+    const at = (kind: Kind, tab: number, x = 0, y = 0, z = 0): Op => ({ kind, tab, a: 0, b: x, c: y, d: z });
+    const steps: Op[][] = [
+      [at("cut", 0, b, c, d), at("cut", 1, b, c, d)],
+      [at("send", 0), at("send", 1)],
+      aFirst ? [at("process", 0), at("process", 1)] : [at("process", 1), at("process", 0)],
+      [...Array.from({ length: early + 1 }, () => at("deliver", 0)), ...Array.from({ length: early + 1 }, () => at("deliver", 1))],
+      [...[[at("paste", 1, q, r)], [at("undo", 1)], [at("type", 1, q, r), at("paste", 1, q, r)]][back]!, at("send", 1), at("process", 1)],
+      [...Array.from({ length: late }, () => at("deliver", 0))],
+      [at("paste", 0, p, s), at("makeSecret", 0, p, 1, 0), at("send", 0), at("process", 0)],
+    ];
+    const out: Op[] = [];
+    steps.forEach((group, i) => {
+      for (const [where, op] of extra) if (where === i) out.push(op);
+      out.push(...group);
+    });
+    return out;
+  });
+}
+
+test("a holder who brings back words two tabs cut at once never leaves a word made secret in public", () => {
+  holds(fc.property(holderPastes(), claim(2)), 400);
+});
+
 test("with reloads, a word made secret stands in public only where a reload forgot a mark", () => {
   holds(
     fc.property(fc.nat({ max: 1 }), ops(RACES, true), (three, list) => {
