@@ -1132,15 +1132,18 @@ export class World {
 
   /**
    * The binding's drawing of each document after every transaction that is not its own: bytes from the room, an
-   * undo, a redo (EDIT-FABLE-60). Where a text the tab wrote stands right after another text, as two tabs typing
-   * into one empty block leave them, y-prosemirror's drawing moves its words into the text before it and deletes it
-   * (y-prosemirror's issue 160). Those writes are the tab's own local
-   * transactions, so they are kept as a change, as every local transaction is (Appendix K): left out, the moved
-   * letters stood under IDs no waiting change named, and bytes that took them kept no copy, which the silent property
-   * found once its sessions held an empty block (EDIT-OPUS-43). The change is typed by what it wrote, as every change
-   * is (D-261225-37): untyped, a moved letter made an honest action elsewhere meet the conflict words, and the move
+   * undo, a redo (EDIT-FABLE-60). y-prosemirror 1.3.7 writes in three places as it draws. Where a text the tab wrote
+   * stands right after another text, as two tabs typing into one empty block leave them, it moves its words into the
+   * text before it and deletes it (y-prosemirror's issue 160). The move's writes are the tab's own local transactions,
+   * so they are kept as a change, as every local transaction is (Appendix K): left out, the moved letters stood under
+   * IDs no waiting change named, and bytes that took them kept no copy, which the silent property found once its
+   * sessions held an empty block (EDIT-OPUS-43). The change is typed by what it wrote, as every change is
+   * (D-261225-37): untyped, a moved letter made an honest action elsewhere meet the conflict words, and the move
    * deletes what it copies in the same change, so the guard still sees that deletion meet another's (LIVE-ASTRA-26).
-   * `typing` is false for a drawing right after an undo, a redo or a paste, since those changes are never typed.
+   * `typing` is false for a drawing right after an undo, a redo or a paste, since those changes are never typed. The
+   * drawing also deletes an element the schema refuses, and a text it cannot make nodes of, with everyone's words in
+   * them. The model's pages hold paragraphs alone, which the schema never refuses, so those two never come here. They
+   * are no deletion of the person's, and come with commit 4's page with a list (D-261225-49).
    */
   #render(tab: Tab, typing: boolean): void {
     const t = this.tabs.indexOf(tab);
