@@ -1234,7 +1234,7 @@ function reduceEvent(state: PageState, event: PageEvent): PageState {
       // A held name is not added here: the page's next screen in this tab takes it (D-261202-43).
       if (next.nameDraft !== null && !next.nameDraft.submitted && next.nameDraft.held !== true) next = submitName(next);
       // Nothing will show a read now, and a field check waits for the page's next one (NEVER-OPUS-7).
-      return { ...next, checks: [...next.checks, ...checksIn(next.queue)], queue: next.queue.filter((op) => op.kind !== "read") };
+      return { ...next, checks: [...next.checks, ...checksIn([...next.sent, ...next.queue])], queue: next.queue.filter((op) => op.kind !== "read") };
     }
     case "sending": {
       const op = state.queue.find((o) => o.id === event.id);

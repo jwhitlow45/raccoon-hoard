@@ -8,7 +8,7 @@ import { followProps, type PropsCopy } from "./copyProps.ts";
 import type { CopyDrafts, CopyProps, KeptField } from "./deviceStore.ts";
 import { guardTyped } from "../live/tabReload.ts";
 import { fenceNow, forgetCopies } from "./fence.ts";
-import { dropTyped, keepTyped, pageKey, typedAs, typedLeft, typedUnsaved, unsavedPages } from "./keptTyped.ts";
+import { dropTyped, keepTyped, pageKey, recordedTyped, typedAs, typedLeft, typedUnsaved, unsavedPages } from "./keptTyped.ts";
 import { DMS_ALONE, moreSee, withoutMore } from "./moreSee.ts";
 import { askedOf, asksWords, saveWords } from "./moreSeeWords.ts";
 import { asksOf, reducePage, strays, textOf, textsLeft, textWaits, TITLE, type PageEvent, type PageState } from "./pageState.ts";
@@ -135,7 +135,7 @@ function screen(server: Server, { online, lost, held, reads, kept, key, timers }
       signedOut: () => undefined,
       retry: () => undefined,
       ...(kept === undefined ? {} : { kept: () => ({ props: kept }) as never }),
-      ...(key === undefined ? {} : { after: drainingStore(key), typed: { left: () => typedLeft(key), keep: (drafts, page, ended) => keepTyped(key, { ...NAMED, ...page }, drafts, ended) } }),
+      ...(key === undefined ? {} : { after: drainingStore(key), typed: { left: () => typedLeft(key), keep: (drafts, page, ended) => keepTyped(key, { ...NAMED, ...page }, drafts, ended), recorded: (edits) => recordedTyped(key, edits) } }),
     },
   );
   return {
@@ -732,7 +732,52 @@ test("a text refused for its field waits in the tab while the read that tells is
   const { id } = typed.queue[0]!;
   const refused = after(typed, { type: "sending", id }, { type: "answer", id, outcome: { error: new ApiError(400, "invalid_body", null, { field: "fields.class" }) } });
   assert.deepEqual(refused.queue.map((op) => op.kind), ["read"]);
-  for (const state of [refused, after(refused, { type: "close" })]) assert.deepEqual(textsLeft(state, new Set())?.fields, { class: "Rogue 3" });
+  const out = after(refused, { type: "sending", id: refused.queue[0]!.id });
+  for (const state of [refused, after(refused, { type: "close" }), after(out, { type: "close" }, { type: "end" })]) assert.deepEqual(textsLeft(state, new Set())?.fields, { class: "Rogue 3" });
+});
+
+test("the read of a page left, answered once the page's next screen stands, brings back no text discarded or gone over there (NEVER-OPUS-9)", async () => {
+  for (const fails of [false, true]) {
+    for (const newer of [null, "Rogue 4"]) {
+      const server = new Server();
+      server.own = true;
+      const key = pageKey("c1", `brings-back-${fails}-${newer}`);
+      const reads: NonNullable<Opts["reads"]> = [];
+      const s = await opened(server, { key, reads });
+      s.store.dispatch({ type: "type", key: "class", value: "Rogue 3" });
+      server.type = "lore";
+      s.store.dispatch({ type: "submit", key: "class" });
+      await settled();
+      closeStore(key, s.store);
+      const next = await opened(server, { key });
+      assert.deepEqual(strays(next.store.snapshot()), [["class", "Rogue 3"]]);
+      next.store.dispatch(newer === null ? { type: "drop", key: "class" } : { type: "type", key: "class", value: newer });
+      closeStore(key, next.store);
+      await settled();
+      reads[0]!(fails);
+      await settled();
+      const last = await opened(server, { key });
+      assert.deepEqual([strays(last.store.snapshot()), typedUnsaved()], [newer === null ? [] : [["class", newer]], newer !== null], `${fails} ${newer}`);
+      last.store.dispatch({ type: "drop", key: "class" });
+      last.store.end();
+    }
+  }
+});
+
+test("a text the device records once its page was left is the device's alone from then on", async () => {
+  for (const part of PARTS) {
+    const server = new Server();
+    const key = pageKey("c1", `records-late-${part}`);
+    const s = await copied(server, undefined, { key, full: true });
+    s.type(part, "alive");
+    server.set[part] = party;
+    closeStore(key, s.store);
+    await settled();
+    assert.deepEqual([s.store.snapshot().ended, typedUnsaved()], [true, true]);
+    s.device.flush();
+    assert.deepEqual([typedLeft(key), typedUnsaved()], [null, false]);
+    s.stop();
+  }
 });
 
 test("a text whose write finds its field gone stands in its line alone, and a value stored or a field emptied by then leaves none (SOL-10)", async () => {

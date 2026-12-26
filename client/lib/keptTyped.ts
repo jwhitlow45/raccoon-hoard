@@ -4,7 +4,7 @@ import { useCopies, type CopyListing } from "./device.ts";
 import type { CopyDrafts } from "./deviceStore.ts";
 import { onTakenOver, signInTakenOver } from "./pageSession.ts";
 import { onNewSignIn, sessionGeneration } from "./session.ts";
-import { draftsWithout, onlyOf, TITLE } from "./typedEdits.ts";
+import { draftsWithout, onlyOf, TITLE, withoutTyped } from "./typedEdits.ts";
 
 /*
  * What a DM typed into a real name or a value only some read, or into a
@@ -84,6 +84,14 @@ export function keepTyped(key: string, page: PageNamed, drafts: CopyDrafts | nul
 export function typedAs(campaign: string, role: Role | null): void {
   roles.set(campaign, role);
   for (const [key, { page, drafts, stays }] of [...kept]) if (page.campaign === campaign) keepTyped(key, page, drafts, stays);
+}
+
+/** The device recorded the edits `recorded`, so those texts are its to keep, and no more this tab's. */
+export function recordedTyped(key: string, recorded: ReadonlySet<string>): void {
+  const before = kept.get(key);
+  if (before === undefined) return;
+  const { drafts } = withoutTyped({ props: null, drafts: before.drafts }, (_, edit) => recorded.has(edit?.id ?? ""));
+  if (drafts !== before.drafts) keepTyped(key, before.page, drafts, before.stays);
 }
 
 /** What is kept for the page, for its next screen to take up, or null for nothing. */

@@ -8,7 +8,7 @@ import { device, onCopies, useWaitingNames } from "./device.ts";
 import { sentBetween, type CopyDrafts, type CopyProps, type Edits as DeviceEdits } from "./deviceStore.ts";
 import { dmAnswer, fenceNow, forgetCopies, forgetDmCopies, stands, type Fence } from "./fence.ts";
 import { alongOf, itemKey, type Own } from "./goesAlong.ts";
-import { dropTyped, keepTyped, pageKey, typedLeft } from "./keptTyped.ts";
+import { dropTyped, keepTyped, pageKey, recordedTyped, typedLeft } from "./keptTyped.ts";
 import { CopyEnded, editable, heldNameOf, initialPage, movedOn, nextToSend, partsOf, reducePage, requestOf, shownPage, supersededBy, TakenOut, textsLeft, TITLE, typedOf, type Membership, type Op, type Outcome, type PageEvent, type PageState, type PropertiesAnswer } from "./pageState.ts";
 import { provesNothing, saveFailure } from "./saveOutcome.ts";
 import type { StoredRead } from "./secretDeletes.ts";
@@ -119,9 +119,10 @@ export type PageStoreDeps = {
    * This tab's memory of what the page's screens hold unsaved of a real
    * name or a value only some read, until the device recorded that very edit
    * (client/lib/keptTyped.ts): what the last screen left, which this one
-   * takes up, and what this one holds. Unset, as in a preview, nothing.
+   * takes up, what this one holds, and the edits the device has recorded.
+   * Unset, as in a preview, nothing.
    */
-  typed?: { left: () => CopyDrafts | null; keep: (drafts: CopyDrafts | null, page: { title: string; own: boolean }, ended: boolean) => void };
+  typed?: { left: () => CopyDrafts | null; keep: (drafts: CopyDrafts | null, page: { title: string; own: boolean }, ended: boolean) => void; recorded: (edits: ReadonlySet<string>) => void };
   /**
    * Whether writes wait now: true while the tab previews a campaign, when
    * only reads go (docs/design/m4-audiences.md, section 5.4, OPUS-13).
@@ -257,6 +258,8 @@ export class PageStore {
   inCopy(written: Edits): void {
     this.#inCopy = written;
     this.#tellTyped();
+    // One it recorded only once this screen was closed and told no more.
+    this.#deps.typed?.recorded(this.#recorded());
   }
 
   /**
@@ -797,8 +800,13 @@ export class PageStore {
 
   /** Tells this tab's memory what this screen holds that the device has not recorded, once it took up what the last one left there. */
   #tellTyped(): void {
-    const { server, ended } = this.#state;
-    if (this.#tookTyped) this.#deps.typed?.keep(textsLeft(this.#state, this.#recorded()), { title: server?.title ?? "", own: server?.audience.kind === "author" }, ended);
+    if (!this.#tookTyped) return;
+    const { server, closing, ended } = this.#state;
+    // Closed with nothing left to write, it says so once: what a read still out answers is for the page's next screen,
+    // which may hold a newer text by then, or have let this one go (NEVER-OPUS-9).
+    const done = ended || (closing && !writing(this.#state));
+    this.#deps.typed?.keep(textsLeft(this.#state, this.#recorded()), { title: server?.title ?? "", own: server?.audience.kind === "author" }, done);
+    if (done) this.#tookTyped = false;
   }
 
   #set(next: PageState): void {
@@ -1369,7 +1377,7 @@ export function usePageStore(campaignId: string, pageId: string, membership: Mem
         if (fence.account !== null && fence.epoch !== null && !preview) void device().store.amend(fence.account, fence.epoch, pageId, (edits) => withoutEdits(edits, stored));
       },
       after: preview ? null : drainingStore(key),
-      ...(preview ? {} : { typed: { left: () => typedLeft(key), keep: (drafts, page, ended) => keepTyped(key, { campaign: campaignId, page: pageId, ...page }, drafts, ended) } }),
+      ...(preview ? {} : { typed: { left: () => typedLeft(key), keep: (drafts, page, ended) => keepTyped(key, { campaign: campaignId, page: pageId, ...page }, drafts, ended), recorded: (edits) => recordedTyped(key, edits) } }),
       held,
       onReleased,
     });
