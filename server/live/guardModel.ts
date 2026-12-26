@@ -5,8 +5,9 @@ import * as Y from "yjs";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { type DeleteSet, secretAction, type SecretAction } from "#shared/live/secretAction.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
-import { actionDocs, checkCopy, type DocMark, GuardRecords, markAfter, readMark, roomTook, tookDocs } from "./guard.ts";
+import { actionDocs, checkCopy, type DocMark, GuardRecords, markAfter, readMark, tookDocs } from "./guard.ts";
 import { collect, makeScratch, ROOM_ORIGIN, sameAsRoom, type Scratch } from "./scratch.ts";
+import { takeEdit } from "./take.ts";
 
 /*
  * A model of real tabs editing one DM's page through a room, for the tests
@@ -833,14 +834,9 @@ export class World {
       roomWrote = rewriteBlock(bodyScratch, fix);
       if (roomWrote) this.log.push(`room rewrites block ${fix} of tab ${tab.id - 1}'s edit ${msg.n}`);
     }
-    const relayParts: Array<{ doc: string; update: Uint8Array }> = [];
-    for (const p of parts) {
-      collect(p.scratch);
-      const update = Y.encodeStateAsUpdate(p.scratch.ydoc, Y.encodeStateVector(p.room!));
-      Y.applyUpdate(p.room!, update);
-      roomTook(p.room!, p.update);
-      relayParts.push({ doc: p.doc, update });
-    }
+    for (const p of parts) collect(p.scratch);
+    // The relay sends what the take gave back, as the wiring does, never a read of the room's documents after it.
+    const relayParts = takeEdit(parts.map((p) => ({ doc: p.doc, room: p.room!, scratch: p.scratch, update: p.update }))).map(({ doc, updates }) => ({ doc, update: Y.mergeUpdates(updates) }));
     const addedStates: Array<{ id: string; state: Uint8Array }> = [];
     for (const a of added) {
       const scratch = scratches.get(a.id)!;
