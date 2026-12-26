@@ -32,6 +32,9 @@ export const HANG = KIND_SIZES.hang;
 /** A plus is painted this far inside its own 16 px box, so what starts with one hangs by it as well. */
 export const SIGN_INSET = 3;
 
+/** A sign beside a button's words is drawn this large. */
+export const SIGN = 16;
+
 /** An icon that is a control by itself is drawn this large. */
 export const ICON_ALONE = 18;
 

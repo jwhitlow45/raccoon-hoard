@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { useTooltip } from "../editor/useTooltip.tsx";
-import { clicks, drawn, ICON_ALONE, kindName, kinds, stateOf } from "../lib/kinds.ts";
+import { clicks, drawn, ICON_ALONE, kindName, kinds, SIGN, stateOf } from "../lib/kinds.ts";
 import { space, touch } from "../lib/theme.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { Words } from "./Words.tsx";
@@ -23,9 +23,11 @@ export const pastEdge = (icon: IconName, hang: number): number => Math.min(space
  * press, since a phone has no hover. At the end of a line it hangs, so that
  * its drawing and not its target stands on the column's edge.
  *
- * `asks` is the question shown in the icon's place while the next tap acts
- * (AskTwice.tsx). A Remove asks in its own red, and any other kind as an
- * Act, whose box says that the words are a button.
+ * `asks` is the question shown while the next tap acts (AskTwice.tsx). A
+ * Remove asks in its own red and keeps its icon before the words, as any
+ * red button has one. Any other kind asks as an Act, whose box says that the
+ * words are a button, and without its icon, since a cross beside a question
+ * reads as No.
  */
 export function IconButton({
   icon,
@@ -42,7 +44,8 @@ export function IconButton({
 }: Omit<ButtonHTMLAttributes<HTMLButtonElement>, "aria-label"> & { icon: IconName; label: string; kind?: "act" | "remove" | "leave" | "open"; hangs?: boolean; asks?: string | null; children?: ReactNode; ref?: Ref<HTMLButtonElement> }) {
   const tooltip = useTooltip(label, false);
   const own = kinds[`${kind}Icon`];
-  const look = asks !== null && kind !== "remove" ? kinds.act : own;
+  const removes = kind === "remove";
+  const look = asks !== null && !removes ? kinds.act : own;
   const busy = rest["aria-busy"] === true;
   return (
     <>
@@ -58,11 +61,12 @@ export function IconButton({
           onBlur?.(e);
         }}
         onClick={clicks(disabled || busy, onClick)}
-        {...drawn(look, stateOf({ off: disabled, busy, armed: asks !== null, chosen: rest["aria-expanded"] === true }), { width: touch, marginRight: hangs ? -pastEdge(icon, look.hang) : 0, ...style })}
+        {...drawn(look, stateOf({ off: disabled, busy, armed: asks !== null, chosen: rest["aria-expanded"] === true }), { width: touch, gap: space(2), marginRight: hangs ? -pastEdge(icon, look.hang) : 0, ...style })}
         // Its own name also while it asks as an Act, whose words wrap in a layout under 320 px (globals.css), here into the icon's 44 px.
         data-kind={kindName(own)}
       >
-        {asks === null ? <Icon name={icon} size={ICON_ALONE} /> : <Words>{asks}</Words>}
+        {(asks === null || removes) && <Icon name={icon} size={asks === null ? ICON_ALONE : SIGN} />}
+        {asks !== null && <Words>{asks}</Words>}
         {children}
       </button>
       {asks === null && tooltip.tip}

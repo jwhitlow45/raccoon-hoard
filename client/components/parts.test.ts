@@ -163,7 +163,9 @@ describe("AskTwice", () => {
     assert.equal(button?.attributes["aria-label"], "Remove Tide Wardens from Factions");
     assert.ok(markup.includes(CROSS) && !markup.includes(BIN));
     assert.equal(button.style.color, color.text);
-    const [asking] = tags(html(IconButton, { icon: "close", label: "Remove Tide Wardens from Factions", kind: "leave", asks: "Remove?" }), "button");
+    const question = html(IconButton, { icon: "close", label: "Remove Tide Wardens from Factions", kind: "leave", asks: "Remove?" });
+    assert.ok(!question.includes(CROSS), "a cross beside a question reads as No");
+    const [asking] = tags(question, "button");
     assert.equal(asking?.words, "Remove?");
     assert.equal(asking.attributes["data-kind"], "leaveIcon", "an Act's words would wrap into the icon's 44 px in a small layout");
     assert.equal(asking.style["border-color"], color.controlBorder);
@@ -172,12 +174,12 @@ describe("AskTwice", () => {
 });
 
 describe("an IconButton that asks", () => {
-  test("shows its question in the icon's place and keeps its name", () => {
+  test("shows its question after its bin and keeps its name", () => {
     const markup = html(IconButton, { icon: "trash-2", label: "Remove Ash from Other names", kind: "remove", asks: "Remove?" });
     const [button] = tags(markup, "button");
     assert.equal(button?.words, "Remove?");
     assert.equal(button.attributes["aria-label"], "Remove Ash from Other names");
-    assert.ok(!markup.includes(BIN));
+    assert.ok(markup.indexOf(BIN) !== -1 && markup.indexOf(BIN) < markup.indexOf("Remove?</span>"));
   });
 });
 
