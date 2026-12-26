@@ -22,8 +22,12 @@ import * as Y from "yjs";
  * walk is the tab's own time.
  *
  * The same applies also run against a clock (D-261225-38): each item Yjs
- * integrates or deletes first looks at it, and the apply throws
- * `ApplyPastClock` once it has spent its share of the thread's CPU time.
+ * integrates or deletes, and each pair of structs it joins, first looks
+ * at it, and the apply throws `ApplyPastClock` once it has spent its share
+ * of the thread's CPU time. The joins count since a scratch's `collect()`
+ * and the end of every transaction join deleted neighbors with a splice of
+ * the struct array each, which cost a collect 0.2 to 3 seconds on a 6-byte
+ * edit (EDIT-FABLE-27, EDIT-OPUS-25). Several applies may share one clock.
  * The count above stops the shapes known to be costly early and exactly,
  * the clock any shape not known yet, as every new look at Yjs's inside
  * found another (EDIT-OPUS-13 to -20). Rejected: a worker with a time
@@ -75,8 +79,25 @@ export class ApplyPastClock extends Error {
 
 let budget: { left: number } | null = null;
 
-/** The running apply's clock: the thread's CPU time at its start, its limit, and the time on `performance.now()` before which the limit cannot have passed. */
-let watch: { from: number; ms: number; until: number } | null = null;
+/**
+ * A clock of the thread's CPU time, from its making: its limit, and the
+ * time on `performance.now()` before which the limit cannot have passed.
+ * Each apply given it spends from what the ones before left.
+ */
+export class ApplyClock {
+  readonly from: number;
+  readonly ms: number;
+  until: number;
+
+  constructor(ms: number = APPLY_CPU_MS) {
+    this.from = threadMs();
+    this.ms = ms;
+    this.until = performance.now() + ms;
+  }
+}
+
+/** The running apply's clock. */
+let watch: ApplyClock | null = null;
 
 const integrate = Y.Item.prototype.integrate;
 Y.Item.prototype.integrate = function (this: Y.Item, transaction: Y.Transaction, offset: number): void {
@@ -91,26 +112,52 @@ Y.Item.prototype.delete = function (this: Y.Item, transaction: Y.Transaction): v
   deleteItem.call(this, transaction);
 };
 
+const mergeItem = Y.Item.prototype.mergeWith;
+Y.Item.prototype.mergeWith = function (this: Y.Item, right: Y.Item): boolean {
+  if (watch !== null) look(watch);
+  return mergeItem.call(this, right);
+};
+
+const mergeGc = Y.GC.prototype.mergeWith;
+Y.GC.prototype.mergeWith = function (this: Y.GC, right: Y.GC): boolean {
+  if (watch !== null) look(watch);
+  return mergeGc.call(this, right);
+};
+
 /**
  * Applies an update with at most `steps` items walked in Yjs's conflict
- * loop and at most `ms` of the thread's CPU time, or no clock for null,
- * and answers how many steps it counted. Throws `ConflictsPastBound` or
- * `ApplyPastClock` past them, the document then half applied and fit only
- * to be thrown away, and whatever Yjs throws.
+ * loop and at most `clock`'s CPU time, a clock of its own for a number of
+ * milliseconds, or no clock for null, and answers how many steps it
+ * counted. Throws `ConflictsPastBound` or `ApplyPastClock` past them, the
+ * document then half applied and fit only to be thrown away, and whatever
+ * Yjs throws.
  */
-export function boundedApply(ydoc: Y.Doc, update: Uint8Array, steps: number = CONFLICT_STEPS, ms: number | null = APPLY_CPU_MS): number {
+export function boundedApply(ydoc: Y.Doc, update: Uint8Array, steps: number = CONFLICT_STEPS, clock: ApplyClock | number | null = APPLY_CPU_MS): number {
   const outerBudget = budget;
-  const outerWatch = watch;
   const mine = { left: steps };
   budget = mine;
-  watch = ms === null ? null : { from: threadMs(), ms, until: performance.now() + ms };
   try {
-    Y.applyUpdate(ydoc, update);
+    clocked(clock, () => Y.applyUpdate(ydoc, update));
   } finally {
     budget = outerBudget;
-    watch = outerWatch;
   }
   return steps - mine.left;
+}
+
+/**
+ * Runs `work` against `clock`, as an apply runs, a clock of its own for a
+ * number of milliseconds, or none for null. Throws `ApplyPastClock` once an
+ * item it integrates or deletes, or a pair of structs it joins, finds the
+ * time spent.
+ */
+export function clocked<T>(clock: ApplyClock | number | null, work: () => T): T {
+  const outer = watch;
+  watch = typeof clock === "number" ? new ApplyClock(clock) : clock;
+  try {
+    return work();
+  } finally {
+    watch = outer;
+  }
 }
 
 function threadMs(): number {
@@ -124,7 +171,7 @@ function threadMs(): number {
  * clock says it could be up, and a machine too busy to give the apply its
  * time refuses nothing: it only waits longer for the next look.
  */
-function look(w: { from: number; ms: number; until: number }): void {
+function look(w: ApplyClock): void {
   if (performance.now() < w.until) return;
   const used = threadMs() - w.from;
   if (used > w.ms) throw new ApplyPastClock();

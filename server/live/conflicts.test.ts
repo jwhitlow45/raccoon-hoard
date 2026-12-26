@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 import * as Y from "yjs";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
 import { ApplyPastClock, boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
-import { makeScratch, type ScratchMade } from "./scratch.ts";
+import { collect, makeScratch, type ScratchMade } from "./scratch.ts";
 
 /**
  * The bound on Yjs's conflict loop (docs/design/m5-coediting.md, section
@@ -287,5 +287,49 @@ describe("the clock inside the apply", () => {
     made.scratch.ydoc.destroy();
     assert.equal(answer(makeScratch(small, big, 2 ** 30, { ms: 1 })), "invalid");
     assert.equal(answer(makeScratch(small, big, 2 ** 30, { ms: 1, built: true })), "invalid");
+  });
+
+  test("stops a scratch's collect whose joins of deleted structs pass the clock, though it integrates and deletes nothing (EDIT-FABLE-27, EDIT-OPUS-25)", () => {
+    // 4,000 two-letter structs, each with its first letter deleted, before a tail of 20,000 one-letter ones. The edit
+    // deletes each second letter, which joins its deleted neighbor at the collect with a splice of the array each.
+    const tab = new Y.Doc();
+    tab.clientID = 7;
+    const text = new Y.XmlText();
+    tab.transact(() => {
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [text]);
+      tab.getXmlFragment(BODY_FRAGMENT).insert(0, [paragraph]);
+      for (let i = 0; i < 4_000; i++) text.insert(0, "ab");
+      for (let i = 0; i < 20_000; i++) text.insert(0, "x");
+    });
+    const room = new Y.Doc();
+    Y.applyUpdate(room, Y.encodeStateAsUpdate(tab));
+    const ranges = (from: number) => {
+      // No structs, then a delete set of client 7 alone.
+      const bytes = [0, 1, 7];
+      const varuint = (n: number) => {
+        for (; n > 127; n = Math.floor(n / 128)) bytes.push(128 | (n % 128));
+        bytes.push(n);
+      };
+      varuint(4_000);
+      for (let i = 0; i < 4_000; i++) {
+        varuint(from + 2 * i);
+        varuint(1);
+      }
+      return Uint8Array.from(bytes);
+    };
+    Y.applyUpdate(room, ranges(2));
+    const state = Y.encodeStateAsUpdate(room);
+    const scratch = () => {
+      const made = makeScratch(state, ranges(3), 2 ** 30);
+      assert.ok(made.ok, "the apply itself stays within its clock");
+      return made.scratch;
+    };
+    assert.throws(() => collect(scratch(), 2), ApplyPastClock);
+    const whole = scratch();
+    const before = process.threadCpuUsage();
+    collect(whole, null);
+    const spent = process.threadCpuUsage(before);
+    assert.ok((spent.user + spent.system) / 1000 > 10, "the collect alone spends well past that clock");
   });
 });
