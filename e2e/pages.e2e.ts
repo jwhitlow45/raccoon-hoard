@@ -531,7 +531,7 @@ describe("the breadcrumb", () => {
     }
   });
 
-  test("an answer that comes between Cancel and the page it goes back to opens nothing, says nothing and takes no focus, on New page and New campaign", async () => {
+  test("an answer that comes between Cancel and the page it goes back to opens nothing, says nothing and takes no focus, and a press in between sends nothing, on New page and New campaign", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
     type Held = { history: { go(by?: number): void }; History: { prototype: { go(by?: number): void } }; goesBack?: () => void; document: { activeElement: { textContent: string } | null } };
@@ -539,7 +539,7 @@ describe("the breadcrumb", () => {
       { from: `/c/${campaign.id}/people`, opener: "New person", form: `/c/${campaign.id}/pages/new?type=person`, create: "Create page", sends: `/api/campaigns/${campaign.id}/pages` },
       { from: "/campaigns", opener: "New campaign", form: "/campaigns/new", create: "Create campaign", sends: "/api/campaigns" },
     ]) {
-      for (const answer of ["made", "refused"] as const) {
+      for (const answer of ["made", "refused", "nothing sent before Cancel"] as const) {
         const { context, page } = await open(PHONE, from, dm);
         try {
           await page.getByRole("link", { name: opener, exact: true }).tap();
@@ -550,27 +550,43 @@ describe("the breadcrumb", () => {
           const held = new Promise<void>((go) => (release = go));
           let sent = () => {};
           const asked = new Promise<void>((go) => (sent = go));
+          let requests = 0;
           await page.route(server.origin + sends, async (route) => {
             if (route.request().method() !== "POST") return route.fallback();
+            requests++;
             sent();
             await held;
             await (answer === "made" ? route.continue() : route.fulfill({ status: 500, json: { error: "internal" } }));
           });
-          await page.getByRole("button", { name: create }).tap();
-          await asked;
+          const makes = page.getByRole("button", { name: create });
+          const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+          const late = answer === "nothing sent before Cancel";
+          if (!late) {
+            await makes.tap();
+            await asked;
+          }
           // The browser's step back waits, as it does on a slow device.
           await page.evaluate(() => {
             const w = globalThis as unknown as Held;
             w.history.go = (by) => (w.goesBack = () => w.History.prototype.go.call(w.history, by));
           });
-          await page.getByRole("button", { name: "Cancel", exact: true }).tap();
+          await cancel.tap();
           await waitFor("the step back asked for", () => page.evaluate(() => (globalThis as unknown as Held).goesBack !== undefined || null));
           const card = page.locator("form");
           const before = [await card.innerText(), await page.evaluate(() => (globalThis as unknown as Held).document.activeElement?.textContent)];
-          const answered = page.waitForResponse((res) => res.request().method() === "POST" && res.url() === server.origin + sends);
-          release();
-          await answered;
+          if (late) {
+            // The form is left, so neither its button nor Enter in its field sends anything.
+            await sleep(600);
+            await makes.tap();
+            await name.press("Enter");
+            await cancel.focus();
+          } else {
+            const answered = page.waitForResponse((res) => res.request().method() === "POST" && res.url() === server.origin + sends);
+            release();
+            await answered;
+          }
           await sleep(300);
+          assert.equal(requests, late ? 0 : 1, `${create}, ${answer}`);
           assert.equal(page.url(), server.origin + form, `${create}, ${answer}: still on the way back`);
           assert.deepEqual([await card.innerText(), await page.evaluate(() => (globalThis as unknown as Held).document.activeElement?.textContent)], before, `${create}, ${answer}`);
           await page.evaluate(() => (globalThis as unknown as Held).goesBack!());

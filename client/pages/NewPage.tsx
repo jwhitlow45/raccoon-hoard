@@ -35,7 +35,7 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
   const [stopped, setStopped] = useState(false);
   const titleRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
-  // As on New campaign: an answer that comes after the person left the form neither takes them to the page nor says anything.
+  // As on New campaign: once the person left the form it sends nothing more, and an answer neither takes them to the page nor says anything.
   const shown = useRef(false);
   useEffect(() => {
     shown.current = true;
@@ -46,7 +46,7 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (busy || stopped || binding.status !== "bound") return;
+    if (busy || stopped || !shown.current || binding.status !== "bound") return;
     setBusy(true);
     setError(null);
     const page = await makePage(
@@ -61,15 +61,16 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
       },
       retry,
     );
+    if (!shown.current) return;
     setBusy(false);
     if (page === "stopped") setStopped(true);
-    else if (page && shown.current) {
+    else if (page) {
       pageMade(page.id);
       openAfterPress(pagePath(campaign.id, page.id));
     }
   }
 
-  /** Leaves the form at once, since the browser's step back takes a moment, in which the answer may come. */
+  /** Leaves the form at once, since the browser's step back takes a moment, in which an answer or another press may come. */
   function leave() {
     shown.current = false;
     backAfterPress(sectionPath(campaign.id, startType === null ? HOME : sectionOfType(startType)));

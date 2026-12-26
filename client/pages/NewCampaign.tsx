@@ -29,7 +29,7 @@ export function NewCampaign({ narrow }: { narrow: boolean }) {
   const [error, setError] = useState<FormError | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
-  // Whether this visit to the form is still on screen, so an answer that lands after the person left it opens nothing and says nothing.
+  // Whether this visit to the form is still on screen: once the person left it, it sends nothing more, and an answer opens nothing and says nothing.
   const shown = useRef(false);
   useEffect(() => {
     shown.current = true;
@@ -41,7 +41,7 @@ export function NewCampaign({ narrow }: { narrow: boolean }) {
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (busy || !shown.current) return;
     const problem = campaignNameProblem(name);
     if (problem !== null) {
       setError({ field: "campaignName", text: nameProblemWords(problem) });
@@ -65,7 +65,7 @@ export function NewCampaign({ narrow }: { narrow: boolean }) {
     }
   }
 
-  /** Leaves the form at once, since the browser's step back takes a moment, in which the answer may come. */
+  /** Leaves the form at once, since the browser's step back takes a moment, in which an answer or another press may come. */
   function leave() {
     shown.current = false;
     backAfterPress("/campaigns");
