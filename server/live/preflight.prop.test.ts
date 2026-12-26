@@ -26,7 +26,8 @@ function decoded(update: Uint8Array): Counted {
   const { structs, ds } = Y.decodeUpdate(update);
   let ranges = 0;
   for (const items of ds.clients.values()) ranges += items.length;
-  return { ok: true, structs: structs.length, ranges };
+  // Each plain value counts as a struct of its own (EDIT-OPUS-14).
+  return { ok: true, structs: structs.reduce((n, s) => n + (s instanceof Y.Item && s.content instanceof Y.ContentAny ? s.content.arr.length : 1), 0), ranges };
 }
 
 function texts(parent: Y.XmlFragment | Y.XmlElement): Y.XmlText[] {
@@ -223,7 +224,11 @@ const plain: fc.Arbitrary<number[]> = fc.letrec<{ value: number[] }>((tie) => ({
   ),
 })).value;
 
-type Part = { bytes: number[]; allowed: boolean };
+/** A struct's bytes, whether the walk allows it, and the structs the preflight counts for it: one, or one for each plain value. */
+type Part = { bytes: number[]; allowed: boolean; counts?: number };
+
+/** A format's key: marks of the schema, and keys it lacks (EDIT-OPUS-17). */
+const formatKey = fc.constantFrom("bold", "link", "pageLink", "", "a", "level", "Bold", "bold--1").map((k) => ({ key: k, bytes: str(k), mark: Object.hasOwn(editorSchema.marks, k) }));
 
 /** An item's content by its ref, and whether the walk allows it: never at length 0 (EDIT-OPUS-5). */
 const content: fc.Arbitrary<Part & { ref: number }> = fc.oneof(
@@ -232,9 +237,9 @@ const content: fc.Arbitrary<Part & { ref: number }> = fc.oneof(
   fc.uint8Array({ maxLength: 4 }).map((b) => ({ ref: 3, bytes: [...varuint(b.length), ...b], allowed: false })),
   word.map((w) => ({ ref: 4, bytes: w, allowed: w[0] !== 0 })),
   json.map((j) => ({ ref: 5, bytes: j, allowed: false })),
-  fc.tuple(word, json).map(([k, j]) => ({ ref: 6, bytes: [...k, ...j], allowed: true })),
+  fc.tuple(formatKey, json).map(([k, j]) => ({ ref: 6, bytes: [...k.bytes, ...j], allowed: k.mark })),
   fc.tuple(fc.integer({ min: 0, max: 7 }), word).map(([type, k]) => ({ ref: 7, bytes: type === 3 || type === 5 ? [type, ...k] : [type], allowed: type === 3 || type === 6 })),
-  fc.array(plain, { maxLength: 3 }).map((vs) => ({ ref: 8, bytes: [...varuint(vs.length), ...vs.flat()], allowed: vs.length > 0 })),
+  fc.array(plain, { maxLength: 3 }).map((vs) => ({ ref: 8, bytes: [...varuint(vs.length), ...vs.flat()], allowed: vs.length > 0, counts: vs.length })),
   fc.tuple(word, plain).map(([guid, opts]) => ({ ref: 9, bytes: [...guid, ...opts], allowed: false })),
 );
 
@@ -250,7 +255,7 @@ const struct: fc.Arbitrary<Part> = fc.oneof(
       if (sub) bytes.push(...subKey);
     }
     bytes.push(...c.bytes);
-    return { bytes, allowed: c.allowed };
+    return { bytes, allowed: c.allowed, counts: c.counts };
   }),
 );
 
@@ -270,7 +275,7 @@ const written = fc
       bytes.push(...varuint(parts.length), ...varuint(client), ...varuint(clock));
       for (const part of parts) bytes.push(...part.bytes);
       allowed &&= parts.every((part) => part.allowed);
-      structs += parts.length;
+      structs += parts.reduce((n, part) => n + (part.counts ?? 1), 0);
       if (parts.length === 0) empty++;
     }
     bytes.push(...varuint(deletes.length));
