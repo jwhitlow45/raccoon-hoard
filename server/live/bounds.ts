@@ -61,10 +61,12 @@ export const WEIGH_NODES_MAX = 2 * BODY_MAX_NODES;
 /**
  * The most handles an edit's parts may hold together before the
  * corrections, each counted once in each part it stands in (ruling 126).
- * No two parts share a handle after the corrections, so a document holds
- * at most 500 such pairs, and the room and the edit together twice that.
+ * A document holds at most 500 handles, and the body may share each with
+ * one secret, though no two secrets share one, so its parts count 1,000
+ * at most, and the room's text and an honest edit together twice that
+ * (EDIT-OPUS-42).
  */
-export const WEIGH_HANDLES_MAX = 1_000;
+export const WEIGH_HANDLES_MAX = 2_000;
 /** The most images an edit's parts may hold together before the corrections, twice a body's bound (EDIT-FABLE-40, ruling 126). */
 export const WEIGH_IMAGES_MAX = 2 * BODY_MAX_IMAGES;
 
@@ -86,9 +88,9 @@ export function editCount(): EditCount {
  * limits are twice a part's own bounds, the bytes twice `before`'s for a
  * part already past its bound. Its handles and images go into `count`,
  * the edit's own, which the caller gives each part of the edit in turn,
- * with no default: 1,000 handles and 200 images for the whole edit, each
+ * with no default: 2,000 handles and 200 images for the whole edit, each
  * handle counted once in each part it stands in. A renewal that reaches
- * every secret then reads 1,000 handles at most, where a count of each
+ * every secret then reads 2,000 handles at most, where a count of each
  * part alone let 101 parts bring 101,000 (EDIT-FABLE-40, ruling 126). An
  * honest edit the corrections would bring back inside its bounds is never
  * stopped here. Past a limit it answers what `checkPart()` answers past the bound:
