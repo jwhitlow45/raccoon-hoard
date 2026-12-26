@@ -1467,6 +1467,45 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
     }
   });
 
+  test("an older answer of the campaign, as a Player's or that it is gone, takes no value a tab kept once a newer one is its DM's (NL-09)", async () => {
+    const w = await shared(LAPTOP);
+    const { context, page } = await open(LAPTOP, `/c/${w.id}/pages/${w.lio.id}`, w.dm);
+    try {
+      await keepsNone(context, page);
+      await page.getByRole("complementary", { name: "Properties" }).getByLabel(/^Class and level, (only you|shared with)/).fill("Duelist 4");
+      await w.setFor(w.cass, "class", "party");
+      await page.getByRole("navigation").getByRole("link", { name: "Characters" }).first().click();
+      const waits = page.getByRole("link", { name: "1 page not saved" });
+      await waits.waitFor();
+      const ofCampaign = (at: { url(): string }) => new URL(at.url()).pathname === `/api/campaigns/${w.id}`;
+      for (const gone of [false, true]) {
+        const hold = Promise.withResolvers<void>();
+        await page.route(
+          `**/api/campaigns/${w.id}`,
+          async (route) => {
+            const response = await route.fetch();
+            await hold.promise;
+            await route.fulfill(gone ? { status: 404, json: { error: "not_found" } } : { response, json: { ...((await response.json()) as object), role: "player" } });
+          },
+          { times: 1 },
+        );
+        const older = page.waitForRequest(ofCampaign);
+        await shownAgain(page);
+        await older;
+        const newer = page.waitForResponse(ofCampaign);
+        await shownAgain(page);
+        assert.equal(((await (await newer).json()) as { role: string }).role, "dm");
+        const late = page.waitForResponse(ofCampaign);
+        hold.resolve();
+        await (await late).finished();
+        await draws(page);
+        assert.equal(await waits.count(), 1, `${gone}`);
+      }
+    } finally {
+      await done(context);
+    }
+  });
+
   test("a text whose field is gone from a Player's own page is there once the page is left and opened again, in a tab that can keep no copy (WYS-SOL-10)", async () => {
     const w = await shared(LAPTOP);
     const own = await newPage(w.bree, w.id, "character", "Bree's Wren");

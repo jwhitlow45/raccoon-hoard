@@ -59,18 +59,19 @@ export function useCampaign(id: string, pathname: string, stopped = false): { vi
     return next.n;
   }, [id]);
 
-  /** Request `n`'s answer, for a request made under the sign-in `since`, previewed or not. */
+  /** Request `n`'s answer, for a request made under the sign-in `since`, previewed or not. Answers whether it was taken: one older than the answer shown was not (NL-09). */
   const settle = useCallback(
-    (n: number, since: number, answer: Answer, previewed = false) => {
+    (n: number, since: number, answer: Answer, previewed = false): boolean => {
       // An answer from before a sign-in or sign-out is about an account no longer on screen.
-      if (!mounted.current || halted.current || since !== sessionGeneration() || !current.current) return;
+      if (!mounted.current || halted.current || since !== sessionGeneration() || !current.current) return false;
       const after = answered(current.current, id, n, answer);
-      if (after === current.current) return;
+      if (after === current.current) return false;
       current.current = after;
       setState(after);
-      if (previewed) return;
+      if (previewed) return true;
       if ("ok" in answer) rememberCampaign(answer.ok.campaign.id);
       else if ("gone" in answer) forgetCampaign(id.toLowerCase());
+      return true;
     },
     [id],
   );
@@ -89,16 +90,15 @@ export function useCampaign(id: string, pathname: string, stopped = false): { vi
         // An account that is no DM here any more loses its copies of the campaign's DM pages, whatever they hold, and
         // keeps its own only-me pages' (docs/design/m4-audiences.md, section 5.7, D-261206-42). A previewed answer names
         // the viewer's role, not the DM's (OPUS-27).
-        if (!previewed && stands(fence)) typedAs(id, ok.role);
-        if (!previewed && ok.role !== "dm") forgetDmCopies(id, fence);
-        settle(n, since, { ok }, previewed);
+        if (!settle(n, since, { ok }, previewed) || previewed) return;
+        if (stands(fence)) typedAs(id, ok.role);
+        if (ok.role !== "dm") forgetDmCopies(id, fence);
       },
       (err: unknown) => {
         if (err instanceof ReadDropped) return;
         if (err instanceof ApiError && err.code === "no_session") signedOut(since);
         else if (err instanceof ApiError && err.code === "not_found") {
-          if (!previewed) forgetCopies({ campaign: id }, fence);
-          settle(n, since, { gone: true }, previewed);
+          if (settle(n, since, { gone: true }, previewed) && !previewed) forgetCopies({ campaign: id }, fence);
         } else settle(n, since, { error: err }, previewed);
       },
     );
@@ -127,8 +127,7 @@ export function useCampaign(id: string, pathname: string, stopped = false): { vi
       } catch (err) {
         if (err instanceof ApiError && err.code === "no_session") signedOut(since);
         else if (err instanceof ApiError && err.code === "not_found") {
-          forgetCopies({ campaign: id }, fence);
-          settle(n, since, { gone: true });
+          if (settle(n, since, { gone: true })) forgetCopies({ campaign: id }, fence);
         }
         // A DM made a Player, or the campaign archived by another DM, since the page last asked: ask again, so the page shows it.
         else if (err instanceof ApiError && (err.code === "dm_only" || err.code === "campaign_archived")) ask();
