@@ -1568,9 +1568,16 @@ function EditorSurface({
   }, [editor]);
   editorRef.current = editor;
   const online = useOnline();
-  // A save that starts to fail shows, and "once you're back online" goes as the connection is back.
-  const saveKind = barStatus?.kind ?? null;
-  useEffect(() => setOff(null), [saveKind, online]);
+  // A save that starts to fail shows. While its next try is under way the bar has nothing to say of it, which is no news.
+  const saveKind = barStatus?.kind;
+  const toldKind = useRef(saveKind);
+  useEffect(() => {
+    if (saveKind === undefined || saveKind === toldKind.current) return;
+    toldKind.current = saveKind;
+    setOff(null);
+  }, [saveKind]);
+  // "Once you're back online" goes as the connection is back.
+  useEffect(() => setOff(null), [online]);
   const barImage: BarImage | null =
     images.calls === null
       ? null

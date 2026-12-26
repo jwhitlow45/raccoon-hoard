@@ -160,6 +160,12 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
   const waits = state !== null && (textWaits(state) || saveStatus?.keeps === true);
   const autosave = state === null ? null : pageStatusLine(saveStatus, { writes: writing(state), waits });
   const barWords = barSays(autosave);
+  // A failure after a save that went through is news, though it may read as the one before it.
+  const saved = autosave?.words === EDITOR_WORDS.saved;
+  const [saves, setSaves] = useState(0);
+  useEffect(() => {
+    if (saved) setSaves((n) => n + 1);
+  }, [saved]);
   const statusLine = useRef<HTMLSpanElement>(null);
   const statusSeen = useInView(statusLine, barWords !== null);
   const wide = useWide();
@@ -628,7 +634,7 @@ export function PageView({ campaignId, pageId, role, archived, dmCount, narrow, 
               saveBody={(req, signal, after) => store.saveBody(req, signal, after)}
               beforeClose={(run) => store.beforeClose(run)}
               onStatus={setSaveStatus}
-              barStatus={autosave === null || barWords === null || statusSeen ? null : { words: barWords, warns: autosave.tone === "warning", kind: autosave.words }}
+              barStatus={autosave === null || barWords === null || statusSeen ? null : { words: barWords, warns: autosave.tone === "warning", kind: `${autosave.words} ${saves}` }}
               campaignMoved={retry}
               keepKey={keepKey}
               copies={!preview}

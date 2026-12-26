@@ -1540,116 +1540,140 @@ describe("the controls at every interface size", () => {
 
   test("a button of the text's bar that is off says why as it is pressed, also far down a page, where the line over the text is out of sight", async () => {
     const pages = `/api/campaigns/${world.campaign}/pages`;
-    const { page: made } = await post<{ page: { id: string } }>(server, world.dm, pages, { type: "lore", title: "Every berth" });
     const cell = (text: string) => ({ type: "tableCell", content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
     const doc = { type: "doc", content: [{ type: "table", content: Array.from({ length: 100 }, (_, i) => ({ type: "tableRow", content: [cell(`Berth ${i + 1}`)] })) }] };
-    await post(server, world.dm, `${pages}/${made.id}/body`, { baseRev: 0, saveId: crypto.randomUUID(), doc, newLinks: {} });
-    try {
-      for (const size of [PHONE, LAPTOP]) {
-        const { context, page } = await openContext(size);
-        try {
-          await useSession(context, server, world.dm);
-          await page.goto(`${server.origin}/c/${world.campaign}/pages/${made.id}`);
-          const bar = page.getByRole("toolbar", { name: "Formatting" });
-          const text = page.getByRole("textbox", { name: "Page text" });
-          // By force where the button is off, which Playwright would wait to come on.
-          const press = (what: Locator, force = false) => (size.phone ? what.tap({ force }) : what.click({ force }));
-          for (const [row, inSight] of [["Berth 1", true], ["Berth 90", false]] as const) {
-            await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
-            await press(text.getByText(row, { exact: true }));
-            await bar.getByRole("group", { name: "Table", exact: true }).waitFor();
-            await sleep(600);
-            for (const [button, why] of [["Add row below", "A table holds up to 100 rows."], ["Make secret", "Select some text first."]] as const) {
-              await press(bar.getByRole("button", { name: button, exact: true }), true);
-              const said = page.getByRole("status").filter({ hasText: why });
-              await said.waitFor();
-              if (inSight) assert.equal(await bar.locator("[data-bar-status]").count(), 0, `${size.width} px, ${button}: said once`);
-              else await bar.locator("[data-bar-status]", { hasText: why }).waitFor();
-            }
-            await shots.take(page, `look-says-why-${size.width}-${inSight ? "top" : "far"}`, { fullPage: false });
-            assert.equal(await text.locator("tr").count(), 100);
+    for (const size of [PHONE, LAPTOP]) {
+      // A page for each, since what is written on one is saved.
+      const { page: made } = await post<{ page: { id: string } }>(server, world.dm, pages, { type: "lore", title: "Every berth" });
+      await post(server, world.dm, `${pages}/${made.id}/body`, { baseRev: 0, saveId: crypto.randomUUID(), doc, newLinks: {} });
+      const { context, page } = await openContext(size);
+      try {
+        await useSession(context, server, world.dm);
+        await page.goto(`${server.origin}/c/${world.campaign}/pages/${made.id}`);
+        const bar = page.getByRole("toolbar", { name: "Formatting" });
+        const text = page.getByRole("textbox", { name: "Page text" });
+        // By force where the button is off, which Playwright would wait to come on.
+        const press = (what: Locator, force = false) => (size.phone ? what.tap({ force }) : what.click({ force }));
+        for (const [row, inSight] of [["Berth 1", true], ["Berth 90", false]] as const) {
+          await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
+          await press(text.getByText(row, { exact: true }));
+          await bar.getByRole("group", { name: "Table", exact: true }).waitFor();
+          await sleep(600);
+          for (const [button, why] of [["Add row below", "A table holds up to 100 rows."], ["Make secret", "Select some text first."]] as const) {
+            await press(bar.getByRole("button", { name: button, exact: true }), true);
+            const said = page.getByRole("status").filter({ hasText: why });
+            await said.waitFor();
+            if (inSight) assert.equal(await bar.locator("[data-bar-status]").count(), 0, `${size.width} px, ${button}: said once`);
+            else await bar.locator("[data-bar-status]", { hasText: why }).waitFor();
           }
-          if (size.phone) {
-            // By keys, whose focus is in the list: a line that is off leaves it on the dots, or the bar would go with it.
-            const dots = bar.getByRole("button", { name: "More for this table", exact: true });
-            const focused = () => page.evaluate(() => {
-              const { activeElement: at } = (globalThis as unknown as { document: { activeElement: { ariaLabel: string | null; textContent: string } | null } }).document;
-              return at?.ariaLabel ?? at?.textContent;
-            });
-            const off = bar.getByRole("button", { name: "Add row above", exact: true });
-            await dots.focus();
-            await page.keyboard.press("Enter");
-            await off.waitFor();
-            assert.equal(await off.evaluate((line) => (globalThis as unknown as { document: { getElementById(id: string): { textContent: string } | null } }).document.getElementById((line as unknown as { getAttribute(name: string): string | null }).getAttribute("aria-describedby") ?? "")?.textContent), "A table holds up to 100 rows.");
-            // Safari's Tab goes past buttons.
-            await off.focus();
-            await page.keyboard.press("Enter");
-            await off.waitFor({ state: "detached" });
-            await bar.locator("[data-bar-status]", { hasText: "A table holds up to 100 rows." }).waitFor();
-            assert.equal(await focused(), "More for this table");
-            await page.keyboard.press("Enter");
-            await off.waitFor();
-            await bar.getByRole("button", { name: "Add column left", exact: true }).focus();
-            await page.keyboard.press("Enter");
-            await waitFor("another column", async () => (await text.locator("tr").first().locator("td").count()) === 2 || null);
-            assert.equal(await focused(), "Page text", "a line that acts leaves the focus in the text");
-            await press(bar.getByRole("button", { name: "Make secret", exact: true }), true);
-            await bar.locator("[data-bar-status]", { hasText: "Select some text first." }).waitFor();
-          }
-          // Words said of no text chosen go once some is, while the line over the text stays as it was.
-          await page.keyboard.press("Shift+ArrowLeft");
-          await bar.locator("[data-bar-status]").waitFor({ state: "detached" });
-          assert.equal(await page.getByRole("status").filter({ hasText: "Select some text first." }).count(), 1);
-          // Offline the bar says where the text is, and an answer to a press comes before that.
-          await context.setOffline(true);
-          await page.keyboard.press("ArrowRight");
-          await page.keyboard.type(" x");
-          const says = bar.locator("[data-bar-status]");
-          await says.waitFor();
-          const save = await says.textContent();
-          await press(bar.getByRole("button", { name: "Image", exact: true }), true);
-          await waitFor(`${size.width} px: why Image is off`, async () => (await says.textContent()) === "You can add images once you're back online." || null);
-          await page.keyboard.press("ArrowLeft");
-          await waitFor(`${size.width} px: the words of the save again`, async () => (await says.textContent()) === save || null);
-          await press(bar.getByRole("button", { name: "Image", exact: true }), true);
-          await waitFor(`${size.width} px: why Image is off, said again`, async () => (await says.textContent()) !== save || null);
-          await page.keyboard.type("y");
-          await waitFor(`${size.width} px: the words of the save after a letter`, async () => (await says.textContent()) === save || null);
-          // It goes as the connection is back.
-          await press(bar.getByRole("button", { name: "Image", exact: true }), true);
-          await waitFor(`${size.width} px: why Image is off, the last time`, async () => (await says.textContent()) !== save || null);
-          await context.setOffline(false);
-          await says.waitFor({ state: "detached" });
-          if (size.phone) {
-            // A retry's seconds are no news, so the reason stays through them. A save that has failed for good is.
-            let status = 503;
-            await page.route("**/body", async (route) => {
-              if (status === 400) refusedHere.push(route.request().url());
-              await route.fulfill({ status, json: { error: status === 503 ? "busy" : "bad_request" } });
-            });
-            await page.keyboard.type("z");
-            const next = (seconds: number) => page.getByText(new RegExp(`Trying again in ${seconds} seconds`)).first().waitFor({ state: "attached" });
-            await next(4);
-            await press(bar.getByRole("button", { name: "Make secret", exact: true }), true);
-            await waitFor("why Make secret is off, during a countdown", async () => (await says.textContent()) === "Select some text first." || null);
-            await next(2);
-            assert.equal(await says.textContent(), "Select some text first.", "two seconds later");
-            status = 400;
-            const failed = "Not saved. The reason is at the top of the page.";
-            await waitFor("the save that failed for good", async () => (await says.textContent()) === failed || null);
-            // The connection's return ends the reason also where the words of the save are the same as before.
-            await context.setOffline(true);
-            await press(bar.getByRole("button", { name: "Image", exact: true }), true);
-            await waitFor("why Image is off, over a save that failed", async () => (await says.textContent()) === "You can add images once you're back online." || null);
-            await context.setOffline(false);
-            await waitFor("the save that failed, once back online", async () => (await says.textContent()) === failed || null);
-          }
-        } finally {
-          await context.close();
+          await shots.take(page, `look-says-why-${size.width}-${inSight ? "top" : "far"}`, { fullPage: false });
+          assert.equal(await text.locator("tr").count(), 100);
         }
+        if (size.phone) {
+          // By keys, whose focus is in the list: a line that is off leaves it on the dots, or the bar would go with it.
+          const dots = bar.getByRole("button", { name: "More for this table", exact: true });
+          const focused = () => page.evaluate(() => {
+            const { activeElement: at } = (globalThis as unknown as { document: { activeElement: { ariaLabel: string | null; textContent: string } | null } }).document;
+            return at?.ariaLabel ?? at?.textContent;
+          });
+          const off = bar.getByRole("button", { name: "Add row above", exact: true });
+          await dots.focus();
+          await page.keyboard.press("Enter");
+          await off.waitFor();
+          assert.equal(await off.evaluate((line) => (globalThis as unknown as { document: { getElementById(id: string): { textContent: string } | null } }).document.getElementById((line as unknown as { getAttribute(name: string): string | null }).getAttribute("aria-describedby") ?? "")?.textContent), "A table holds up to 100 rows.");
+          // Safari's Tab goes past buttons.
+          await off.focus();
+          await page.keyboard.press("Enter");
+          await off.waitFor({ state: "detached" });
+          await bar.locator("[data-bar-status]", { hasText: "A table holds up to 100 rows." }).waitFor();
+          assert.equal(await focused(), "More for this table");
+          await page.keyboard.press("Enter");
+          await off.waitFor();
+          await bar.getByRole("button", { name: "Add column left", exact: true }).focus();
+          await page.keyboard.press("Enter");
+          await waitFor("another column", async () => (await text.locator("tr").first().locator("td").count()) === 2 || null);
+          assert.equal(await focused(), "Page text", "a line that acts leaves the focus in the text");
+          await press(bar.getByRole("button", { name: "Make secret", exact: true }), true);
+          await bar.locator("[data-bar-status]", { hasText: "Select some text first." }).waitFor();
+        }
+        // Words said of no text chosen go once some is, while the line over the text stays as it was.
+        await page.keyboard.press("Shift+ArrowLeft");
+        await bar.locator("[data-bar-status]").waitFor({ state: "detached" });
+        assert.equal(await page.getByRole("status").filter({ hasText: "Select some text first." }).count(), 1);
+        // Offline the bar says where the text is, and an answer to a press comes before that.
+        await context.setOffline(true);
+        await page.keyboard.press("ArrowRight");
+        await page.keyboard.type(" x");
+        const says = bar.locator("[data-bar-status]");
+        await says.waitFor();
+        const save = await says.textContent();
+        await press(bar.getByRole("button", { name: "Image", exact: true }), true);
+        await waitFor(`${size.width} px: why Image is off`, async () => (await says.textContent()) === "You can add images once you're back online." || null);
+        await page.keyboard.press("ArrowLeft");
+        await waitFor(`${size.width} px: the words of the save again`, async () => (await says.textContent()) === save || null);
+        await press(bar.getByRole("button", { name: "Image", exact: true }), true);
+        await waitFor(`${size.width} px: why Image is off, said again`, async () => (await says.textContent()) !== save || null);
+        await page.keyboard.type("y");
+        await waitFor(`${size.width} px: the words of the save after a letter`, async () => (await says.textContent()) === save || null);
+        // It goes as the connection is back.
+        await press(bar.getByRole("button", { name: "Image", exact: true }), true);
+        await waitFor(`${size.width} px: why Image is off, the last time`, async () => (await says.textContent()) !== save || null);
+        await context.setOffline(false);
+        await says.waitFor({ state: "detached" });
+        if (size.phone) {
+          // A retry's seconds are no news, nor is the try itself, so the reason stays through them. A save that has failed for good is.
+          let status = 503;
+          let [asked, answer] = [0, () => {}];
+          let answered = Promise.resolve();
+          const hold = () => (answered = new Promise<void>((go) => (answer = go)));
+          await page.route("**/body", async (route) => {
+            asked++;
+            await answered;
+            if (status === 200) return route.continue();
+            if (status === 400) refusedHere.push(route.request().url());
+            await route.fulfill({ status, json: { error: status === 503 ? "busy" : "bad_request" } });
+          });
+          const next = (seconds: number) => page.getByText(new RegExp(`Trying again in ${seconds} seconds?`)).first().waitFor({ state: "attached" });
+          const why = "Select some text first.";
+          const pressedOff = async (what: string) => {
+            await press(bar.getByRole("button", { name: "Make secret", exact: true }), true);
+            await waitFor(`why Make secret is off, ${what}`, async () => (await says.textContent()) === why || null);
+          };
+          await page.keyboard.type("z");
+          await next(1);
+          hold();
+          await pressedOff("a second before the next try");
+          await waitFor("the next try", async () => asked === 2 || null);
+          await sleep(300);
+          assert.equal(await says.textContent(), why, "while the next try is under way");
+          answer();
+          await next(4);
+          assert.equal(await says.textContent(), why, "after it failed the same way");
+          await next(2);
+          assert.equal(await says.textContent(), why, "two seconds later");
+          // After a save that went through the same failure is news again.
+          status = 200;
+          await waitFor("saved", async () => (await page.locator("main").getByText("Saved", { exact: true }).count()) > 0 || null);
+          status = 503;
+          hold();
+          await page.keyboard.type("w");
+          await pressedOff("before the next letter's save fails");
+          answer();
+          await waitFor("the save that fails again", async () => /^Saving… Trying again/.test((await says.textContent()) ?? "") || null);
+          status = 400;
+          const failed = "Not saved. The reason is at the top of the page.";
+          await waitFor("the save that failed for good", async () => (await says.textContent()) === failed || null);
+          // The connection's return ends the reason also where the words of the save are the same as before.
+          await context.setOffline(true);
+          await press(bar.getByRole("button", { name: "Image", exact: true }), true);
+          await waitFor("why Image is off, over a save that failed", async () => (await says.textContent()) === "You can add images once you're back online." || null);
+          await context.setOffline(false);
+          await waitFor("the save that failed, once back online", async () => (await says.textContent()) === failed || null);
+        }
+      } finally {
+        await context.close();
+        await db.query("delete from pages where id = $1", [made.id]);
       }
-    } finally {
-      await db.query("delete from pages where id = $1", [made.id]);
     }
   });
 
