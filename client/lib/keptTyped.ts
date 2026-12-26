@@ -86,7 +86,7 @@ export function typedAs(campaign: string, role: Role | null): void {
   for (const [key, { page, drafts, stays }] of [...kept]) if (page.campaign === campaign) keepTyped(key, page, drafts, stays);
 }
 
-/** The device recorded the edits `recorded`, so those texts are its to keep, and no more this tab's. */
+/** The device recorded the edits `recorded`, or the page was read with them stored, so this tab keeps those texts no more. */
 export function recordedTyped(key: string, recorded: ReadonlySet<string>): void {
   const before = kept.get(key);
   if (before === undefined) return;

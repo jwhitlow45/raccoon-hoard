@@ -764,6 +764,43 @@ test("the read of a page left, answered once the page's next screen stands, brin
   }
 });
 
+test("a text whose answer was lost waits for no other screen once the read of the page left shows it stored, but a newer one does, and it stays if that read fails (NL-13)", async () => {
+  for (const part of PARTS) {
+    for (const [fails, newer] of [[false, false], [false, true], [true, false]] as const) {
+      const net = { lost: true };
+      const reads: NonNullable<Opts["reads"]> = [];
+      const server = new Server();
+      const before = server.stored[part];
+      const key = pageKey("c1", `stored-late-${part}-${fails}-${newer}`);
+      const s = await opened(server, { key, reads, lost: () => net.lost });
+      s.type(part, "alive");
+      s.save(part);
+      await settled();
+      net.lost = false;
+      s.read();
+      closeStore(key, s.store);
+      await settled();
+      assert.deepEqual([reads.length, typedLeft(key)?.fields], [1, { [keyOf(part)]: "alive" }]);
+      const next = newer ? await opened(server, { key }) : null;
+      next?.type(part, "missing");
+      reads[0]!(fails);
+      await settled();
+      const left = newer ? "missing" : fails ? "alive" : undefined;
+      assert.deepEqual([typedLeft(key)?.fields?.[keyOf(part)], typedUnsaved()], [left, left !== undefined], `${part} ${fails} ${newer}`);
+      next?.drop(part);
+      next?.store.end();
+      if (left === undefined) {
+        // Another DM puts back what stood before it, and the page opened again leaves theirs alone.
+        server.wrote(part, before);
+        const last = await opened(server, { key });
+        assert.deepEqual([last.writes.length, server.stored[part]], [0, before]);
+        last.store.end();
+      }
+      dropTyped(key);
+    }
+  }
+});
+
 test("a text the device records once its page was left is the device's alone from then on", async () => {
   for (const part of PARTS) {
     const server = new Server();

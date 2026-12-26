@@ -119,8 +119,8 @@ export type PageStoreDeps = {
    * This tab's memory of what the page's screens hold unsaved of a real
    * name or a value only some read, until the device recorded that very edit
    * (client/lib/keptTyped.ts): what the last screen left, which this one
-   * takes up, what this one holds, and the edits the device has recorded.
-   * Unset, as in a preview, nothing.
+   * takes up, what this one holds, and the edits the device has recorded or
+   * a read shows stored. Unset, as in a preview, nothing.
    */
   typed?: { left: () => CopyDrafts | null; keep: (drafts: CopyDrafts | null, page: { title: string; own: boolean }, ended: boolean) => void; recorded: (edits: ReadonlySet<string>) => void };
   /**
@@ -1068,6 +1068,8 @@ export class PageStore {
       for (const { part, valueAt } of outcome.properties.values?.parts ?? []) if (written.includes(part)) this.#wrote.add(partValue(part, valueAt));
     }
     this.#step({ type: "answer", id: op.id, outcome });
+    // A read that comes once this screen was closed and told no more may show a text of it stored after all (NL-13).
+    if ("page" in outcome) this.#deps.typed?.recorded(new Set(Object.values(this.#state.drafts).flatMap(({ state, edit }) => (state === "saved" ? [edit.id] : []))));
     if (!("error" in outcome) && Object.keys(typedOf(op)).length > 0) this.#deps.stored?.(typedOf(op));
     // A copy's properties held for the connection, or queued again after another device changed the Other names they
     // carried (M4-NAMES-BASE), still go, and their call waits for that answer. Queued again, they may be out already,
