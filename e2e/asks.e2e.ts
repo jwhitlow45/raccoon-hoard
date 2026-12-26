@@ -815,8 +815,7 @@ describe("a question that another DM's change leaves nothing to ask", () => {
 describe("what another person's change takes away", () => {
   type Click = { preventDefault(): void; stopImmediatePropagation(): void };
   type Button = El & { addEventListener(type: "click", heard: (e: Click) => void, capture: true): void };
-  type Placed = { parentElement: { style: { translate: string } } };
-  type Marked = { addEventListener(type: "scroll", heard: (e: Click) => void, capture: true): void; scrollBy(x: number, y: number): void; document: { querySelectorAll(selector: string): Iterable<Button>; elementFromPoint(x: number, y: number): El | null }; innerHeight: number; places: Map<Button, string>; heard: string[] };
+  type Marked = { document: { querySelectorAll(selector: string): Iterable<Button>; elementFromPoint(x: number, y: number): El | null }; innerHeight: number; places: Map<Button, string>; heard: string[] };
   /** Remembers where each control stands that a finger could hit, so one under a menu is new once the menu has gone. */
   const mark = (page: Page) =>
     page.evaluate(() => {
@@ -830,31 +829,27 @@ describe("what another person's change takes away", () => {
       );
     });
   /**
-   * The middle of each control in view that stands elsewhere than `mark()`
-   * found it, or that no finger could hit then, or with `still` of each
-   * that stands where it did. Each notes a press that reaches it, and does
-   * nothing by it.
+   * The middle of each control in view, and whether it stands elsewhere than
+   * `mark()` found it, or where no finger could hit it then. Each notes a
+   * press that reaches it, and does nothing by it.
    */
-  const controls = (page: Page, still: boolean, among = "button, a, select, input") =>
-    page.evaluate(({ still, among }) => {
+  const controls = (page: Page) =>
+    page.evaluate(() => {
       const w = globalThis as unknown as Marked;
-      return [...w.document.querySelectorAll(among)].flatMap((el) => {
+      return [...w.document.querySelectorAll("button, a, select, input")].flatMap((el) => {
         const box = el.getBoundingClientRect();
         const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-        if ((w.places.get(el) === JSON.stringify(box)) !== still || box.width === 0 || at.y < 0 || at.y > w.innerHeight || !el.contains(w.document.elementFromPoint(at.x, at.y))) return [];
+        if (box.width === 0 || at.y < 0 || at.y > w.innerHeight || !el.contains(w.document.elementFromPoint(at.x, at.y))) return [];
         const name = (el.getAttribute("aria-label") ?? el.textContent ?? el.tagName).slice(0, 40);
         el.addEventListener("click", (e) => {
           w.heard.push(name);
           e.preventDefault();
           e.stopImmediatePropagation();
         }, true);
-        return [{ name, at }];
+        return [{ name, at, moved: w.places.get(el) !== JSON.stringify(box) }];
       });
-    }, { still, among });
+    });
   const heard = (page: Page) => page.evaluate(() => (globalThis as unknown as Marked).heard.splice(0));
-
-  /** What stands over the page's changes, which no list around it guards. */
-  const STILL_THERE = "header button, header a, [aria-label='Page actions'], [aria-label^='Who sees this page']";
 
   type World = Awaited<ReturnType<typeof world>> & { ash: TestAccount };
   const pageOf = (w: World) => `/c/${w.id}/pages/${w.person}`;
@@ -869,8 +864,7 @@ describe("what another person's change takes away", () => {
     await api(dm, "POST", `${at}/cover`, { cover: { image: ((await sent.json()) as { image: { id: string } }).image.id, x: 0.5, y: 0.5, description: "" } });
   };
   const step = (page: Page) => page.getByRole("main").getByRole("group").filter({ has: page.getByRole("button", { name: "Cancel", exact: true }) }).last();
-  /** With `above`, the same change moves what stands above the step, and the step with it, before the page notes where anything stood. */
-  const CASES: { name: string; at(w: World): string; ready: (page: Page) => Promise<unknown>; opens(page: Page): Promise<Locator>; goes(w: World): Promise<unknown>; above?: true }[] = [
+  const CASES: { name: string; at(w: World): string; ready: (page: Page) => Promise<unknown>; opens(page: Page): Promise<Locator>; goes(w: World): Promise<unknown> }[] = [
     {
       name: "the alias's card",
       at: pageOf,
@@ -909,7 +903,6 @@ describe("what another person's change takes away", () => {
         return step(page);
       },
       goes: (w) => api(w.ash, "POST", `${w.id}/pages/${w.person}/body`, { baseRev: 1, saveId: randomUUID(), doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Ask Odo." }] }] }, newLinks: {} }),
-      above: true,
     },
     {
       name: "a trashed page's step",
@@ -944,7 +937,6 @@ describe("what another person's change takes away", () => {
         return step(page);
       },
       goes: async (w) => api(w.ash, "POST", `${w.id}/members/${await accountId(w.dm)}/role`, { role: "player" }),
-      above: true,
     },
     {
       name: "the menu of a page's cover",
@@ -980,64 +972,74 @@ describe("what another person's change takes away", () => {
           await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
           await opened.waitFor({ state: "detached" });
           await draws(page);
-          const under = await controls(page, false);
-          assert.ok(under.length > 0, "something came up");
-          for (const { at } of under) await tapAt(page, size, at);
+          const all = await controls(page);
+          const came = all.find(({ moved }) => moved);
+          assert.ok(came, "something came up");
+          for (const { at } of all) await tapAt(page, size, at);
           assert.deepEqual(await heard(page), [], "the finger was on its way to what stood there");
-          const stood = await controls(page, true, STILL_THERE);
-          for (const { at } of stood) await tapAt(page, size, at);
-          if (it.above) assert.deepEqual(await heard(page), [], "nobody can tell what moved");
-          else {
-            assert.ok(stood.length > 0, "something stood still");
-            assert.deepEqual(await heard(page), stood.map(({ name }) => name), "it was meant");
-          }
           await pastDoubleTap(page);
-          for (const { at } of (await controls(page, false)).slice(0, 1)) await tapAt(page, size, at);
-          assert.equal((await heard(page)).length, 1, "a moment later a press counts");
+          await tapAt(page, size, came.at);
+          assert.deepEqual(await heard(page), [came.name], "a moment later a press counts");
         } finally {
           await context.close();
         }
       });
 
-  /** What happens to a step that the page doesn't hear of before the step goes, and whether what stands still then takes a press. */
-  const UNHEARD: { name: string; does(step: Placed): void; counts: boolean }[] = [
-    { name: "that the page scrolled just before holds back no tap on what stood still", does: () => (globalThis as unknown as Marked).scrollBy(0, 20), counts: true },
-    { name: "that was shifted sideways as it went holds back every tap", does: (step) => (step.parentElement.style.translate = "8px"), counts: false },
-  ];
-  for (const { name, does, counts } of UNHEARD)
-    test(`a step ${name}`, async () => {
-      const w = await world();
-      const ash = await signedUpAccount(server, { email: newAddress("ash"), displayName: "Ash" });
-      await addMember(w.id, ash.email, "dm");
-      const it = CASES.find(({ name }) => name === "a value's step")!;
-      const { context, page } = await open(PHONE, w.dm, it.at({ ...w, ash }));
-      try {
-        await editorReady(page);
-        // Before the step hears of any scroll.
-        await page.evaluate(() => (globalThis as unknown as Marked).addEventListener("scroll", (e) => (globalThis as unknown as Marked).heard && e.stopImmediatePropagation(), true));
-        const opened = await it.opens(page);
-        await opened.waitFor();
-        await opened.scrollIntoViewIfNeeded();
-        await holdClock(page);
-        await pastDoubleTap(page);
-        await mark(page);
-        const was = await middle(opened);
-        await opened.evaluate(does as unknown as (step: unknown) => void);
-        const now = await middle(opened);
-        assert.deepEqual([was.x - now.x, was.y - now.y].map(Math.round), counts ? [0, 20] : [-8, 0]);
-        await mark(page);
-        await it.goes({ ...w, ash });
-        await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
-        await opened.waitFor({ state: "detached" });
-        await draws(page);
-        const stood = await controls(page, true, STILL_THERE);
-        assert.ok(stood.length > 0, "something stood still");
-        for (const { at } of stood) await tapAt(page, PHONE, at);
-        assert.deepEqual(await heard(page), counts ? stood.map(({ name }) => name) : []);
-      } finally {
-        await context.close();
-      }
+  /** A page whose value's step has just gone by itself, on a laptop, with the clock held. */
+  const valueStepGone = async (before: (page: Page) => Promise<unknown>) => {
+    const w = await world();
+    const ash = await signedUpAccount(server, { email: newAddress("ash"), displayName: "Ash" });
+    await addMember(w.id, ash.email, "dm");
+    const it = CASES.find(({ name }) => name === "a value's step")!;
+    const { context, page } = await open(LAPTOP, w.dm, it.at({ ...w, ash }));
+    await editorReady(page);
+    const opened = await it.opens(page);
+    await opened.waitFor();
+    await holdClock(page);
+    await mark(page);
+    await before(page);
+    await pastDoubleTap(page);
+    await it.goes({ ...w, ash });
+    await page.evaluate(() => (globalThis as unknown as { document: EventTarget }).document.dispatchEvent(new Event("visibilitychange")));
+    await opened.waitFor({ state: "detached" });
+    await draws(page);
+    return { context, page };
+  };
+
+  test("a step that goes holds back no key on what has the focus, also from a click", async () => {
+    const account = /^Account: /;
+    const { context, page } = await valueStepGone(async (page) => {
+      await controls(page);
+      await page.getByRole("button", { name: account }).click();
+      assert.match((await heard(page)).join(), account);
     });
+    try {
+      for (const key of ["Enter", "Space"]) {
+        await page.keyboard.press(key);
+        assert.match((await heard(page)).join(), account, key);
+      }
+      await page.getByRole("button", { name: account }).click();
+      assert.deepEqual(await heard(page), [], "still within the moment");
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a step that goes holds back no press on the page of the app that comes next", async () => {
+    const { context, page } = await valueStepGone(async (page) => page.getByRole("link", { name: "Members", exact: true }).focus());
+    try {
+      await page.keyboard.press("Enter");
+      const invite = page.getByRole("main").getByRole("button").first();
+      await invite.waitFor();
+      await draws(page);
+      const next = (await controls(page)).filter(({ moved }) => moved);
+      assert.ok(next.length > 0, "the next page's own controls");
+      for (const { at } of next) await tapAt(page, LAPTOP, at);
+      assert.deepEqual(await heard(page), next.map(({ name }) => name));
+    } finally {
+      await context.close();
+    }
+  });
 
   test("a step that goes behind a sheet holds back no tap on the sheet", async () => {
     const w = await world();

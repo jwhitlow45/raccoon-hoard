@@ -52,8 +52,9 @@ describe("whether a press landed on the list that hears it", () => {
 
 test("where the finger pressed is known until a key is pressed, whether or not the key makes a click (MEMBERS-FIRST-OPUS-6)", async () => {
   const heard = new Map<string, Array<(e: unknown) => void>>();
-  const globals = globalThis as { window?: unknown };
+  const globals = globalThis as { window?: unknown; location?: unknown };
   const had = globals.window;
+  globals.location = { pathname: "/" };
   globals.window = { addEventListener: (type: string, hears: (e: unknown) => void) => void heard.set(type, [...(heard.get(type) ?? []), hears]) };
   try {
     const { pressedPlace } = (await import(`./rowsInPlace.ts?${"keys"}`)) as typeof import("./rowsInPlace.ts");
@@ -66,5 +67,6 @@ test("where the finger pressed is known until a key is pressed, whether or not t
     assert.equal(pressedPlace(), null);
   } finally {
     globals.window = had;
+    delete globals.location;
   }
 });

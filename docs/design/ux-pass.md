@@ -260,12 +260,10 @@ something that can't be taken back. So:
   that nobody pressed for takes **Try again** away (WORDS-OPUS-9). Where a
   press took it away while that read was out, as **Cancel** in its step or
   another order of the list, nothing came by itself, and the next press
-  counts (WORDS-OPUS-12). Where a step, a card or a menu goes without a
-  press here, as once another DM took away what it asks about, a press is
-  held back where it stood and on what has moved since. What stood still
-  takes one at once, but where the same change shifted the step before it
-  went, which holds back every press on the page (`useGuardAsTaken()`,
-  D-261223-624).
+  counts (WORDS-OPUS-12). The page holds back every press by a finger or
+  the mouse too, and none by a key, where a step, a card or a menu goes
+  without one here, as once another DM took away what it asks about
+  (`useGuardAsTaken()`, D-261223-624).
 - A press leaves the field that had the focus as it goes down, and what the
   field does then can move the rows under it, as a new name does that goes on
   its list. The press would come up beside the button it went down on, and do

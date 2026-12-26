@@ -6,7 +6,7 @@ import { color, gap, leading, radius } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
 import { Foot } from "./Foot.tsx";
 import { breaksAnywhere } from "./Form.tsx";
-import { PRESSED, pressedPlace, useGuardAsTaken, WRITTEN } from "./rowsInPlace.ts";
+import { pressedPlace, useGuardAsTaken } from "./rowsInPlace.ts";
 
 /**
  * The step that asks before something goes for good or changes for others
@@ -19,7 +19,7 @@ import { PRESSED, pressedPlace, useGuardAsTaken, WRITTEN } from "./rowsInPlace.t
  * screen reader hears it. Whoever backs out gets the focus back on the
  * `opener`, and so does whoever has it in a step that goes by itself, as
  * once another tab or another DM took away what it asks about. For a
- * moment after that no press counts on what has moved
+ * moment after that no press by a finger or the mouse counts
  * (`useGuardAsTaken()`).
  *
  * `act` is the button that does it, `children` what else to choose or type
@@ -152,6 +152,10 @@ function roomAtEnd(step: HTMLElement, page: HTMLElement | null, room: number): v
   page.style.paddingBottom = ends.size === 0 ? "" : `${Math.max(...ends.values())}px`;
 }
 
+const PRESSED = "button, input, select, textarea, label, a";
+/** What comes after a step takes a press as well where it is text that is written in, by its lines, since the step may stand among them. */
+const WRITTEN = "[contenteditable='true'] :is(p, h1, h2, h3, img)";
+
 /** Scrolls the page until the step shows, with none of its controls where the finger is, nor of those after it. */
 function showStep(step: HTMLElement, finger: LayoutBox): void {
   const seen = window.visualViewport;
@@ -163,7 +167,6 @@ function showStep(step: HTMLElement, finger: LayoutBox): void {
     finger,
     step: layoutBox(step.getBoundingClientRect()),
     controls: boxes(step.querySelectorAll(PRESSED)),
-    // Text too, since the step may stand among its lines.
     after: boxes([...(page?.querySelectorAll(`${PRESSED}, ${WRITTEN}`) ?? [])].filter((el) => step.compareDocumentPosition(el) === Node.DOCUMENT_POSITION_FOLLOWING)).filter((box) => box.right > box.left),
     view: { top, bottom: top + inLayout(seen?.height ?? window.innerHeight) },
     room: inLayout(document.documentElement.scrollHeight - window.innerHeight - window.scrollY),
