@@ -8,7 +8,7 @@ import { relabelDoc } from "./labels.ts";
 import { applyLinks, linkRowsOf, linksRefused, planLabels, planLinks, refusedTargets, renameHandles, sharedWithKept, type LinkPlan, type LinkRow, type LinkSource } from "./links.ts";
 import { bodyRowTargets, projectConflict, projectKeptBodyState, WRITES_BY_ROLE } from "./project.ts";
 import { storeBytes, type PageDeps } from "./pages.ts";
-import { anchorsInState, buildAnchors, checkState, DELETED_SECRET_BYTES, deleteSecrets, documentSources, holdSecretsCap, ORDER_CHANGE_BYTES, planSecrets, STAMP_BYTES, storedAnchors, storedSecrets, writeOrderChanges, writeSecrets, type SecretPlan } from "./secrets.ts";
+import { anchorsInState, buildAnchors, checkState, DELETED_SECRET_BYTES, deleteSecrets, documentSources, holdSecretsCap, ORDER_CHANGE_BYTES, planSecrets, STAMP_BYTES, storedAnchors, storedSecrets, writeOrderChanges, writeSecrets, type RoomSecrets, type SecretPlan } from "./secrets.ts";
 import { contentTime } from "./time.ts";
 import { lockWriterRole, writerRole } from "./writer.ts";
 
@@ -43,6 +43,24 @@ type Actor = { account: string; campaign: string };
  * secrets **Delete secret** deleted.
  */
 export type BodySave = { baseRev: number; saveId: string; body: BodyJson; secrets: readonly CheckedSecret[]; newLinks: Readonly<Record<string, string>>; deleted: readonly string[] };
+
+/**
+ * A room's store as `storePage()` takes it beside its save
+ * (docs/design/m5-coediting.md, sections 1 and 5.8). The save is the
+ * room's: its base the revision the room loaded or last stored, its body
+ * and the secrets it writes converted from the room's documents after the
+ * store's corrections, a body it does not write as last stored, and the
+ * secrets the room deleted. Beside it, each document it writes with its
+ * state, the time each moves to, every secret's anchor and place as the
+ * room holds them, the history of each secret the room adds, and the
+ * documents a secret action in the store took blocks from.
+ */
+export type RoomWrite = RoomSecrets & {
+  /** The newest of `times`, which the store's order changes and deletion stamps take. */
+  at: string;
+  places: ReadonlyMap<string, { anchor: Uint8Array; at: number; place: number }>;
+  took: ReadonlySet<string>;
+};
 
 /**
  * What the save reads of its page before it writes. Never its text:
@@ -158,20 +176,52 @@ export async function saveBody(tx: Queryable, deps: PageDeps, actor: Actor, page
 }
 
 /**
+ * A room's store (docs/design/m5-coediting.md, section 5.8), as `actor`, in
+ * the save's order: the write right, the campaign's lock in shared mode
+ * and the role read again under it, the page under the policies with O,
+ * the archive and the trash, then the page's row locked, under which
+ * `prepare` runs the store's corrections and gives the save and the room's
+ * write, and then `storePage()`. Returns the revision the page now has.
+ * A save sent again never comes here: each store is the room's own.
+ */
+export async function storeRoomPage(tx: Queryable, deps: PageDeps, actor: Actor, pageId: string, prepare: () => Promise<{ save: BodySave; room: RoomWrite }>): Promise<number> {
+  await writerRole(tx, actor);
+  const { archived } = await lockWriterRole(tx, actor);
+  const page = await writablePage(tx, actor.campaign, pageId);
+  if (archived) throw new HttpError(409, "campaign_archived");
+  if (page.trashed) throw new HttpError(409, "page_in_trash");
+  await tx.query("select 1 from pages p where p.campaign_id = $1 and p.id = $2 for no key update", [actor.campaign, pageId]);
+  const { save, room } = await prepare();
+  return storePage(tx, deps, actor.campaign, pageId, page, save, room);
+}
+
+/**
  * The store of a page's body and secrets, once its caller has settled the
  * write right, the archive, the trash and a save sent again: from the
  * page's row lock and its revision to its counted bytes, in the order
  * `saveBody()` gives. Returns the revision the body now has. The edit
  * check names it `storePage()` (docs/design/m5-coediting.md, section 5.8).
+ *
+ * A room's store (`room`) takes its anchors and places from the room,
+ * writes each document's state with its count and keeps every history,
+ * writes only the parts whose JSON or state changed, moves a document's
+ * time to the later of its own and its last accepted change's, never the
+ * store's, keeps each deleted secret's ID with the store's revision, and
+ * gives the documents a secret action took that revision as their
+ * `secret_rev` in the same transaction. Its disk check reads the page's
+ * counted bytes once its rows are written, since its states are the
+ * room's and no stored row says how large they are.
  */
-export async function storePage(tx: Queryable, deps: PageDeps, campaignId: string, pageId: string, page: SavedPage, save: BodySave): Promise<number> {
+export async function storePage(tx: Queryable, deps: PageDeps, campaignId: string, pageId: string, page: SavedPage, save: BodySave, room: RoomWrite | null = null): Promise<number> {
   const locked = await tx.query<{ body_rev: number }>("select p.body_rev from pages p where p.campaign_id = $1 and p.id = $2 for no key update", [campaignId, pageId]);
   // A save from an older revision answers `409 page_changed` before the state it would leave is checked, since the
   // secrets stored since can put that state past a bound no edit of this save's document fixes.
   if (locked.rowCount !== 1 || locked.rows[0]?.body_rev !== save.baseRev) return whyNotSaved(tx, campaignId, pageId, save);
   // The save's one content time, read now that it holds the page, after any write it waited for (M4C4-SOL-03).
   const at = await contentTime(tx);
-  const { plan: secrets, renamed } = await planSave(tx, campaignId, pageId, page, save);
+  const { plan: secrets, renamed } = await planSave(tx, campaignId, pageId, page, save, room?.places ?? null);
+  // A room renews a handle two of its secrets share as its own correction, before it stores (section 5.7).
+  if (room !== null && renamed.size > 0) throw new Error("a room's store found a handle its corrections had not renewed");
   const held = { kept: new Set(secrets.kept), removed: new Set(secrets.removed) };
   // Who read the secrets the save deletes, read before they go, so their page time moves and no one else's does
   // (docs/design/m4-audiences.md, section 5.3, M4C2-SEC-05).
@@ -194,37 +244,86 @@ export async function storePage(tx: Queryable, deps: PageDeps, campaignId: strin
   const sources: LinkSource[] = documentSources(secrets.body, secrets.secrets.filter((s) => s.sent));
   const images = await planImages(tx, campaignId, pageId, page.ownerId, sources, held);
   const doc = JSON.stringify(secrets.body);
-  // Each secret's anchor is built for a page that holds or held a secret (D-261206-19), from the state checked above.
-  const anchors = secrets.secrets.length > 0 || secrets.removed.length > 0 ? await saveAnchors(tx, campaignId, pageId, doc, secrets) : null;
-  if (!(await deps.disk.free()) && (await grows(tx, campaignId, pageId, doc, secrets, plan, images))) throw new HttpError(507, "storage_full");
+  // Each secret's anchor is built for a page that holds or held a secret (D-261206-19), from the state checked above. A
+  // room's are its own.
+  const anchors = secrets.secrets.length === 0 && secrets.removed.length === 0 ? null : room !== null ? roomAnchors(room, secrets) : await saveAnchors(tx, campaignId, pageId, doc, secrets);
+  if (room === null && !(await deps.disk.free()) && (await grows(tx, campaignId, pageId, doc, secrets, plan, images))) throw new HttpError(507, "storage_full");
   // `updated_at` moves only when the public body changed, since a reader who reads none of the secrets reads nothing
   // else of the save (section 5.9). The comparisons read the row as it was. A body the save changes loses its state and
   // counts and takes a new history in the statement that writes its JSON, so no load takes a state older than its JSON
   // and a tab holding the old text hears that it changed (ROOMS-ASTRA-01), and one it leaves equal keeps them, so no reader of the body hears of a save that changed a secret alone (docs/design/m5-coediting.md,
   // section 1, D-261225-6).
+  // A room's store writes the body's state where it gives one, keeps its history and takes its last change's time.
+  const bodyState = room?.states.get("body");
   const saved = await tx.query<{ body_rev: number; text_bytes: number }>(
-    `update pages set body = $3::jsonb, body_rev = body_rev + 1, body_save = $4,
-                      body_ydoc = case when body = $3::jsonb then body_ydoc end, ydoc_id = case when body = $3::jsonb then ydoc_id else gen_random_uuid() end,
-                      ydoc_structs = case when body = $3::jsonb then ydoc_structs end,
-                      ydoc_build_structs = case when body = $3::jsonb then ydoc_build_structs end,
-                      updated_at = case when body = $3::jsonb then updated_at else $6::timestamptz end
-      where campaign_id = $1 and id = $2 and body_rev = $5 and trashed_at is null
-      returning body_rev, text_bytes`,
-    [campaignId, pageId, doc, save.saveId, save.baseRev, at],
+    room === null
+      ? `update pages set body = $3::jsonb, body_rev = body_rev + 1, body_save = $4,
+                          body_ydoc = case when body = $3::jsonb then body_ydoc end, ydoc_id = case when body = $3::jsonb then ydoc_id else gen_random_uuid() end,
+                          ydoc_structs = case when body = $3::jsonb then ydoc_structs end,
+                          ydoc_build_structs = case when body = $3::jsonb then ydoc_build_structs end,
+                          updated_at = case when body = $3::jsonb then updated_at else $6::timestamptz end
+          where campaign_id = $1 and id = $2 and body_rev = $5 and trashed_at is null
+          returning body_rev, text_bytes`
+      : `update pages set body = $3::jsonb, body_rev = body_rev + 1, body_save = $4,
+                          body_ydoc = coalesce($7::bytea, body_ydoc), ydoc_structs = coalesce($8::int, ydoc_structs),
+                          updated_at = case when body = $3::jsonb then updated_at else greatest(updated_at, $6::timestamptz) end
+          where campaign_id = $1 and id = $2 and body_rev = $5 and trashed_at is null
+          returning body_rev, text_bytes`,
+    room === null
+      ? [campaignId, pageId, doc, save.saveId, save.baseRev, at]
+      : [campaignId, pageId, doc, save.saveId, save.baseRev, room.times.get("body") ?? room.at, bodyState === undefined ? null : Buffer.from(bodyState.state), bodyState?.structs ?? null],
   );
   const row = saved.rows[0];
   if (saved.rowCount !== 1 || !row) return whyNotSaved(tx, campaignId, pageId, save);
-  if (anchors !== null) await writeSecrets(tx, campaignId, pageId, secrets, anchors, at);
+  // The order changes and deletion stamps of a room's store take its edits' time, as its documents do.
+  const stampAt = room?.at ?? at;
+  if (anchors !== null) await writeSecrets(tx, campaignId, pageId, secrets, anchors, at, room);
   await applyLinks(tx, campaignId, pageId, plan);
   await applyImages(tx, campaignId, pageId, images, () => deleteSecrets(tx, campaignId, pageId, secrets.removed));
   // The campaign's count once the save's deletions are done, so a swap at the cap passes (D-261223-43).
   await holdSecretsCap(tx, secrets.added.length, secrets.removed.length);
   // A save that deletes secrets is never refused for the stamps it writes (the owner's decision, B4-FABLE-18), so the
   // budget leaves out those it newly wrote, while they still count in the page's bytes and any other growth meets it.
-  const stamped = stamps === null ? 0 : await writeDeletionStamps(tx, campaignId, pageId, stamps, at);
-  if (anchors !== null) await writeOrderChanges(tx, campaignId, pageId, secrets, at);
+  const stamped = stamps === null ? 0 : await writeDeletionStamps(tx, campaignId, pageId, stamps, stampAt);
+  if (anchors !== null) await writeOrderChanges(tx, campaignId, pageId, secrets, stampAt);
+  if (room !== null) await writeRoomRevisions(tx, deps, campaignId, pageId, room, secrets.removed, row.body_rev);
   await storeBytes(tx, deps, campaignId, { id: pageId, ownerId: page.ownerId, textBytes: row.text_bytes }, { allowance: stamped * STAMP_BYTES });
   return row.body_rev;
+}
+
+/** Each secret's anchor as a room holds it. */
+function roomAnchors(room: RoomWrite, secrets: SecretPlan): Map<string, Uint8Array> {
+  const anchors = new Map<string, Uint8Array>();
+  for (const s of secrets.secrets) {
+    const held = room.places.get(s.id);
+    if (held === undefined) throw new Error("a room's store has no place for a secret it keeps");
+    anchors.set(s.id, held.anchor);
+  }
+  return anchors;
+}
+
+/**
+ * What a room's store writes once its rows are: each deleted secret's ID
+ * with the store's revision, so a replayed `add` of it is answered as
+ * deleted (D-261222-18), the store's revision as the `secret_rev` of each
+ * document a secret action took blocks from (D-261222-159), and the disk
+ * check, which refuses a store that leaves the page counting more bytes
+ * while the disk is past its stop. The counted bytes read here are still
+ * those before the store, since `storeBytes()` writes them after.
+ */
+async function writeRoomRevisions(tx: Queryable, deps: PageDeps, campaignId: string, pageId: string, room: RoomWrite, removed: readonly string[], rev: number): Promise<void> {
+  if (removed.length > 0) {
+    await tx.query(
+      "insert into page_deleted_secrets (campaign_id, page_id, id, deleted_rev) select $1, $2, d.id, $4 from unnest($3::uuid[]) as d (id) on conflict (page_id, id) do nothing",
+      [campaignId, pageId, removed, rev],
+    );
+  }
+  if (room.took.has("body")) await tx.query("update pages set secret_rev = $3 where campaign_id = $1 and id = $2", [campaignId, pageId, rev]);
+  const secrets = [...room.took].filter((doc) => doc !== "body");
+  if (secrets.length > 0) await tx.query("update page_secrets set secret_rev = $4 where campaign_id = $1 and page_id = $2 and id = any($3::uuid[])", [campaignId, pageId, secrets, rev]);
+  if (await deps.disk.free()) return;
+  const { rows } = await tx.query<{ grew: boolean }>("select hoard_page_bytes(p.id) > p.text_bytes as grew from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
+  if (rows[0]?.grew === true) throw new HttpError(507, "storage_full");
 }
 
 /**
@@ -242,13 +341,13 @@ export async function storePage(tx: Queryable, deps: PageDeps, campaignId: strin
  * (M4C4-ASTRA-03) and no two secrets of the state hold one
  * (M4C4-ASTRA-10).
  */
-async function planSave(tx: Queryable, campaignId: string, pageId: string, page: SavedPage, save: BodySave): Promise<{ plan: SecretPlan; renamed: Map<string, string> }> {
+async function planSave(tx: Queryable, campaignId: string, pageId: string, page: SavedPage, save: BodySave, places: RoomWrite["places"] | null): Promise<{ plan: SecretPlan; renamed: Map<string, string> }> {
   const invalid = () => new HttpError(400, "invalid_body", { extra: { field: "doc" } });
   if (page.ownerId !== null && save.secrets.length > 0) throw invalid();
   const deleted = new Set(save.deleted);
   if (save.secrets.some((s) => deleted.has(s.id))) throw invalid();
   const stored = await storedSecrets(tx, campaignId, pageId, [...save.secrets.map((s) => s.id), ...deleted]);
-  const plan = planSecrets(save.body, save.secrets, stored, deleted);
+  const plan = planSecrets(save.body, save.secrets, stored, deleted, places);
   const renamed = renewShared(plan);
   checkState(plan);
   return { plan, renamed };

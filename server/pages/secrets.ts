@@ -103,8 +103,11 @@ function blocksOf(body: BodyJson): number {
  * name at its old index cut to the public body's length, after the
  * document's secrets there and in its old order, and the pairs whose order
  * changed. A pure function of what the save sent and what was stored.
+ * A room's store gives `places`, every secret's index and place as the
+ * room holds them, which a kept secret takes in place of its old ones
+ * (docs/design/m5-coediting.md, section 5.8).
  */
-export function planSecrets(body: BodyJson, sent: readonly CheckedSecret[], stored: readonly StoredSecret[], deleted: ReadonlySet<string>): SecretPlan {
+export function planSecrets(body: BodyJson, sent: readonly CheckedSecret[], stored: readonly StoredSecret[], deleted: ReadonlySet<string>, places: ReadonlyMap<string, { at: number; place: number }> | null = null): SecretPlan {
   const before = new Map(stored.map((s) => [s.id, s]));
   const sentIds = new Set(sent.map((s) => s.id));
   const length = blocksOf(body);
@@ -121,9 +124,10 @@ export function planSecrets(body: BodyJson, sent: readonly CheckedSecret[], stor
       continue;
     }
     if (s.body === null) throw new Error("a kept secret's body was not read");
-    const at = Math.min(s.at, length);
-    const place = placed.get(at) ?? 0;
-    placed.set(at, place + 1);
+    const held = places?.get(s.id);
+    const at = held?.at ?? Math.min(s.at, length);
+    const place = held?.place ?? placed.get(at) ?? 0;
+    placed.set(at, Math.max(placed.get(at) ?? 0, place + 1));
     secrets.push({ id: s.id, at, place, body: s.body, bytes: byteLength(JSON.stringify(s.body)), sent: false });
     kept.push(s.id);
     keptBytes += s.storedBytes;
@@ -398,6 +402,19 @@ function hex(bytes: Uint8Array): string {
 }
 
 /**
+ * What a room's store writes of its secrets beside their rows
+ * (docs/design/m5-coediting.md, section 5.8): the state and struct count of
+ * each secret it stores, the time each moves to when its body or its index
+ * changes, its last accepted change's and never the store's own, and the
+ * history the room gave each secret it adds.
+ */
+export type RoomSecrets = {
+  states: ReadonlyMap<string, { state: Uint8Array; structs: number }>;
+  times: ReadonlyMap<string, string>;
+  histories: ReadonlyMap<string, string>;
+};
+
+/**
  * Writes the state's secrets once the page's row is updated (section 5.9):
  * each new one inserted, only you, with no readers, and each stored one
  * the save sent or kept given its place and anchor, its body when sent.
@@ -406,35 +423,37 @@ function hex(bytes: Uint8Array): string {
  * its audience (M4D-ASTRA-07, M4-SEC-12), to the save's content time `at`
  * (server/pages/time.ts). Deleting comes later, once the links and images
  * it takes are settled (`deleteSecrets()`).
+ *
+ * A room's store (`room`) writes each secret's state where the room gives
+ * one and keeps every history, and a time that moves goes to the later of
+ * the row's and the secret's own, so no store's time reaches a reader and
+ * none moves back past a write between (docs/design/m5-coediting.md,
+ * section 5.8).
  */
-export async function writeSecrets(tx: Queryable, campaignId: string, pageId: string, plan: SecretPlan, anchors: Map<string, Uint8Array>, at: string): Promise<void> {
+export async function writeSecrets(tx: Queryable, campaignId: string, pageId: string, plan: SecretPlan, anchors: Map<string, Uint8Array>, at: string, room: RoomSecrets | null = null): Promise<void> {
   const added = new Set(plan.added);
-  await insertSecrets(
-    tx,
-    campaignId,
-    pageId,
-    plan.secrets.filter((s) => added.has(s.id)),
-    anchors,
-    at,
-  );
+  const fresh = plan.secrets.filter((s) => added.has(s.id));
+  await insertSecrets(tx, campaignId, pageId, fresh, anchors, at, room?.times);
+  if (room !== null && fresh.length > 0) {
+    // A new secret's history begins with the state it is first stored with, so that state's count is its build count.
+    const { rowCount } = await tx.query(
+      `update page_secrets s set ydoc = v.y, ydoc_id = v.h, ydoc_structs = v.n, ydoc_build_structs = v.n
+         from unnest($3::uuid[], $4::bytea[], $5::uuid[], $6::int[]) as v (id, y, h, n)
+        where s.campaign_id = $1 and s.page_id = $2 and s.id = v.id`,
+      [campaignId, pageId, fresh.map((s) => s.id), fresh.map((s) => Buffer.from(roomState(room, s.id).state)), fresh.map((s) => roomHistory(room, s.id)), fresh.map((s) => roomState(room, s.id).structs)],
+    );
+    if (rowCount !== fresh.length) throw new Error("a page's new secrets were not all stored");
+  }
   const anchorOf = (id: string) => hex(anchorFor(anchors, id));
   const stays = plan.secrets.filter((s) => !added.has(s.id));
-  if (stays.length > 0) {
-    // A kept secret's body is null here and stays as stored, but for one whose shared handles the save renewed, whose
-    // time stays since its text did not change. The comparison reads the row as it was before this statement, as an
-    // update's expressions do. A secret whose stored body the save changes loses its state and counts in the same
-    // statement, so no load takes a state older than its JSON, and takes a new history, so a tab holding its old text
-    // hears that it changed. One whose body stays equal keeps them, so no reader of it hears of a save that changed
-    // another document (docs/design/m5-coediting.md, section 1, D-261225-6).
+  if (stays.length === 0) return;
+  if (room !== null) {
     const { rowCount } = await tx.query(
       `update page_secrets s
           set body = coalesce(v.b::jsonb, s.body), anchor = decode(v.a, 'hex'), at = v.at, place = v.place,
-              ydoc = case when v.b is null or s.body = v.b::jsonb then s.ydoc end,
-              ydoc_id = case when v.b is null or s.body = v.b::jsonb then s.ydoc_id else gen_random_uuid() end,
-              ydoc_structs = case when v.b is null or s.body = v.b::jsonb then s.ydoc_structs end,
-              ydoc_build_structs = case when v.b is null or s.body = v.b::jsonb then s.ydoc_build_structs end,
-              updated_at = case when (v.sent and s.body is distinct from v.b::jsonb) or s.at <> v.at then $9::timestamptz else s.updated_at end
-         from unnest($3::uuid[], $4::text[], $5::text[], $6::int[], $7::int[], $8::boolean[]) as v (id, b, a, at, place, sent)
+              ydoc = coalesce(v.y, s.ydoc), ydoc_structs = coalesce(v.n, s.ydoc_structs),
+              updated_at = case when (v.b is not null and s.body is distinct from v.b::jsonb) or s.at <> v.at then greatest(s.updated_at, v.t::timestamptz) else s.updated_at end
+         from unnest($3::uuid[], $4::text[], $5::text[], $6::int[], $7::int[], $8::bytea[], $9::int[], $10::text[]) as v (id, b, a, at, place, y, n, t)
         where s.campaign_id = $1 and s.page_id = $2 and s.id = v.id`,
       [
         campaignId,
@@ -444,12 +463,58 @@ export async function writeSecrets(tx: Queryable, campaignId: string, pageId: st
         stays.map((s) => anchorOf(s.id)),
         stays.map((s) => s.at),
         stays.map((s) => s.place),
-        stays.map((s) => s.sent),
-        at,
+        stays.map((s) => {
+          const state = room.states.get(s.id);
+          return state === undefined ? null : Buffer.from(state.state);
+        }),
+        stays.map((s) => room.states.get(s.id)?.structs ?? null),
+        stays.map((s) => room.times.get(s.id) ?? at),
       ],
     );
-    if (rowCount !== stays.length) throw new Error("a page's secrets changed while its save held the page");
+    if (rowCount !== stays.length) throw new Error("a page's secrets changed while its store held the page");
+    return;
   }
+  // A kept secret's body is null here and stays as stored, but for one whose shared handles the save renewed, whose
+  // time stays since its text did not change. The comparison reads the row as it was before this statement, as an
+  // update's expressions do. A secret whose stored body the save changes loses its state and counts in the same
+  // statement, so no load takes a state older than its JSON, and takes a new history, so a tab holding its old text
+  // hears that it changed. One whose body stays equal keeps them, so no reader of it hears of a save that changed
+  // another document (docs/design/m5-coediting.md, section 1, D-261225-6).
+  const { rowCount } = await tx.query(
+    `update page_secrets s
+        set body = coalesce(v.b::jsonb, s.body), anchor = decode(v.a, 'hex'), at = v.at, place = v.place,
+            ydoc = case when v.b is null or s.body = v.b::jsonb then s.ydoc end,
+            ydoc_id = case when v.b is null or s.body = v.b::jsonb then s.ydoc_id else gen_random_uuid() end,
+            ydoc_structs = case when v.b is null or s.body = v.b::jsonb then s.ydoc_structs end,
+            ydoc_build_structs = case when v.b is null or s.body = v.b::jsonb then s.ydoc_build_structs end,
+            updated_at = case when (v.sent and s.body is distinct from v.b::jsonb) or s.at <> v.at then $9::timestamptz else s.updated_at end
+       from unnest($3::uuid[], $4::text[], $5::text[], $6::int[], $7::int[], $8::boolean[]) as v (id, b, a, at, place, sent)
+      where s.campaign_id = $1 and s.page_id = $2 and s.id = v.id`,
+    [
+      campaignId,
+      pageId,
+      stays.map((s) => s.id),
+      stays.map((s) => (s.sent || s.renewed ? JSON.stringify(s.body) : null)),
+      stays.map((s) => anchorOf(s.id)),
+      stays.map((s) => s.at),
+      stays.map((s) => s.place),
+      stays.map((s) => s.sent),
+      at,
+    ],
+  );
+  if (rowCount !== stays.length) throw new Error("a page's secrets changed while its save held the page");
+}
+
+function roomState(room: RoomSecrets, id: string): { state: Uint8Array; structs: number } {
+  const state = room.states.get(id);
+  if (state === undefined) throw new Error("a room's new secret was stored without its state");
+  return state;
+}
+
+function roomHistory(room: RoomSecrets, id: string): string {
+  const history = room.histories.get(id);
+  if (history === undefined) throw new Error("a room's new secret was stored without its history");
+  return history;
 }
 
 function anchorFor(anchors: Map<string, Uint8Array>, id: string): Uint8Array {
@@ -471,15 +536,15 @@ const SECRETS_CAP = "page_secrets_per_campaign";
  * (`hoard_secrets_capped()`), as `409 secret_limit`. Each caller then asks
  * `holdSecretsCap()` once its deletions are done (server/pages/secretCap.test.ts).
  */
-export async function insertSecrets(tx: Queryable, campaignId: string, pageId: string, secrets: ReadonlyArray<{ id: string; at: number; place: number; body: unknown }>, anchors: Map<string, Uint8Array>, at: string | null = null): Promise<void> {
+export async function insertSecrets(tx: Queryable, campaignId: string, pageId: string, secrets: ReadonlyArray<{ id: string; at: number; place: number; body: unknown }>, anchors: Map<string, Uint8Array>, at: string | null = null, times: ReadonlyMap<string, string> = new Map()): Promise<void> {
   if (secrets.length === 0) return;
   let rowCount: number | null;
   try {
     ({ rowCount } = await tx.query(
       `insert into page_secrets (campaign_id, page_id, id, audience, body, anchor, at, place, updated_at)
-       select $1, $2, v.id, 'dms', v.b::jsonb, decode(v.a, 'hex'), v.at, v.place, coalesce($8::timestamptz, now())
-         from unnest($3::uuid[], $4::text[], $5::text[], $6::int[], $7::int[]) as v (id, b, a, at, place)`,
-      [campaignId, pageId, secrets.map((s) => s.id), secrets.map((s) => JSON.stringify(s.body)), secrets.map((s) => hex(anchorFor(anchors, s.id))), secrets.map((s) => s.at), secrets.map((s) => s.place), at],
+       select $1, $2, v.id, 'dms', v.b::jsonb, decode(v.a, 'hex'), v.at, v.place, coalesce(v.t::timestamptz, $8::timestamptz, now())
+         from unnest($3::uuid[], $4::text[], $5::text[], $6::int[], $7::int[], $9::text[]) as v (id, b, a, at, place, t)`,
+      [campaignId, pageId, secrets.map((s) => s.id), secrets.map((s) => JSON.stringify(s.body)), secrets.map((s) => hex(anchorFor(anchors, s.id))), secrets.map((s) => s.at), secrets.map((s) => s.place), at, secrets.map((s) => times.get(s.id) ?? null)],
     ));
   } catch (err) {
     const { code, constraint } = err as { code?: unknown; constraint?: unknown };
