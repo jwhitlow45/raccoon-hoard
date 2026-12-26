@@ -599,6 +599,22 @@ test("over all of a text with a secret in it a composed word changes nothing, wh
       await page.keyboard.press("Y");
       await waitFor(`${what}, the next letter`, async () => (await shows()).words !== after.words, 3_000).catch(() => undefined);
       assert.match((await shows()).words, new RegExp(`^Y\\n?${after.words.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`), `${what}, and one at the cursor`);
+      if (!elsewhere && !WEBKIT) {
+        // The cursor goes elsewhere with no key and no click, as by the space bar of a phone's keyboard, and the next word goes there.
+        const words = (await shows()).words;
+        await page.keyboard.press("ControlOrMeta+a");
+        await begin(KANA.shows[0]!);
+        await sleep(30);
+        await page.evaluate(() => {
+          const dom = globalThis as unknown as Dom & { getSelection(): { collapse(node: unknown, at: number): void } };
+          const line = Array.from(dom.document.querySelectorAll(".hoard-editor p")).find((p) => p.childNodes[0]?.data?.includes("At dusk"))!;
+          dom.getSelection().collapse(line.childNodes[0], line.childNodes[0]!.data!.indexOf(" dusk"));
+        });
+        await sleep(60);
+        await compose(FLOWER);
+        await waitFor(`${what}, the next word`, async () => (await shows()).words !== words, 3_000).catch(() => undefined);
+        assert.equal((await shows()).words, words.replace("At dusk", `At${FLOWER.leaves} dusk`), `${what}, and a word where the cursor went`);
+      }
       assert.deepEqual(faults, [], what);
     }
   }

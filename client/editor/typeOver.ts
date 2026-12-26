@@ -128,7 +128,7 @@ function atLetter(view: EditorView, back: boolean): void {
  * ProseMirror took all that came next for letters of that word.
  */
 function endBrokenOff(view: EditorView, event: UIEvent & { readonly isComposing?: boolean; readonly inputType?: string }): void {
-  // Safari has long said of a word's own input that nothing is being composed.
+  // A word's own input says so by its kind, in a browser too that says nothing by `isComposing`.
   if (!view.composing || event.isComposing === true || event.inputType?.includes("Composition")) return;
   view.dom.dispatchEvent(new CompositionEvent("compositionend"));
 }
@@ -174,10 +174,11 @@ export function typeOver(): Plugin {
       },
     },
     // It changes nothing, as a letter typed there does not, and leaves the selection too. Chrome would go on with the word
-    // over less of it. What anybody else writes meanwhile goes in.
+    // over less of it. A cursor alone is where the writer went meanwhile with no key and no click, as by the space bar of a
+    // phone's keyboard. What anybody else writes goes in.
     filterTransaction(tr, state) {
       const refused = REFUSED.getState(state) ?? null;
-      return refused === null || tr.getMeta("composition") !== refused.word;
+      return refused === null || tr.getMeta("composition") !== refused.word || (!tr.docChanged && tr.selection.empty);
     },
     props: {
       handleDOMEvents: {
@@ -254,7 +255,7 @@ export function typeOver(): Plugin {
           const refused = REFUSED.getState(view.state) ?? null;
           if (!view.composing || refused?.word !== inner(view).input.compositionID) return false;
           readPage(view);
-          view.dispatch(view.state.tr.setSelection(refused.over.resolve(view.state.doc)));
+          if (!view.state.selection.empty) view.dispatch(view.state.tr.setSelection(refused.over.resolve(view.state.doc)));
           view.focus();
           return false;
         },
