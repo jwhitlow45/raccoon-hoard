@@ -1613,6 +1613,69 @@ test("a page named in the text breaks between lines as its sentence does, its co
   }
 });
 
+/** The text that is written in, its cursor, and where the cursor and the characters on both sides of it stand. `breaks` is the first space that a line ends with. */
+function writing(text: unknown): { text: string; at: number; breaks: number; cursor: Spot; before: Spot; after: Spot } {
+  type Rect = { left: number; right: number; top: number; bottom: number };
+  type Range = { setStart(n: unknown, i: number): void; setEnd(n: unknown, i: number): void; getClientRects(): ArrayLike<Rect>; getBoundingClientRect(): Rect };
+  const { document, getSelection } = globalThis as unknown as { document: { createRange(): Range }; getSelection(): { anchorOffset: number; getRangeAt(i: number): Range } };
+  const words = (text as { querySelector(selector: string): { firstChild: { data: string } } }).querySelector("p").firstChild;
+  const character = (i: number): Rect => {
+    const range = document.createRange();
+    range.setStart(words, i);
+    range.setEnd(words, i + 1);
+    return Array.from(range.getClientRects()).at(-1)!;
+  };
+  const spot = ({ left, right, top, bottom }: Rect) => ({ left, right, middle: (top + bottom) / 2 });
+  const { data } = words;
+  const at = getSelection().anchorOffset;
+  const breaks = Array.from(data).findIndex((is, i) => is === " " && data[i + 1] !== " " && character(i + 1).top > character(0).bottom - 2);
+  return { text: data, at, breaks, cursor: spot(getSelection().getRangeAt(0).getBoundingClientRect()), before: spot(character(Math.max(at, 1) - 1)), after: spot(character(Math.min(at, data.length - 1))) };
+}
+type Spot = { left: number; right: number; middle: number };
+
+test("a space typed where a line breaks keeps its room, the cursor goes over it both ways, and Backspace takes it back (ICONS-SOL-03)", async () => {
+  const pages = `/api/campaigns/${world.campaign}/pages`;
+  const { page: made } = await post<{ page: { id: string } }>(server, world.dm, pages, { type: "lore", title: "Bell notes" });
+  const sentence = "The harbor bells ring twice when the fog comes in over the bay.";
+  await post(server, world.dm, `${pages}/${made.id}/body`, { baseRev: 0, saveId: crypto.randomUUID(), doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: sentence }] }] } });
+  const { context, page } = await openContext(LAPTOP);
+  try {
+    await useSession(context, server, world.dm);
+    await page.goto(`${server.origin}/c/${world.campaign}/pages/${made.id}`);
+    const text = page.locator(".hoard-editor");
+    await text.getByText(sentence).click();
+    await page.getByRole("toolbar", { name: "Formatting" }).waitFor();
+    // From a line with room for more spaces at its end to one that its last word fills.
+    for (let width = 212; width >= 160; width -= 4) {
+      await text.evaluate((el, px) => ((el as unknown as { parentElement: { style: Record<string, string> } }).parentElement.style.width = `${px}px`), width);
+      const { at: from, breaks } = await text.evaluate(writing);
+      const [said, spaced] = [sentence, `${sentence.slice(0, breaks)} ${sentence.slice(breaks)}`];
+      for (let i = 0; i < Math.abs(from - breaks); i++) await page.keyboard.press(from < breaks ? "ArrowRight" : "ArrowLeft");
+      const stands = async (key: string | null, at: number, is: string) => {
+        if (key !== null) await page.keyboard.press(key);
+        await waitFor(`the cursor at ${at}`, async () => (await text.evaluate(writing)).at === at);
+        const found = await text.evaluate(writing);
+        const how = `${key} at ${width} px: ${JSON.stringify(found)}`;
+        assert.equal(found.text, is, how);
+        // At a line's end the browser may say either side, the end of this line or the start of the next.
+        const beside = (x: number, spot: Spot) => Math.abs(found.cursor.left - x) <= 1 && Math.abs(found.cursor.middle - spot.middle) <= 2;
+        assert.ok(beside(found.before.right, found.before) || beside(found.after.left, found.after), how);
+        if (is[at - 1] === " ") assert.ok(found.before.right - found.before.left > 2, `the space keeps its room, ${how}`);
+      };
+      await stands(null, breaks, said);
+      await stands("Space", breaks + 1, spaced);
+      await stands("ArrowRight", breaks + 2, spaced);
+      await stands("ArrowLeft", breaks + 1, spaced);
+      await stands("ArrowLeft", breaks, spaced);
+      await stands("ArrowRight", breaks + 1, spaced);
+      await stands("Backspace", breaks, said);
+    }
+  } finally {
+    await context.close();
+    await db.query("delete from pages where id = $1", [made.id]);
+  }
+});
+
 /** The three screens the provider's button is part of, on a server that has none, at the narrowest layout there is. */
 describe("without a sign-in provider", () => {
   before(async () => {
