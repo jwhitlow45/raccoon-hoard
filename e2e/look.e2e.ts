@@ -1122,17 +1122,19 @@ describe("the controls at every interface size", () => {
     test(`each lasting notice shows whole, clear of the header and the text's bar, on a phone held sideways at ${width} by ${height} px`, async () => {
       const wrong: string[] = [];
       const { context, page } = await openContext({ width, height, phone: true });
-      const at = async (name: string, notice: Locator) => {
+      const text = page.getByRole("textbox", { name: "Page text" });
+      const bar = page.getByRole("toolbar", { name: "Formatting" });
+      const at = async (name: string, notice: Locator, written = true) => {
         await notice.waitFor();
         for (const scale of [100, 115, 130] as const) {
           await lookFromAnotherTab(page, { scale, easyFont: false });
+          // A bar that went at another size would lie over nothing.
+          if (written) await waitFor(`the text's bar beside ${name} at ${scale}%`, async () => (await bar.isVisible()) || null);
           for (const problem of [...(await hidden(notice)), ...(await layoutProblems(page, { width, height, phone: true, scales: [] }, "The Docks of Saltmere"))]) wrong.push(`${name} at ${scale}%: ${problem}`);
           await shots.take(page, `look-notice-${name}-${width}-${scale}`, { fullPage: false });
         }
         await lookFromAnotherTab(page, DEFAULT_LOOK);
       };
-      const text = page.getByRole("textbox", { name: "Page text" });
-      const bar = page.getByRole("toolbar", { name: "Formatting" });
       try {
         await opened(page, "page", 100);
         await updatedBanner(page);
@@ -1163,7 +1165,7 @@ describe("the controls at every interface size", () => {
         // Nobody writes in an archived campaign, so its banner has the header alone beside it.
         await db.query("update campaigns set archived_at = now() where id = $1", [world.fresh]);
         await opened(page, "day-one", 100);
-        await at("archived", page.getByRole("region", { name: "Archived" }));
+        await at("archived", page.getByRole("region", { name: "Archived" }), false);
       } finally {
         await db.query("update campaigns set archived_at = null where id = $1", [world.fresh]);
         await context.close();
