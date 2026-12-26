@@ -133,7 +133,7 @@ const LINKS_KEY = new PluginKey<DecorationSet>("hoardPageLinks");
  * Decorations, so the drawing follows the link map without touching the
  * body.
  */
-function decorate(doc: ProseMirrorNode, view: LinkView): DecorationSet {
+export function decorate(doc: ProseMirrorNode, view: LinkView): DecorationSet {
   const decorations: Decoration[] = [];
   let run: { handle: string; end: number; mark: StatusMark | null } | null = null;
   const close = () => {
@@ -163,11 +163,13 @@ function decorate(doc: ProseMirrorNode, view: LinkView): DecorationSet {
       close();
       return true;
     }
-    // A mention or a line break under the same page link continues its run, as the body drawn without the editor
-    // reads it, so the run's Status mark draws once, after its last words (B5-OPUS-09). Only text is a link itself.
+    // A mention or a line break in a page link continues its run, as the body drawn without the editor reads it, so
+    // the run's Status mark draws once, after its last words (B5-OPUS-09). It holds no mark (D-261225-27), so the run
+    // goes on over it only to more text of the same link. Only text is a link itself.
     const handle = node.marks.find((m) => m.type.name === "pageLink")?.attrs.link;
+    if (handle === undefined && !node.isText) return false;
     const target = typeof handle === "string" ? view.resolve(handle) : null;
-    if (run !== null && (handle !== run.handle || pos !== run.end)) close();
+    if (run !== null && handle !== run.handle) close();
     if (typeof handle !== "string" || target === null) return false;
     const mark = markOf(target.type, target.status);
     if (node.isText) {
