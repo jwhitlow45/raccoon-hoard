@@ -260,10 +260,15 @@ export class Rooms {
    * again. During a shutdown the edit is recorded as unstored all the
    * same, with no timer, so the shutdown's store, which runs after it on
    * the executor, takes it (EDIT-OPUS-26).
+   *
+   * Answers whether the room still holds the edit. An edit it answers
+   * false for, as one whose room went before its task started, is never
+   * answered `accepted`, so the tab keeps its changes and its device copy
+   * (LIVE-ASTRA-16).
    */
-  accepted(room: Room, edit: Accepted): void {
+  accepted(room: Room, edit: Accepted): boolean {
     const held = this.#rooms.get(key(room.campaign, room.page));
-    if (!held || held.room !== room) return;
+    if (!held || held.room !== room) return false;
     const now = Date.now();
     const seq = ++this.#seq;
     held.marks.set(edit.tab, Math.max(held.marks.get(edit.tab) ?? 0, edit.n));
@@ -287,6 +292,7 @@ export class Rooms {
       timer.unref();
       u.timer = timer;
     }
+    return true;
   }
 
   /** The page's subscriptions in edit mode: with none left, the room unloads after `leftMs`. */
@@ -314,19 +320,18 @@ export class Rooms {
   }
 
   /**
-   * Shutdown: no load starts after, each room with nothing to store goes
-   * at once, and each holding unstored changes stores them on its
-   * campaign's executor first, then goes, what a store could not take told
-   * to its subscriptions as lost.
+   * Shutdown: no load starts after, and every room goes on its campaign's
+   * executor, one with nothing unstored too, so an edit whose task is
+   * under way finishes first and what to store is decided after it. Each
+   * room then holding unstored changes stores them first, what a store
+   * could not take told to its subscriptions as lost. A clean room
+   * dropped at once would leave an edit in the middle of its task applied
+   * to a room nobody holds, answered `accepted` and stored nowhere
+   * (LIVE-ASTRA-16).
    */
   async stop(): Promise<void> {
     this.#stopped = true;
-    const storing: Held[] = [];
-    for (const held of [...this.#rooms.values()]) {
-      if (held.unstored.size === 0 || this.#d.store === undefined) this.#lose(held);
-      else storing.push(held);
-    }
-    await Promise.all(storing.map((held) => this.#storeAndUnload(held, () => true)));
+    await Promise.all([...this.#rooms.values()].map((held) => this.#storeAndUnload(held, () => true)));
   }
 
   #writing(held: Held): void {
