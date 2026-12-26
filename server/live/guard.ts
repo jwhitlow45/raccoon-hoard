@@ -121,6 +121,11 @@ export class GuardRecords {
     return this.#docs.size;
   }
 
+  /** The index slots names have taken, free ones included, for the tests: never more than the most names held at once. */
+  get slots(): number {
+    return this.#docNames.length;
+  }
+
   /**
    * The room starts keeping records for a subscription whose last number is
    * `last`, 0 for a new one: those it took before have none, as after a

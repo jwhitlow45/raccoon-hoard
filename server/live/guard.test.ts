@@ -165,6 +165,7 @@ test("a document's name goes with the last record naming it, and its index then 
   const edit = { sub: B, seen: 4, last: 5, from: B, names: new Map(), action: { taken: new Map(), blocks: new Map(), secrets: [s1] } };
   assert.equal(records.checkLive(edit), "pass", "the freed index now names s2, not s1");
   assert.equal(records.checkLive({ ...edit, action: { ...edit.action, secrets: [s2] } }), "stale");
+  assert.equal(records.slots, 2, "each freed index named the next new document");
   now = 2 * RECORD_MS + 2000;
   assert.equal(records.names, 0);
 });
@@ -287,6 +288,22 @@ describe("a copy's edit", () => {
     Y.applyUpdate(o.room, change(o.a, () => fragmentOf(o.a).delete(1, 1)));
     fragmentOf(o.copy).delete(1, 1);
     assert.equal(checkCopy([{ doc: "body", room: o.room, update: sendCopy(o), base: o.base, own: o.own(), secretRev: 5 }], 4, null), "stale");
+  });
+
+  test("is stale when its own deletion meets an item the room deleted since, though its base holds an earlier deletion of that client", () => {
+    const room = seeded("one", "two", "three", "four", "five");
+    const early = tabOf(room, 31);
+    Y.applyUpdate(room, change(early, () => fragmentOf(early).delete(0, 1)));
+    const copy = tabOf(room, 21);
+    const base = Y.snapshot(copy);
+    assert.ok(base.ds.clients.size > 0, "the base holds the first block's deletion");
+    const own: DeleteSet[] = [];
+    copy.on("afterTransaction", (tr: Y.Transaction) => own.push(tr.deleteSet));
+    const a = tabOf(room, 11);
+    Y.applyUpdate(room, change(a, () => fragmentOf(a).delete(0, 1)));
+    fragmentOf(copy).delete(0, 1);
+    const update = Y.encodeStateAsUpdate(copy, Y.encodeStateVector(room));
+    assert.equal(checkCopy([{ doc: "body", room, update, base, own: Y.mergeDeleteSets(own), secretRev: 5 }], 4, null), "stale");
   });
 
   test("holding a secret action is stale when a block it takes or one beside it holds an item it had not seen, and passes past them", () => {
