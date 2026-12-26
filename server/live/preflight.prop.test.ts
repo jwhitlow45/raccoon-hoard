@@ -261,11 +261,17 @@ const struct: fc.Arbitrary<Part> = fc.oneof(
 
 const written = fc
   .tuple(
-    fc.array(fc.tuple(fc.nat({ max: 2 ** 32 - 1 }), fc.nat({ max: 1000 }), fc.array(struct, { maxLength: 4 })), { maxLength: 3 }),
+    // Each client once, from the highest down, as every Yjs writer lays its groups out (EDIT-FABLE-26).
+    fc.uniqueArray(fc.tuple(fc.nat({ max: 2 ** 32 - 1 }), fc.nat({ max: 1000 }), fc.array(struct, { maxLength: 4 })), { maxLength: 3, selector: ([client]) => client }),
     // Each range as the gap before it and its length, so they stand in order and apart, as Yjs writes them.
-    fc.array(fc.tuple(fc.nat({ max: 2 ** 32 - 1 }), fc.array(fc.tuple(fc.nat({ max: 1000 }), fc.integer({ min: 1, max: 50 })), { maxLength: 3 })), { maxLength: 3 }),
+    fc.uniqueArray(fc.tuple(fc.nat({ max: 2 ** 32 - 1 }), fc.array(fc.tuple(fc.nat({ max: 1000 }), fc.integer({ min: 1, max: 50 })), { maxLength: 3 })), {
+      maxLength: 3,
+      selector: ([client]) => client,
+    }),
   )
-  .map(([clients, deletes]) => {
+  .map(([unordered, unorderedDeletes]) => {
+    const clients = unordered.toSorted(([a], [b]) => b - a);
+    const deletes = unorderedDeletes.toSorted(([a], [b]) => b - a);
     const bytes = varuint(clients.length);
     let allowed = true;
     let structs = 0;

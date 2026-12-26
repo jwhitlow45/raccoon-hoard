@@ -35,6 +35,19 @@ import { editorSchema } from "#shared/editor/schema.ts";
  * clock order, adjacent deleted structs merged, and `diffUpdate()` passes
  * on what it read. The property test holds every one of them to it.
  *
+ * Each client's group, of structs or of a delete set's ranges, must come
+ * after a higher client's, so no client is named twice (EDIT-FABLE-26).
+ * Yjs applies every group it reads, and a range over items already deleted
+ * walks them without integrating or deleting one, which neither the
+ * conflict bound nor the clock sees: 23,000 groups of one client over the
+ * same 100,000 deleted structs, 138 KB, cost 6.4 seconds of CPU. Every
+ * writer in Yjs 13.6 writes the higher client first (`writeClientsStructs`,
+ * `writeDeleteSet`, `mergeUpdates()`), so the order costs an honest tab
+ * nothing and the check keeps no set of clients. With each client named
+ * once and its ranges in order and apart, no delete set walks a struct
+ * twice, so its walk is bounded by the document's structs, and the clock
+ * need not look there.
+ *
  * Two more rules keep costs out of the apply that only the walk after it
  * would catch (D-261225-38). Each plain value of a struct counts as a
  * struct of its own: one struct of 48,000 values of an attribute cost the
@@ -246,10 +259,11 @@ class Reader {
  */
 function readStructs(r: Reader, tally: Tally): void {
   const clients = r.uint();
+  let last = ID_MAX + 1;
   for (let c = 0; c < clients; c++) {
     const structs = r.uint();
     if (structs === 0) tally.range();
-    readId(r);
+    last = belowLast(readId(r), last);
     let end = readId(r);
     for (let s = 0; s < structs; s++) {
       tally.struct();
@@ -390,8 +404,9 @@ function skipAnys(r: Reader, count: number): void {
 /** A delete set: its client count, then for each client the client, its range count and each range's clock and length (readDeleteSet in yjs's utils/DeleteSet.js). */
 function readDeleteSet(r: Reader, tally: Tally): void {
   const clients = r.uint();
+  let last = ID_MAX + 1;
   for (let c = 0; c < clients; c++) {
-    readId(r);
+    last = belowLast(readId(r), last);
     const ranges = r.uint();
     if (ranges === 0) tally.range();
     let end = -1;
@@ -403,6 +418,12 @@ function readDeleteSet(r: Reader, tally: Tally): void {
       end = clock + len;
     }
   }
+}
+
+/** A group's client, which must stand below the group's before it, the higher client first, as every writer in Yjs writes them. */
+function belowLast(client: number, last: number): number {
+  if (client >= last) throw INVALID;
+  return client;
 }
 
 /** A state vector: its client count, then each client and its clock (readStateVector in yjs's utils/encoding.js), each entry counted as a range. */
