@@ -27,11 +27,13 @@ export function MarkedName({ title, mark, whole = false, style }: { title: strin
   if (whole && mark !== null)
     return (
       <span style={outer}>
-        <span aria-hidden="true" data-words="" data-marked="" style={{ minWidth: 0, overflowWrap: "anywhere" }}>
-          {/* A line may break before any picture, so the icon stands out of the line, over room that client/globals.css joins to the last word. */}
+        <span aria-hidden="true" data-words="" data-marked="" style={{ position: "relative", minWidth: 0, overflowWrap: "anywhere" }}>
+          {/* A line may break before any picture, so the icon stands out of the line, over room that client/globals.css joins to the last word.
+              Its height counts from the foot of the words' box, half a line under the middle of the last line's capitals. The top of a
+              line is no measure, since the browser rounds how far its letters reach over their foot. */}
           <span style={{ paddingInlineEnd: space(1.5) + MARK_SIZE }}>
             <span style={{ textDecoration: crossed }}>{title}</span>
-            <span data-ends-name="" style={{ position: "absolute", display: "inline-flex", marginInlineStart: space(1.5), marginTop: `calc((1lh - ${MARK_SIZE}px) / 2)` }}>
+            <span data-ends-name="" style={{ position: "absolute", bottom: `calc((1lh - ${MARK_SIZE}px) / 2)`, display: "inline-flex", marginInlineStart: space(1.5) }}>
               <Icon name={MARK_ICONS[mark]} size={MARK_SIZE} />
             </span>
           </span>
