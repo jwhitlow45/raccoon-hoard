@@ -540,6 +540,20 @@ test("a word the browser corrects stays in its link, the link's last word too", 
   }
 });
 
+test("a letter the browser puts in whatever the page says goes in once", async () => {
+  await setLine(letters("Hello there"));
+  await select(0, 11);
+  await page.evaluate(() => {
+    const dom = globalThis as unknown as Dom & { StaticRange: new (at: object) => unknown; InputEvent: new (type: string, init: object) => unknown; document: { execCommand(name: string, ui: boolean, text: string): boolean } };
+    const words = dom.document.querySelector(".hoard-editor p")!.childNodes[0]!;
+    const range = new dom.StaticRange({ startContainer: words, startOffset: 0, endContainer: words, endOffset: 11 });
+    (words as unknown as Target).dispatchEvent(new dom.InputEvent("beforeinput", { inputType: "insertText", data: "X", targetRanges: [range], bubbles: true, cancelable: false }));
+    // The browser's own edit, which such an event only tells of.
+    dom.document.execCommand("insertText", false, "X");
+  });
+  await comesTo(letters("X"), "typed once");
+});
+
 describe("what the app changes in the text while a word is put together", { skip: NO_COMPOSING }, () => {
   /** Waits until a save of the page is answered, which one is a second after the last key. */
   const answered = () => page.waitForResponse((res) => res.url().endsWith("/body"));

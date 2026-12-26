@@ -147,7 +147,8 @@ export function typeOver(): Plugin {
     props: {
       handleDOMEvents: {
         beforeinput(view, event) {
-          if (!view.editable || view.composing) return false;
+          // What can't be stopped the browser does itself, and ProseMirror reads it back.
+          if (!view.editable || view.composing || !event.cancelable) return false;
           if (event.inputType === "insertReplacementText" || event.inputType === "insertText") readPage(view);
           const done =
             // A word the browser corrects, by itself or from its menu, stays in its link, the link's last word too, where new
