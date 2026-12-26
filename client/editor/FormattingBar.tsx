@@ -68,7 +68,7 @@ export type BarImage = { open: boolean; setOpen: (open: boolean) => void; offlin
  * was. Its buttons take a second row when they do not fit one, so none
  * hides past the edge, but where they would take three: there, as on a
  * 320 px phone, they are one row that scrolls sideways (`OneRow`). A
- * link's address with **Open**, **Edit** and **Remove**, the link field,
+ * link's address with **Open**, **Edit** and **Remove link**, the link field,
  * **Add an image** from 1,024 px, and the table's tools while the cursor
  * is in a table come in on the side that leaves the icons where they are,
  * so a second quick click on **Table** never lands on one of them: under
@@ -176,7 +176,7 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
     if (!shown) setLinkOpen(false);
   }, [shown]);
   const showLink = linkOpen || ((state.link || state.pageLink) && state.empty);
-  // The bar's rows come in over the text, where the second tap of a double tap on a link would press **Remove**.
+  // The bar's rows come in over the text, where the second tap of a double tap on a link would press **Remove link**.
   const linkRow = showLink ? (linkOpen ? "field" : "link") : "";
   const imageRow = image?.open ? "image" : "";
   const tableRow = state.table ? "table" : "";
@@ -221,7 +221,7 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
       removeEventListener("keydown", elsewhere, true);
     };
   }, []);
-  // The text lies right behind a row that goes by a press on its own buttons, as **Remove** or a page picked in the link
+  // The text lies right behind a row that goes by a press on its own buttons, as **Remove link** or a page picked in the link
   // field takes it away. The second tap would put the cursor there, or on a phone choose a word that the next letter
   // writes over.
   const rowsWere = useRef([linkRow, imageRow, tableRow]);
@@ -712,7 +712,7 @@ export function looksLikeAddress(text: string): boolean {
 /**
  * A link at the cursor, or the field to make or change one (Appendix G).
  * An outside link shows its address with **Open**, **Edit** and
- * **Remove**, and a page link its page's title the same way, or its words
+ * **Remove link**, and a page link its page's title the same way, or its words
  * when its reader cannot read the page. The field takes an address or a
  * page's name, which lists the matching pages under it as `@` does. `over`
  * says that the row stands over the icons.
@@ -809,8 +809,9 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
         <Button onMouseDown={keep} onClick={edit}>
           Edit
         </Button>
-        <Button kind="remove" sign="trash-2" onMouseDown={keep} onClick={remove} style={{ marginLeft: "auto" }}>
-          Remove
+        {/* No red and no bin, since the page it goes to and its words stay (docs/design/m3-pages.md, D-261223-620). */}
+        <Button onMouseDown={keep} onClick={remove} style={{ marginLeft: "auto" }}>
+          {EDITOR_WORDS.removeLink}
         </Button>
       </div>
     );

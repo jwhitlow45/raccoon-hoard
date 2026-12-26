@@ -718,14 +718,16 @@ describe("outside links", () => {
       await field.fill("https://example.com/ok");
       await page.getByRole("button", { name: "Save link" }).tap();
       await editorOf(page).locator('a[href="https://example.com/ok"]').waitFor();
-      // A tap on a link shows its address with Open, Edit and Remove.
+      // A tap on a link shows its address with Open, Edit and Remove link.
       await editorOf(page).locator('a[href="https://example.com/Map"]').tap();
       await page.getByText("https://example.com/Map", { exact: true }).waitFor();
       const opens = page.getByRole("link", { name: "Open", exact: true });
       assert.deepEqual([await opens.getAttribute("href"), await opens.getAttribute("target"), await opens.getAttribute("rel")], ["https://example.com/Map", "_blank", "noopener noreferrer"]);
       await page.getByRole("button", { name: "Edit", exact: true }).waitFor();
       await layoutOk(page, PHONE, "link-row");
-      await page.getByRole("button", { name: "Remove", exact: true }).tap();
+      const off = page.getByRole("button", { name: "Remove link", exact: true });
+      assert.equal(await off.locator("svg").count(), 0, "no bin, since the page and the words stay");
+      await off.tap();
       await saved(page);
       json = await storedJson(made.id);
       assert.equal(json.includes('"href":"https://example.com/Map"'), false, "removed, its words kept as text");
@@ -770,9 +772,9 @@ describe("outside links", () => {
       await press("Save link");
       await text.locator('a[href="https://example.com/coast"]').waitFor();
       assert.equal(await chosen(), "", "after an address in place of the page");
-      await press("Remove");
+      await press("Remove link");
       await link.waitFor({ state: "detached" });
-      assert.equal(await chosen(), "", "after Remove");
+      assert.equal(await chosen(), "", "after Remove link");
       await page.keyboard.type("zz");
       assert.equal((await text.innerText()).trim().replace("zz", ""), "See the old map first.");
       await clean(page);
