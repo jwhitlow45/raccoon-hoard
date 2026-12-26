@@ -15,6 +15,13 @@
   font-feature-settings: "liga" 0;
 }
 
+/* Safari gives what is edited a `line-break` by which every line of a paragraph keeps the room of the space at its end, also
+   inside a page's name, whose own white space and `line-break` don't count for that. The spaces a person types keep theirs
+   by the white space above. */
+.hoard-editor {
+  line-break: auto;
+}
+
 .ProseMirror li {
   position: relative;
 }

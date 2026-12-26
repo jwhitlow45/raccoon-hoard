@@ -175,12 +175,11 @@
   border-bottom: 1px solid rgba(255, 232, 163, 0.55);
 }
 
-/* The text keeps the room of a space at a line's end, and the line under the name would run on beneath it. Safari keeps
-   that room in any text that is edited, whatever its white space, by the `line-break` it gives what is edited. */
+/* The text keeps the room of a space at a line's end, and the line under the name would run on beneath it. In the editor
+   Safari keeps that room by one more rule of its own (editor.css). */
 :is(.hoard-editor, .hoard-body) .hoard-mention-link .hoard-link-name {
   overflow-wrap: anywhere;
   white-space: normal;
-  line-break: auto;
 }
 
 /* A line may break on either side of a picture, whatever joins it to a word. So the cover and the icon stand out of the
