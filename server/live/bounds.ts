@@ -2,7 +2,7 @@ import { initProseMirrorDoc } from "y-prosemirror";
 import { BODY_MAX_BYTES, BODY_MAX_HANDLES, BODY_MAX_IMAGES, byteLength, checkBody, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, SECRETS_MAX, type BodyJson } from "#shared/editor/check.ts";
 import { linkBlocks } from "#shared/editor/handles.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
-import type { Scratch } from "./scratch.ts";
+import { ROOM_ORIGIN, type Scratch } from "./scratch.ts";
 
 /*
  * The conversion of an edit's scratches and milestone 4c's bounds on what
@@ -20,10 +20,18 @@ export type Converted = { json: BodyJson; meta: ReturnType<typeof initProseMirro
  * answers `invalid`. y-prosemirror deletes, inside the scratch, a node the
  * schema refuses. The empty paragraph of a body with no block is a
  * correction (`correctJson()`), written as the room's own.
+ *
+ * The conversion runs in one transaction of the room's. y-prosemirror
+ * deletes each refused node in a transaction of its own, and each copies
+ * the document's state vector twice, so 5,000 empty lists from as many
+ * clients cost 3.5 seconds and 20,000 cost 57, inside every other bound
+ * (EDIT-OPUS-22). In one transaction 40,000 took 112 ms, and a property
+ * test holds the JSON and the items it leaves to those of y-prosemirror's
+ * own transactions.
  */
 export function convertPart(scratch: Scratch): Converted | null {
   try {
-    const { doc, meta } = initProseMirrorDoc(scratch.fragment, editorSchema);
+    const { doc, meta } = scratch.ydoc.transact(() => initProseMirrorDoc(scratch.fragment, editorSchema), ROOM_ORIGIN);
     return { json: doc.toJSON() as BodyJson, meta };
   } catch {
     return null;
