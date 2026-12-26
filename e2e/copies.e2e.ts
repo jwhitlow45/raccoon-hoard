@@ -3,6 +3,7 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import pg from "pg";
 import type { Browser, BrowserContext, Page, Route } from "playwright-core";
 import { PAGE_SESSION_HEADER, type Page as PageAnswer } from "#shared/pages.ts";
+import { color } from "../client/lib/theme.ts";
 import { clearLoopbackLimits, newAddress, PASSWORD, signedUpAccount, useSession, type TestAccount } from "./accounts.ts";
 import { addMember, detailsOf, newCampaign } from "./campaigns.ts";
 import { ConsoleWatch, DATABASE_URL, E2E_PORT, hurried, launchChrome, openLine, pastDoubleTap, SHOT_DIR, Shots, sleep, startServer, waitFor, type Server } from "./harness.ts";
@@ -36,6 +37,8 @@ import { checkCrumbs, checkSideways, checkTargets } from "./layout.ts";
 const PHONE = { width: 390, height: 844, phone: true } as const;
 const LAPTOP = { width: 1280, height: 800, phone: false } as const;
 type Size = { width: number; height: number; phone: boolean };
+/** The theme's red words, as a browser says it. */
+const RED = `rgb(${[1, 3, 5].map((at) => parseInt(color.dangerText.slice(at, at + 2), 16)).join(", ")})`;
 
 const shots = new Shots(SHOT_DIR === "0" ? null : SHOT_DIR);
 let server: Server;
@@ -1203,6 +1206,51 @@ describe("unsaved edits kept on the device", () => {
       assert.deepEqual((await kept(home)).copies, []);
     } finally {
       await context.close();
+    }
+  });
+
+  test("the header's line of pages not saved is plain words with one sign before them and links, and nothing in it is red, since it takes nothing away", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const titles = ["The charter of the Lantern Guild, as sealed in the year of the long tide", "Old Tam"];
+    const ids = [];
+    for (const title of titles) ids.push((await newPage(dm, campaign.id, "lore", title)).id);
+    for (const size of [PHONE, LAPTOP]) {
+      const context = await newContext(size, dm);
+      try {
+        const page = await openPage(context, `/c/${campaign.id}`);
+        await adopted(page);
+        await seedCopy(page, ids[0]!, campaign.id, { title: titles[0], props: { title: titles[0] }, stuck: "conflict" });
+        await page.reload();
+        const line = page.getByRole("status").filter({ hasText: "not saved" });
+        const looks = () =>
+          line.evaluate((el) => {
+            const w = globalThis as unknown as { getComputedStyle(el: object): { color: string } };
+            const all = [...(el as unknown as { querySelectorAll(s: string): Iterable<{ tagName: string; closest(s: string): object | null }> }).querySelectorAll("*")];
+            return { colors: [...new Set(all.map((part) => w.getComputedStyle(part).color))], signs: all.filter((part) => part.tagName === "svg" && part.closest("[data-arrow]") === null).length };
+          });
+        const plain = (found: { colors: string[]; signs: number }) => {
+          assert.ok(!found.colors.includes(RED), JSON.stringify(found));
+          assert.equal(found.signs, 1, JSON.stringify(found));
+        };
+        await line.getByRole("link", { name: "1 page not saved" }).waitFor();
+        plain(await looks());
+        await layoutOk(page, size, "one-not-saved");
+
+        await seedCopy(page, ids[1]!, campaign.id, { title: titles[1], props: { title: titles[1] }, stuck: "refused" });
+        await page.reload();
+        const button = line.getByRole("button", { name: "2 pages not saved" });
+        await button.click();
+        assert.equal(await button.getAttribute("aria-expanded"), "true");
+        await line.getByRole("link").nth(1).waitFor();
+        assert.deepEqual((await line.getByRole("link").allTextContents()).sort(), [...titles].sort());
+        plain(await looks());
+        await layoutOk(page, size, "two-not-saved");
+        await line.getByRole("link", { name: "Old Tam" }).click();
+        await page.waitForURL(`${server.origin}/c/${campaign.id}/pages/${ids[1]}`);
+      } finally {
+        await context.close();
+      }
     }
   });
 
