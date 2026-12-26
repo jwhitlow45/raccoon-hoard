@@ -2086,7 +2086,10 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
       const goes = async () => (await waitFor("a request", () => waiting.shift()))();
       await types("Two");
       await waitFor("a request", () => waiting.shift());
-      await waitFor("the copy on the device", () => page.evaluate(() => JSON.stringify((globalThis as unknown as { localStorage: object }).localStorage).includes("Duelist Two")));
+      // As a save, beside the title's. Until Enter's own write the copy holds the text as a draft, which goes again only once the title is stored.
+      await waitFor("the save in the device's copy", () =>
+        page.evaluate(() => Object.entries((globalThis as unknown as { localStorage: Record<string, string> }).localStorage).some(([key, copy]) => key.startsWith("hoard.draft.") && JSON.stringify((JSON.parse(copy) as { edits: { props: object | null } }).edits.props).includes("Duelist Two"))),
+      );
       await page.reload();
       // The device sends both again, and the page still shows what stood before them.
       const again = await waitFor("a request", () => waiting.shift());
