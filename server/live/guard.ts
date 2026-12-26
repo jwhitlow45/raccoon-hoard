@@ -44,11 +44,12 @@ export type RelayRecord = {
   /**
    * The sending tab's key, as the room numbers its tabs, or 0 for the
    * room's own relay and for one whose scratch the room wrote into, by a
-   * correction or by the conversion's own write. Its sender has not seen
-   * what the room wrote until the relay comes back, as a correction that
-   * drops a mention writes the words after it anew, so that relay is news
-   * to its sender too (EDIT-FABLE-18). A write that sets a label to what it
-   * was writes nothing and keeps the sender's key.
+   * correction, by the conversion's own write, or by the cleanup of a
+   * text's marks deleting items the edit did not (EDIT-FABLE-28). Its
+   * sender has not seen what the room wrote until the relay comes back, as
+   * a correction that drops a mention writes the words after it anew, so
+   * that relay is news to its sender too (EDIT-FABLE-18). A write that sets
+   * a label to what it was writes nothing and keeps the sender's key.
    */
   from: number;
   /** Each writer subscription's key and the number this relay took for it. */
