@@ -328,6 +328,36 @@ describe("the trash, end to end", () => {
     }
   });
 
+  test("Restore and Delete now stand beside the words of a page on a wide window, and on a phone under them, from the words' edge to the row's end", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    for (const title of ["Old pier", "Lamp house"]) await trash(dm, campaign.id, (await newPage(dm, campaign.id, "place", title)).id);
+    for (const size of [WIDTHS[0], PHONE, LAPTOP]) {
+      const { context, page } = await open(size, `/c/${campaign.id}/trash`, dm);
+      try {
+        const row = page.getByRole("listitem").filter({ hasText: "Old pier" });
+        const box = async (target: Locator) => (await target.boundingBox())!;
+        const words = await box(row.getByText("Old pier", { exact: true }));
+        const link = await box(row.getByRole("link"));
+        const restore = await box(row.getByRole("button", { name: "Restore" }));
+        const remove = await box(row.getByRole("button", { name: "Delete now" }));
+        const said = JSON.stringify({ words, link, restore, remove });
+        assert.equal(Math.round(restore.y), Math.round(remove.y), `on one line at ${size.width} px: ${said}`);
+        if (size.phone) {
+          assert.ok(restore.y >= link.y + link.height, `under the words at ${size.width} px: ${said}`);
+          assert.ok(Math.abs(restore.x - words.x) <= 1, `from the words' edge at ${size.width} px: ${said}`);
+          assert.ok(Math.abs(remove.x + remove.width - (link.x + link.width)) <= 1, `to the row's end at ${size.width} px: ${said}`);
+        } else {
+          assert.ok(restore.x >= link.x + link.width && remove.x > restore.x, `after the words and their arrow at ${size.width} px: ${said}`);
+          assert.ok(Math.abs(restore.y + restore.height / 2 - (link.y + link.height / 2)) <= 1, `level with the words at ${size.width} px: ${said}`);
+        }
+        await layoutOk(page, size, "trash-rows");
+      } finally {
+        await done(context);
+      }
+    }
+  });
+
   test("a tap that waits turns a sign, takes no second tap and keeps the focus, a screen reader hears it once, and then how it ended", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
