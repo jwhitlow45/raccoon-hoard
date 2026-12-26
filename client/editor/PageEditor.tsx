@@ -1288,7 +1288,8 @@ function EditorSurface({
   sessionRef.current = session;
   // The status line under the halts: a paste's words, an image's refusal, the offline words (Appendix C).
   const [said, setSaid] = useState<string | null>(null);
-  // Why a button of the bar that was pressed is off, which the bar says too while the status line is out of sight.
+  // Why a button of the bar that was pressed is off, which the bar says too while the status line is out of sight. It answers
+  // the press just made, so it goes before what the bar says of the save, whose words are back once the person goes on.
   const [off, setOff] = useState<string | null>(null);
   const saidLine = useRef<HTMLParagraphElement>(null);
   const saidInSight = useInView(saidLine, said !== null);
@@ -1527,12 +1528,14 @@ function EditorSurface({
           },
         },
       },
+      onSelectionUpdate: () => setOff(null),
       onUpdate: ({ editor: e, transaction }) => {
         // A paste's line stays through the paste's own update and an image's landing, and the writer's next edit clears it once
         // no image is on its way, so an image's words outlast the images after it (M4B3-FABLE-04). TipTap also says the
         // editor updated when only whether it edits changed, and a body shown read only after a halt changes the text, neither
         // the writer's edit, so both keep the words a stop just said.
         if (editingRef.current && transaction.docChanged && transaction.getMeta("paste") !== true && !isPlacement(transaction) && kit.adds.pending() === 0) setSaid(null);
+        if (transaction.docChanged) setOff(null);
         sessionRef.current?.edited(e.state.doc);
       },
     },
@@ -1707,7 +1710,7 @@ function EditorSurface({
       {/* The bar sticks to the window's top only while its own box holds text to work on, so it leaves with the end of the
           text and never lies over the buttons under it, where a tap meant for **Add text** would hit the bar. */}
       <div style={{ display: "flex", flexDirection: "column", gap: gap.between }}>
-        {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} status={barStatus ?? offStatus} say={sayOff} cover={coverBy} />}
+        {editable && <FormattingBar editor={editor} narrow={narrow} finger={touchScreen} links={links} image={barImage} secret={secrets.writes ? { make: secretSteps.make } : null} status={offStatus ?? barStatus} say={sayOff} cover={coverBy} />}
         <div role="region" aria-label="Page text" data-reads={reads ? "" : undefined} data-write-here={editable && oneEmptyLine ? "" : undefined} style={{ minHeight: 96, color: color.text, lineHeight: leading.body, ...writeHere }}>
           <EditorContent editor={editor} />
         </div>

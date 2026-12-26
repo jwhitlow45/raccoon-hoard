@@ -1568,6 +1568,25 @@ describe("the controls at every interface size", () => {
             await shots.take(page, `look-says-why-${size.width}-${inSight ? "top" : "far"}`, { fullPage: false });
             assert.equal(await text.locator("tr").count(), 100);
           }
+          // Words said of no text chosen go once some is, while the line over the text stays as it was.
+          await page.keyboard.press("Shift+ArrowLeft");
+          await bar.locator("[data-bar-status]").waitFor({ state: "detached" });
+          assert.equal(await page.getByRole("status").filter({ hasText: "Select some text first." }).count(), 1);
+          // Offline the bar says where the text is, and an answer to a press comes before that.
+          await context.setOffline(true);
+          await page.keyboard.press("ArrowRight");
+          await page.keyboard.type(" x");
+          const says = bar.locator("[data-bar-status]");
+          await says.waitFor();
+          const save = await says.textContent();
+          await press(bar.getByRole("button", { name: "Image", exact: true }), true);
+          await waitFor(`${size.width} px: why Image is off`, async () => (await says.textContent()) === "You can add images once you're back online." || null);
+          await page.keyboard.press("ArrowLeft");
+          await waitFor(`${size.width} px: the words of the save again`, async () => (await says.textContent()) === save || null);
+          await press(bar.getByRole("button", { name: "Image", exact: true }), true);
+          await waitFor(`${size.width} px: why Image is off, said again`, async () => (await says.textContent()) !== save || null);
+          await page.keyboard.type("y");
+          await waitFor(`${size.width} px: the words of the save after a letter`, async () => (await says.textContent()) === save || null);
         } finally {
           await context.close();
         }
