@@ -10,6 +10,7 @@ import type { PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
 import { fieldStyle, selectGround, selectStyle } from "../components/Field.tsx";
 import { linkTarget } from "../components/Form.tsx";
+import { visuallyHidden } from "../components/Index.tsx";
 import { Icon, type BarIconName } from "../components/Icon.tsx";
 import { IconButton } from "../components/IconButton.tsx";
 import { Link } from "../components/Link.tsx";
@@ -705,6 +706,15 @@ function edge(over: boolean): CSSProperties {
   return over ? { borderBottom: line } : { borderTop: line };
 }
 
+/** What a link goes to. 120 px leave **Remove link** on its line on a 390 px phone. */
+const linkGoes: CSSProperties = { flex: "1 1 120px", minWidth: 0, color: color.textMuted, fontSize: font.small };
+
+/** What nearly every address starts with, so it is only for a screen reader. */
+const SECURE = "https://";
+
+/** An address may be 2,000 characters long, which would fill a phone's window. It ends in an ellipsis on its third line and stays whole for a screen reader. */
+const threeLines: CSSProperties = { display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 3, overflow: "hidden", overflowWrap: "anywhere" };
+
 /** Where a link goes, beside the buttons that change it. */
 const openLink: CSSProperties = { ...linkTarget, justifyContent: "center" };
 
@@ -798,11 +808,14 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
     return (
       <div style={{ ...row, ...edge(over) }}>
         {handle !== null ? (
-          <span style={{ flex: "1 1 160px", minWidth: 0, display: "flex", color: color.textMuted, fontSize: font.small }}>
+          <span style={{ ...linkGoes, display: "flex" }}>
             {target !== null ? <MarkedName title={target.title} mark={markOf(target.type, target.status)} /> : editorWords(editor, handle)}
           </span>
         ) : (
-          <span style={{ flex: "1 1 160px", minWidth: 0, overflowWrap: "anywhere", color: color.textMuted, fontSize: font.small }}>{href}</span>
+          <span style={{ ...linkGoes, position: "relative" }}>
+            {href.startsWith(SECURE) && <span style={visuallyHidden}>{SECURE}</span>}
+            <span style={threeLines}>{href.startsWith(SECURE) ? href.slice(SECURE.length) : href}</span>
+          </span>
         )}
         {target !== null && links !== null ? (
           <Link href={pagePath(links.calls.campaignId, target.pageId)} onMouseDown={keep} style={openLink}>

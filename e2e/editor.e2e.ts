@@ -726,13 +726,33 @@ describe("outside links", () => {
       await page.getByRole("button", { name: "Edit", exact: true }).waitFor();
       await layoutOk(page, PHONE, "link-row");
       const off = page.getByRole("button", { name: "Remove link", exact: true });
+      /** The row as it is drawn: whether **Remove link** stands level with **Open**, and the address, whole in the page, by its height in lines. */
+      const drawnRow = async (href: string) => {
+        const address = page.getByText(href, { exact: true });
+        const [at, open, remove] = [await address.boundingBox(), await opens.boundingBox(), await off.boundingBox()];
+        const line = await address.evaluate((el) => Number.parseFloat((globalThis as unknown as { getComputedStyle(el: unknown): { lineHeight: string } }).getComputedStyle(el).lineHeight));
+        return { level: remove!.y === open!.y, beside: at!.x + at!.width <= open!.x && at!.width >= 120, lines: Math.round(at!.height / line) };
+      };
+      assert.deepEqual(await drawnRow("https://example.com/Map"), { level: true, beside: true, lines: 1 });
       assert.equal(await off.locator("svg").count(), 0, "no bin, since the page and the words stay");
       await off.tap();
       await saved(page);
       json = await storedJson(made.id);
       assert.equal(json.includes('"href":"https://example.com/Map"'), false, "removed, its words kept as text");
       assert.ok(json.includes("See https://Example.com/Map and "));
-      assert.ok(json.includes('"href":"https://example.com/ok"'));
+      // An address as long as one may be ends on its third line.
+      const long = `https://example.com/${"tide-tables-".repeat(160)}`;
+      await editorOf(page).locator('a[href="https://example.com/ok"]').tap();
+      await page.getByRole("button", { name: "Edit", exact: true }).tap();
+      await field.fill(long);
+      await page.getByRole("button", { name: "Save link" }).tap();
+      await editorOf(page).locator(`a[href="${long}"]`).tap();
+      await page.getByText(long, { exact: true }).waitFor();
+      assert.deepEqual(await drawnRow(long), { level: true, beside: true, lines: 3 });
+      await layoutOk(page, PHONE, "link-row-long");
+      await saved(page);
+      json = await storedJson(made.id);
+      assert.ok(json.includes(`"href":"${long}"`));
       const rendered = await editorOf(page).locator("a").first().evaluate((a) => [(a as unknown as { getAttribute(n: string): string | null }).getAttribute("target"), (a as unknown as { getAttribute(n: string): string | null }).getAttribute("rel")]);
       assert.deepEqual(rendered, ["_blank", "noopener noreferrer"]);
       await clean(page);
