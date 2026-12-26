@@ -252,6 +252,24 @@ describe("the guard refuses", () => {
     }
   });
 
+  test("two actions take a block reading 15 and one reading 5: the kept text holds each, since only an entry of the same block holds a text (EDIT-OPUS-43)", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["1", "", "mn", "op"] });
+    assert.ok(w.type(B, "body", 0, 1, "5"));
+    assert.ok(w.type(B, "body", 1, 0, "5"));
+    for (let i = 0; i < 2; i++) {
+      // A had not seen B's letters, so its second action takes the block that reads 5 in B's tab.
+      assert.ok(w.makeSecret(A, 0, 0, null));
+      w.send(A);
+      while (w.tabs[A]!.outbox.length > 0) w.process(A);
+      catchUp(w, A);
+      w.deliver(B);
+    }
+    assert.deepEqual([...w.tabs[B]!.kept.values()].flatMap((k) => k.texts.map((entry) => entry.text)), ["15", "5"], "the second block's text, though the first's holds it");
+    holds(w, []);
+    assert.ok(!w.docs.some((d) => w.blockTexts(d).includes("5")), `the block that read 5 stands nowhere\n${w.log.join("\n")}`);
+    assert.ok((w.told.get(B) ?? []).some((shown) => shown.split("\n").includes("5")), `B's refusal shows it\n${w.log.join("\n")}`);
+  });
+
   test("an action whose tab reloads after another tab's letter in its block reached it: the copy sends only what the room lacks, so the letter counts as unseen (EDIT-OPUS-32)", () => {
     for (const how of ["stays online", "goes offline and comes back", "reloads"]) {
       for (const own of [false, true]) {

@@ -154,6 +154,9 @@ type Clipboard = { chars: string; cut: boolean; pasted: number; doc: string; rev
 /** A device, whose one clipboard every tab on it cuts to and pastes from, a reloaded tab too (EDIT-OPUS-11). */
 type Device = { clipboard: Clipboard | null };
 
+/** One entry of the kept text: a top-level block as it read, by its item's ID, `client:clock` (EDIT-OPUS-43). */
+type KeptText = { block: string; text: string };
+
 class Tab {
   /** Its place in the world, for the log. */
   readonly id: number;
@@ -180,9 +183,10 @@ class Tab {
    * until then, kept until no change of the document waits (EDIT-OPUS-23,
    * EDIT-FABLE-34, LIVE-ASTRA-19, section 5.11). Beside it the kept text,
    * which a person reads: each block such bytes took letters of, as it
-   * read right before them, added to and never replaced (EDIT-FABLE-48).
+   * read right before them, with the block's item ID, added to and never
+   * replaced (EDIT-FABLE-48, EDIT-OPUS-43).
    */
-  readonly kept = new Map<string, { difference: Uint8Array; sv: Uint8Array; renewed: boolean; texts: string[] }>();
+  readonly kept = new Map<string, { difference: Uint8Array; sv: Uint8Array; renewed: boolean; texts: KeptText[] }>();
   copies: EditMsg[] = [];
   /** Each edit sent: its changes and its kind. */
   readonly edits = new Map<number, { changes: number[]; copy: boolean; action: boolean }>();
@@ -318,6 +322,12 @@ export class World {
   text(doc: string): string {
     const d = this.#docs.get(doc);
     return d === undefined ? "" : textOf(d.getXmlFragment(BODY_FRAGMENT));
+  }
+
+  /** The words of each top-level block of a room's document, in order. */
+  blockTexts(doc: string): string[] {
+    const d = this.#docs.get(doc);
+    return d === undefined ? [] : blocksOf(d.getXmlFragment(BODY_FRAGMENT));
   }
 
   /** The words of a tab's copy of a document, in order. */
@@ -602,6 +612,7 @@ export class World {
           tab.rev = Math.max(tab.rev, msg.rev);
           for (const doc of msg.took) tab.undo.get(doc)?.clear();
         }
+        this.#render(tab);
         return;
       case "accepted": {
         const sent = tab.edits.get(msg.n);
@@ -1049,9 +1060,13 @@ export class World {
     return { t: "edit", n, sub: tab.sub, copy, seen, rev, parts, added, deleted, changes, ...(typed ? { typed: true as const } : {}) };
   }
 
-  /** Records what a refusal shows its person: the text on the screen and the kept text, never words only bytes hold (EDIT-FABLE-48). */
+  /**
+   * Records what a refusal shows its person: the text on the screen and the kept text, never words only bytes hold
+   * (EDIT-FABLE-48), each block on a line of its own, so a property can tell a word by the block it stands in
+   * (EDIT-OPUS-43).
+   */
   #tell(tab: Tab): void {
-    const shown = [...[...tab.docs.values()].map((d) => textOf(d.getXmlFragment(BODY_FRAGMENT))), ...[...tab.kept.values()].flatMap((k) => k.texts)];
+    const shown = [...[...tab.docs.values()].flatMap((d) => blocksOf(d.getXmlFragment(BODY_FRAGMENT))), ...[...tab.kept.values()].flatMap((k) => k.texts.map((entry) => entry.text))];
     const t = this.tabs.indexOf(tab);
     this.told.set(t, [...(this.told.get(t) ?? []), shown.join("\n")]);
   }
@@ -1090,6 +1105,22 @@ export class World {
     tab.rev = Math.max(tab.rev, msg.rev);
     tab.last = msg.last;
     tab.waitingAction = null;
+    this.#render(tab);
+  }
+
+  /**
+   * The binding's render of each document once bytes from the room went in. Where a text the tab wrote stands right
+   * after another text, as two tabs typing into one empty block leave them, y-prosemirror's render moves its words
+   * into the text before it and deletes it (y-prosemirror's issue 160). Those writes are the tab's own local
+   * transactions, so they are kept as a change, as every local transaction is (Appendix K): left out, the moved
+   * letters stood under IDs no waiting change named, and bytes that took them kept no copy, which the silent property
+   * found once its sessions held an empty block (EDIT-OPUS-43).
+   */
+  #render(tab: Tab): void {
+    const t = this.tabs.indexOf(tab);
+    for (const id of [...tab.docs.keys()]) {
+      if (this.#capture(tab, [id], () => void pmOf(tab, id), null)) this.log.push(`tab ${t} binding moves its own text in ${id}: ${this.tabText(t, id)}`);
+    }
   }
 
   /** A tab's waiting changes as copies' edits: the documents an action joined in one, every other document alone, the body first (section 5.5). */
@@ -1252,6 +1283,14 @@ function writesOneWord(update: Uint8Array): boolean {
   return true;
 }
 
+function blocksOf(fragment: Y.XmlFragment): string[] {
+  return fragment.toArray().map((child) => (child instanceof Y.XmlElement ? textOf(child) : child instanceof Y.XmlText ? child.toString() : ""));
+}
+
+function itemId(item: Y.Item): string {
+  return `${item.id.client}:${item.id.clock}`;
+}
+
 function textOf(fragment: Y.XmlFragment | Y.XmlElement): string {
   let out = "";
   for (const child of fragment.toArray()) {
@@ -1353,12 +1392,15 @@ function applyKept(tab: Tab, id: string, doc: Y.Doc, update: Uint8Array, misjudg
   const takes = blocks.size > 0;
   const gone = Y.createDeleteSetFromStructStore(doc.store);
   const kept = tab.kept.get(id);
-  let before: { difference: Uint8Array; sv: Uint8Array; renewed: boolean; texts: string[] } | null = null;
+  let before: { difference: Uint8Array; sv: Uint8Array; renewed: boolean; texts: KeptText[] } | null = null;
   if (takes) {
     const texts = [...(kept?.texts ?? [])];
     for (const block of blocks) {
       const text = textOf(block);
-      if (!texts.some((entry) => entry.includes(text))) texts.push(text);
+      const id = itemId(block._item!);
+      // Only an entry of the same block holds this text: a short word that stands in another block's text as well was
+      // shown nowhere once that entry was taken for it (EDIT-OPUS-43).
+      if (!texts.some((entry) => entry.block === id && entry.text.includes(text))) texts.push({ block: id, text });
     }
     before = { difference: kept === undefined ? deviceDifference(tab, id) : Y.mergeUpdates([kept.difference, deviceDifference(tab, id, kept.sv)]), sv: Y.encodeStateVector(doc), renewed: kept !== undefined, texts };
   }

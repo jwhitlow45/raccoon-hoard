@@ -196,7 +196,16 @@ test("with reloads, a word made secret stands in public only where a reload forg
  * show it: a word typed after a refusal, before the fresh opened, is shown
  * by the copy that opened keeps or by nothing (LIVE-ASTRA-22). Several
  * relays can take a tab's waiting words before it reloads, and half the
- * runs play ruling 89's order, so they reach that often.
+ * runs play ruling 89's order, so they reach that often. A word is told
+ * by its block: it stands where a block of the room that began as its
+ * block holds it, and is shown where a line of a refusal, one block on the
+ * screen or one entry of the kept text, began as its block and holds it.
+ * Each word is a character of its own in half the sessions. In the other
+ * half each block's words are the same few letters, the first word typed
+ * into a block the same letter as every other block's first, and the page
+ * holds an empty block and one whose text begins another's, so a block's
+ * text stands in another block's text too, as a short word does, which an
+ * entry of another block kept in its place hid (EDIT-OPUS-43).
  */
 const SILENT = { ...Object.fromEntries(KINDS.map(([k]) => [k, 0])), type: 30, makeSecret: 8, send: 17, process: 20, deliver: 20, reloadTab: 5 };
 
@@ -240,35 +249,51 @@ function renewalOrders(): fc.Arbitrary<Op[]> {
   });
 }
 
+/** The first letter the silent property types, past every letter its blocks begin with. */
+const TYPED = 0x5000;
+
+/** A block's text with the letters typed into it taken out: the text it began with, which tells one block from another. */
+function blockOf(text: string): string {
+  return [...text].filter((c) => c.charCodeAt(0) < TYPED).join("");
+}
+
 test("tabs that only type, make secrets and reload never lose a word with nobody told", () => {
   let renewed = 0;
   let runs = 0;
   holds(
-    fc.property(fc.oneof(ops(SILENT), renewalOrders()), (list) => {
-      const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh", "ij"] });
-      const typedBy = new Map<string, number>();
-      // How many refusals each word's tab had shown when it was typed: only one shown after can hold it.
-      const toldBefore = new Map<string, number>();
-      let next = 0x5000;
+    fc.property(fc.boolean(), fc.oneof(ops(SILENT), renewalOrders()), (shared, list) => {
+      // With shared letters, an empty block and one whose text begins another's, so one block's text can stand in another's.
+      const w = new World({ guard: newGuard, tabs: 2, body: shared ? ["ab", "", "a", "cd"] : ["ab", "cdef", "gh", "ij"] });
+      // Each word typed, by its block and its letter, with its tab and how many refusals that tab had shown then: only
+      // one shown after can hold it.
+      const typed: Array<{ block: string; word: string; t: number; toldBefore: number }> = [];
+      const words = new Map<string, number>();
+      let next = 0;
       for (const op of list) {
         const t = op.tab % 2;
         if (op.kind === "type") {
-          const word = String.fromCharCode(next++);
           const docs = w.docsOf(t);
-          const shownSoFar = (w.told.get(t) ?? []).length;
-          if (w.type(t, docs[op.a % docs.length]!, op.b % 4, op.c % 4, word)) {
-            typedBy.set(word, t);
-            toldBefore.set(word, shownSoFar);
+          const doc = docs[op.a % docs.length]!;
+          const text = w.blockText(t, doc, op.b % 4);
+          if (text === null) continue;
+          const block = blockOf(text);
+          const count = words.get(block) ?? 0;
+          const word = String.fromCharCode(TYPED + (shared ? count : next));
+          if (w.type(t, doc, op.b % 4, op.c % 4, word)) {
+            words.set(block, count + 1);
+            next++;
+            typed.push({ block, word, t, toldBefore: (w.told.get(t) ?? []).length });
           }
         } else if (op.kind === "makeSecret") w.makeSecret(t, op.b % 4, 0, null);
         else step(w, { ...op, tab: t });
       }
       assert.ok(w.drain(), "the room settles");
       assert.deepEqual(w.keptMisjudged, [], w.log.join("\n"));
-      const shown = (word: string, t: number) => (w.told.get(t) ?? []).slice(toldBefore.get(word)).some((s) => s.includes(word));
-      const text = w.docs.map((d) => w.text(d)).join("");
+      const holding = (lines: readonly string[], block: string, word: string) => lines.some((line) => blockOf(line) === block && line.includes(word));
+      const stands = w.docs.flatMap((d) => w.blockTexts(d));
+      const shown = (x: (typeof typed)[number]) => (w.told.get(x.t) ?? []).slice(x.toldBefore).some((s) => holding(s.split("\n"), x.block, x.word));
       assert.deepEqual(
-        [...typedBy].filter(([word, t]) => !text.includes(word) && !shown(word, t)),
+        typed.filter((x) => !holding(stands, x.block, x.word) && !shown(x)),
         [],
         w.log.join("\n"),
       );
