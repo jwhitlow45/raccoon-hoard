@@ -120,6 +120,29 @@ describe("the records", () => {
   });
 });
 
+test("a record holding a value past 32 bits is lost, never wrapped into another, and its relays wait (LIVE-ASTRA-02)", () => {
+  const records = new GuardRecords(() => 0);
+  records.meet(B, 0);
+  const edit = { sub: B, seen: 0, last: 1, from: B, names: new Map(), action: null };
+  const wraps: RelayRecord[] = [
+    { from: A, numbers: [[B, 1]], blocks: new Map([["body", [{ client: 2 ** 32 + 1, clock: 0 }]]]) },
+    { from: A, numbers: [[B, 1]], blocks: new Map([["body", [{ client: 1, clock: 2 ** 32 }]]]) },
+    { from: 2 ** 32 + B, numbers: [[B, 1]], blocks: new Map() },
+    { from: A, numbers: [[B, 1]], blocks: new Map(), action: { took: new Map([["body", [{ client: 1, clock: 0, len: 2 ** 32 }]]]), secrets: [] } },
+  ];
+  for (const relay of wraps) {
+    const fresh = new GuardRecords(() => 0);
+    fresh.meet(B, 0);
+    fresh.record(relay);
+    assert.equal(fresh.bytes, 0);
+    assert.equal(fresh.checkLive(edit), "waiting");
+    assert.equal(fresh.checkLive({ ...edit, seen: 1 }), "pass");
+  }
+  records.record({ from: A, numbers: [[B, 2 ** 32 + 1]], blocks: new Map() });
+  assert.equal(records.bytes, 0);
+  assert.equal(records.checkLive({ ...edit, seen: 1, last: 2 ** 32 + 1 }), "waiting", "a number past 32 bits is not read as 1");
+});
+
 describe("a live edit", () => {
   function page() {
     const rooms = { body: seeded("one", "two", "three", "four", "five"), secret: seeded() };

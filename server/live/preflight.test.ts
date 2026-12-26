@@ -295,9 +295,21 @@ describe("bytes that do not parse", () => {
     const padded = Uint8Array.from([...Array<number>(9).fill(0x80), 0, 0]);
     assert.deepEqual(decoded(padded), { ok: true, structs: 0, ranges: 0 });
     assert.deepEqual(countUpdate(padded, Infinity), INVALID);
-    // 53 bits pass and 54 do not, here as a deleting client's ID.
-    assert.deepEqual(countUpdate(Uint8Array.from([0, 1, ...varuint(Number.MAX_SAFE_INTEGER), 0]), Infinity), { ok: true, structs: 0, ranges: 0 });
     assert.deepEqual(countUpdate(Uint8Array.from([0, 1, ...varuint(2 ** 53), 0]), Infinity), INVALID);
+  });
+
+  test("a client, a clock or an end past 32 bits is invalid, since the guard packs them in 32-bit words (LIVE-ASTRA-02)", () => {
+    const deleting = (client: number, clock: number, len: number) => Uint8Array.from([0, 1, ...varuint(client), 1, ...varuint(clock), ...varuint(len)]);
+    assert.deepEqual(countUpdate(deleting(2 ** 32 - 1, 2 ** 32 - 2, 2), Infinity), { ok: true, structs: 0, ranges: 1 });
+    assert.deepEqual(countUpdate(deleting(2 ** 32, 0, 1), Infinity), INVALID);
+    assert.deepEqual(countUpdate(deleting(1, 2 ** 32 - 1, 2), Infinity), INVALID);
+    // A client's structs, from its first clock: one deleted run of 2 at the last clock but one fits, of 3 does not.
+    const run = (clock: number, len: number) => Uint8Array.from([1, 1, 1, ...varuint(clock), 1, 1, 0, ...varuint(len), 0]);
+    assert.deepEqual(countUpdate(run(2 ** 32 - 2, 2), Infinity), { ok: true, structs: 1, ranges: 0 });
+    assert.deepEqual(countUpdate(run(2 ** 32 - 2, 3), Infinity), INVALID);
+    // A state vector's clock may stand one past the last ID.
+    assert.deepEqual(countSnapshot(Uint8Array.from([0, 1, 5, ...varuint(2 ** 32)]), Infinity), { ok: true, structs: 0, ranges: 0 });
+    assert.deepEqual(countSnapshot(Uint8Array.from([0, 1, 5, ...varuint(2 ** 32 + 1)]), Infinity), INVALID);
   });
 
   test("a length past the bytes left is invalid, small or huge, and a count of values past them too", () => {
