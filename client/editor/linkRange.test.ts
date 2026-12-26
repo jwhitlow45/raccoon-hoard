@@ -50,6 +50,23 @@ test("a link at the cursor runs from its first words to its last, over each name
   assert.equal(at(web, "th"), null, "and only a link of the kind asked for");
 });
 
+test("a body stored before names and line breaks lost their marks reads the same: one link, wherever the marks stand in it", () => {
+  const own = { marks: [{ type: "pageLink", attrs: { link: A } }] };
+  const marked = [{ ...name, ...own }, { ...br, ...own }];
+  for (const [first, second] of [[name, br], [marked[0], br], [name, marked[1]], marked]) {
+    const over = line(text("At "), text("the old ", A), first, text("gate", A), second, text("by the sea", A), text(", at dusk"));
+    for (const before of ["At ", "At the", "At the old ", "At the old Bree", "At the old Breegate/", "At the old Breegate/by the sea"]) assert.equal(at(over, before), "the old Breegate/by the sea", before);
+    for (const before of ["A", "At the old Breegate/by the sea, "]) assert.equal(at(over, before), null, before);
+    const { tr } = EditorState.create({ doc: over, selection: TextSelection.create(over, 6) });
+    selectLink(tr, pageLink);
+    const bare = tr.removeMark(tr.selection.from, tr.selection.to, pageLink).doc;
+    assert.equal(bare.rangeHasMark(0, bare.content.size, pageLink), false, "Remove leaves no part of it");
+  }
+  const over = [text("At "), text("the old ", A), marked[0], text(" gate", A)];
+  assert.equal(typing(over, 12).type("xy"), "At [the old xy][Bree][ gate]", "typed before the name");
+  assert.equal(typing(over, 13).type("xy"), "At [the old ][Bree][xy gate]", "and after it");
+});
+
 test("a link's words from any of them are all of its words, the names in it and a space for a line break", () => {
   const doc = line(text("At "), text("the old ", A), name, text(" gate", A), br, text("by the sea", A), text(", at dusk"));
   for (const pos of [5, 16, 24]) assert.equal(linkWords(doc.resolve(pos), pageLink), "the old Bree gate by the sea", String(pos));

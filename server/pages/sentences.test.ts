@@ -239,9 +239,9 @@ describe("sentences", () => {
     const piece: fc.Arbitrary<Piece> = fc.oneof(
       { weight: 2, arbitrary: words.map((w) => ({ words: w, name: null, link: null })) },
       { weight: 5, arbitrary: fc.tuple(words, fc.constantFrom(a, a, a, b)).map(([w, link]) => ({ words: w, name: null, link })) },
-      // A body saved before names lost their marks can hold a name with the link's.
+      // A body saved before names and line breaks lost their marks can hold one with the link's.
       { weight: 4, arbitrary: fc.tuple(fc.constantFrom("Bree", "Mira Vell", "東"), fc.constantFrom(...names), fc.constantFrom(null, null, null, a)).map(([w, name, link]) => ({ words: w, name, link })) },
-      { weight: 2, arbitrary: fc.constant({ words: "\n", name: null, link: null }) },
+      { weight: 2, arbitrary: fc.constantFrom(null, null, null, a).map((link) => ({ words: "\n", name: null, link })) },
     );
     const node = ({ words: w, name, link }: Piece) => ({ ...(name !== null ? mention(name, w) : w === "\n" ? { type: "hardBreak" } : text(w)), ...(link === null ? {} : { marks: pageLink(link) }) });
     const titled = fc.dictionary(fc.constantFrom(...names), fc.constantFrom("The Harbormaster", "V", "\u{1D400}ria"));
