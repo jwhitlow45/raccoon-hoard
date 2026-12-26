@@ -314,6 +314,8 @@ function FieldControl({ id, field, store, state, autoFocus }: { id: string; fiel
 
   if (field.kind === "choice") {
     return (
+      // A list, though a few to pick from stand in view elsewhere: up to six answers have no room in the panel, and a
+      // phone opens its own picker for one (D-261225-45).
       <select id={id} {...SAVES_ITSELF} value={value} autoFocus={autoFocus} onChange={(e) => store.dispatch({ type: "choose", key: field.key, value: e.target.value })} style={selectStyle}>
         <option value="">None</option>
         {field.choices.map((c) => (

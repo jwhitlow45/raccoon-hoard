@@ -520,6 +520,7 @@ export function OnlyYouValue({
       <ItemAudience item={{ kind: "field", key: field.key }} over />
       <div style={{ ...column, width: "100%" }}>
         {field.kind === "choice" ? (
+          // A list, as the field's own is (PropertiesPanel.tsx, D-261225-45).
           <select
             ref={control}
             id={id}
