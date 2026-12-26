@@ -29,7 +29,7 @@ export function NewCampaign({ narrow }: { narrow: boolean }) {
   const [error, setError] = useState<FormError | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
-  // Whether this visit to the form is still on screen, so an answer that lands after the page moved on leaves it where it went.
+  // Whether this visit to the form is still on screen, so an answer that lands after the person left it opens nothing and says nothing.
   const shown = useRef(false);
   useEffect(() => {
     shown.current = true;
@@ -61,8 +61,14 @@ export function NewCampaign({ narrow }: { narrow: boolean }) {
       }
       // This tab's copy of the account is older than the server's, so ask again, and the confirm banner catches up.
       if (err instanceof ApiError && err.code === "email_unconfirmed") void reloadAccount(since);
-      setError(createError(err));
+      if (shown.current) setError(createError(err));
     }
+  }
+
+  /** Leaves the form at once, since the browser's step back takes a moment, in which the answer may come. */
+  function leave() {
+    shown.current = false;
+    backAfterPress("/campaigns");
   }
 
   return (
@@ -87,7 +93,7 @@ export function NewCampaign({ narrow }: { narrow: boolean }) {
         <StatusLine message={error?.text ?? null} drawn={error?.field === null} statusRef={statusRef} />
         <Foot
           leave={
-            <Button kind="leave" onClick={() => backAfterPress("/campaigns")}>
+            <Button kind="leave" onClick={leave}>
               Cancel
             </Button>
           }

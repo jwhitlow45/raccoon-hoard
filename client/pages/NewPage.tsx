@@ -35,7 +35,7 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
   const [stopped, setStopped] = useState(false);
   const titleRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
-  // As on New campaign: a page made after the person left the form does not take them to it.
+  // As on New campaign: an answer that comes after the person left the form neither takes them to the page nor says anything.
   const shown = useRef(false);
   useEffect(() => {
     shown.current = true;
@@ -55,6 +55,7 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
       title,
       type,
       (fail) => {
+        if (!shown.current) return;
         setError(fail);
         (fail.field === "title" ? titleRef : statusRef).current?.focus();
       },
@@ -66,6 +67,12 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
       pageMade(page.id);
       openAfterPress(pagePath(campaign.id, page.id));
     }
+  }
+
+  /** Leaves the form at once, since the browser's step back takes a moment, in which the answer may come. */
+  function leave() {
+    shown.current = false;
+    backAfterPress(sectionPath(campaign.id, startType === null ? HOME : sectionOfType(startType)));
   }
 
   const writer = makesPages(role, campaign.archived);
@@ -109,7 +116,7 @@ export function NewPage({ campaign, role, dmCount, startType, narrow, retry }: {
             <StatusLine message={error?.text ?? null} drawn={error !== null && error.field === null} statusRef={statusRef} />
             <Foot
               leave={
-                <Button kind="leave" onClick={() => backAfterPress(sectionPath(campaign.id, startType === null ? HOME : sectionOfType(startType)))}>
+                <Button kind="leave" onClick={leave}>
                   Cancel
                 </Button>
               }

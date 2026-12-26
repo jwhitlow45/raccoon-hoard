@@ -531,6 +531,59 @@ describe("the breadcrumb", () => {
     }
   });
 
+  test("an answer that comes between Cancel and the page it goes back to opens nothing, says nothing and takes no focus, on New page and New campaign", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    type Held = { history: { go(by?: number): void }; History: { prototype: { go(by?: number): void } }; goesBack?: () => void; document: { activeElement: { textContent: string } | null } };
+    for (const { from, opener, form, create, sends } of [
+      { from: `/c/${campaign.id}/people`, opener: "New person", form: `/c/${campaign.id}/pages/new?type=person`, create: "Create page", sends: `/api/campaigns/${campaign.id}/pages` },
+      { from: "/campaigns", opener: "New campaign", form: "/campaigns/new", create: "Create campaign", sends: "/api/campaigns" },
+    ]) {
+      for (const answer of ["made", "refused"] as const) {
+        const { context, page } = await open(PHONE, from, dm);
+        try {
+          await page.getByRole("link", { name: opener, exact: true }).tap();
+          await page.waitForURL(server.origin + form);
+          const name = page.getByLabel("Name", { exact: true });
+          await name.fill("Mira Vell");
+          let release = () => {};
+          const held = new Promise<void>((go) => (release = go));
+          let sent = () => {};
+          const asked = new Promise<void>((go) => (sent = go));
+          await page.route(server.origin + sends, async (route) => {
+            if (route.request().method() !== "POST") return route.fallback();
+            sent();
+            await held;
+            await (answer === "made" ? route.continue() : route.fulfill({ status: 500, json: { error: "internal" } }));
+          });
+          await page.getByRole("button", { name: create }).tap();
+          await asked;
+          // The browser's step back waits, as it does on a slow device.
+          await page.evaluate(() => {
+            const w = globalThis as unknown as Held;
+            w.history.go = (by) => (w.goesBack = () => w.History.prototype.go.call(w.history, by));
+          });
+          await page.getByRole("button", { name: "Cancel", exact: true }).tap();
+          await waitFor("the step back asked for", () => page.evaluate(() => (globalThis as unknown as Held).goesBack !== undefined || null));
+          const card = page.locator("form");
+          const before = [await card.innerText(), await page.evaluate(() => (globalThis as unknown as Held).document.activeElement?.textContent)];
+          const answered = page.waitForResponse((res) => res.request().method() === "POST" && res.url() === server.origin + sends);
+          release();
+          await answered;
+          await sleep(300);
+          assert.equal(page.url(), server.origin + form, `${create}, ${answer}: still on the way back`);
+          assert.deepEqual([await card.innerText(), await page.evaluate(() => (globalThis as unknown as Held).document.activeElement?.textContent)], before, `${create}, ${answer}`);
+          await page.evaluate(() => (globalThis as unknown as Held).goesBack!());
+          await page.waitForURL(server.origin + from);
+          await sleep(300);
+          assert.equal(page.url(), server.origin + from, `${create}, ${answer}`);
+        } finally {
+          await context.close();
+        }
+      }
+    }
+  });
+
   test("on a phone a page still loading shows none, so its first crumb never turns from where you are into the way back (SPACING-OPUS-7)", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
