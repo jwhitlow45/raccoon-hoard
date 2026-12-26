@@ -317,6 +317,11 @@ describe("bytes that do not parse", () => {
     const deleting = (client: number, clock: number, len: number) => Uint8Array.from([0, 1, ...varuint(client), 1, ...varuint(clock), ...varuint(len)]);
     assert.deepEqual(countUpdate(deleting(2 ** 32 - 1, 2 ** 32 - 2, 2), Infinity), { ok: true, structs: 0, ranges: 1 });
     assert.deepEqual(countUpdate(deleting(2 ** 32, 0, 1), Infinity), INVALID);
+    // The client a crafted tab wrote a block as, which the guard read as client 77 and let a later edit in it pass (EDIT-OPUS-8).
+    const struct = (client: number) => Uint8Array.from([1, 1, ...varuint(client), 0, 1, 1, 0, 1, 0]);
+    assert.deepEqual(countUpdate(struct(77), Infinity), { ok: true, structs: 1, ranges: 0 });
+    assert.deepEqual(countUpdate(struct(4294967373), Infinity), INVALID);
+    assert.deepEqual(countUpdate(deleting(4294967373, 0, 1), Infinity), INVALID);
     assert.deepEqual(countUpdate(deleting(1, 2 ** 32 - 1, 2), Infinity), INVALID);
     // A client's structs, from its first clock: one deleted run of 2 at the last clock but one fits, of 3 does not.
     const run = (clock: number, len: number) => Uint8Array.from([1, 1, 1, ...varuint(clock), 1, 1, 0, ...varuint(len), 0]);
@@ -330,6 +335,25 @@ describe("bytes that do not parse", () => {
   test("a client's group of no structs or no ranges counts as a range, as Yjs makes an entry for each (LIVE-ASTRA-03)", () => {
     assert.deepEqual(countUpdate(Uint8Array.from([2, 0, 7, 0, 0, 8, 0, 1, 9, 0]), Infinity), { ok: true, structs: 0, ranges: 3 });
     assert.deepEqual(countUpdate(Uint8Array.from([2, 0, 7, 0, 0, 8, 0, 1, 9, 0]), 2), { ok: false, why: "past" });
+  });
+
+  test("an update of 1,000,000 clients with no struct and a snapshot of 1,000,000 state vector entries stop at the limit (EDIT-OPUS-7)", () => {
+    const clients = 1_000_000;
+    const groups: number[] = [...varuint(clients)];
+    const entries: number[] = [0, ...varuint(clients)];
+    for (let i = 0; i < clients; i++) {
+      groups.push(0, ...varuint(2 ** 20 + i), 0);
+      entries.push(...varuint(2 ** 20 + i), 1);
+    }
+    groups.push(0);
+    const update = Uint8Array.from(groups);
+    const snapshot = Uint8Array.from(entries);
+    assert.ok(update.length > 5_000_000 && snapshot.length > 4_000_000);
+    const started = performance.now();
+    assert.deepEqual(countUpdate(update, 100_000), { ok: false, why: "past" });
+    assert.deepEqual(countSnapshot(snapshot, 100_000), { ok: false, why: "past" });
+    assert.ok(performance.now() - started < 1_000, "stopped where the limit passed");
+    assert.deepEqual(countUpdate(update, Infinity), { ok: true, structs: 0, ranges: clients });
   });
 
   test("a length past the bytes left is invalid, small or huge, and a count of values past them too", () => {
