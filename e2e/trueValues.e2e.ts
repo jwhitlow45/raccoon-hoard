@@ -1807,6 +1807,8 @@ describe("a text that would go over something its DM has not seen (D-261225-15, 
       });
       await page.getByRole("complementary", { name: "Properties" }).getByLabel("Class and level, only you").fill("Duelist Two");
       await page.keyboard.press("Enter");
+      // Its 30 seconds begin as it goes, which can be a moment after the key.
+      await waitFor("the first request", () => sent === 1);
       await page.getByRole("textbox", { name: "Title", exact: true }).fill("Lio Two");
       await page.keyboard.press("Enter");
       await page.clock.fastForward(29_000);
