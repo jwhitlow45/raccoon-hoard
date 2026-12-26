@@ -38,6 +38,7 @@ import { AddImage } from "./AddImage.tsx";
 import { BLOCKS, makeBlock, TEXT_STYLES, type BlockItem, type BlockKey } from "./blocks.ts";
 import { makeSecretOff } from "./secrets.ts";
 import { insertLinkedAddress, insertLinkedPage } from "./content.ts";
+import { linkWords, selectLink } from "./linkRange.ts";
 import type { LinkView } from "./linkView.ts";
 import { useBarFocus } from "./useBarFocus.ts";
 import { useTooltip } from "./useTooltip.tsx";
@@ -697,7 +698,14 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
    */
   const onLink = (mark: "link" | "pageLink", change: (chain: ChainedCommands) => ChainedCommands): boolean => {
     const { from, to } = editor.state.selection;
-    return change(editor.chain().focus().extendMarkRange(mark)).setTextSelection({ from, to }).run();
+    const whole = editor
+      .chain()
+      .focus()
+      .command(({ tr }) => {
+        selectLink(tr, editor.schema.marks[mark]!);
+        return true;
+      });
+    return change(whole).setTextSelection({ from, to }).run();
   };
 
   if (!editing) {
@@ -709,7 +717,7 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
       <div style={{ ...row, ...edge(over) }}>
         {handle !== null ? (
           <span style={{ flex: "1 1 160px", minWidth: 0, display: "flex", color: color.textMuted, fontSize: font.small }}>
-            {target !== null ? <MarkedName title={target.title} mark={markOf(target.type, target.status)} /> : editorWords(editor, handle)}
+            {target !== null ? <MarkedName title={target.title} mark={markOf(target.type, target.status)} /> : linkWords(editor.state.selection.$from, editor.schema.marks.pageLink!)}
           </span>
         ) : (
           <span style={{ flex: "1 1 160px", minWidth: 0, overflowWrap: "anywhere", color: color.textMuted, fontSize: font.small }}>{href}</span>
@@ -869,13 +877,6 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
       )}
     </form>
   );
-}
-
-/** A page link's own words at the cursor, for a reader who cannot read its page. */
-function editorWords(editor: Editor, handle: string): string {
-  const { $from } = editor.state.selection;
-  const node = $from.parent.childAfter($from.parentOffset).node ?? $from.parent.childBefore($from.parentOffset).node;
-  return node?.marks.some((m) => m.type.name === "pageLink" && m.attrs.link === handle) ? (node.text ?? "") : "";
 }
 
 const noSubscribe = () => () => undefined;
