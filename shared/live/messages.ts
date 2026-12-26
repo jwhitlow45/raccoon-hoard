@@ -308,7 +308,7 @@ export type ClosedMessage = { t: "closed"; page: string; o: number; why: ClosedW
  */
 export type AcceptedMessage = { t: "accepted"; page: string; n: number };
 
-/** The parts a `too_big` or `gone` refusal names (Appendix B). */
+/** The bound a `too_big` refusal names (Appendix B). */
 export type RefusedPart = "body" | "secret" | "document" | "history";
 
 /**
@@ -316,17 +316,22 @@ export type RefusedPart = "body" | "secret" | "document" | "history";
  * secret action the store's. Every one but `busy` drops the subscription's
  * later edits until the tab opens the page again.
  */
-export type EditRefusal = "invalid" | "too_big" | "too_many_secrets" | "stale" | "gone" | "read_only" | "busy" | "page_space" | "storage_full" | "page_too_big" | "campaign_archived" | "page_in_trash";
+export type EditRefusal = "invalid" | "too_big" | "too_many_secrets" | "stale" | "gone" | "read_only" | "busy" | "page_space" | "storage_full" | "page_too_big" | "secret_limit" | "campaign_archived" | "page_in_trash";
 
 /**
- * An edit refused, by its number. `part` comes with `too_big` and `gone`,
- * and `retry` with `busy`, in seconds. `waiting` comes only with a `stale`
- * of the waiting kind, a structure or deletion waiting on another or a
- * relay above `seen` whose record is gone, after which the tab keeps its
- * documents and stamps, opens the page again and sends its changes once
- * more as a copy's edit. Any other `stale` drops the change.
+ * An edit refused, by its number. `part` comes with `too_big` alone. `doc`
+ * comes with `gone`: the document's ID as the edit named it, `body` or a
+ * secret's, which the tab takes out of its copy before it sends the rest
+ * (D-261222-155), and which tells the sender nothing it did not send.
+ * `max` comes with `secret_limit`, the campaign's cap on secrets, as a
+ * save's `409` has it. `retry` comes with `busy`, in seconds. `waiting`
+ * comes only with a `stale` of the waiting kind, a structure or deletion
+ * waiting on another or a relay above `seen` whose record is gone, after
+ * which the tab keeps its documents and stamps, opens the page again and
+ * sends its changes once more as a copy's edit. Any other `stale` drops
+ * the change.
  */
-export type RefusedMessage = { t: "refused"; page: string; n: number; why: EditRefusal; part?: RefusedPart; retry?: number; waiting?: true };
+export type RefusedMessage = { t: "refused"; page: string; n: number; why: EditRefusal; part?: RefusedPart; doc?: string; max?: number; retry?: number; waiting?: true };
 
 /**
  * A store committed: the page's revision and, for each document it wrote,
