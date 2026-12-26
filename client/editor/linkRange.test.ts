@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { EditorState, TextSelection } from "@tiptap/pm/state";
+import { closeHistory, history, undo } from "@tiptap/pm/history";
+import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
+import type { EditorView } from "@tiptap/pm/view";
 import { editorSchema } from "#shared/editor/schema.ts";
-import { joinLinks, linkRange, linkWords, selectLink } from "./linkRange.ts";
+import { joinLinks, linkRange, linkWords, selectLink, typedInLink } from "./linkRange.ts";
 
 /*
  * A link reads as one over a name or a line break in it, which hold no
- * mark (D-261225-27): from the cursor in any of its words, for **Remove**
- * and a new address, and in a paste of its copy.
+ * mark (D-261225-27): from the cursor in any of its words or beside such a
+ * name, for **Remove** and a new address, in a paste of its copy, and for
+ * what is typed there.
  */
 
 const A = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
@@ -36,6 +39,8 @@ test("a link at the cursor runs from its first words to its last, over each name
   for (const before of ["A", "At the old Bree gate, at"]) assert.equal(at(over, before), null, before);
   const row = line(text("the", A), br, name, br, text("gate", A), br, name, text(" keeps"));
   for (const before of ["th", "the/Bree/ga"]) assert.equal(at(row, before), "the/Bree/gate", "not over what stands after its last words");
+  for (const before of ["the/", "the/Bree"]) assert.equal(at(row, before), "the/Bree/gate", `with no word of it beside the cursor, after ${before}`);
+  for (const before of ["the/Bree/gate/", "the/Bree/gate/Bree"]) assert.equal(at(row, before), null, `past its last words, after ${before}`);
   const two = line(text("the ", A), name, text(" gate", B), text(" and "), text("the docks", A));
   assert.equal(at(two, "th"), "the ", "not into another link");
   assert.equal(at(two, "the Bree ga"), " gate");
@@ -84,4 +89,77 @@ test("a pasted link whose words came as several texts takes one handle, and word
   assert.deepEqual(pasted(p(text("the", A), text(" and "), text("gate", B))), ["the:A", " and :-", "gate:B"]);
   assert.deepEqual(pasted(p(text("the ", A), name, text(" gate", C))), ["the :A", "pageMention:-", " gate:C"]);
   assert.deepEqual(pasted(p(text("the", A)), p(text("gate", B))), ["the:A", "gate:B"]);
+});
+
+/** Types into a line of its own, a letter at a time as the browser hands them over, and answers the line: `[a page link]`, `{an outside link}`, `*bold*`. */
+function typing(content: unknown[], from: number, to = from) {
+  const plugin = typedInLink();
+  const doc = line(...content);
+  let state = EditorState.create({ doc, selection: TextSelection.create(doc, from, to), plugins: [history(), plugin] });
+  const view = {
+    get state() {
+      return state;
+    },
+    dispatch: (tr: Transaction) => void (state = state.apply(tr)),
+  };
+  const read = () => {
+    let out = "";
+    state.doc.firstChild!.forEach((node) => {
+      const has = (mark: string) => node.marks.some((m) => m.type.name === mark);
+      const plain = node.isText ? node.text! : node.type.name === "hardBreak" ? "/" : "Bree";
+      const bolded = has("bold") ? `*${plain}*` : plain;
+      out += has("pageLink") ? `[${bolded}]` : has("link") ? `{${bolded}}` : bolded;
+    });
+    return out;
+  };
+  return {
+    type(letters: string, composition?: number) {
+      for (const letter of letters) {
+        const { from: at, to: end } = state.selection;
+        const deflt = () => (composition === undefined ? state.tr : state.tr.setMeta("composition", composition)).insertText(letter, at, end);
+        if (!plugin.props.handleTextInput!.call(plugin, view as unknown as EditorView, at, end, letter, deflt)) view.dispatch(deflt());
+      }
+      return read();
+    },
+    view,
+    read,
+  };
+}
+
+test("what is typed beside a name or a line break in a link belongs to the link, and outside its ends it does not", () => {
+  const over = [text("At "), text("the old ", A), name, text(" gate", A), text(", at dusk")];
+  assert.equal(typing(over, 12).type("xy "), "At [the old xy ]Bree[ gate], at dusk", "before the name");
+  assert.equal(typing(over, 13).type("xy "), "At [the old ]Bree[xy  gate], at dusk", "after it");
+  assert.equal(typing(over, 18).type("xy "), "At [the old ]Bree[ gate]xy , at dusk", "at the link's end");
+  assert.equal(typing(over, 4).type("xy "), "At xy [the old ]Bree[ gate], at dusk", "before the link");
+  const row = [text("the", A), br, name, text("gate", A), br, text("keeps")];
+  assert.equal(typing(row, 5).type("xy"), "[the]/[xy]Bree[gate]/keeps", "between a line break and a name");
+  assert.equal(typing(row, 10).type("xy"), "[the]/Bree[gate]xy/keeps", "at the link's end, with a line break after it");
+  assert.equal(typing(row, 11).type("xy"), "[the]/Bree[gate]/xykeeps", "past that line break");
+  assert.equal(typing([text("the ", A), name, text(" gate", B)], 5).type("xy"), "[the ]xyBree[ gate]", "between two links");
+  assert.equal(typing(over, 10, 13).type("xy"), "At [the olxy gate], at dusk", "over the name and a letter of the link");
+  assert.equal(typing(over, 16, 20).type("xy"), "At [the old ]Bree[ ga]xyat dusk", "over the link's last letters and what follows them");
+  const web = [text("At "), outside("the old ", "https://example.com/a"), name, outside(" gate", "https://example.com/a")];
+  assert.equal(typing(web, 12).type("xy"), "At {the old xy}Bree{ gate}", "an outside link, before the name");
+  assert.equal(typing(web, 13).type("xy"), "At {the old }Bree{xy gate}", "and after it");
+});
+
+test("typing beside a name in a link keeps the bold set by hand, and is one step to undo", () => {
+  const over = [text("At "), text("the old ", A), name, text(" gate", A)];
+  const bolded = typing(over, 13);
+  bolded.view.dispatch(bolded.view.state.tr.addStoredMark(editorSchema.marks.bold!.create()));
+  assert.equal(bolded.type("xy"), "At [the old ]Bree[*xy*][ gate]");
+  const typed = typing(over, 12);
+  typed.type("one");
+  typed.view.dispatch(closeHistory(typed.view.state.tr));
+  assert.equal(typed.type("two"), "At [the old onetwo]Bree[ gate]");
+  undo(typed.view.state, typed.view.dispatch);
+  assert.equal(typed.read(), "At [the old one]Bree[ gate]", "the second word alone");
+  undo(typed.view.state, typed.view.dispatch);
+  assert.equal(typed.read(), "At [the old ]Bree[ gate]", "then the first, each whole");
+});
+
+test("text an input method composes beside a name in a link stays as ProseMirror puts it in", () => {
+  const over = [text("At "), text("the old ", A), name, text(" gate", A)];
+  assert.equal(typing(over, 13).type("か", 1), "At [the old ]Breeか[ gate]");
 });

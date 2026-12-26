@@ -38,7 +38,7 @@ import { AddImage } from "./AddImage.tsx";
 import { BLOCKS, makeBlock, TEXT_STYLES, type BlockItem, type BlockKey } from "./blocks.ts";
 import { makeSecretOff } from "./secrets.ts";
 import { insertLinkedAddress, insertLinkedPage } from "./content.ts";
-import { linkWords, selectLink } from "./linkRange.ts";
+import { linkAround, linkWords, selectLink } from "./linkRange.ts";
 import type { LinkView } from "./linkView.ts";
 import { useBarFocus } from "./useBarFocus.ts";
 import { useTooltip } from "./useTooltip.tsx";
@@ -157,10 +157,10 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
       canRedo: e.can().redo(),
       bold: e.isActive("bold"),
       italic: e.isActive("italic"),
-      link: e.isActive("link"),
-      href: e.isActive("link") ? String(e.getAttributes("link").href ?? "") : "",
-      pageLink: e.isActive("pageLink"),
-      handle: e.isActive("pageLink") ? String(e.getAttributes("pageLink").link ?? "") : "",
+      link: inLink(e, "link"),
+      href: String(linkAttributes(e, "link").href ?? ""),
+      pageLink: inLink(e, "pageLink"),
+      handle: String(linkAttributes(e, "pageLink").link ?? ""),
       empty: e.state.selection.empty,
       table: e.isActive("table"),
       style: (TEXT_STYLES.find((b) => b.active(e))?.key ?? "text") as BlockKey,
@@ -755,7 +755,7 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
     if (links === null || creating.current !== null) return;
     const link = crypto.randomUUID();
     links.view.made(link, page.id, { pageId: page.id, title: page.title, type: page.type, status: page.status });
-    const done = editor.state.selection.empty && !editor.isActive("link") && !editor.isActive("pageLink") ? insertLinkedPage(editor, page.text, link) : onLink(editor.isActive("link") ? "link" : "pageLink", (chain) => chain.setMark("pageLink", { link }));
+    const done = editor.state.selection.empty && !inLink(editor, "link") && !inLink(editor, "pageLink") ? insertLinkedPage(editor, page.text, link) : onLink(inLink(editor, "link") ? "link" : "pageLink", (chain) => chain.setMark("pageLink", { link }));
     if (done) close();
   };
   /**
@@ -818,9 +818,9 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
     if (stored === null) return setError(linkProblemWords("scheme"));
     // A page link excludes an outside link, so it goes first when its words take an address (B5-OPUS-04).
     const done =
-      editor.state.selection.empty && !editor.isActive("link") && !editor.isActive("pageLink")
+      editor.state.selection.empty && !inLink(editor, "link") && !inLink(editor, "pageLink")
         ? insertLinkedAddress(editor, stored)
-        : editor.isActive("pageLink")
+        : inLink(editor, "pageLink")
           ? onLink("pageLink", (chain) => chain.unsetMark("pageLink").setLink({ href: stored }))
           : onLink("link", (chain) => chain.setLink({ href: stored }));
     if (done) close();
@@ -878,6 +878,16 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
     </form>
   );
 }
+
+/** The values of the link the cursor or the selection is in, right beside a name in it too, which holds no mark, or none outside one. */
+function linkAttributes(editor: Editor, name: "link" | "pageLink"): Record<string, unknown> {
+  const { selection } = editor.state;
+  const around = selection.empty ? linkAround(selection) : null;
+  return editor.isActive(name) ? editor.getAttributes(name) : around?.type.name === name ? around.attrs : {};
+}
+
+/** Whether the cursor or the selection is in a link. */
+const inLink = (editor: Editor, name: "link" | "pageLink"): boolean => Object.keys(linkAttributes(editor, name)).length > 0;
 
 const noSubscribe = () => () => undefined;
 

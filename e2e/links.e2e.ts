@@ -313,6 +313,79 @@ describe("links, mentions and stubs", () => {
     }
   });
 
+  test("what is typed beside a name or a line break in a link belongs to it, in a page link and an outside one, with the link's row and Remove there, and typing at its two ends stays outside", async () => {
+    const dm = await signedUpAccount(server, { displayName: "Bree" });
+    const campaign = await newCampaign(server, dm, "Lanterns of Vel");
+    const mira = await newPage(dm, campaign.id, "person", "Mira Vell");
+    const port = await newPage(dm, campaign.id, "place", "Port Ash");
+    const notes = await newPage(dm, campaign.id, "lore", "Session notes");
+    const [over, first, second] = ["0e6f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b", "a7b8c9d0-e1f2-4a3b-8c4d-5e6f7a8b9c0d", "b8c9d0e1-f2a3-4b4c-9d5e-6f7a8b9c0d1e"];
+    const plain = (text: string) => ({ type: "text", text });
+    const linked = (text: string) => ({ ...plain(text), marks: [{ type: "pageLink", attrs: { link: over } }] });
+    const outside = (text: string) => ({ ...plain(text), marks: [{ type: "link", attrs: { href: "https://example.com/gate" } }] });
+    const name = (link: string) => ({ type: "pageMention", attrs: { link, text: "Port Ash" } });
+    const content = [
+      { type: "paragraph", content: [plain("At "), linked("the old"), name(first), { type: "hardBreak" }, linked("gate"), plain(", at dusk")] },
+      { type: "paragraph", content: [plain("See "), outside("the old"), name(second), outside("gate"), plain(" too")] },
+    ];
+    const stored = await api(dm, "POST", `/api/campaigns/${campaign.id}/pages/${notes.id}/body`, { baseRev: 0, saveId: "e0e0e0e0-0000-4000-8000-000000000003", doc: { type: "doc", content }, newLinks: { [over]: mira.id, [first]: port.id, [second]: port.id } });
+    assert.equal(stored.status, 200);
+    const { context, page } = await open(LAPTOP, `/c/${campaign.id}/pages/${notes.id}`, dm);
+    const words = () => editorOf(page).locator(`a.hoard-page-link[data-hoard-page="${mira.id}"]`).allTextContents();
+    const outer = () => editorOf(page).locator('a[href="https://example.com/gate"]').allTextContents();
+    const row = page.getByRole("toolbar", { name: "Formatting" }).getByRole("button", { name: "Remove", exact: true });
+    /** The cursor set to a place in a paragraph, a name and a line break counting as one. Not by a click and keys, which the editor hears of only after a moment. */
+    const cursor = (paragraph: 0 | 1, place: number) =>
+      editorOf(page).evaluate(
+        (el, [nth, at]) => {
+          const { editor } = el as unknown as { editor: { state: { doc: { child: (i: number) => { nodeSize: number } } }; commands: { setTextSelection: (pos: number) => void } } };
+          editor.commands.setTextSelection((nth === 0 ? 0 : editor.state.doc.child(0).nodeSize) + 1 + at);
+        },
+        [paragraph, place] as const,
+      );
+    try {
+      await editorReady(page);
+      await editorOf(page).focus();
+      for (const [place, typed, expected] of [
+        [10, " a ", ["the old a ", "gate"]],
+        [14, "b ", ["the old a ", "b ", "gate"]],
+        [17, "c ", ["the old a ", "b ", "c gate"]],
+      ] as const) {
+        await cursor(0, place);
+        await row.waitFor();
+        await page.keyboard.type(typed);
+        await waitFor(`"${typed}" in the page link`, async () => JSON.stringify(await words()) === JSON.stringify(expected));
+        assert.equal(await row.count(), 1, "the link's row stays");
+      }
+      for (const place of [23, 3]) {
+        await cursor(0, place);
+        await row.waitFor({ state: "detached" });
+        await page.keyboard.type("x");
+      }
+      for (const [place, typed, expected] of [
+        [11, " a ", ["the old a ", "gate"]],
+        [15, "b ", ["the old a ", "b gate"]],
+      ] as const) {
+        await cursor(1, place);
+        await row.waitFor();
+        await page.keyboard.type(typed);
+        await waitFor(`"${typed}" in the outside link`, async () => JSON.stringify(await outer()) === JSON.stringify(expected));
+      }
+      await editorOf(page).getByText("At x").waitFor();
+      await editorOf(page).getByText("x, at dusk").waitFor();
+      assert.deepEqual(await words(), ["the old a ", "b ", "c gate"], "nothing typed at the link's two ends joined it");
+      await saved(page);
+      // From right beside the name, Remove takes the whole link.
+      await cursor(0, 15);
+      await row.click();
+      await waitFor("the page link's words to be plain text", async () => (await words()).length === 0);
+      await saved(page);
+      assert.doesNotMatch(await storedBody(notes.id), /"type":"pageLink"/);
+    } finally {
+      await done(context);
+    }
+  });
+
   test("a page link over a name and a line break is one link: its Status mark stands once, a paste of its copy is one more, and Edit and Remove from its first words take all of it, as an outside link's do", async () => {
     const dm = await signedUpAccount(server, { displayName: "Bree" });
     const campaign = await newCampaign(server, dm, "Lanterns of Vel");
