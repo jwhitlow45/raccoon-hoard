@@ -732,6 +732,26 @@ test("a text whose answer was lost is saved once the page is read with it, in a 
   }
 });
 
+test("a field emptied, or a value taken away, whose answer was lost waits no more once the page is read without it (NL-03, NEVER-OPUS-2)", async () => {
+  for (const field of ["class", keyOf("status")]) {
+    const net = { lost: false };
+    const s = await opened(new Server(), { key: pageKey("c1", `emptied-${field}`), lost: () => net.lost });
+    s.store.dispatch({ type: "type", key: "class", value: "Rogue" });
+    s.store.dispatch({ type: "submit", key: "class" });
+    await settled();
+    net.lost = true;
+    s.store.dispatch({ type: "type", key: field, value: "" });
+    s.store.dispatch({ type: "submit", key: field, clears: true });
+    await settled();
+    assert.deepEqual([s.writes.length, textWaits(s.store.snapshot())], [2, true]);
+    if (field !== "class") s.server.wrote("status", "");
+    s.read();
+    await settled();
+    assert.deepEqual([s.store.snapshot().drafts[field], textOf(s.store.snapshot(), field), textWaits(s.store.snapshot()), s.store.unsaved()], [undefined, "", false, false]);
+    s.store.end();
+  }
+});
+
 test("a text the device refused to keep, as when it is full, waits in the tab as its page is left, whether its save was refused or failed", async () => {
   for (const part of PARTS) {
     for (const online of [true, false]) {

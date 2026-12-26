@@ -1525,10 +1525,10 @@ function devicesUntold(state: PageState, page: Page): Pick<PageState, "deviceTex
 /**
  * The last answer is `page`: drafts of fields its type lacks wait apart
  * (`strays()`), a refused one it holds is saved, as one whose answer was
- * lost, and kept drafts whose stored value changed go. An answer
- * that says what the server holds of the properties (`names`), not a body
- * save's, settles the intended Other names once the server holds them and
- * no names write is out.
+ * lost, an emptied field too, and kept drafts whose stored value changed
+ * go. An answer that says what the server holds of the properties
+ * (`names`), not a body save's, settles the intended Other names once the
+ * server holds them and no names write is out.
  *
  * The page kept gives each mention of its body, and each entry of its
  * pages fields, the label its labels hold for it (`withLabels()`). Every
@@ -1546,10 +1546,13 @@ function withServer(state: PageState, answer: Page, names = true): PageState {
       if (left !== null) drafts[key] = left;
       continue;
     }
-    const stored = draft.state === "saved" || (names && draft.state === "refused") ? storedDraft(page, key, draft) : null;
-    if (draft.state === "saved" && stored === null) continue;
+    if (draft.state === "saved" || (names && draft.state === "refused" && canonical(page.type, key, draft.value) === serverText(page, key))) {
+      const stored = storedDraft(page, key, draft);
+      if (stored !== null) drafts[key] = stored;
+      continue;
+    }
     const { refused: _shown, ...rest } = draft;
-    drafts[key] = stored ?? (names ? rest : draft);
+    drafts[key] = names ? rest : draft;
   }
   if (!names) return { ...state, server: page, drafts };
   const stored = otherNamesOf(page);
