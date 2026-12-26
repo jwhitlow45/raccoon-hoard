@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as Y from "yjs";
+import { BODY_FRAGMENT } from "../pages/secrets.ts";
 import { boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
-import { makeScratch } from "./scratch.ts";
+import { makeScratch, type ScratchMade } from "./scratch.ts";
 
 /**
  * The bound on Yjs's conflict loop (docs/design/m5-coediting.md, section
  * 5.5 step 2, D-261225-34), against the constructions that made Yjs apply
- * a small update in seconds (EDIT-OPUS-3), and against writers who wrote
- * at one spot together, which must pass.
+ * a small update in seconds (EDIT-OPUS-3, EDIT-OPUS-20), and against
+ * writers who wrote at one spot together, which must pass.
  */
 
 function varuint(n: number): number[] {
@@ -38,6 +39,12 @@ function textDoc(text: string): Uint8Array {
   doc.clientID = 1;
   doc.getText("t").insert(0, text);
   return Y.encodeStateAsUpdate(doc);
+}
+
+/** A scratch's answer, without its document, whose printing in a failed assertion would take minutes. */
+function answer(made: ScratchMade): string {
+  if (made.ok) made.scratch.ydoc.destroy();
+  return made.ok ? "ok" : made.why;
 }
 
 /** Applies `base`, then `update` under the bound: the steps it counted, or "past" and the milliseconds it took. */
@@ -85,6 +92,35 @@ describe("the bound on Yjs's conflict loop", () => {
     const got = applyBounded(Y.encodeStateAsUpdate(base), update);
     assert.equal(got.steps, "past");
     assert.ok(got.ms < 2_000, `${got.ms} ms`);
+  });
+
+  test("counts the walk that links in each value of a key placed before the key's first, and answers invalid for a heading's level set so 16,000 times (EDIT-OPUS-20)", () => {
+    const room = new Y.Doc();
+    room.clientID = 7;
+    const heading = new Y.XmlElement("heading");
+    heading.insert(0, [new Y.XmlText("ab")]);
+    room.getXmlFragment(BODY_FRAGMENT).insert(0, [heading]);
+    const state = Y.encodeStateAsUpdate(room);
+    const n = 16_000;
+    // A new heading after the first and its level, then each value placed before the one written just before it. Yjs never
+    // compares them, so its conflict loop runs for none, and links each in by a walk from the key's last value to its first.
+    const items = [
+      new Y.Item(Y.createID(9, 0), null, heading._item!.id, null, null, null, null, new Y.ContentType(new Y.XmlElement("heading"))),
+      new Y.Item(Y.createID(9, 1), null, null, null, null, Y.createID(9, 0) as unknown as Y.AbstractType<unknown>, "level", new Y.ContentAny([3])),
+      ...Array.from({ length: n - 1 }, (_, k) => new Y.Item(Y.createID(9, k + 2), null, null, null, Y.createID(9, k + 1), null, null, new Y.ContentAny([3]))),
+    ];
+    const update = structsUpdate([[9, items]]);
+    assert.equal(applyBounded(state, update).steps, "past", "the bound alone stops it");
+    const t0 = performance.now();
+    assert.equal(answer(makeScratch(state, update, 2 ** 30)), "invalid");
+    assert.ok(performance.now() - t0 < 2_000, `${performance.now() - t0} ms`);
+    // A level set as an editor sets it hangs on the value before, and walks nothing.
+    const tab = new Y.Doc();
+    tab.clientID = 5;
+    Y.applyUpdate(tab, state);
+    const own = tab.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement;
+    for (let level = 1; level <= 300; level++) own.setAttribute("level", String(1 + (level % 3)));
+    assert.equal(applyBounded(state, Y.encodeStateAsUpdate(tab, Y.encodeStateVectorFromUpdate(state))).steps, 0);
   });
 
   test("passes writers who wrote at one spot together, counting Yjs's own walk, and leaves the document as Yjs alone does", () => {
