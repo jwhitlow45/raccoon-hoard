@@ -676,9 +676,9 @@ describe("Add a cover, Move, Description and Undo", () => {
 
         // The cover's menu, Description alone, then Remove cover with Undo.
         const menu = await coverMenu(page, size);
-        for (const name of ["Change cover…", "Move…", "Description", "Remove cover"]) await menu.getByRole("button", { name, exact: true }).waitFor();
+        for (const name of ["Change cover…", "Move…", "Description…", "Remove cover"]) await menu.getByRole("button", { name, exact: true }).waitFor();
         await layoutOk(page, size, "cover-menu");
-        await press(size, menu.getByRole("button", { name: "Description", exact: true }));
+        await press(size, menu.getByRole("button", { name: "Description…", exact: true }));
         const describe = sheet(page, "Description");
         const field = describe.getByLabel("Describe this image for someone who can't see it");
         assert.equal(await field.inputValue(), "Mira at the harbor");
@@ -752,7 +752,7 @@ describe("offline, a paste, a refusal and a preview", () => {
       // Offline, the cover's menu says why too.
       await context.setOffline(true);
       const menu = await coverMenu(page, LAPTOP);
-      for (const name of ["Change cover…", "Move…", "Description", "Remove cover"]) assert.equal(await menu.getByRole("button", { name, exact: true }).getAttribute("aria-disabled"), "true", name);
+      for (const name of ["Change cover…", "Move…", "Description…", "Remove cover"]) assert.equal(await menu.getByRole("button", { name, exact: true }).getAttribute("aria-disabled"), "true", name);
       await menu.getByRole("button", { name: "Move…", exact: true }).click({ force: true });
       await menu.getByText("You can change the cover once you're back online.").waitFor();
       assert.equal(await sheet(page, "Move").count(), 0, "offline nothing opens");

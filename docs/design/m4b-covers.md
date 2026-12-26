@@ -143,7 +143,7 @@ m4b's two-connection swap gets a cover on one side, and its randomized saves tes
 They follow ux-pass.md section 2 and m4b section 8: phones first, 44 px targets and 16 px fields, labels that never wrap, one crest-yellow action per area, words with every icon, color never alone. [Appendix A](#appendix-a-screen-states-and-words) gives the words.
 
 - **Page actions** (⋯) gains **Add a cover…** for a writer while the page has none.
-- **The cover**, for a writer, opens on a tap its menu under itself, over the page: **Change cover…**, **Move…**, **Description** and, set apart, **Remove cover**. (These words were approved without the dots, before the rule that a verb whose tap asks for more ends in them, `docs/design/ux-pass.md`, section 6. The sheets the two open keep their headings.) A pencil on its corner says so, and a light ring shows while the menu is open. For a reader it is the picture alone.
+- **The cover**, for a writer, opens on a tap its menu under itself, over the page: **Change cover…**, **Move…**, **Description…** and, set apart, **Remove cover**. (These words were approved without the dots, before the rule that a verb whose tap asks for more ends in them, `docs/design/ux-pass.md`, section 6. The sheets the three open keep their headings.) A pencil on its corner says so, and a light ring shows while the menu is open. For a reader it is the picture alone.
 - **Add a cover** (a sheet on a phone, a dialog from 1,024 px): **Choose a picture**, the primary action, "Or use one from this page" with the body's images as 64 px tiles from their small files when it has any, and a paste anywhere in the sheet. A chosen picture opens **Move**.
 - **Move**: the whole picture with a round marker at the focal point, which a drag or a tap puts and the arrow keys move by 1%, or 10% with Shift, and beside it the header's frame and a 40 px avatar, each drawn through `coverPosition()` in its real mask, round included, so the writer sees what readers see, then **Description** and **Save** and **Cancel**. The marker is a button named with its place in words, so a screen reader and a single tap both set it.
 - **Removed**: "Cover removed." with **Undo**, which sets it again while its image lives.
@@ -303,7 +303,7 @@ Every screen can also meet m4b's and milestones 3 and 4's words: `campaign_archi
 | Screen | Primary action | States, with their words |
 | --- | --- | --- |
 | Page actions | None | **Add a cover…**. Offline, off, with "You can change the cover once you're back online." |
-| The cover's menu | None | **Change cover…**, **Move…**, **Description**, **Remove cover**, each off offline with the same words |
+| The cover's menu | None | **Change cover…**, **Move…**, **Description…**, **Remove cover**, each off offline with the same words |
 | Add a cover | **Choose a picture** | "Add a cover" or "Change cover". "JPEG, PNG, WebP or GIF, up to 10 MB." "Or use one from this page". "Uploading…" over the chosen picture, and **Cancel** |
 | Move | **Save** | "Drag or tap the part to center." Under the previews when the point cannot reach a frame's center: "The picture can't move further this way, so this part sits off center." The marker: "Center of the cover, 30% across, 50% down". "In the header" and "In lists" over the two previews, each in its real shape. **Cancel** |
 | Description | **Save** | m4b's: "Describe this image for someone who can't see it", placeholder "A rusted key on a velvet cushion", "280 of 300" from 250, **Cancel** |
