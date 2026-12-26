@@ -52,6 +52,8 @@ export type GuardPart = {
   mark: DocMark | null;
   /** Whether the edit adds structs to the document. */
   gains: boolean;
+  /** Whether the edit carries `typed`. */
+  typed: boolean;
 };
 
 /** What the room gives the guard for one edit. */
@@ -73,7 +75,7 @@ export type ModelGuard = {
   /** The answer, and how to keep the relay's record once the room has applied it. */
   check(input: GuardInput): { answer: Answer; commit(numbers: ReadonlyArray<readonly [number, number]>): void };
   /** What an applied edit does to its document's mark, or null for a guard that keeps none. */
-  marks: ((part: GuardPart, from: number, seen: number) => "set" | "move" | null) | null;
+  marks: ((part: GuardPart, from: number, seen: number, sub: number) => "set" | "move" | null) | null;
 };
 
 export type GuardFactory = (now: () => number) => ModelGuard;
@@ -84,13 +86,14 @@ export const newGuard: GuardFactory = (now) => {
   return {
     meet: (sub, last) => records.meet(sub, last),
     leave: (sub) => records.leave(sub),
-    marks: (p, from, seen) => markAfter({ room: p.room!, deletions: p.deletions, gains: p.gains, from, seen, update: p.update, base: p.base, mark: p.mark }),
+    marks: (p, from, seen, sub) =>
+      markAfter({ room: p.room!, deletions: p.deletions, gains: p.gains, from, sawMark: p.mark === null || records.saw(sub, from, seen, p.mark.relay), update: p.update, base: p.base, mark: p.mark, typed: p.typed }),
     check(input) {
       const took = tookDocs(input.action);
       const changed = input.parts.filter((p) => p.room !== null && !sameAsRoom(p.room, p.scratch)).map((p) => p.doc);
       const answer: Answer = input.copy
         ? checkCopy(
-            input.parts.filter((p) => p.room !== null).map((p) => ({ doc: p.doc, room: p.room!, update: p.update, base: p.base!, own: p.own!, secretRev: p.secretRev, mark: p.mark, from: input.from, gains: p.gains })),
+            input.parts.filter((p) => p.room !== null).map((p) => ({ doc: p.doc, room: p.room!, update: p.update, base: p.base!, own: p.own!, secretRev: p.secretRev, mark: p.mark, from: input.from, gains: p.gains, typed: p.typed })),
             input.rev,
             input.action === null ? null : actionDocs(input.action),
           )
@@ -111,6 +114,8 @@ type Change = {
   action: { added: Map<string, Uint8Array>; deleted: string[] } | null;
   sent: boolean;
   copy: boolean;
+  /** Whether the change came from typing one word, deleting inside a block, or Enter that moves no words (ruling 32). */
+  typed: boolean;
 };
 
 type EditMsg = {
@@ -124,6 +129,8 @@ type EditMsg = {
   added: Array<{ id: string; state: Uint8Array }>;
   deleted: string[];
   changes: number[];
+  /** Present, as on the wire, only when every change in the edit is typed. */
+  typed?: true;
 };
 type ToRoom = EditMsg | { t: "open"; fresh: boolean };
 type ToTab =
@@ -252,7 +259,7 @@ export class World {
       const tr = new Transform(b.doc);
       tr.insert(start + (at % (b.node.content.size + 1)), editorSchema.text(typed));
       return tr.doc;
-    }, `type ${typed}`);
+    }, `type ${typed}`, true);
   }
 
   del(t: number, doc: string, block: number, from: number, to: number): boolean {
@@ -260,12 +267,18 @@ export class World {
       const [x, y] = span(b.node.content.size, from, to);
       if (x === y) return null;
       return new Transform(b.doc).delete(start + x, start + y).doc;
-    }, "delete");
+    }, "delete", true);
   }
 
   /** Enter at character `at`. */
   split(t: number, doc: string, block: number, at: number): boolean {
-    return this.#inBlock(t, doc, block, (b, start) => new Transform(b.doc).split(start + (at % (b.node.content.size + 1))).doc, "split");
+    // y-prosemirror writes the words after the cursor anew in the new block, so only Enter at a block's start or end is typing.
+    let moves = false;
+    return this.#inBlock(t, doc, block, (b, start) => {
+      const offset = at % (b.node.content.size + 1);
+      moves = offset > 0 && offset < b.node.content.size;
+      return new Transform(b.doc).split(start + offset).doc;
+    }, "split", () => !moves);
   }
 
   /** Backspace at the start of the block after `block`. */
@@ -309,7 +322,7 @@ export class World {
       if (node.childCount < 2) return null;
       const i = block % node.childCount;
       return new Transform(node).delete(posOf(node, i), posOf(node, i) + node.child(i).nodeSize).doc;
-    }, label);
+    }, label, true);
   }
 
   /** A whole block cut: its words go to the clipboard and the block goes. */
@@ -329,7 +342,7 @@ export class World {
       if (x === y) return null;
       this.tabs[t]!.clipboard = { chars: b.node.textBetween(x, y), cut: true, pasted: 0, doc, rev: this.tabs[t]!.rev };
       return new Transform(b.doc).delete(start + x, start + y).doc;
-    }, "cut");
+    }, "cut", true);
   }
 
   copy(t: number, doc: string, block: number, from: number, to: number): boolean {
@@ -418,7 +431,7 @@ export class World {
     tab.docs.delete(secret);
     // The deleted secret goes as a part that changes nothing, so the guard reads what its tab had seen of it.
     const docs = new Map([[secret, { update: NOTHING, pre, own: Y.createDeleteSet() }]]);
-    tab.pending.push({ id: ++this.#changes, docs, stamp: tab.last, rev: tab.rev, action: { added: new Map(), deleted: [secret] }, sent: false, copy: false });
+    tab.pending.push({ id: ++this.#changes, docs, stamp: tab.last, rev: tab.rev, action: { added: new Map(), deleted: [secret] }, sent: false, copy: false, typed: false });
     if (tab.online) tab.waitingAction = -1;
     this.log.push(`tab ${t} delete secret ${secret}`);
     return true;
@@ -440,7 +453,7 @@ export class World {
     if (unsent[0]!.action !== null) {
       const change = unsent[0]!;
       change.sent = true;
-      const edit = this.#edit(tab, false, [...change.docs].map(([doc, d]) => ({ doc, update: d.update, base: null, own: null })), [...change.action!.added].map(([id, state]) => ({ id, state })), change.action!.deleted, [change.id], change.stamp, change.rev, true);
+      const edit = this.#edit(tab, false, [...change.docs].map(([doc, d]) => ({ doc, update: d.update, base: null, own: null })), [...change.action!.added].map(([id, state]) => ({ id, state })), change.action!.deleted, [change.id], change.stamp, change.rev, true, change.typed);
       tab.waitingAction = edit.n;
       tab.outbox.push(edit);
       return;
@@ -456,7 +469,7 @@ export class World {
       const changes = byDoc.get(doc)!;
       for (const c of changes) c.sent = true;
       const update = Y.mergeUpdates(changes.map((c) => c.docs.get(doc)!.update));
-      tab.outbox.push(this.#edit(tab, false, [{ doc, update, base: null, own: null }], [], [], changes.map((c) => c.id), Math.min(...changes.map((c) => c.stamp)), Math.min(...changes.map((c) => c.rev)), false));
+      tab.outbox.push(this.#edit(tab, false, [{ doc, update, base: null, own: null }], [], [], changes.map((c) => c.id), Math.min(...changes.map((c) => c.stamp)), Math.min(...changes.map((c) => c.rev)), false, changes.every((c) => c.typed)));
     }
   }
 
@@ -651,9 +664,10 @@ export class World {
       secretRev: this.#secretRev.get(p.doc) ?? 0,
       mark: this.#marks.get(p.doc) ?? null,
       gains: gains(this.#docs.get(p.doc)!, scratches.get(p.doc)!),
+      typed: msg.typed === true,
     }));
     const marking = this.#guard.marks === null ? [] : parts.flatMap((p) => {
-      const kind = this.#guard.marks!(p, tab.id, msg.seen);
+      const kind = this.#guard.marks!(p, tab.id, msg.seen, msg.sub);
       return kind === null ? [] : [{ p, kind }];
     });
     if (nothing && msg.copy) {
@@ -809,29 +823,29 @@ export class World {
     return done;
   }
 
-  #inBlock(t: number, doc: string, block: number, make: (b: { doc: ProseMirrorNode; node: ProseMirrorNode }, start: number) => ProseMirrorNode | null, what: string): boolean {
+  #inBlock(t: number, doc: string, block: number, make: (b: { doc: ProseMirrorNode; node: ProseMirrorNode }, start: number) => ProseMirrorNode | null, what: string, typed: boolean | (() => boolean) = false): boolean {
     return this.#write(t, doc, (node) => {
       if (node.childCount === 0) return null;
       const i = block % node.childCount;
       const b = node.child(i);
       if (!b.isTextblock) return null;
       return make({ doc: node, node: b }, posOf(node, i) + 1);
-    }, what);
+    }, what, typed);
   }
 
-  #write(t: number, doc: string, make: (node: ProseMirrorNode) => ProseMirrorNode | null, what: string): boolean {
+  #write(t: number, doc: string, make: (node: ProseMirrorNode) => ProseMirrorNode | null, what: string, typed: boolean | (() => boolean) = false): boolean {
     const tab = this.tabs[t]!;
     const pm = pmOf(tab, doc);
     if (tab.held || pm === null) return false;
     const next = make(pm.node);
     if (next === null || next.eq(pm.node)) return false;
-    const done = this.#capture(tab, [doc], () => pm.ydoc.transact(() => updateYFragment(pm.ydoc, pm.fragment, next, pm.meta), LOCAL), null);
+    const done = this.#capture(tab, [doc], () => pm.ydoc.transact(() => updateYFragment(pm.ydoc, pm.fragment, next, pm.meta), LOCAL), null, typeof typed === "function" ? typed() : typed);
     if (done) this.log.push(`tab ${t} ${what} in ${doc}: ${textOf(pm.fragment)}`);
     return done;
   }
 
   /** Runs a tab's change and keeps it with its stamp, as the binding keeps each local transaction's update (Appendix K). */
-  #capture(tab: Tab, docs: string[], run: () => void, action: Change["action"]): boolean {
+  #capture(tab: Tab, docs: string[], run: () => void, action: Change["action"], typed = false): boolean {
     const caps = new Map<string, { pre: Y.Snapshot; updates: Uint8Array[]; deletions: DeleteSet[] }>();
     const offs: Array<() => void> = [];
     for (const id of docs) {
@@ -859,14 +873,14 @@ export class World {
     const parts = new Map<string, { update: Uint8Array; pre: Y.Snapshot; own: DeleteSet }>();
     for (const [id, cap] of caps) if (cap.updates.length > 0) parts.set(id, { update: Y.mergeUpdates(cap.updates), pre: cap.pre, own: Y.mergeDeleteSets(cap.deletions) });
     if (parts.size === 0 && (action === null || (action.added.size === 0 && action.deleted.length === 0))) return false;
-    tab.pending.push({ id: ++this.#changes, docs: parts, stamp: tab.last, rev: tab.rev, action, sent: false, copy: false });
+    tab.pending.push({ id: ++this.#changes, docs: parts, stamp: tab.last, rev: tab.rev, action, sent: false, copy: false, typed });
     return true;
   }
 
-  #edit(tab: Tab, copy: boolean, parts: EditMsg["parts"], added: EditMsg["added"], deleted: string[], changes: number[], seen: number, rev: number, action: boolean): EditMsg {
+  #edit(tab: Tab, copy: boolean, parts: EditMsg["parts"], added: EditMsg["added"], deleted: string[], changes: number[], seen: number, rev: number, action: boolean, typed: boolean): EditMsg {
     const n = ++tab.nextEdit;
     tab.edits.set(n, { changes, copy, action });
-    return { t: "edit", n, sub: tab.sub, copy, seen, rev, parts, added, deleted, changes };
+    return { t: "edit", n, sub: tab.sub, copy, seen, rev, parts, added, deleted, changes, ...(typed ? { typed: true as const } : {}) };
   }
 
   /** The room's `opened`: changes it holds leave, the rest go again as copies' edits taken against its state vectors before it applies (D-261222-164). */
@@ -952,7 +966,8 @@ export class World {
         parts.push({ doc, update: Y.encodeStateAsUpdate(ydoc, Y.encodeStateVector(held.get(doc)! as unknown as Y.Doc)), base: touching[0]!.docs.get(doc)!.pre, own: Y.mergeDeleteSets(touching.map((c) => c.docs.get(doc)!.own)) });
       }
       if (parts.length === 0 && added.length === 0 && deleted.length === 0) continue;
-      out.push(this.#edit(tab, true, parts, added, deleted, changes.map((c) => c.id), 0, Math.min(...changes.map((c) => c.rev)), changes.some((c) => c.action !== null)));
+      // A device copy keeps each change's flag beside `base` and `own`, and the edit is typed only if all of them are.
+      out.push(this.#edit(tab, true, parts, added, deleted, changes.map((c) => c.id), 0, Math.min(...changes.map((c) => c.rev)), changes.some((c) => c.action !== null), changes.every((c) => c.typed)));
     }
     return out;
   }

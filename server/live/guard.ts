@@ -1,5 +1,4 @@
 import * as Y from "yjs";
-import { editorSchema } from "#shared/editor/schema.ts";
 import type { DeleteSet, IdRange, SecretAction } from "#shared/live/secretAction.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
 
@@ -182,6 +181,25 @@ export class GuardRecords {
     return "pass";
   }
 
+  /**
+   * Whether a subscription had seen everything up to relay `upTo` once it
+   * took `seen`: every relay between is its own tab's, whose changes it
+   * holds already. A lost record answers no. A tab's own relays reach it
+   * after it sends its next edit, so without this a holder's every edit
+   * would count as not having seen the mark its last one moved.
+   */
+  saw(sub: number, from: number, seen: number, upTo: number): boolean {
+    if (seen >= upTo) return true;
+    this.#age();
+    if (!this.#kept(sub, seen)) return false;
+    for (let at = this.#start; at < this.#end; at += this.#words[at + LEN]!) {
+      const n = this.#numberAt(at, sub);
+      if (n === null || n <= seen || n > upTo) continue;
+      if (this.#words[at + FROM] !== from) return false;
+    }
+    return true;
+  }
+
   /** Whether every relay above `seen` for the subscription still has its record. */
   #kept(sub: number, seen: number): boolean {
     const lost = this.#lost.get(sub);
@@ -333,6 +351,8 @@ export type CopyPart = {
   /** The sending tab's key, and whether the copy adds structs to the document. */
   from: number;
   gains: boolean;
+  /** Whether the copy carries `typed`: its tab says every change in it came from typing or deleting. */
+  typed: boolean;
 };
 
 /**
@@ -376,7 +396,7 @@ export function checkCopy(parts: readonly CopyPart[], rev: number, action: Actio
     const drawn = action?.secrets.includes(part.doc) ?? false;
     if (!takes && !drawn && part.secretRev <= rev) continue;
     if (takes && part.mark !== null && !holds(part.base.sv, part.mark.sv)) return "stale";
-    if (part.secretRev > rev && movesMark({ gains: part.gains, from: part.from, seen: 0, update: part.update, base: part.base, mark: part.mark })) return "stale";
+    if (part.secretRev > rev && movesMark({ gains: part.gains, from: part.from, sawMark: false, typed: part.typed, base: part.base, mark: part.mark })) return "stale";
     const view = new CopyView(part);
     if (view.ownMeetsUnseen() || view.newNamesUnseen()) return "stale";
     if (takes && view.unseenNamesOwn()) return "stale";
@@ -392,18 +412,21 @@ export type MarkFacts = {
   deletions: DeleteSet;
   /** Whether the edit adds structs to the document. */
   gains: boolean;
-  /** The sending tab's key, and a live edit's `seen`. */
+  /** The sending tab's key. */
   from: number;
-  seen: number;
+  /**
+   * Whether a live edit's tab had seen the mark, by `GuardRecords.saw()`
+   * up to the mark's relay. A copy's `base` says it instead.
+   */
+  sawMark: boolean;
   /** The edit's update to the document. */
   update: Uint8Array;
   /** A copy's base, or null for a live edit. */
   base: Y.Snapshot | null;
   mark: DocMark | null;
+  /** Whether the edit carries `typed`: its tab says every change in it came from typing or deleting. */
+  typed: boolean;
 };
-
-/** More letters than a typing batch of 100 ms brings, so a holder's live edit past them may be a paste. */
-export const HOLDER_TYPING_CHARS = 2;
 
 /**
  * What an applied edit, or one the room accepts as changing nothing, does
@@ -414,44 +437,29 @@ export const HOLDER_TYPING_CHARS = 2;
  * a deleted block stands for what it held, and only deletions its `base`
  * had not seen count. `move` when it adds structs and might be the paste
  * of such a move, or a cut of one undone, which can come in an edit of its
- * own after the cut: from a tab that had not seen the mark, or from a
- * holder. A holder's live edit moves it only when it adds more than
- * `HOLDER_TYPING_CHARS` letters, or a mention, an image or another leaf,
- * so two people who once deleted the same words at once do not block each
- * other's **Make secret** for as long as one of them types. A long batch
- * after a stall counts as a paste, the safe side, and a holder's copy
- * always moves it.
+ * own after the cut: from a tab that had not seen the mark, `typed` or
+ * not, or from a holder whose edit does not carry `typed` (ruling 32). The
+ * flag says when an edit is safe, never when it is dangerous, so a way of
+ * bringing words back that nobody listed, or a tab that does not know the
+ * flag, moves the mark. Without it, two people who once deleted the same
+ * words at once put one of them into the conflict words at every **Make
+ * secret** of the other, for as long as the other types. The server
+ * believes the flag: a changed client that lies leaks only words its
+ * writer can read and type in public anyway.
  */
 export function markAfter(edit: MarkFacts): "set" | "move" | null {
   if (meetsDeleted(edit.room, edit.deletions, edit.base === null ? null : { update: edit.update, base: edit.base })) return "set";
   return movesMark(edit) ? "move" : null;
 }
 
-function movesMark(edit: { gains: boolean; from: number; seen: number; update: Uint8Array; base: Y.Snapshot | null; mark: DocMark | null }): boolean {
+function movesMark(edit: { gains: boolean; from: number; sawMark: boolean; typed: boolean; base: Y.Snapshot | null; mark: DocMark | null }): boolean {
   if (!edit.gains || edit.mark === null) return false;
-  if (edit.mark.holders.has(edit.from) && (edit.base !== null || bringsWords(edit.update))) return true;
-  return edit.base === null ? edit.seen < edit.mark.relay : !holds(edit.base.sv, edit.mark.sv);
-}
-
-/** Whether an update adds more than a typing batch's letters, or any leaf node: a mention, an image, a break or a rule. */
-function bringsWords(update: Uint8Array): boolean {
-  let letters = 0;
-  for (const s of Y.decodeUpdate(update).structs) {
-    if (!(s instanceof Y.Item)) continue;
-    if (s.content instanceof Y.ContentString) letters += s.content.str.length;
-    else if (s.content instanceof Y.ContentEmbed || s.content instanceof Y.ContentBinary) return true;
-    else if (s.content instanceof Y.ContentType && s.content.type instanceof Y.XmlElement) {
-      // A name the schema lacks never passes the walk, but counts here as a leaf, the safe side.
-      const node = editorSchema.nodes[s.content.type.nodeName];
-      if (node === undefined || node.isLeaf) return true;
-    }
-    if (letters > HOLDER_TYPING_CHARS) return true;
-  }
-  return false;
+  if (edit.mark.holders.has(edit.from) && !edit.typed) return true;
+  return edit.base === null ? !edit.sawMark : !holds(edit.base.sv, edit.mark.sv);
 }
 
 function meetsDeleted(room: Y.Doc, deletions: DeleteSet, copy: { update: Uint8Array; base: Y.Snapshot } | null): boolean {
-  if (copy !== null) return new CopyView({ doc: "", room, update: copy.update, base: copy.base, own: deletions, secretRev: 0, mark: null, from: 0, gains: false }).ownMeetsUnseen();
+  if (copy !== null) return new CopyView({ doc: "", room, update: copy.update, base: copy.base, own: deletions, secretRev: 0, mark: null, from: 0, gains: false, typed: false }).ownMeetsUnseen();
   for (const range of rangesOf(deletions)) {
     let met = false;
     structsIn(room.store, range, (s) => {

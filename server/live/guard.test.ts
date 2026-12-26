@@ -175,6 +175,21 @@ describe("a live edit", () => {
     r.record({ from: 0, numbers: [[A, 2], [B, 2]], changed: [SECRET], took: [] });
     assert.equal(r.checkLive({ ...action, seen: 1, last: 2, docs: [SECRET], took: [SECRET] }), "waiting", "the room's own relay counts as another tab's");
   });
+
+  test("has seen a relay it took, or one its own tab sent, and not another tab's, the room's or one whose record is gone", () => {
+    const r = records();
+    r.record({ from: A, numbers: [[A, 1], [B, 1]], changed: ["body"], took: [] });
+    r.record({ from: A, numbers: [[A, 2], [B, 2]], changed: ["body"], took: [] });
+    assert.ok(r.saw(A, A, 0, 2), "its own two relays, before they reached it");
+    assert.ok(!r.saw(B, B, 0, 2), "another tab's");
+    assert.ok(r.saw(B, B, 2, 2), "once it took them");
+    r.record({ from: 0, numbers: [[A, 3], [B, 3]], changed: ["body"], took: [] });
+    assert.ok(!r.saw(A, A, 0, 3), "the room's own");
+    assert.ok(r.saw(A, A, 0, 2), "up to the relay asked about alone");
+    const gone = new GuardRecords(() => 0);
+    gone.meet(A, 1);
+    assert.ok(!gone.saw(A, A, 0, 2), "a relay from before the room met it");
+  });
 });
 
 describe("the readers of a move", () => {
@@ -204,7 +219,7 @@ const sendCopy = (o: Offline) => Y.encodeStateAsUpdate(o.copy, Y.encodeStateVect
 
 function partOf(o: Offline, more: Partial<CopyPart> = {}): CopyPart {
   const update = sendCopy(o);
-  return { doc: "body", room: o.room, update, base: o.base, own: o.own(), secretRev: 0, mark: null, from: B, gains: Y.decodeUpdate(update).structs.length > 0, ...more };
+  return { doc: "body", room: o.room, update, base: o.base, own: o.own(), secretRev: 0, mark: null, from: B, gains: Y.decodeUpdate(update).structs.length > 0, typed: false, ...more };
 }
 
 /** The copy's **Make secret** of its block `i`, read as the executor reads it. */
@@ -250,7 +265,7 @@ describe("a copy's edit", () => {
     Y.applyUpdate(room, change(a, () => fragmentOf(a).delete(0, 1)));
     fragmentOf(copy).delete(0, 1);
     const update = Y.encodeStateAsUpdate(copy, Y.encodeStateVector(room));
-    assert.equal(checkCopy([{ doc: "body", room, update, base, own: Y.mergeDeleteSets(own), secretRev: 5, mark: null, from: B, gains: false }], 4, null), "stale");
+    assert.equal(checkCopy([{ doc: "body", room, update, base, own: Y.mergeDeleteSets(own), secretRev: 5, mark: null, from: B, gains: false, typed: false }], 4, null), "stale");
   });
 
   test("holding a secret action is stale when another tab typed inside the block it takes, and passes for typing in a block beside it", () => {
@@ -344,6 +359,7 @@ describe("a copy's edit", () => {
     assert.equal(checkCopy([partOf(o, { mark, secretRev: 5 })], 4, null), "stale", "from a holder");
     assert.equal(checkCopy([partOf(o, { mark, secretRev: 4 })], 4, null), "pass", "no action since its rev");
     assert.equal(checkCopy([partOf(o, { mark: { ...mark, holders: new Set([A]) }, secretRev: 5 })], 4, null), "pass", "its base holds the mark, and its tab holds no words");
+    assert.equal(checkCopy([partOf(o, { mark, secretRev: 5, typed: true })], 4, null), "pass", "a holder's copy that says it was typed");
     const p = offline();
     Y.applyUpdate(p.room, change(p.a, () => textOf(p.a, 0).insert(1, "X")));
     textOf(p.copy, 4).insert(1, "pasted");
@@ -371,22 +387,23 @@ describe("a copy's edit", () => {
     assert.ok(action !== null);
     assert.ok(rangeCount(base.ds) >= 10_000 && rangeCount(Y.mergeDeleteSets(own)) >= 10_000);
     const started = performance.now();
-    assert.equal(checkCopy([{ doc: "body", room, update, base, own: Y.mergeDeleteSets(own), secretRev: 5, mark: null, from: B, gains: false }], 4, actionDocs(action)), "pass");
+    assert.equal(checkCopy([{ doc: "body", room, update, base, own: Y.mergeDeleteSets(own), secretRev: 5, mark: null, from: B, gains: false, typed: false }], 4, actionDocs(action)), "pass");
     const took = performance.now() - started;
     assert.ok(took < 2_000, `${Math.round(took)} ms for 20,000 structs and 10,000 ranges a side`);
   });
 });
 
 describe("the mark", () => {
-  const facts = (room: Y.Doc, update: Uint8Array, more: { from?: number; seen?: number; mark?: DocMark | null } = {}) => ({
+  const facts = (room: Y.Doc, update: Uint8Array, more: { from?: number; seen?: number; mark?: DocMark | null; typed?: boolean } = {}) => ({
     room,
     deletions: Y.decodeUpdate(update).ds,
     gains: Y.decodeUpdate(update).structs.length > 0,
     from: more.from ?? B,
-    seen: more.seen ?? 0,
+    sawMark: more.mark === undefined || more.mark === null || (more.seen ?? 0) >= more.mark.relay,
     update,
     base: null,
     mark: more.mark ?? null,
+    typed: more.typed ?? false,
   });
 
   test("is set by a live deletion of an item the room holds deleted already, a second cut of the same words, and by nothing else", () => {
@@ -396,13 +413,14 @@ describe("the mark", () => {
     Y.applyUpdate(room, change(a, () => fragmentOf(a).delete(1, 1)));
     const again = change(b, () => fragmentOf(b).delete(1, 1));
     assert.equal(markAfter(facts(room, again)), "set");
+    assert.equal(markAfter(facts(room, again, { typed: true })), "set", "typed or not");
     const c = tabOf(room, 31);
     assert.equal(markAfter(facts(room, change(c, () => fragmentOf(c).delete(0, 1)))), null, "a deletion of what stands");
     const d = tabOf(room, 41);
     assert.equal(markAfter(facts(room, change(d, () => textOf(d, 0).insert(1, "X")))), null, "typing, with no mark");
   });
 
-  test("moves for structs added by a tab that had not seen the mark, and for words a holder adds", () => {
+  test("moves for structs added by a tab that had not seen the mark, typed or not, and for any a holder adds in an edit that does not say it was typed (ruling 32)", () => {
     const room = seeded("one", "two");
     const mark: DocMark = { sv: svOf(room), relay: 4, holders: new Set([A]) };
     const tab = (client: number) => tabOf(room, client);
@@ -411,15 +429,14 @@ describe("the mark", () => {
       return change(t, () => textOf(t, 0).insert(1, text));
     };
     assert.equal(markAfter(facts(room, typed("X"), { seen: 3, mark })), "move", "a tab behind the mark");
+    assert.equal(markAfter(facts(room, typed("X"), { seen: 3, mark, typed: true })), "move", "a tab behind the mark, typed");
     assert.equal(markAfter(facts(room, typed("X"), { seen: 4, mark })), null, "a tab that had seen it");
-    assert.equal(markAfter(facts(room, typed("XY"), { from: A, seen: 9, mark })), null, "a holder's typing batch of two letters");
-    assert.equal(markAfter(facts(room, typed("XYZ"), { from: A, seen: 9, mark })), "move", "three letters, which may be a paste");
-    assert.equal(markAfter(facts(room, typed("X"), { from: A, seen: 3, mark })), "move", "a holder's letter, when it had not seen the mark");
+    assert.equal(markAfter(facts(room, typed("X"), { from: A, seen: 9, mark })), "move", "a holder's letter, not said to be typed");
+    assert.equal(markAfter(facts(room, typed("a whole sentence of words"), { from: A, seen: 9, mark, typed: true })), null, "a holder's edit said to be typed, however many letters");
+    assert.equal(markAfter(facts(room, typed("X"), { from: A, seen: 3, mark, typed: true })), "move", "a holder's typed letter, when it had not seen the mark");
     const mention = tab(22);
     const withMention = change(mention, () => (fragmentOf(mention).get(0) as Y.XmlElement).insert(1, [new Y.XmlElement("pageMention")]));
     assert.equal(markAfter(facts(room, withMention, { from: A, seen: 9, mark })), "move", "a mention");
-    const enter = tab(23);
-    assert.equal(markAfter(facts(room, change(enter, () => fragmentOf(enter).insert(1, [new Y.XmlElement("paragraph")])), { from: A, seen: 9, mark })), null, "an empty paragraph brings no words");
     const deleting = tab(24);
     assert.equal(markAfter(facts(room, change(deleting, () => fragmentOf(deleting).delete(0, 1)), { from: A, mark })), null, "a deletion adds nothing");
   });
@@ -428,9 +445,9 @@ describe("the mark", () => {
     const o = offline();
     Y.applyUpdate(o.room, change(o.a, () => fragmentOf(o.a).delete(1, 1)));
     fragmentOf(o.copy).delete(1, 1);
-    const copyFacts = (p: Offline, mark: DocMark | null) => {
+    const copyFacts = (p: Offline, mark: DocMark | null, typed = false) => {
       const update = sendCopy(p);
-      return { room: p.room, deletions: p.own(), gains: Y.decodeUpdate(update).structs.length > 0, from: B, seen: 0, update, base: p.base, mark };
+      return { room: p.room, deletions: p.own(), gains: Y.decodeUpdate(update).structs.length > 0, from: B, sawMark: false, update, base: p.base, mark, typed };
     };
     assert.equal(markAfter(copyFacts(o, null)), "set");
     const p = offline();
@@ -438,7 +455,9 @@ describe("the mark", () => {
     textOf(p.copy, 3).insert(1, "Y");
     assert.equal(markAfter(copyFacts(p, { sv: svOf(p.room), relay: 2, holders: new Set() })), "move", "its base had not seen the mark");
     assert.equal(markAfter(copyFacts(p, { sv: p.base.sv, relay: 1, holders: new Set() })), null, "its base holds the mark");
-    assert.equal(markAfter(copyFacts(p, { sv: p.base.sv, relay: 1, holders: new Set([B]) })), "move", "a holder's copy, whatever it adds");
+    assert.equal(markAfter(copyFacts(p, { sv: p.base.sv, relay: 1, holders: new Set([B]) })), "move", "a holder's copy not said to be typed");
+    assert.equal(markAfter(copyFacts(p, { sv: p.base.sv, relay: 1, holders: new Set([B]) }, true)), null, "a holder's copy that says it was typed");
+    assert.equal(markAfter(copyFacts(p, { sv: svOf(p.room), relay: 2, holders: new Set([B]) }, true)), "move", "typed, when its base had not seen the mark");
   });
 });
 
