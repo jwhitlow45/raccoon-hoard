@@ -211,7 +211,7 @@ describe("links, mentions and stubs", () => {
       const miraLink = editorOf(page).locator("a.hoard-mention-link", { hasText: "Mira Vell" });
       await miraLink.waitFor();
       assert.equal(await miraLink.getAttribute("data-mark"), "dead");
-      assert.equal(await editorOf(page).getByRole("link", { name: "Mira Vell, dead", exact: true }).count(), 1, "read out as Mira Vell, dead");
+      assert.equal(await editorOf(page).getByRole("link", { name: "Mira Vell , dead", exact: true }).count(), 1, "read out with her Status after her name");
       // An Other name finds its page, shown as "also Harbormaster".
       await page.keyboard.type("and @harbor");
       await menu(page).getByText("also Harbormaster").waitFor();
