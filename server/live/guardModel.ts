@@ -1158,19 +1158,26 @@ function whole(doc: Y.Doc, updates: readonly Uint8Array[], own: DeleteSet): bool
   );
 }
 
+/** A word's letters at most, and in a script written without spaces, where a run is soon a phrase (D-261225-37). */
+const WORD_MAX = 40;
+const UNSPACED_MAX = 10;
+/** The scripts written without spaces, as the editor's own test of `typed` names them. */
+const UNSPACED = /[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmr}\p{scx=Mymr}\p{scx=Tibt}\p{scx=Tale}\p{scx=Talu}\p{scx=Lana}\p{scx=Java}\p{scx=Bali}]/u;
+
 /**
  * Whether one transaction's update put at most one word into Yjs, as
- * D-261225-37 has it: one run without white space, of at most 40 letters,
- * across every string it inserted. The model's letters are all Latin, so
- * the 10 letters of a script written without spaces never come up.
+ * D-261225-37 has it: one run without white space, of at most 40 letters
+ * and at most 10 in a script written without spaces, across every string
+ * it inserted. The model's own words are Han letters from U+4E00, so both
+ * limits come up (LIVE-ASTRA-15).
  */
 function writesOneWord(update: Uint8Array): boolean {
   let runs = 0;
   for (const struct of Y.decodeUpdate(update).structs) {
     if (!(struct instanceof Y.Item) || !(struct.content instanceof Y.ContentString)) continue;
-    for (const run of struct.content.str.split(/\s+/u)) {
+    for (const run of struct.content.str.split(/\p{White_Space}+/u)) {
       if (run === "") continue;
-      if (++runs > 1 || [...run].length > 40) return false;
+      if (++runs > 1 || [...run].length > (UNSPACED.test(run) ? UNSPACED_MAX : WORD_MAX)) return false;
     }
   }
   return true;
