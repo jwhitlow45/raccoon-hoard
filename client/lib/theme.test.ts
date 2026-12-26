@@ -2,25 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { contrast, over } from "./contrastTesting.ts";
+import { kinds } from "./kinds.ts";
 import { HOME, PAGE_TYPES } from "./sections.ts";
 import { audience, color, lineHeight } from "./theme.ts";
 
 const GROUNDS = { bg: color.bg, surface: color.surface, surfaceRaised: color.surfaceRaised };
 
 const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
-
-/**
- * The color token Field.tsx's fieldStyle names for a field's outline or
- * fill. Node cannot load a .tsx file, so this reads its source, which keeps
- * a switch back to a decorative token from passing on the tokens alone.
- */
-function fieldColor(property: "border" | "background"): string {
-  const source = read("../components/Field.tsx");
-  const style = source.slice(source.indexOf("export const fieldStyle"));
-  const name = style.match(property === "border" ? /borderColor: color\.(\w+)/ : /background: color\.(\w+)/)?.[1];
-  assert.ok(name && name in color, `fieldStyle's ${property} is a theme color`);
-  return color[name as keyof typeof color];
-}
 
 describe("the theme's contrast (WCAG 2.2 AA)", () => {
   test("text, muted text and links read at 4.5:1 on every ground", () => {
@@ -84,14 +72,14 @@ describe("the theme's contrast (WCAG 2.2 AA)", () => {
   });
 
   test("a field's outline stands out at 3:1 from the page, a card and a raised card (WCAG 1.4.11)", () => {
-    const outline = fieldColor("border");
+    const outline = kinds.type.rest.borderColor;
     for (const [name, ground] of Object.entries(GROUNDS)) assert.ok(contrast(outline, ground) >= 3, `field outline on ${name}: ${contrast(outline, ground).toFixed(2)}`);
   });
 
   test("a field's placeholder reads at 4.5:1 on the field's own fill", () => {
     const placeholder = read("../globals.css").match(/::placeholder \{\s*color: (#[0-9a-f]{6});/i)?.[1];
     assert.ok(placeholder, "globals.css colors ::placeholder as #rrggbb");
-    const fill = fieldColor("background");
+    const fill = kinds.type.rest.backgroundColor;
     assert.ok(contrast(placeholder, fill) >= 4.5, `placeholder on the field: ${contrast(placeholder, fill).toFixed(2)}`);
   });
 });

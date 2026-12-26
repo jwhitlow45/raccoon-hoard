@@ -131,13 +131,13 @@ export function doubleLetters(): void {
   }
 }
 
-/** Every button and link drawn as one, whose words reach past it or whose box reaches past its place: any box around it, or the window. And one with a sign among its words. The page's own text is none of theirs, and one that ends in an ellipsis is cut on purpose. */
+/** Every button and link drawn as one, whose words reach past it or whose box reaches past its place: any box around it, or the window. And one with a sign among its words. The page's own text is none of theirs, nor is a field, whose words scroll in it, and one that ends in an ellipsis is cut on purpose. */
 export function buttonsPast(): string[] {
   const w = globalThis as unknown as Win;
   const root = w.document.querySelectorAll("#root")[0];
   const scale = Number(root && w.getComputedStyle(root).getPropertyValue("--hoard-ui")) || 1;
   const view = w.document.documentElement.clientWidth;
-  return Array.from(w.document.querySelectorAll("[data-kind]")).flatMap((el) => {
+  return Array.from(w.document.querySelectorAll('[data-kind]:not([data-kind="type"])')).flatMap((el) => {
     const box = el.getBoundingClientRect();
     if (box.width === 0 || w.getComputedStyle(el).visibility === "hidden" || el.closest(".ProseMirror, [data-scrolls-sideways]")) return [];
     const said = `"${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 50)}"`;

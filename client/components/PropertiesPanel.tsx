@@ -22,7 +22,7 @@ import { Add, AddLine } from "./Add.tsx";
 import { firstAdd, useAddColumns } from "./addColumns.ts";
 import { AskTwiceIcon } from "./AskTwice.tsx";
 import { useDmCount } from "./dmCount.ts";
-import { fieldStyle, selectStyle } from "./Field.tsx";
+import { fieldLook, selectLook } from "./Field.tsx";
 import { LinkedFrom } from "./LinkedFrom.tsx";
 import { PagesField } from "./PagesField.tsx";
 import { WhoSeesThis } from "./Sharing.tsx";
@@ -316,7 +316,7 @@ function FieldControl({ id, field, store, state, autoFocus }: { id: string; fiel
     return (
       // A list, though a few to pick from stand in view elsewhere: up to six answers have no room in the panel, and a
       // phone opens its own picker for one (D-261225-45).
-      <select id={id} {...SAVES_ITSELF} value={value} autoFocus={autoFocus} onChange={(e) => store.dispatch({ type: "choose", key: field.key, value: e.target.value })} style={selectStyle}>
+      <select id={id} {...SAVES_ITSELF} value={value} autoFocus={autoFocus} onChange={(e) => store.dispatch({ type: "choose", key: field.key, value: e.target.value })} {...selectLook()}>
         <option value="">None</option>
         {field.choices.map((c) => (
           <option key={c.key} value={c.key}>
@@ -327,7 +327,7 @@ function FieldControl({ id, field, store, state, autoFocus }: { id: string; fiel
     );
   }
   if (field.kind === "date") {
-    return <input id={id} {...SAVES_ITSELF} type="date" min="0001-01-01" max="9999-12-31" value={value} autoFocus={autoFocus} onChange={(e) => type(e.target.value)} onBlur={submit} style={fieldStyle} />;
+    return <input id={id} {...SAVES_ITSELF} type="date" min="0001-01-01" max="9999-12-31" value={value} autoFocus={autoFocus} onChange={(e) => type(e.target.value)} onBlur={submit} {...fieldLook()} />;
   }
   return (
     <input
@@ -347,7 +347,7 @@ function FieldControl({ id, field, store, state, autoFocus }: { id: string; fiel
           submit();
         }
       }}
-      style={{ ...fieldStyle, borderColor: invalid ? color.dangerText : color.controlBorder }}
+      {...fieldLook({ wrong: invalid })}
     />
   );
 }
@@ -409,7 +409,7 @@ function OtherNames({ names, store, state, canEdit }: { names: readonly string[]
                 store.dispatch({ type: "submitName" });
               }
             }}
-            style={fieldStyle}
+            {...fieldLook()}
           />
         ) : (
           !full && (
@@ -443,7 +443,7 @@ function NamesWaiting({ store, state }: { store: PageStore; state: PageState }) 
     <>
       {held !== null && (
         <>
-          <input aria-label="Other name" type="text" readOnly value={held} style={fieldStyle} />
+          <input aria-label="Other name" type="text" readOnly value={held} {...fieldLook()} />
           <p role="status" style={muted}>
             {heldNameWords(held)}
           </p>

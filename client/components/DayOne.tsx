@@ -21,7 +21,7 @@ import { DOING } from "../lib/working.ts";
 import { ARCHIVED_ID } from "./ArchivedBanner.tsx";
 import { AudienceWord } from "./Audience.tsx";
 import { Button } from "./Button.tsx";
-import { Field, selectStyle } from "./Field.tsx";
+import { Field, selectLook } from "./Field.tsx";
 import { Foot } from "./Foot.tsx";
 import { breaksAnywhere, card, type FormError, formFields, linkAlone, StatusLine, TextField } from "./Form.tsx";
 import { Fold, FoldCard } from "./Folds.tsx";
@@ -278,7 +278,7 @@ function AddPageStep({ campaign, began, dmCount, current, retry }: { campaign: P
           <TextField id="day-one-name" label="Name" placeholder="Maren Vosk" autoComplete="off" readOnly={archived} value={title} onChange={(e) => setTitle(e.target.value)} error={error} inputRef={titleRef} />
         </div>
         <Field id="day-one-type" label="Type" style={{ flex: "0 1 160px" }}>
-          <select id="day-one-type" disabled={archived} value={type} onChange={(e) => setType(e.target.value as PageType)} style={selectStyle}>
+          <select id="day-one-type" disabled={archived} value={type} onChange={(e) => setType(e.target.value as PageType)} {...selectLook()}>
             {PAGE_TYPE_KEYS.map((t) => (
               <option key={t} value={t}>
                 {PAGE_TYPES[t].label}

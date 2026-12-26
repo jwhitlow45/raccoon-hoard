@@ -21,7 +21,7 @@ import { Add, AddLine } from "./Add.tsx";
 import { AskStep } from "./AskStep.tsx";
 import { Button } from "./Button.tsx";
 import { useDmCount } from "./dmCount.ts";
-import { fieldStyle, selectStyle } from "./Field.tsx";
+import { fieldLook, selectLook } from "./Field.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { MoreSeeStep } from "./MoreSee.tsx";
 import { NameInText } from "./NameInText.tsx";
@@ -161,7 +161,7 @@ function AliasField({ page, values, state, id, autoFocus = false, quiet = false,
             e.preventDefault();
             save();
           }}
-          style={{ ...fieldStyle, flex: 1, minWidth: 0, borderColor: words === null ? color.controlBorder : color.dangerText }}
+          {...fieldLook({ wrong: words !== null, style: { flex: 1 } })}
         />
         {end}
       </div>
@@ -533,7 +533,7 @@ export function OnlyYouValue({
               type(e.target.value);
               send();
             }}
-            style={selectStyle}
+            {...selectLook()}
           >
             <option value="">None</option>
             {field.choices.map((c) => (
@@ -563,7 +563,7 @@ export function OnlyYouValue({
                 send("asked");
               }
             }}
-            style={{ ...fieldStyle, borderColor: error === null ? color.controlBorder : color.dangerText }}
+            {...fieldLook({ wrong: error !== null })}
           />
         )}
         {removing !== null && (

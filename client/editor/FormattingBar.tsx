@@ -8,7 +8,7 @@ import { linkProblem, outsideHref } from "#shared/editor/links.ts";
 import type { Audience, MatchRow } from "#shared/pages.ts";
 import type { PageType } from "#shared/pageTypes.ts";
 import { Button } from "../components/Button.tsx";
-import { fieldStyle, selectGround, selectStyle } from "../components/Field.tsx";
+import { fieldLook, selectLook } from "../components/Field.tsx";
 import { linkTarget } from "../components/Form.tsx";
 import { Icon, type BarIconName } from "../components/Icon.tsx";
 import { IconButton } from "../components/IconButton.tsx";
@@ -260,7 +260,7 @@ export function FormattingBar({ editor, narrow, finger, links, image = null, sec
           const item = TEXT_STYLES.find((b) => b.key === e.target.value);
           if (item) makeBlock(editor, item);
         }}
-        style={textStyle(finger)}
+        {...selectLook(textStyle(finger))}
       >
         {TEXT_STYLES.map((b) => (
           <option key={b.key} value={b.key}>
@@ -521,11 +521,13 @@ function OneRow({ wraps, children }: { wraps?: CSSProperties | undefined; childr
  * 85%, and a reader who enlarges the letters alone still reads the whole
  * word.
  */
-function textStyle(finger: boolean): CSSProperties {
-  const own: CSSProperties = finger
-    ? { width: `calc(4.8125em + ${space(5) + space(2) + 2}px)`, padding: `0 ${space(5)}px 0 ${space(2)}px`, background: selectGround(space(1), 14) }
-    : { width: `calc(4.8572em + ${space(6) + space(2) + 2}px)`, padding: `0 ${space(6)}px 0 ${space(2)}px`, background: selectGround(space(1.5), 16), fontSize: font.body14, marginInline: 2 };
-  return { ...selectStyle, flex: "0 0 auto", minHeight: touch, ...own };
+function textStyle(finger: boolean): Parameters<typeof selectLook>[0] {
+  const start = space(2);
+  const end = finger ? space(5) : space(6);
+  return {
+    arrow: finger ? { size: 14, edge: space(1), start, end } : { size: 16, edge: space(1.5), start, end },
+    style: { flex: "0 0 auto", width: `calc(${finger ? 4.8125 : 4.8572}em + ${end + start + 2}px)`, ...(finger ? {} : { fontSize: font.body14, marginInline: 2 }) },
+  };
 }
 
 /** The blocks the bar has a button for, each with its icon. The text styles are the select's. */
@@ -934,7 +936,7 @@ function LinkRow({ editor, href, handle, links, editing, close, edit, over }: { 
               if (over && menu) document.getElementById(`link-pages-${menu.get().index}`)?.scrollIntoView({ block: "nearest" });
             }
           }}
-          style={fieldStyle}
+          {...fieldLook()}
         />
       </label>
       <Button kind="main" type="submit" aria-busy={waiting || undefined} doing={DOING.create}>

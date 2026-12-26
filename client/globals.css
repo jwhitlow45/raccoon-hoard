@@ -169,17 +169,18 @@ a:hover {
 
 /* What a control changes under a pointer, in the values its kind gives it
    (lib/kinds.ts). A touch screen would keep the look of a mouse over the
-   control after a tap, so that look is for a mouse alone. !important, since
-   the control's own look is inline. */
+   control after a tap, so that look is for a mouse alone. A field the browser
+   holds shut answers neither. !important, since the control's own look is
+   inline. */
 @media (hover: hover) and (pointer: fine) {
-  [data-at-rest]:hover {
+  [data-at-rest]:hover:not(:disabled) {
     background-color: var(--kind-hover-fill) !important;
     border-color: var(--kind-hover-edge) !important;
     box-shadow: var(--kind-hover-shadow) !important;
   }
 }
 
-[data-at-rest]:active {
+[data-at-rest]:active:not(:disabled) {
   background-color: var(--kind-press-fill) !important;
   border-color: var(--kind-press-edge) !important;
   box-shadow: var(--kind-press-shadow) !important;

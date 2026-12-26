@@ -285,9 +285,9 @@ whole pixel, so what stands under any number of them starts on one too.
 **A control's look says what a tap does, before the tap.** There are eleven
 kinds, each named for what it does, and each has one sign that no other kind
 uses. `client/lib/kindLooks.ts` holds how every kind looks in every state.
-RaccoonVTT has the same file, so someone who uses both apps learns it once.
 `client/lib/kinds.ts` gives it Hoard's colors and sizes, and the parts in
-`client/components` draw from it.
+`client/components` draw from it. RaccoonVTT has a table of its own with the
+same kinds and signs, so someone who uses both apps learns them once.
 
 | Kind | A tap | Its sign | Part |
 | --- | --- | --- | --- |

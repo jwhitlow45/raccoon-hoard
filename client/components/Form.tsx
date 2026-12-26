@@ -3,7 +3,7 @@ import { generatePassphrase } from "#shared/passphrase.ts";
 import { WORDS } from "#shared/words.ts";
 import { cardPadding, color, font, gap, leading, lineHeight, radius, space, touch, weight, wholeLine } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
-import { Field, fieldStyle } from "./Field.tsx";
+import { Field, fieldLook } from "./Field.tsx";
 import { HeldRoom } from "./HeldRoom.tsx";
 import { visuallyHidden } from "./Index.tsx";
 import { Words } from "./Words.tsx";
@@ -76,8 +76,7 @@ export function TextField({ id, label, error, after, inputRef, ...input }: Input
         aria-invalid={mine ? true : undefined}
         aria-describedby={mine ? errorId : undefined}
         {...input}
-        // fieldStyle sets the border in longhands, so an error changes its color alone.
-        style={{ ...fieldStyle, borderColor: mine ? color.dangerText : color.controlBorder }}
+        {...fieldLook({ wrong: mine !== null })}
       />
       {after}
       {mine && (

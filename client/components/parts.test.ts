@@ -20,6 +20,7 @@ const { AskTwiceIcon } = await loadTsx<typeof import("./AskTwice.tsx")>(here("./
 const { AudienceBox, AudienceOpen } = await loadTsx<typeof import("./Audience.tsx")>(here("./Audience.tsx"));
 const { Button, ButtonLink, Spinner } = await loadTsx<typeof import("./Button.tsx")>(here("./Button.tsx"));
 const { Choose } = await loadTsx<typeof import("./Choose.tsx")>(here("./Choose.tsx"));
+const { fieldLook, selectLook } = await loadTsx<typeof import("./Field.tsx")>(here("./Field.tsx"));
 const { FootOn } = await loadTsx<typeof import("./Foot.tsx")>(here("./Foot.tsx"));
 const { NewPasswordField } = await loadTsx<typeof import("./Form.tsx")>(here("./Form.tsx"));
 const { GoRow } = await loadTsx<typeof import("./GoRow.tsx")>(here("./GoRow.tsx"));
@@ -288,6 +289,31 @@ describe("Foot", () => {
 
   test("what takes something away stands at the other end", () => {
     assert.match(foot({ far: "Delete" }).markup, /margin-left:auto[^>]*>Delete/);
+  });
+});
+
+describe("a field and a list to pick from", () => {
+  // On a select for a field too, since `tags()` reads no element without an end tag, as an input is.
+  const drawn = (look: ReturnType<typeof fieldLook>) => tags(html(() => createElement("select", look), {}), "select")[0]!;
+
+  test("answer a mouse on their edge alone, and keep a red one that says the value cannot be", () => {
+    for (const look of [fieldLook(), selectLook()]) {
+      const { attributes, style } = drawn(look);
+      assert.deepEqual([attributes["data-kind"], attributes["data-at-rest"]], ["type", ""]);
+      assert.deepEqual([style["border-color"], style["--kind-hover-edge"]], [color.controlBorder, color.textMuted]);
+      assert.equal(style["--kind-hover-fill"], style["background-color"]);
+    }
+    const wrong = drawn(fieldLook({ wrong: true })).style;
+    assert.deepEqual([wrong["border-color"], wrong["--kind-hover-edge"], wrong["--kind-press-edge"]], [color.dangerText, color.dangerText, color.dangerText]);
+  });
+
+  test("a list that is off has its arrow in the color of its words, and the browser dims neither", () => {
+    const stroke = (words: string) => encodeURIComponent(`stroke="${words}"`);
+    const { attributes, style } = drawn(selectLook({ off: true }));
+    assert.deepEqual([attributes["data-off"], attributes["data-at-rest"], style.color, style.opacity], ["", undefined, color.textDisabled, "1"]);
+    // From the whole attribute: `style` ends each rule at a semicolon, as the one in the address's own quotes.
+    assert.ok(attributes.style?.includes(stroke(color.textDisabled)));
+    assert.ok(drawn(selectLook()).attributes.style?.includes(stroke(color.text)));
   });
 });
 

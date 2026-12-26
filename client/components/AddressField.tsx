@@ -3,7 +3,7 @@ import { checkImageUrl, PickError } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
 import { color, font, gap, leading, space, wholeLine } from "../lib/theme.ts";
 import { Button } from "./Button.tsx";
-import { fieldStyle } from "./Field.tsx";
+import { fieldLook } from "./Field.tsx";
 
 /**
  * **Paste a picture's address** with **Add** (docs/design/m4b-images.md,
@@ -60,7 +60,7 @@ export function AddressField({ add }: { add: (address: string) => string | null 
             setText(e.target.value);
             setError(null);
           }}
-          style={{ ...fieldStyle, flex: "1 1 auto" }}
+          {...fieldLook({ style: { flex: "1 1 auto" } })}
         />
         <Button type="submit">{IMAGE_WORDS.add}</Button>
       </div>

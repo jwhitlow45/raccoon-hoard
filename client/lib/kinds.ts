@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { type AudienceColors, audienceLooks, KIND_SIZES, type KindColors, type KindLook, type KindName, type KindState, kindLooks } from "./kindLooks.ts";
+import { type AudienceColors, audienceLooks, KIND_SIZES, type KindColors, type KindLook, type KindName, kindParts, type KindState, kindLooks } from "./kindLooks.ts";
 import { type Audience, audience, color, space, weight } from "./theme.ts";
 
 /*
@@ -39,10 +39,16 @@ export const SIGN = 16;
 export const ICON_ALONE = 18;
 
 const looks = kindLooks(KIND_COLORS, { side: space(4), sign: ICON_ALONE });
-// An Open's arrow stands as far from its box's end as a field's own arrow does.
-const { open } = kindLooks(KIND_COLORS, { side: space(3) });
+// An Open's arrow stands as far from its box's end as the arrow of a list to pick from does.
+const { open, type } = kindLooks(KIND_COLORS, { side: space(3) });
 
-export const kinds: Readonly<Record<KindName, KindLook>> = { ...looks, open };
+export const kinds: Readonly<Record<KindName, KindLook>> = { ...looks, open, type };
+
+/** What belongs to a kind and is no control of its own: a frame, a switch, a tick box and a circle to pick. */
+export const parts = kindParts(KIND_COLORS);
+
+/** A field whose value cannot be. Its red edge stays under a mouse. */
+export const wrongField: KindLook = { ...kinds.type, rest: parts.wrong, hover: parts.wrong, pressed: parts.wrong };
 
 const boxes = audienceLooks(KIND_COLORS, { side: space(3) });
 /** The box that names who sees something and changes it: an Open in that audience's own color and line. */
@@ -65,7 +71,7 @@ export const menuLines = {
   chooseLine: strong({ ...inMenu.actLine, chosen: looks.choose.chosen }),
 } as const;
 
-const nameOf = new Map([...Object.entries(kinds), ...Object.entries(menuLines), ...Object.values(audienceKinds).map((look) => ["open", look] as const)].map(([name, look]) => [look, name]));
+const nameOf = new Map([...Object.entries(kinds), ...Object.entries(menuLines), ["type", wrongField] as const, ...Object.values(audienceKinds).map((look) => ["open", look] as const)].map(([name, look]) => [look, name]));
 
 /** What `data-kind` says of a look, for the rules of globals.css. */
 export const kindName = (look: KindLook): string | undefined => nameOf.get(look);
@@ -112,6 +118,11 @@ export function clicks<E extends { preventDefault(): void }>(refused: boolean, o
   };
 }
 
+type Drawn = { style: CSSProperties; "data-kind"?: string | undefined; "data-at-rest"?: ""; "data-chosen"?: ""; "data-off"?: "" };
+
+/** What lays out the words and the sign of a button or a link. */
+const AS_BUTTON: CSSProperties = { flex: "0 0 auto", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: space(2), whiteSpace: "nowrap", textDecorationLine: "none" };
+
 /**
  * What a button or a link of a kind takes to be drawn in a state, with the
  * place's own `style` over it. `data-at-rest` is what globals.css draws
@@ -121,18 +132,20 @@ export function clicks<E extends { preventDefault(): void }>(refused: boolean, o
  * `data-kind`, `data-chosen` and `data-off` are for forced colors, which
  * take the fills and the shadows away and with them what those say.
  */
-export function drawn(look: KindLook, state: DrawnState = "rest", style: CSSProperties = {}): { style: CSSProperties; "data-kind"?: string | undefined; "data-at-rest"?: ""; "data-chosen"?: ""; "data-off"?: "" } {
+export function drawn(look: KindLook, state: DrawnState = "rest", style: CSSProperties = {}): Drawn {
+  return inState(look, state, { cursor: state === "off" || state === "offChosen" ? "default" : state.startsWith("busy") ? "progress" : "pointer", ...AS_BUTTON }, style);
+}
+
+/** The same for a field or a list to pick from, which the browser lays out and gives its cursor. */
+export function drawnField(look: KindLook, state: DrawnState = "rest", style: CSSProperties = {}): Drawn {
+  return inState(look, state, {}, style);
+}
+
+function inState(look: KindLook, state: DrawnState, layout: CSSProperties, style: CSSProperties): Drawn {
   const { backgroundColor, borderColor, color: words, outlineColor, boxShadow } = look[state === "busyArmed" ? "armed" : state === "busyChosen" ? "chosen" : state];
   const own: CSSProperties = {
-    cursor: state === "off" || state === "offChosen" ? "default" : state.startsWith("busy") ? "progress" : "pointer",
-    flex: "0 0 auto",
+    ...layout,
     boxSizing: "border-box",
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: space(2),
-    whiteSpace: "nowrap",
-    textDecorationLine: "none",
     ...look.box,
     backgroundColor,
     borderColor,

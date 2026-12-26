@@ -5,7 +5,7 @@ import { cleanDescription } from "#shared/pages.ts";
 import { Add } from "../components/Add.tsx";
 import { Button } from "../components/Button.tsx";
 import { Foot } from "../components/Foot.tsx";
-import { fieldStyle } from "../components/Field.tsx";
+import { fieldLook } from "../components/Field.tsx";
 import { imageAttributes } from "../lib/imageAddress.ts";
 import { descriptionCount, IMAGE_WORDS } from "../lib/imageWords.ts";
 import { outcomeReplacesControl, useOutcomeFocus } from "../lib/outcomeFocus.ts";
@@ -160,7 +160,7 @@ function DescriptionField({ initial, focus, save, cancel }: { initial: string; f
             cancel();
           }
         }}
-        style={fieldStyle}
+        {...fieldLook()}
       />
       {count !== null && (
         <span id={counted} aria-live="polite" style={muted}>

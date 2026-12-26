@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEve
 import { campaignNameProblem, typedNameMatches, type Campaign, type CampaignMember, type Role } from "#shared/campaigns.ts";
 import { AskStep } from "../components/AskStep.tsx";
 import { Button } from "../components/Button.tsx";
-import { Field, selectStyle } from "../components/Field.tsx";
+import { Field, selectLook } from "../components/Field.tsx";
 import { Foot } from "../components/Foot.tsx";
 import { breaksAnywhere, card, cardHeading, Checkbox, type FormError, formFields, muted, StatusLine, TextField, useFocusOnError } from "../components/Form.tsx";
 import { LostLine } from "../components/LostLine.tsx";
@@ -414,7 +414,7 @@ function LeaveCard({ campaign, session, dm, onlyMePages, retry }: { campaign: Ca
                         setHeir(e.target.value);
                         setError(null);
                       }}
-                      style={{ ...selectStyle, borderColor: error?.field === "leaveHeir" ? color.dangerText : color.controlBorder }}
+                      {...selectLook({ wrong: error?.field === "leaveHeir" })}
                     >
                       <option value="" disabled>
                         {MEMBER_WORDS.heirPlaceholder}

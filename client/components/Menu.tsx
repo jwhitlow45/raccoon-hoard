@@ -3,7 +3,7 @@ import { clicks, drawn, MENU_SIGN, menuLines, stateOf } from "../lib/kinds.ts";
 import { screenWidth } from "../lib/scale.ts";
 import { color, font, gap, leading, radius, space, touch, weight, wholeLine } from "../lib/theme.ts";
 import { Sign } from "./Button.tsx";
-import { selectOff, selectStyle } from "./Field.tsx";
+import { selectLook } from "./Field.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
 import { Link } from "./Link.tsx";
 import { actedHere, underSheet, useMenuGuard, useUnderSheet } from "./rowsInPlace.ts";
@@ -225,7 +225,7 @@ export function MenuPick({ sign, id, label, options, disabled = false, waits = f
         </label>
         {/* Beside the words, which take a thousand times as much of the room that is left, it stays as wide as it is, and on a line of its own it fills that.
             120 px hold the longest type, and leave it beside the words on a 320 px phone. */}
-        <select {...select} {...(waits ? WAITS : {})} disabled={disabled} id={id} style={{ ...selectStyle, flex: "1 0 120px", minWidth: 0, pointerEvents: waits ? "none" : undefined, ...(disabled ? selectOff(off.color) : {}) }}>
+        <select {...select} {...(waits ? WAITS : {})} disabled={disabled} id={id} {...selectLook({ off: disabled, style: { flex: "1 0 120px", pointerEvents: waits ? "none" : undefined } })}>
           {options}
         </select>
       </span>
