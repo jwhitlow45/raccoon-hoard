@@ -194,7 +194,8 @@ export function pageParser(schema: Schema, drawn: DrawnLinks): DOMParser {
     const link = drawn.handleOf(node);
     if (type === "pageLink") return link === undefined ? null : { mark: "pageLink", attrs: { link } };
     if (type !== "pageMention") return null;
-    const text = node.getAttribute("data-text") ?? "";
+    // Every name drawn here says its stored text. One that says none came by the browser's own hand, and shows it.
+    const text = node.getAttribute("data-text") ?? node.textContent ?? "";
     if (link !== undefined && text !== "") return { node: "pageMention", attrs: { link, text } };
     const words = document.createElement("span");
     words.textContent = text;

@@ -587,6 +587,25 @@ test("a link the browser itself splits or copies stays the same link, as when it
   assert.deepEqual(faults, []);
 });
 
+test("a paste in the middle of a word, which the browser puts in itself, keeps the words of a name", { skip: NO_COMPOSING }, async () => {
+  /** A key with what the Mac's own menu does for it, which Chrome does not do by itself here. */
+  const edit = (command: "copy" | "paste", key: "c" | "v") => cdp!.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, code: `Key${key.toUpperCase()}`, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0), modifiers: 4, commands: [command] });
+  const words = async () => (await read()).held.map((unit) => unit.is).join("");
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: server.origin });
+  await setLine(gate());
+  await select(3, 17);
+  await edit("copy", "c");
+  await sleep(100);
+  await setLine(letters("here, there"));
+  await select(5, 5);
+  await begin("k");
+  await sleep(40);
+  await edit("paste", "v");
+  await waitFor("the paste", async () => (await words()).includes("gate"));
+  assert.match(await words(), /^here,k?\s?the old Port Ash gate\s?there$/);
+  assert.deepEqual(faults, []);
+});
+
 /** The sign the editor's own element for a link carries, which finds the link only in the text itself. */
 async function signOf(selector: string): Promise<string> {
   const sign = await page.locator(selector).first().getAttribute("data-drawn");
