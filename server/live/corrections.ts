@@ -3,6 +3,7 @@ import type { BodyJson } from "#shared/editor/check.ts";
 import { linkBlocks } from "#shared/editor/handles.ts";
 import { renewalPlan } from "#shared/editor/renewal.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
+import { LiveId } from "#shared/live/messages.ts";
 import type { Queryable } from "../auth/tx.ts";
 import { bodyImages, usableImages } from "../pages/images.ts";
 import { linkRowsOf, planLabels } from "../pages/links.ts";
@@ -119,8 +120,16 @@ export type ChangedPart = { doc: string; json: BodyJson };
  * page link whose new target the editor cannot read, or whose handle is a
  * labeled mention's row, loses its mark. An image neither the page uses
  * nor the page's budget holds, `ownerId` null for the DMs', goes.
+ *
+ * An image ID that is not a v4 UUID answers `invalid` before any query
+ * (LIVE-ASTRA-06): the bounds' check that refuses it runs after the
+ * corrections, and the image query casts every ID to `uuid`, so one such
+ * ID would fail the transaction. A handle reaches no cast: it is only a
+ * key, and only a `links` entry, already a UUID, gives one a target.
  */
-export async function planCorrections(tx: Queryable, campaignId: string, pageId: string, ownerId: string | null, parts: readonly ChangedPart[], links: Readonly<Record<string, string>>): Promise<Map<string, CorrectionPlan>> {
+export async function planCorrections(tx: Queryable, campaignId: string, pageId: string, ownerId: string | null, parts: readonly ChangedPart[], links: Readonly<Record<string, string>>): Promise<Map<string, CorrectionPlan> | "invalid"> {
+  const images = [...new Set(parts.flatMap((part) => bodyImages(part.json)))];
+  if (!images.every((id) => LiveId.safeParse(id).success)) return "invalid";
   const rows = await linkRowsOf(tx, campaignId, pageId);
   const { labels, refused } = await planLabels(
     tx,
@@ -130,7 +139,7 @@ export async function planCorrections(tx: Queryable, campaignId: string, pageId:
     links,
     new Set(),
   );
-  const usable = await usableImages(tx, campaignId, pageId, ownerId, [...new Set(parts.flatMap((part) => bodyImages(part.json)))]);
+  const usable = await usableImages(tx, campaignId, pageId, ownerId, images);
   const refusedSet = new Set(refused);
   const out = new Map<string, CorrectionPlan>();
   for (const part of parts) {

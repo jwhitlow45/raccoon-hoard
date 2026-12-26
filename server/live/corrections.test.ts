@@ -9,7 +9,7 @@ import { RICH_BODY } from "../fixtures/richBody.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
 import { checkPart, convertPart } from "./bounds.ts";
 import { renewedHandle } from "#shared/editor/renewal.ts";
-import { correctJson, renewals, writeCorrected } from "./corrections.ts";
+import { correctJson, planCorrections, renewals, writeCorrected } from "./corrections.ts";
 import { makeScratch, type Scratch } from "./scratch.ts";
 import { walkPasses } from "./walk.ts";
 
@@ -80,6 +80,15 @@ describe("a part's corrections", () => {
     assert.equal(scratch.fragment.length, 1);
     assert.deepEqual(convertPart(scratch)?.json, { type: "doc", content: [{ type: "paragraph" }] });
   });
+});
+
+test("an image ID that is not a v4 UUID answers invalid before any query, which would fail at its uuid cast (LIVE-ASTRA-06)", async () => {
+  const untouched = { query: () => Promise.reject(new Error("queried")) };
+  const image = (asset: string): BodyJson => ({ type: "doc", content: [{ type: "image", attrs: { asset } }] });
+  for (const asset of ["not-a-uuid", "22222222-2222-1222-8222-222222222222", "22222222-2222-4222-8222-22222222222A", ""]) {
+    assert.equal(await planCorrections(untouched, randomUUID(), randomUUID(), null, [{ doc: "body", json: image("22222222-2222-4222-8222-222222222222") }, { doc: randomUUID(), json: image(asset) }], {}), "invalid", asset);
+  }
+  await assert.rejects(planCorrections(untouched, randomUUID(), randomUUID(), null, [{ doc: "body", json: image("22222222-2222-4222-8222-222222222222") }], {}), /queried/, "a UUID goes on to the query");
 });
 
 describe("the renewals after a merge", () => {

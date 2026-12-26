@@ -68,6 +68,7 @@ test("a part's corrections: stored labels set back, a new handle labeled, an unl
   const plans = await withScope(pool, { account: dm, campaign }, (tx) =>
     planCorrections(tx, campaign, page, null, [{ doc: "body", json: body }, { doc: secret, json: { type: "doc", content: [p(mention(stored, "Mira"))] } }], { [fresh]: mira, [unread]: hidden, [freshLink]: mira, [unreadLink]: hidden }),
   );
+  assert.ok(plans !== "invalid");
   const corrected = correctJson(body, plans.get("body")!, true);
   assert.deepEqual(corrected.json.content, [p(mention(stored, "Mira Vell"), mention(fresh, "Mira Vell")), p(linked("the inn", freshLink), { type: "text", text: "far away" }), image(ours), image(used)]);
   assert.deepEqual(new Set(corrected.removed.handles), new Set([detached, unread, unknown, unreadLink]));
