@@ -135,11 +135,24 @@ export type RoomLog = { warn(fields: Record<string, unknown>, msg: string): void
  * holds, newest first, and the page's revision the room last loaded or
  * stored, which guards it. `changes` gives the last change no store wrote
  * of every document the room holds unstored, those outside the store too,
- * which a secret the store places takes (STORE-FABLE-13). `first` is the
- * edit of a store an edit waits for, whose scratches it writes in place of
- * the room's documents.
+ * which a secret the store places takes (STORE-FABLE-13). `moves` gives
+ * the last move no store wrote of each secret the room holds one of, an
+ * edit stored first's own moves among them, which alone decide which
+ * written secrets a store that leaves the body as stored places anew and
+ * which time stamps a pair a move swapped (STORE-FABLE-15, STORE-OPUS-17).
+ * `first` is the edit of a store an edit waits for, whose scratches it
+ * writes in place of the room's documents.
  */
-export type StoreAsk = { room: Room; rev: number; docs: ReadonlySet<string>; times: ReadonlyMap<string, string>; changes: ReadonlyMap<string, string>; authors: readonly string[]; first?: StoreFirst };
+export type StoreAsk = {
+  room: Room;
+  rev: number;
+  docs: ReadonlySet<string>;
+  times: ReadonlyMap<string, string>;
+  changes: ReadonlyMap<string, string>;
+  moves: ReadonlyMap<string, string>;
+  authors: readonly string[];
+  first?: StoreFirst;
+};
 
 /**
  * An edit the room stores before it takes it (section 5.5, Appendix L
@@ -298,6 +311,12 @@ type Unstored = {
   last: number;
   /** The last accepted change's time, `clock_timestamp()` in its edit's task, which the store moves `updated_at` toward. */
   changedAt: string;
+  /**
+   * A secret's last accepted move's time until a store writes its place, its own store or the body's. Only a move
+   * changes a secret's order against another's, so typing in a moved secret moves this time no more (STORE-FABLE-15,
+   * STORE-OPUS-17).
+   */
+  movedAt: string | null;
   /** The accounts whose accepted edits changed it, by the order of their last. */
   authors: Map<string, number>;
   /** The last store's refusal, until a store writes it. A refused document tries again on the room's retry alone. */
@@ -336,9 +355,11 @@ type Held = {
  * An edit the room applied, as its task tells the room: the account and
  * the tab that sent it, the edit's number, its time from
  * `clock_timestamp()`, and each document it changed, `urgent` where it
- * added links or images, which store at once.
+ * added links or images, which store at once, and `moved` for a secret its
+ * `move` list names, since a secret it types in and moves has a scratch
+ * like one it only types in.
  */
-export type Accepted = { account: string; tab: string; n: number; at: string; docs: ReadonlyMap<string, { urgent: boolean }> };
+export type Accepted = { account: string; tab: string; n: number; at: string; docs: ReadonlyMap<string, { urgent: boolean; moved?: boolean }> };
 
 export class Rooms {
   readonly #d: RoomsDeps;
@@ -427,11 +448,12 @@ export class Rooms {
     const mark = markOf(edit.account, edit.tab);
     held.marks.set(mark, Math.max(held.marks.get(mark) ?? 0, edit.n));
     this.#active(held);
-    for (const [doc, { urgent }] of edit.docs) {
+    for (const [doc, { urgent, moved }] of edit.docs) {
       let u = held.unstored.get(doc);
-      if (!u) held.unstored.set(doc, (u = { first: now, last: now, changedAt: edit.at, authors: new Map(), refused: null, retries: false, tries: 0, timer: null }));
+      if (!u) held.unstored.set(doc, (u = { first: now, last: now, changedAt: edit.at, movedAt: null, authors: new Map(), refused: null, retries: false, tries: 0, timer: null }));
       u.last = now;
       u.changedAt = edit.at;
+      if (moved === true) u.movedAt = edit.at;
       u.authors.set(edit.account, seq);
       if (u.retries || this.#stopped) continue;
       if (u.timer !== null) clearTimeout(u.timer);
@@ -518,8 +540,10 @@ export class Rooms {
       const times = new Map([...docs].map((doc) => [doc, first.scratches.has(doc) || moved.includes(doc) ? first.edit.at : held.unstored.get(doc)!.changedAt]));
       // Each document the edit changes, its scratches' and its moved secrets', takes the edit's time.
       const changes = new Map([...[...held.unstored].map(([doc, u]) => [doc, u.changedAt] as const), ...[...first.edit.docs.keys(), ...docs].map((doc) => [doc, times.get(doc) ?? first.edit.at] as const)]);
+      // The edit's own moves count as moves in its own store, though no `accepted()` has recorded them yet.
+      const moves = new Map([...movesOf(held), ...[...first.edit.docs].filter(([, d]) => d.moved === true).map(([doc]) => [doc, first.edit.at] as const)]);
       try {
-        outcome = await store({ room, rev: held.rev, docs, times, changes, authors: [first.edit.account], first });
+        outcome = await store({ room, rev: held.rev, docs, times, changes, moves, authors: [first.edit.account], first });
       } catch (err) {
         if (!(err instanceof CommitOutcomeUnknown)) throw err;
         this.#d.log.error({ err, campaignId: room.campaign, pageId: room.page }, "room store failed");
@@ -765,11 +789,21 @@ export class Rooms {
    * What a store that stood leaves in the database, as the room keeps it: each document it wrote under the history the
    * room holds, since a room's store keeps each history and gives a secret it adds the room's, each secret it wrote
    * with the handles its JSON now holds, each stored secret's place as the store wrote or kept it, and no deleted
-   * secret. A secret no store has written stays out, its place too.
+   * secret. A secret no store has written stays out, its place too. A store that wrote the body wrote each place it
+   * names as the room has it, so each of those secrets holds no move no store took. Any other store wrote the moves of
+   * the secrets it wrote alone, whose changes are gone from the room's unstored ones already, and the place it kept of
+   * another secret leaves that one's move unstored.
    */
   #wrote(held: Held, written: Iterable<string>, deleted: readonly string[], places: SecretPlaces | undefined): void {
     const { room, stored } = held;
-    for (const doc of written) {
+    const docs = [...written];
+    if (docs.includes("body")) {
+      for (const id of places?.keys() ?? []) {
+        const u = held.unstored.get(id);
+        if (u !== undefined) u.movedAt = null;
+      }
+    }
+    for (const doc of docs) {
       const roomDoc = doc === "body" ? room.body : room.secrets.get(doc);
       if (roomDoc === undefined) continue;
       stored.histories.set(doc, roomDoc.history);
@@ -954,7 +988,7 @@ export class Rooms {
     }
     try {
       const changes = new Map([...held.unstored].map(([doc, u]) => [doc, u.changedAt]));
-      return await this.#d.store!({ room: held.room, rev: held.rev, docs, times, changes, authors: [...authors].sort((a, b) => b[1] - a[1]).map(([account]) => account) });
+      return await this.#d.store!({ room: held.room, rev: held.rev, docs, times, changes, moves: movesOf(held), authors: [...authors].sort((a, b) => b[1] - a[1]).map(([account]) => account) });
     } catch (err) {
       return { threw: err };
     }
@@ -1186,6 +1220,11 @@ function ofContent(tried: Tried): boolean {
   if (typeof code === "string" && (code.startsWith("08") || code.startsWith("57P") || code === "57014" || code === "53300" || CONNECTION_CODES.has(code))) return false;
   const message = err instanceof Error ? err.message : "";
   return !message.startsWith("Connection terminated") && message !== "Query read timeout";
+}
+
+/** The last move no store wrote of each secret the room holds one of. */
+function movesOf(held: Held): Map<string, string> {
+  return new Map([...held.unstored].flatMap(([doc, u]) => (u.movedAt === null ? [] : [[doc, u.movedAt] as const])));
 }
 
 /** The handles a document's JSON holds, its mentions' and its page links'. */

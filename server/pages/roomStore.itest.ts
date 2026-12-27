@@ -143,7 +143,7 @@ async function store(w: World, s: Store): Promise<number> {
     labels: new Map(),
     moved: new Map(),
     // A stored secret written takes its own change's time, and one kept here stays where it was stored.
-    secretTimes: new Map([...places.keys()].filter((id) => !fresh.has(id)).map((id) => [id, { own: times.get(id) ?? null, body: null }])),
+    secretTimes: new Map([...places.keys()].filter((id) => !fresh.has(id)).map((id) => [id, { own: times.get(id) ?? null, body: null, moved: null }])),
   };
   const baseRev = s.baseRev ?? (await storedBody(w.page)).body_rev;
   return withScope(pool, { account: w.dm, campaign: w.campaign }, (tx) =>

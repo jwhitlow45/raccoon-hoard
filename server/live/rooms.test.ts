@@ -776,6 +776,77 @@ describe("a room's stores", () => {
     });
   });
 
+  describe("a secret's move, known as a move until a store writes its place (STORE-FABLE-15, STORE-OPUS-17)", () => {
+    /** A store that stands, or is refused where `refuse` says, naming each secret's place as the real one does, kept places too. */
+    const placing = (refuse: (ask: StoreAsk) => boolean = () => false) => {
+      let rev = 1;
+      return (ask: StoreAsk): StoreOutcome => {
+        if (refuse(ask)) return { refused: "page_space" };
+        const svs = new Map([...ask.docs].map((d) => [d, Y.encodeStateVector(ask.first?.scratches.get(d) ?? (d === "body" ? ask.room.body.ydoc : ask.room.secrets.get(d)!.ydoc))]));
+        return { stored: ++rev, svs, places: new Map([...ask.room.secrets].map(([id, x]) => [id, { anchor: x.anchor, at: 1, place: x.place }])) };
+      };
+    };
+    const moving = (n: number, docs: Record<string, "moved" | "typed" | "urgent">) => ({ ...edit("a1", n, {}), docs: new Map(Object.entries(docs).map(([doc, how]) => [doc, { urgent: how === "urgent", moved: how === "moved" }])) });
+
+    test("a secret's typing keeps its move's time, a store of another secret keeps the move though it names its place, a refused store keeps it, and the body's store clears it", async () => {
+      let refuse = false;
+      const t = storing({ secrets: ["s1", "s2"], quietMs: 10_000, firstMs: 10_000, retryMs: 30, outcome: placing(() => refuse) });
+      const rm = await opened(t.r);
+      t.r.accepted(rm, moving(1, { s1: "moved" }));
+      t.r.accepted(rm, moving(2, { s2: "moved" }));
+      t.r.accepted(rm, moving(3, { s2: "urgent" }));
+      await until("the second secret's store", () => t.asks.length === 1);
+      assert.deepEqual([...t.asks[0]!.docs], ["s2"]);
+      assert.deepEqual(t.asks[0]!.moves, new Map([["s1", edit("a1", 1, {}).at], ["s2", edit("a1", 2, {}).at]]), "typing after a move moves no move's time");
+      assert.equal(t.asks[0]!.times.get("s2"), edit("a1", 3, {}).at);
+      t.r.accepted(rm, moving(4, { body: "urgent" }));
+      await until("the body's store", () => t.asks.length === 2);
+      assert.deepEqual(t.asks[1]!.moves, new Map([["s1", edit("a1", 1, {}).at]]), "the second secret's store kept the first's place and its move");
+      t.r.accepted(rm, moving(5, { s1: "urgent" }));
+      await until("the first secret's store", () => t.asks.length === 3);
+      assert.deepEqual(t.asks[2]!.moves, new Map(), "the body's store wrote the first secret's place");
+      refuse = true;
+      t.r.accepted(rm, moving(6, { s2: "moved" }));
+      t.r.accepted(rm, moving(7, { s2: "urgent" }));
+      await until("the refused store", () => t.asks.length === 4);
+      refuse = false;
+      await until("the retry's store", () => t.asks.length === 5);
+      assert.deepEqual(t.asks[4]!.moves, new Map([["s2", edit("a1", 6, {}).at]]), "a refused store writes no move");
+      assert.equal(t.r.unstoredOf(rm).size, 0);
+      await t.r.stop();
+    });
+
+    test("an edit stored first hands its own moves to its store, a secret it types in and moves among them, and once it writes the body, clears every move no store took", async () => {
+      const t = storing({ secrets: ["s1", "s2", "s3"], quietMs: 10_000, firstMs: 10_000, outcome: placing() });
+      const rm = await opened(t.r);
+      t.r.accepted(rm, moving(1, { s3: "moved" }));
+      const copy = (ydoc: Y.Doc) => {
+        const scratch = new Y.Doc();
+        Y.applyUpdate(scratch, Y.encodeStateAsUpdate(ydoc));
+        return scratch;
+      };
+      const first: StoreFirst = {
+        edit: moving(2, { body: "typed", s1: "moved", s2: "moved" }),
+        scratches: new Map([
+          ["body", copy(rm.body.ydoc)],
+          ["s2", copy(rm.secrets.get("s2")!.ydoc)],
+        ]),
+        places: new Map([...rm.secrets].map(([id, x]) => [id, { anchor: x.anchor, place: x.place }])),
+        histories: new Map(),
+        took: new Set(),
+        handles: new Map(),
+        action: false,
+      };
+      assert.deepEqual(await t.r.storeFirst(rm, first, () => undefined), { stored: 2 });
+      const at = edit("a1", 2, {}).at;
+      assert.deepEqual(t.asks[0]!.moves, new Map([["s3", edit("a1", 1, {}).at], ["s1", at], ["s2", at]]));
+      t.r.accepted(rm, moving(3, { s3: "urgent" }));
+      await until("the third secret's store", () => t.asks.length === 2);
+      assert.deepEqual(t.asks[1]!.moves, new Map(), "the edit's store wrote the body, and so each place");
+      await t.r.stop();
+    });
+  });
+
   describe("a secret holding a handle another secret's stored JSON still holds (STORE-OPUS-3)", () => {
     const handle = "6f2b8a64-0d4e-4c55-9a4b-2a3f6b1c9d01";
     const other = "6f2b8a64-0d4e-4c55-9a4b-2a3f6b1c9d02";

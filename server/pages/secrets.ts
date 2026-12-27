@@ -412,13 +412,15 @@ function hex(bytes: Uint8Array): string {
  * store wrote, and the body's last change where the body's change moved
  * it. Either may be null, and a secret with neither keeps its time, so no
  * store gives a secret its own time or that of a document its readers may
- * not know of (STORE-OPUS-6, STORE-FABLE-13).
+ * not know of (STORE-OPUS-6, STORE-FABLE-13). `moved` is its last move no
+ * store wrote, where the store places it anew, which alone stamps a pair
+ * whose order it swapped (STORE-OPUS-17).
  */
 export type RoomSecrets = {
   states: ReadonlyMap<string, { state: Uint8Array; structs: number }>;
   times: ReadonlyMap<string, string>;
   histories: ReadonlyMap<string, string>;
-  secretTimes: ReadonlyMap<string, { own: string | null; body: string | null }>;
+  secretTimes: ReadonlyMap<string, { own: string | null; body: string | null; moved: string | null }>;
 };
 
 /**
@@ -599,14 +601,15 @@ export async function deleteSecrets(tx: Queryable, campaignId: string, pageId: s
  * stamped with the save's content time `at`. So a swap moves a reader's
  * page time only when the reader reads both secrets, which the rows' read
  * policy decides. A room's store (`room`) stamps a pair with the later of
- * its two secrets' times instead, the change that swapped them, never the
- * newest of the store, and `at` only where neither has one, which no
- * room's store meets: only a secret's own move changes its order against
- * another's, and the store that writes the move, the secret's own or the
- * body's, has the move's time, since a store that leaves the body as
- * stored leaves no two secrets tied (`restack()` in
- * server/live/stores.ts). No stamp moves back past a write between
- * (STORE-FABLE-13, STORE-OPUS-13).
+ * its two secrets' last moves the store writes instead, the change that
+ * swapped them, never a typing's time nor the newest of the store, and
+ * `at` only where neither has one, which no room's store meets: only a
+ * secret's move changes its order against another's, and a store places a
+ * secret anew only where it writes the secret's move, the body's store
+ * each move, an edit stored first's store its edit's own, and another
+ * store the moves of the secrets it writes, keeping every other secret's
+ * stored place (`restack()` in server/live/stores.ts). No stamp moves back
+ * past a write between (STORE-FABLE-13, STORE-OPUS-13, STORE-OPUS-17).
  */
 export async function writeOrderChanges(tx: Queryable, campaignId: string, pageId: string, plan: Pick<SecretPlan, "sharing" | "swapped">, at: string, room: Pick<RoomSecrets, "secretTimes"> | null = null): Promise<void> {
   await tx.query(
@@ -616,22 +619,12 @@ export async function writeOrderChanges(tx: Queryable, campaignId: string, pageI
     [campaignId, pageId, plan.sharing.map((p) => p[0]), plan.sharing.map((p) => p[1])],
   );
   if (plan.swapped.length === 0) return;
-  const timesOf = (id: string) => room?.secretTimes.get(id) ?? { own: null, body: null };
+  const movedOf = (id: string) => room?.secretTimes.get(id)?.moved ?? null;
   await tx.query(
     `insert into secret_order_changes (campaign_id, page_id, first_id, second_id, changed_at)
-     select $1, $2, k.f, k.s, coalesce(greatest(k.a::timestamptz, k.b::timestamptz, k.c::timestamptz, k.d::timestamptz), $5::timestamptz)
-       from unnest($3::uuid[], $4::uuid[], $6::text[], $7::text[], $8::text[], $9::text[]) as k (f, s, a, b, c, d)
+     select $1, $2, k.f, k.s, coalesce(greatest(k.a::timestamptz, k.b::timestamptz), $5::timestamptz)
+       from unnest($3::uuid[], $4::uuid[], $6::text[], $7::text[]) as k (f, s, a, b)
      on conflict (page_id, first_id, second_id) do update set changed_at = greatest(secret_order_changes.changed_at, excluded.changed_at)`,
-    [
-      campaignId,
-      pageId,
-      plan.swapped.map((p) => p[0]),
-      plan.swapped.map((p) => p[1]),
-      at,
-      plan.swapped.map((p) => timesOf(p[0]).own),
-      plan.swapped.map((p) => timesOf(p[0]).body),
-      plan.swapped.map((p) => timesOf(p[1]).own),
-      plan.swapped.map((p) => timesOf(p[1]).body),
-    ],
+    [campaignId, pageId, plan.swapped.map((p) => p[0]), plan.swapped.map((p) => p[1]), at, plan.swapped.map((p) => movedOf(p[0])), plan.swapped.map((p) => movedOf(p[1]))],
   );
 }
