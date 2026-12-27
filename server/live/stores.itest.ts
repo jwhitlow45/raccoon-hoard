@@ -7,6 +7,7 @@ import type { BodyJson } from "#shared/editor/check.ts";
 import type { SlowLimits } from "../auth/ratelimit.ts";
 import { CommitOutcomeUnknown } from "../auth/tx.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
+import { PoolBusy } from "../db.ts";
 import { FreeDisk } from "../disk.ts";
 import { until } from "../fixtures/live.ts";
 import { insertAccount, insertImage, insertPage, insertSecret, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
@@ -92,11 +93,11 @@ async function store(
   room: Room,
   docs: readonly string[],
   authors: readonly string[],
-  more: Partial<Pick<StoresDeps, "editors" | "members">> & { disk?: FreeDisk; times?: ReadonlyMap<string, string>; changes?: ReadonlyMap<string, string> } = {},
+  more: Partial<Pick<StoresDeps, "editors" | "members" | "pool">> & { disk?: FreeDisk; times?: ReadonlyMap<string, string>; changes?: ReadonlyMap<string, string> } = {},
 ): Promise<{ outcome: StoreOutcome; corrected: Corrected }> {
   const corrected: Corrected = [];
   const run = roomStore({
-    pool,
+    pool: more.pool ?? pool,
     pages: pageDeps(more.disk ?? freeDisk),
     editors: more.editors ?? (() => []),
     members: more.members ?? (() => []),
@@ -325,8 +326,8 @@ describe("a room's store", () => {
     node.setAttribute("link", held);
     node.setAttribute("text", "Lantern");
     (fragmentOf(room.body.ydoc).get(0) as Y.XmlElement).insert(1, [node]);
-    room.handles.set(held, { label: "Lantern", secret: null, target: lantern, renewed: false });
-    room.handles.set(elsewhere, { label: "Lantern", secret: null, target: lantern, renewed: false });
+    room.handles.set(held, { label: "Lantern", secret: null, target: lantern, renewed: false, account: dm });
+    room.handles.set(elsewhere, { label: "Lantern", secret: null, target: lantern, renewed: false, account: dm });
     const { outcome } = await store(room, ["body"], [dm]);
     assert.ok("stored" in outcome, JSON.stringify(outcome));
     const rows = await owner.query<{ id: string; label: string; target: string }>("select id::text as id, label, target_page_id::text as target from page_links where source_page_id = $1", [page]);
@@ -546,7 +547,7 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
       places: new Map(),
       histories: new Map(),
       took: new Set(),
-      handles: new Map([[added, { label: "Lantern", secret: null, target: lantern, renewed: false }]]),
+      handles: new Map([[added, { label: "Lantern", secret: null, target: lantern, renewed: false, account: dm }]]),
       action: false,
     };
     const { outcome, corrected } = await storeFirst(first, room);
@@ -938,8 +939,8 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
       return new Map(rows.map((r) => [r.id, { label: r.label, target: r.target, detached: r.detached }]));
     }
 
-    /** Adds to the room's body a mention of `mentioned` and a page link to `linked`, each a handle the room holds unstored, as an edit leaves them. */
-    function addLinks(room: Room, mentioned: string, linked: string, renewed = false): { mention: string; link: string } {
+    /** Adds to the room's body a mention of `mentioned` and a page link to `linked`, each a handle the room holds unstored, as an edit of `account` leaves them. */
+    function addLinks(room: Room, mentioned: string, linked: string, renewed = false, account: string | null = room.loader): { mention: string; link: string } {
       const [m, l] = [randomUUID(), randomUUID()];
       const para = fragmentOf(room.body.ydoc).get(0) as Y.XmlElement;
       const node = new Y.XmlElement("pageMention");
@@ -948,8 +949,8 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
       const words = new Y.XmlText();
       words.insert(0, "the inn", { pageLink: { link: l } });
       para.insert(para.length, [node, words]);
-      room.handles.set(m, { label: "Lantern", secret: null, target: mentioned, renewed });
-      room.handles.set(l, { label: null, secret: null, target: linked, renewed });
+      room.handles.set(m, { label: "Lantern", secret: null, target: mentioned, renewed, account });
+      room.handles.set(l, { label: null, secret: null, target: linked, renewed, account });
       return { mention: m, link: l };
     }
 
@@ -1036,7 +1037,7 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
         places: new Map(),
         histories: new Map(),
         took: new Set(),
-        handles: new Map([[handle, { label: "Lantern", secret: null, target: gone, renewed: false }]]),
+        handles: new Map([[handle, { label: "Lantern", secret: null, target: gone, renewed: false, account: dm }]]),
         action: false,
       };
       await owner.query("delete from pages where id = $1", [gone]);
@@ -1044,7 +1045,7 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
       const take = () => Y.applyUpdate(room.body.ydoc, Y.encodeStateAsUpdate(body, Y.encodeStateVector(room.body.ydoc)));
       const ran = await w.executors.run(campaign, dm, 0, () => w.rooms.storeFirst(room, first, take));
       assert.deepEqual(ran, { value: { unstored: "page_space" } });
-      assert.deepEqual(room.handles.get(handle), { label: "Lantern", secret: null, target: null, renewed: true }, "taken dead, so no later store asks again");
+      assert.deepEqual(room.handles.get(handle), { label: "Lantern", secret: null, target: null, renewed: true, account: dm }, "taken dead, so no later store asks again");
       // A timed store's own new links, refused for room the same way.
       const timed = addLinks(room, gone, gone);
       const refused = await w.executors.run(campaign, SYSTEM, 0, () => w.rooms.storeNow(campaign, page));
@@ -1060,6 +1061,108 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
       assert.deepEqual([handle, timed.mention, timed.link].map((h) => rows.get(h)), [dead("Lantern"), dead("Lantern"), dead(null)]);
       assert.equal(room.handles.size, 0);
       await w.rooms.stop();
+    });
+
+    describe("brought by another account than the store's (STORE-OPUS-16)", () => {
+      /** The pool, but that `before` runs ahead of its `n`th checkout, and the checkouts counted. */
+      const checkingOut = (n: number, before: () => Promise<void>): { pool: pg.Pool; count: () => number } => {
+        let count = 0;
+        const counted = new Proxy(pool, {
+          get(target, prop) {
+            if (prop === "connect")
+              return async () => {
+                if (++count === n) await before();
+                return target.connect();
+              };
+            const value = Reflect.get(target, prop) as unknown;
+            return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+          },
+        });
+        return { pool: counted, count: () => count };
+      };
+
+      async function twoDms() {
+        const [dm1, dm2] = [await insertAccount(owner), await insertAccount(owner)];
+        const campaign = await seedCampaign(owner, [
+          [dm1, "dm"],
+          [dm2, "dm"],
+        ]);
+        // An only-me page of the first DM's, which no other DM reads.
+        const mine = await insertPage(owner, { campaign, owner: dm1, title: "Only me" });
+        const gone = await insertPage(owner, { campaign, title: "The Old Lantern" });
+        const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+        const room = await load(campaign, dm1, page);
+        return { dm1, dm2, campaign, mine, gone, page, room };
+      }
+
+      test("keeps its target where that account reads it, and is dead where it does not, as one the store's own account brought is", async () => {
+        const { dm1, dm2, mine, gone, page, room } = await twoDms();
+        const read = addLinks(room, mine, mine, false, dm1);
+        const unread = addLinks(room, gone, gone, false, dm1);
+        const own = addLinks(room, mine, mine, false, dm2);
+        await owner.query("delete from pages where id = $1", [gone]);
+        // The newest author stores first.
+        const { outcome } = await store(room, ["body"], [dm2, dm1]);
+        assert.ok("stored" in outcome, JSON.stringify(outcome));
+        const rows = await linkRows(page);
+        assert.deepEqual(rows.get(read.mention), { label: "Lantern", target: mine, detached: false });
+        assert.deepEqual(rows.get(read.link), { label: null, target: mine, detached: false });
+        for (const made of [unread, own]) {
+          assert.deepEqual(rows.get(made.mention), dead("Lantern"));
+          assert.deepEqual(rows.get(made.link), dead(null));
+        }
+        assert.equal(room.handles.size, 0, "the store wrote every handle");
+      });
+
+      test("read for one store alone: refused for room after, the room's handle keeps its target unrenewed, and the next store reads it again", async () => {
+        const fill = 256 * 1024 * 1024;
+        const { dm1, dm2, campaign, mine, page, room } = await twoDms();
+        const read = addLinks(room, mine, mine, false, dm1);
+        const own = addLinks(room, mine, mine, false, dm2);
+        await owner.query("update page_bytes set bytes = bytes + $2 where campaign_id = $1 and owner_id is null", [campaign, fill]);
+        const refused = await store(room, ["body"], [dm2]);
+        assert.deepEqual(refused.outcome, { refused: "page_space", dead: new Set([own.mention, own.link]) });
+        assert.deepEqual(room.handles.get(read.mention), { label: "Lantern", secret: null, target: mine, renewed: false, account: dm1 });
+        assert.deepEqual(room.handles.get(read.link), { label: null, secret: null, target: mine, renewed: false, account: dm1 });
+        assert.equal(room.handles.get(own.mention)?.target, null, "the store's own account's refusal stays");
+        await owner.query("update page_bytes set bytes = bytes - $2 where campaign_id = $1 and owner_id is null", [campaign, fill]);
+        const { outcome } = await store(room, ["body"], [dm2]);
+        assert.ok("stored" in outcome, JSON.stringify(outcome));
+        const rows = await linkRows(page);
+        assert.deepEqual([rows.get(read.mention)?.target, rows.get(read.link)?.target, rows.get(own.mention)?.target], [mine, mine, null]);
+      });
+
+      test("whose target goes after the read meets the foreign key and is dead on the next run, never read again", async () => {
+        const { dm1, dm2, mine, page, room } = await twoDms();
+        // A mention alone, so one refusal names it and one read reads it.
+        const handle = randomUUID();
+        const node = new Y.XmlElement("pageMention");
+        node.setAttribute("link", handle);
+        node.setAttribute("text", "Lantern");
+        (fragmentOf(room.body.ydoc).get(0) as Y.XmlElement).insert(1, [node]);
+        room.handles.set(handle, { label: "Lantern", secret: null, target: mine, renewed: false, account: dm1 });
+        // The refused run, the read, and then the target goes before the second run.
+        const gonePool = checkingOut(3, async () => void (await owner.query("delete from pages where id = $1", [mine])));
+        const { outcome } = await store(room, ["body"], [dm2], { pool: gonePool.pool });
+        assert.ok("stored" in outcome, JSON.stringify(outcome));
+        assert.equal(gonePool.count(), 4, "three runs and one read");
+        assert.deepEqual((await linkRows(page)).get(handle), dead("Lantern"));
+      });
+
+      test("whose read throws makes the store throw, every handle left as the room held it", async () => {
+        const { dm1, dm2, gone, mine, page, room } = await twoDms();
+        const read = addLinks(room, mine, mine, false, dm1);
+        const own = addLinks(room, gone, gone, false, dm2);
+        await owner.query("delete from pages where id = $1", [gone]);
+        const before = new Map(room.handles);
+        const busy = checkingOut(2, async () => {
+          throw new PoolBusy("in_use", false, new Error("timeout exceeded when trying to connect"));
+        });
+        await assert.rejects(store(room, ["body"], [dm2], { pool: busy.pool }), PoolBusy);
+        assert.deepEqual(room.handles, before, "nothing dead, the store's own account's refusal among them");
+        assert.deepEqual([...(await linkRows(page)).keys()], []);
+        assert.equal(room.handles.get(own.mention)?.target, gone, "the store's own account's refusal is not marked dead either");
+      });
     });
 
     test("an image swept before the store goes from the document the store writes, which stores", async () => {
@@ -1171,7 +1274,7 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
       assert.deepEqual(await rowOf(page, toBody), row(null, lantern, true));
       assert.deepEqual(await rowOf(page, toKept), row(kept, lantern, true));
       assert.equal(await rowOf(page, toUnwritten), undefined, "no stored secret holds it");
-      assert.deepEqual(room.handles.get(toUnwritten), { label: "Lantern", secret: fresh, target: lantern, renewed: true });
+      assert.deepEqual(room.handles.get(toUnwritten), { label: "Lantern", secret: fresh, target: lantern, renewed: true, account: null });
       assert.equal(await rowOf(page, stays), undefined, "a handle no other document holds goes with its secret");
       take(room, gone, first);
       const stored = await store(room, ["body", kept, fresh], [dm]);
@@ -1235,7 +1338,7 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
       const { outcome } = await storeFirst(first, room);
       assert.ok("stored" in outcome, JSON.stringify(outcome));
       assert.deepEqual(await rowOf(page, toBody), row(null, null, true));
-      assert.deepEqual(room.handles.get(toUnwritten), { label: "Lantern", secret: fresh, target: null, renewed: true });
+      assert.deepEqual(room.handles.get(toUnwritten), { label: "Lantern", secret: fresh, target: null, renewed: true, account: null });
       take(room, gone, first);
       const stored = await store(room, ["body", fresh], [dm]);
       assert.ok("stored" in stored.outcome, JSON.stringify(stored.outcome));

@@ -69,6 +69,12 @@ export type RoomHandle = UnstoredHandle & {
   target: string | null;
   /** Whether a correction renewed it, so its store passes it in `renewed` and not as a new link. */
   renewed: boolean;
+  /**
+   * The account whose edit set its target, which an edit that sets or changes the target sets anew. A store another
+   * account runs reads the target under this one's scope where the save refuses it (STORE-OPUS-16). Null for a handle
+   * a deletion keeps (`rowsKept()` in server/live/stores.ts), which is renewed and so never refused for its reader.
+   */
+  account: string | null;
 };
 
 export type Room = {

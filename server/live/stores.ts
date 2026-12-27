@@ -44,7 +44,10 @@ import type { Room, RoomDoc, RoomHandle, RoomStore, SecretPlaces, StoreAsk, Stor
  * names a null target with the room's label, as a dead link's row has,
  * and runs again as the same account, at most three times in its task, so
  * the save's own check decides and nothing repeats its rules
- * (STORE-OPUS-1, ROOMS-STORE-ASTRA-02). The room's handle keeps the null
+ * (STORE-OPUS-1, ROOMS-STORE-ASTRA-02). A handle another account brought
+ * keeps its target where that account still reads it, read under its
+ * scope between the runs, so who stores never decides whether a new link
+ * stays either (STORE-OPUS-16). The room's handle keeps the null
  * target, so no later store asks again: a Player's own link to a page
  * hidden or trashed before its store stays dead once the page comes back.
  *
@@ -99,17 +102,21 @@ export function roomStore(deps: StoresDeps): RoomStore {
   };
 }
 
-/** How many times one try runs the store again after `link_refused`, each time with the handles it named dead. */
+/** How many times one try runs the store again after `link_refused`, each time with the handles it named dead or read (`vouch()`). */
 const DEAD_LINK_TRIES = 3;
 
 /**
  * One try as `account`: its outcome, or NOT_WRITER when the account may not write the page now. A refusal that names
  * handles the room holds unstored runs again with those handles dead, and each stays dead in the room whatever the
- * outcome, an edit's own among them through `dead` on its refusal.
+ * outcome, an edit's own among them through `dead` on its refusal. A handle another account brought is dead only
+ * where that account does not read its target either (`vouch()`).
  */
 async function tryAs(deps: StoresDeps, ask: StoreAsk, account: string): Promise<StoreOutcome | typeof NOT_WRITER> {
   const { campaign, page } = ask.room;
   const dead = new Set<string>();
+  const vouched = new Map<string, string>();
+  // A read under a bringer's scope that throws decided nothing, so the store throws and leaves every handle as it was.
+  let unread = false;
   try {
     for (let again = 0; ; again++) {
       let svs = new Map<string, Uint8Array>();
@@ -122,7 +129,7 @@ async function tryAs(deps: StoresDeps, ask: StoreAsk, account: string): Promise<
         const rev = await asOneRequest(() =>
           withScope(deps.pool, { account, campaign }, (tx) =>
             storeRoomPage(tx, deps.pages, { account, campaign }, page, async (held) => {
-              const prepared = await prepare(tx, deps, ask, held.ownerId, dead);
+              const prepared = await prepare(tx, deps, ask, held.ownerId, dead, vouched);
               svs = prepared.svs;
               written = prepared.handles;
               places = prepared.room.places;
@@ -137,7 +144,12 @@ async function tryAs(deps: StoresDeps, ask: StoreAsk, account: string): Promise<
       } catch (err) {
         const named = refusedLinks(err, ask, dead);
         if (named !== null && again < DEAD_LINK_TRIES) {
-          for (const handle of named) dead.add(handle);
+          try {
+            await vouch(deps, ask, account, named, dead, vouched);
+          } catch (readErr) {
+            unread = true;
+            throw readErr;
+          }
           continue;
         }
         const outcome = outcomeOf(err);
@@ -147,7 +159,7 @@ async function tryAs(deps: StoresDeps, ask: StoreAsk, account: string): Promise<
     }
   } finally {
     // A handle the store wrote is gone from the room by now, so this marks only those still unstored.
-    for (const handle of dead) {
+    for (const handle of unread ? [] : dead) {
       const h = ask.room.handles.get(handle);
       if (h !== undefined) ask.room.handles.set(handle, { ...h, target: null, renewed: true });
     }
@@ -155,8 +167,50 @@ async function tryAs(deps: StoresDeps, ask: StoreAsk, account: string): Promise<
 }
 
 /**
+ * Sorts the handles a `link_refused` named into `dead` and `vouched` (STORE-OPUS-16). Each that another account
+ * brought, and that this try has not read yet, has its target read under that account's scope, once the refused
+ * transaction has ended, so no store holds two connections. Read, it goes in `vouched` with its target, which the
+ * try's later runs pass in `renewed`, for this try alone: the room's handle would outlast that account's read. Every
+ * other one goes dead: one the store's own account brought, one its bringer does not read either, and one read before
+ * and refused again, as by the foreign key of a target gone since. So who stores never decides whether a new link
+ * stays, and no handle is read twice in a try, which keeps `DEAD_LINK_TRIES` a bound.
+ */
+async function vouch(deps: StoresDeps, ask: StoreAsk, account: string, named: readonly string[], dead: Set<string>, vouched: Map<string, string>): Promise<void> {
+  const toRead = new Map<string, Array<[string, string]>>();
+  for (const handle of named) {
+    const h = ask.first?.handles.get(handle) ?? ask.room.handles.get(handle);
+    if (h === undefined || vouched.has(handle) || h.renewed || h.target === null || h.account === null || h.account === account) {
+      vouched.delete(handle);
+      dead.add(handle);
+      continue;
+    }
+    toRead.set(h.account, [...(toRead.get(h.account) ?? []), [handle, h.target]]);
+  }
+  for (const [by, handles] of toRead) {
+    const read = await readable(deps.pool, ask.room.campaign, by, handles.map(([, target]) => target));
+    for (const [handle, target] of handles) {
+      if (read.has(target.toLowerCase())) vouched.set(handle, target);
+      else dead.add(handle);
+    }
+  }
+}
+
+/** The pages of `targets` that `account` reads in the campaign, in the trash or not, as a save's `refusedTargets()` reads them. */
+async function readable(pool: pg.Pool, campaign: string, account: string, targets: readonly string[]): Promise<Set<string>> {
+  const rows = await asOneRequest(() =>
+    withScope(
+      pool,
+      { account, campaign },
+      async (tx) => (await tx.query<{ id: string }>("select p.id::text as id from pages p where p.campaign_id = $1 and p.id = any($2::uuid[])", [campaign, [...new Set(targets)]])).rows,
+      { readsOnly: true },
+    ),
+  );
+  return new Set(rows.map((r) => r.id));
+}
+
+/**
  * The handles a `link_refused` names when each is one the store holds unstored and not dead yet, so a try with them
- * dead can store, or null for any other error.
+ * dead or read can store, or null for any other error.
  */
 function refusedLinks(err: unknown, ask: StoreAsk, dead: ReadonlySet<string>): string[] | null {
   if (!(err instanceof HttpError) || err.code !== "link_refused") return null;
@@ -223,12 +277,17 @@ type Part = { doc: string; json: BodyJson; state: Uint8Array; structs: number };
  * which their rows now take, and the handles of deleted secrets that the
  * room keeps unstored (`rowsKept()`).
  */
-async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: string | null, dead: ReadonlySet<string>): Promise<{ save: BodySave; room: RoomWrite; svs: Map<string, Uint8Array>; handles: Set<string>; kept: Map<string, RoomHandle> }> {
+async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: string | null, dead: ReadonlySet<string>, vouched: ReadonlyMap<string, string>): Promise<{ save: BodySave; room: RoomWrite; svs: Map<string, Uint8Array>; handles: Set<string>; kept: Map<string, RoomHandle> }> {
   const { room, first } = ask;
   const scratches = first?.scratches ?? new Map<string, Y.Doc>();
   const ydocOf = (doc: string): Y.Doc => scratches.get(doc) ?? docOf(room, doc).ydoc;
   const docs = [...ask.docs].filter((doc) => scratches.has(doc) || doc === "body" || room.secrets.has(doc));
   const unstored = new Map<string, RoomHandle>([...room.handles, ...(first?.handles ?? [])]);
+  // A handle whose bringer reads its target goes in `renewed` with that target, which no check reads again.
+  for (const [handle, target] of vouched) {
+    const h = unstored.get(handle);
+    if (h !== undefined) unstored.set(handle, { ...h, target, renewed: true });
+  }
   // A dead handle goes in `renewed` with a null target, which no check reads, and keeps the room's label.
   for (const handle of dead) {
     const h = unstored.get(handle);
@@ -436,7 +495,7 @@ async function rowsKept(
     if (by !== undefined) unwritten.set(r.id, { label: r.label, secret: by.doc });
   }
   const targets = await bodyRowTargets(tx, room.campaign, room.page, [...unwritten.keys()]);
-  for (const [handle, u] of unwritten) kept.handles.set(handle, { ...u, target: targets.get(handle) ?? null, renewed: true });
+  for (const [handle, u] of unwritten) kept.handles.set(handle, { ...u, target: targets.get(handle) ?? null, renewed: true, account: null });
   return kept;
 }
 

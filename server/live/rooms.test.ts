@@ -1077,7 +1077,7 @@ describe("a room's stores", () => {
         places,
         histories: new Map([["s2", "h-s2"]]),
         took: new Set(["body"]),
-        handles: new Map([["k1", { label: "Lantern", secret: null, target: "p2", renewed: false }]]),
+        handles: new Map([["k1", { label: "Lantern", secret: null, target: "p2", renewed: false, account: "a1" }]]),
         action: opts.action ?? true,
       };
     }
