@@ -9,8 +9,9 @@ import { PoolBusy } from "../db.ts";
 import { projectDocuments, type StoredDocument } from "../pages/project.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
-import { APPLY_CPU_MS, ApplyPastClock, boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
 import { convertPart } from "./bounds.ts";
+import { historyCount, jsonBytesOf, pastBound, structsOf, type HistoryCount } from "./compact.ts";
+import { APPLY_CPU_MS, ApplyPastClock, boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
 import { handleKinds, type UnstoredHandle } from "./corrections.ts";
 import { SYSTEM, type Executors } from "./executor.ts";
 
@@ -55,6 +56,10 @@ import { SYSTEM, type Executors } from "./executor.ts";
  * with a load of its own (section 6, rule 3), and when a recheck covering
  * it failed to read or its write's outcome stayed unknown, since that
  * write may have changed what it holds (ROOMS-OPUS-2).
+ *
+ * Each document's history is counted toward its compaction bound, read at
+ * the load and raised at each accepted edit (D-261222-149, D-261222-40,
+ * server/live/compact.ts).
  */
 
 /** A room's document: its decoded state, its history and the state vector of what is stored. */
@@ -120,10 +125,11 @@ export type SecretPlaces = ReadonlyMap<string, { anchor: Uint8Array; at: number;
  * not read, or `busy`. An open of a room already loaded changes nothing.
  */
 /**
- * A room an open took, with the page's revision its load read, or null for a room loaded before the open, and what the
- * database held of its page then, which a load from the database always gives.
+ * A room an open took, with the page's revision its load read, or null for a room loaded before the open, what the
+ * database held of its page then, and each document's count as the load read it (D-261222-40), both of which a load
+ * from the database always gives.
  */
-export type Loaded = { room: Room; changed: Set<string>; rev: number | null; stored?: StoredPage } | { refused: "gone" | "busy" };
+export type Loaded = { room: Room; changed: Set<string>; rev: number | null; stored?: StoredPage; counts?: ReadonlyMap<string, HistoryCount> } | { refused: "gone" | "busy" };
 
 export type RoomLoad = (campaign: string, account: string, page: string) => Promise<Loaded>;
 
@@ -349,17 +355,20 @@ type Held = {
   waiting: Set<string>;
   /** What the database held of the page when the room last loaded or stored. */
   stored: StoredPage;
+  /** Each document's history as counted toward its compaction bound (D-261222-149, D-261222-40). */
+  counts: Map<string, HistoryCount>;
 };
 
 /**
  * An edit the room applied, as its task tells the room: the account and
  * the tab that sent it, the edit's number, its time from
  * `clock_timestamp()`, and each document it changed, `urgent` where it
- * added links or images, which store at once, and `moved` for a secret its
+ * added links or images, which store at once, `moved` for a secret its
  * `move` list names, since a secret it types in and moves has a scratch
- * like one it only types in.
+ * like one it only types in, and the bytes the room's document emitted as
+ * it took the edit, which its count of the state's bytes adds.
  */
-export type Accepted = { account: string; tab: string; n: number; at: string; docs: ReadonlyMap<string, { urgent: boolean; moved?: boolean }> };
+export type Accepted = { account: string; tab: string; n: number; at: string; docs: ReadonlyMap<string, { urgent: boolean; moved?: boolean; bytes?: number }> };
 
 export class Rooms {
   readonly #d: RoomsDeps;
@@ -416,7 +425,7 @@ export class Rooms {
       return { refused: "busy" };
     }
     // Another load cannot have landed meanwhile: both run on the campaign's executor, one task at a time.
-    const fresh: Held = { room: loaded.room, left: null, idle: setTimeout(() => undefined, 0), rev: loaded.rev ?? 0, unstored: new Map(), marks: new Map(), retry: 0, retryTimer: null, retryAt: 0, waiting: new Set(), stored: loaded.stored ?? storedOf(loaded.room) };
+    const fresh: Held = { room: loaded.room, left: null, idle: setTimeout(() => undefined, 0), rev: loaded.rev ?? 0, unstored: new Map(), marks: new Map(), retry: 0, retryTimer: null, retryAt: 0, waiting: new Set(), stored: loaded.stored ?? storedOf(loaded.room), counts: new Map([...(loaded.counts ?? [])].map(([doc, c]) => [doc, { ...c }])) };
     clearTimeout(fresh.idle);
     fresh.idle = this.#idleTimer(fresh);
     this.#rooms.set(key(campaign, page), fresh);
@@ -448,7 +457,9 @@ export class Rooms {
     const mark = markOf(edit.account, edit.tab);
     held.marks.set(mark, Math.max(held.marks.get(mark) ?? 0, edit.n));
     this.#active(held);
-    for (const [doc, { urgent, moved }] of edit.docs) {
+    for (const [doc, { urgent, moved, bytes }] of edit.docs) {
+      const count = this.#count(held, doc);
+      if (count !== null) count.bytes += bytes ?? 0;
       let u = held.unstored.get(doc);
       if (!u) held.unstored.set(doc, (u = { first: now, last: now, changedAt: edit.at, movedAt: null, authors: new Map(), refused: null, retries: false, tries: 0, timer: null }));
       u.last = now;
@@ -466,6 +477,31 @@ export class Rooms {
       u.timer = timer;
     }
     return true;
+  }
+
+  /**
+   * Each document of the room past its own history bound by the room's
+   * count, its structs read from the document and its bytes counted at
+   * each accepted edit (D-261222-149, D-261222-40): what compaction reads
+   * exactly before it builds anything, since the bytes an edit's take
+   * emitted can overstate what its state grew by.
+   */
+  overBound(room: Room): Set<string> {
+    const out = new Set<string>();
+    const held = this.#rooms.get(key(room.campaign, room.page));
+    if (!held || held.room !== room) return out;
+    for (const [doc, roomDoc] of [["body", room.body] as const, ...room.secrets]) {
+      const count = this.#count(held, doc);
+      if (count !== null && pastBound(roomDoc.ydoc, count)) out.add(doc);
+    }
+    return out;
+  }
+
+  /** A document's count toward its compaction bound, for the tests. */
+  counted(room: Room, doc: string): HistoryCount | null {
+    const held = this.#rooms.get(key(room.campaign, room.page));
+    const count = held?.room === room ? this.#count(held, doc) : null;
+    return count === null ? null : { ...count };
   }
 
   /**
@@ -766,6 +802,23 @@ export class Rooms {
     if (this.#stopped) return;
     clearTimeout(held.idle);
     held.idle = this.#idleTimer(held);
+  }
+
+  /**
+   * A document's count, read from the document itself where the room has none: a secret an edit added, whose history
+   * begins with the state the room first held, and a room a test's load gave no counts. Null for a document the room
+   * no longer holds, or one that does not convert, which a room never holds.
+   */
+  #count(held: Held, doc: string): HistoryCount | null {
+    const roomDoc = doc === "body" ? held.room.body : held.room.secrets.get(doc);
+    if (roomDoc === undefined) return null;
+    let count = held.counts.get(doc);
+    if (count !== undefined) return count;
+    const converted = convertPart({ ydoc: roomDoc.ydoc, fragment: roomDoc.ydoc.getXmlFragment(BODY_FRAGMENT) }, null);
+    if (converted === null) return null;
+    count = historyCount(roomDoc.ydoc, structsOf(roomDoc.ydoc), converted.json);
+    held.counts.set(doc, count);
+    return count;
   }
 
   /**
@@ -1463,12 +1516,21 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
         }
         const body = taken[0]![1];
         const changed = new Set<string>();
+        const counts = new Map<string, HistoryCount>();
         let wrote = false;
         for (const [doc, t] of taken) {
-          if (!t.built) continue;
+          const s = doc === "body" ? stored.body : stored.secrets.get(doc)!;
+          if (!t.built) {
+            // A taken history keeps the build count stored beside it, so a reload never raises its bound (D-261222-40).
+            // Only a state the counting step has not reached lacks one, and it takes its count, as that step gives it.
+            const json = s.json === null ? s.state!.length : jsonBytesOf(s.json);
+            counts.set(doc, { build: s.build ?? t.structs, json, bytes: s.state!.length });
+            continue;
+          }
           changed.add(doc);
           wrote = true;
           const state = Buffer.from(Y.encodeStateAsUpdate(t.ydoc));
+          counts.set(doc, { build: t.structs, json: jsonBytesOf(s.json!), bytes: state.length });
           const done =
             doc === "body"
               ? await tx.query("update pages set body_ydoc = $3, ydoc_id = $4, ydoc_structs = $5, ydoc_build_structs = $5 where campaign_id = $1 and id = $2", [campaign, page, state, t.history, t.structs])
@@ -1500,7 +1562,7 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
           secrets: new Map([...stored.secrets].map(([id, s]) => [id, { anchor: built.get(id) ?? new Uint8Array(s.anchor), at: s.at, place: s.place }])),
           handles: new Map([...stored.secrets].map(([id, s]) => [id, new Set(handleKinds(s.json).keys())])),
         };
-        return { room, changed, rev: stored.rev, stored: onDisk };
+        return { room, changed, rev: stored.rev, stored: onDisk, counts };
       }));
     } catch (err) {
       if (err instanceof StoreRefused) return { refused: "busy" };

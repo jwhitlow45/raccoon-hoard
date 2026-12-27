@@ -6,6 +6,7 @@ import type { StoredDocument } from "../pages/project.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
 import { CommitOutcomeUnknown } from "../auth/tx.ts";
 import { PoolBusy } from "../db.ts";
+import { jsonBytesOf, structsOf } from "./compact.ts";
 import { ApplyPastClock } from "./conflicts.ts";
 import { Executors, SYSTEM } from "./executor.ts";
 import { anchorStored, roomState, Rooms, storedState, type Loaded, type Room, type RoomSecret, type RoomTold, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
@@ -1425,5 +1426,46 @@ describe("a room's stores", () => {
       assert.deepEqual(failed.told, [["stored", 2, ["body"], { "a2 t-a2": 1 }]], "the body's own timer");
       await failed.r.stop();
     });
+  });
+});
+
+describe("a room's count toward compaction (D-261222-149, D-261222-40)", () => {
+  test("starts from the load's counts, reads a document the load gave none from the document itself, adds the bytes each accepted edit's take emitted, reads the structs from the document, and finds a document past its bound by its own count alone", async () => {
+    const r = new Rooms({
+      load: async (): Promise<Loaded> => ({ room: room(PAGE, ["s1", "s2"]), changed: new Set(), rev: 1, counts: new Map([["body", { build: 4, json: 50, bytes: 100 }]]) }),
+      executors: new Executors(),
+      log: { warn: () => undefined, error: () => undefined },
+    });
+    const loaded = await r.open(CAMPAIGN, "a1", PAGE);
+    assert.ok("room" in loaded);
+    const rm = loaded.room;
+    const s1 = rm.secrets.get("s1")!.ydoc;
+    assert.deepEqual(r.counted(rm, "body"), { build: 4, json: 50, bytes: 100 });
+    assert.deepEqual(r.counted(rm, "s1"), { build: structsOf(s1), json: jsonBytesOf(BODY), bytes: Y.encodeStateAsUpdate(s1).length });
+    assert.equal(r.counted(rm, "gone"), null);
+    assert.deepEqual([...r.overBound(rm)], []);
+
+    const edit = (n: number, docs: Record<string, number>) => ({ account: "a1", tab: "t1", n, at: "2026-12-26 10:00:00+00", docs: new Map(Object.entries(docs).map(([doc, bytes]) => [doc, { urgent: false, bytes }])) });
+    assert.ok(r.accepted(rm, edit(1, { body: 16_000 })));
+    assert.equal(r.counted(rm, "body")!.bytes, 16_100);
+    assert.deepEqual([...r.overBound(rm)], [], "at 4 times its JSON plus 16 KiB, 16,584 bytes, it is not past");
+    r.accepted(rm, edit(2, { body: 500 }));
+    assert.deepEqual([...r.overBound(rm)], ["body"]);
+
+    // Structs another client wrote into a secret's document, which no edit's bytes counted, are read from the document.
+    const build = r.counted(rm, "s1")!.build;
+    const other = new Y.Doc();
+    other.clientID = 99;
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(s1));
+    const text = (other.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    for (let i = 0; structsOf(s1) <= 2 * build + 128; i++) {
+      other.clientID = 100 + (i % 2);
+      text.insert(i % 3, "a");
+      Y.applyUpdate(s1, Y.encodeStateAsUpdate(other, Y.encodeStateVector(s1)));
+    }
+    assert.deepEqual([...r.overBound(rm)].sort(), ["body", "s1"]);
+    assert.equal(r.counted(rm, "s1")!.build, build, "a history's build count never moves with its edits");
+    other.destroy();
+    await r.stop();
   });
 });
