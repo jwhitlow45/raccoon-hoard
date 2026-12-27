@@ -345,6 +345,42 @@ describe("the clock inside the apply", () => {
     });
   });
 
+  test("stops a scratch's collect whose joins of a deleted block's collected children pass the clock (EDIT-FABLE-78)", async () => {
+    // A block of 5,000 letters, each typed before the last, so no two of its items join, which the edit deletes whole.
+    // The collect makes each child a collected struct and joins each with the next through `Y.GC.prototype.mergeWith`,
+    // with no item integrated, deleted or joined.
+    const tab = new Y.Doc();
+    tab.clientID = 7;
+    const text = new Y.XmlText();
+    tab.transact(() => {
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [text]);
+      tab.getXmlFragment(BODY_FRAGMENT).insert(0, [paragraph]);
+      for (let i = 0; i < 5_000; i++) text.insert(0, "a");
+    });
+    const state = Y.encodeStateAsUpdate(tab);
+    const edited = new Y.Doc();
+    Y.applyUpdate(edited, state);
+    edited.getXmlFragment(BODY_FRAGMENT).delete(0, 1);
+    const deletion = Y.encodeStateAsUpdate(edited, Y.encodeStateVector(tab));
+    const scratch = () => {
+      const made = makeScratch(state, deletion, 2 ** 30);
+      assert.ok(made.ok, "the apply itself stays within its clock");
+      return made.scratch;
+    };
+    const stopped = scratch();
+    const whole = scratch();
+    // Each join tried costs half a millisecond of the tests' own readings, so the clock of 2 ms is spent at the fourth.
+    await onOwnReadings(() => {
+      assert.equal(
+        costlyJoins(() => assert.throws(() => collect(stopped, 2), ApplyPastClock)),
+        4,
+        "the collect looks at the clock at each join of collected structs and stops at the first that finds it spent",
+      );
+      assert.ok(costlyJoins(() => collect(whole, null)) >= 5_000, "the whole collect joins each child with the next");
+    });
+  });
+
   function threadMs(): number {
     const used = process.threadCpuUsage();
     return (used.user + used.system) / 1000;
