@@ -855,6 +855,8 @@ export class World {
       }
       scratches.set(p.doc, made.scratch);
     }
+    // Until commit 4 the room leaves out an `add` of a deleted or held ID and applies the rest of the edit, where commit 4
+    // applies nothing of it (D-261222-15). The model has no **Add a secret**, so it plays none of those orders.
     const added = msg.added.filter((a) => !this.#docs.has(a.id) && !this.#deleted.has(a.id));
     for (const a of added) {
       const made = makeScratch(null, a.state, ROOM_CLIENT);

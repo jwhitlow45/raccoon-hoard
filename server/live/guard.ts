@@ -446,7 +446,12 @@ function copyAnswer(parts: readonly CopyPart[], rev: number, action: ActionDocs 
 export type MarkFacts = {
   /** The room's live document as it stands before the edit, never the edit's scratch. */
   room: Y.Doc;
-  /** A live edit's delete set, or a copy's own deletions. */
+  /**
+   * A live edit's `own` for this document where it names one, else its
+   * delete set, or a copy's own deletions, never the set the secret
+   * action's test reads, which is a live edit's whole delete set (ruling
+   * 164, from commit 4).
+   */
   deletions: DeleteSet;
   /**
    * Whether a live edit's tab had seen the mark, by `GuardRecords.saw()`
@@ -518,8 +523,12 @@ function markReading(edit: MarkFacts): MarkReading {
  * What an edit, applied or accepted as changing nothing, does to its
  * document's mark (D-261225-33), by what `readMark()` read of it. `set` when its own deletions meet
  * IDs the room holds deleted already, which a second move of the same
- * words does when it had not seen the first. A live edit's delete set
- * names only what its tab saw standing. For a copy, `own` names every ID
+ * words does when it had not seen the first. A live edit's set is its
+ * `own` for the document where it names one, from commit 4, and its
+ * delete set otherwise, which names only what its tab saw standing. A
+ * deletion left out of `own` writes nothing anew, and no undo or redo
+ * brings back what a drawing deleted, so the shorter set hides no second
+ * copy (LIVE-SONNET-1, EDIT-OPUS-59). For a copy, `own` names every ID
  * it deleted, a struct inside a deleted block counting as deleted with it,
  * and only deletions its `base` had not seen count.
  * `move` when it adds structs and might be the paste of such a move, or a
