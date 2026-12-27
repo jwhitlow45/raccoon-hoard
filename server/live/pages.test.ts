@@ -12,7 +12,7 @@ import { SendBuffers } from "./deliver.ts";
 import { Executors, SYSTEM, WaitingInput } from "./executor.ts";
 import { LivePages, type AccessRead, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
-import { buildDocument } from "../pages/secrets.ts";
+import { anchorsIn, buildDocument } from "../pages/secrets.ts";
 import { Rooms, type Loaded, type Room, type StoreAsk, type StoreOutcome } from "./rooms.ts";
 
 /**
@@ -492,7 +492,7 @@ describe("a room's unload and its page's subscriptions", () => {
         loads++;
         const ydoc = buildDocument({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: `load ${loads}` }] }] }, 42);
         const secret = new Y.Doc();
-        const room: Room = { campaign, page, loader: account, client: 2 ** 28, owner: null, body: { ydoc, history: `h${loads}`, storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map([["s1", { ydoc: secret, history: "h-s1", storedSv: Y.encodeStateVector(secret), anchor: new Uint8Array([0]), place: 0 }]]), handles: new Map(), deleted: new Set() };
+        const room: Room = { campaign, page, loader: account, client: 2 ** 28, owner: null, body: { ydoc, history: `h${loads}`, storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map([["s1", { ydoc: secret, history: "h-s1", storedSv: Y.encodeStateVector(secret), anchor: anchorsIn(ydoc, [{ id: "s1", at: 0 }]).get("s1")!, place: 0 }]]), handles: new Map(), deleted: new Set() };
         return { room, changed: new Set(loads > 1 ? ["body"] : []), anchors: new Map(), rev: loads };
       },
       executors,

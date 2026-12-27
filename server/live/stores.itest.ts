@@ -259,6 +259,48 @@ describe("a room's store", () => {
     assert.deepEqual(row.rows[0], { at: 1, body: doc(paragraph(text("Old Secret"))) });
   });
 
+  test("set off by a secret keeps another secret placed beside a block no store holds yet at its stored anchor and place (M5-ANCHOR-UNSTORED)", async () => {
+    const dm = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+    const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights")), paragraph(text("Second"))) });
+    const moved = await insertSecret(owner, { campaign, page, at: 1, place: 0, body: doc(paragraph(text("Moved"))) });
+    const typed = await insertSecret(owner, { campaign, page, at: 2, place: 0, body: doc(paragraph(text("Typed"))) });
+    const room = await load(campaign, dm, page);
+    const before = await owner.query<{ anchor: Buffer }>("select anchor from page_secrets where id = $1", [moved]);
+    // A block the body's own timer has not stored yet, and a move of one secret beside it.
+    const block = new Y.XmlElement("paragraph");
+    block.insert(0, [new Y.XmlText("New")]);
+    fragmentOf(room.body.ydoc).insert(2, [block]);
+    room.secrets.get(moved)!.anchor = anchorsIn(room.body.ydoc, [{ id: moved, at: 3 }]).get(moved)!;
+    firstText(room.secrets.get(typed)!.ydoc).insert(0, "Now ");
+    const { outcome } = await store(room, [typed], [dm]);
+    assert.ok("stored" in outcome, JSON.stringify(outcome));
+    const rows = await owner.query<{ id: string; at: number; place: number; anchor: Buffer; body: BodyJson }>("select id::text as id, at, place, anchor, body from page_secrets where page_id = $1 order by at", [page]);
+    assert.deepEqual(
+      rows.rows.map((r) => [r.id, r.at, r.place, r.body]),
+      [
+        [moved, 1, 0, doc(paragraph(text("Moved")))],
+        [typed, 2, 0, doc(paragraph(text("Now Typed")))],
+      ],
+    );
+    assert.deepEqual(rows.rows[0]!.anchor, before.rows[0]!.anchor, "the stored anchor, which resolves in the stored body");
+  });
+
+  test("that writes the body throws for a kept secret whose anchor resolves nowhere in it, as no honest room holds one, and writes nothing", async () => {
+    const dm = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+    const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+    const kept = await insertSecret(owner, { campaign, page, at: 1, place: 0, body: doc(paragraph(text("Kept"))) });
+    const room = await load(campaign, dm, page);
+    const before = await storedBody(page);
+    // An anchor into another document's block, which the room's body never held.
+    const elsewhere = buildDocument(doc(paragraph(text("Elsewhere"))), drawClient());
+    room.secrets.get(kept)!.anchor = anchorsIn(elsewhere, [{ id: kept, at: 1 }]).get(kept)!;
+    firstText(room.body.ydoc).insert(0, "Old ");
+    await assert.rejects(store(room, ["body"], [dm]), /resolves nowhere in the body the store writes/);
+    assert.deepEqual(await storedBody(page), before);
+  });
+
   test("writes a row for each unstored handle a written document holds with the label the room keeps, and forgets only those", async () => {
     const dm = await insertAccount(owner);
     const campaign = await seedCampaign(owner, [[dm, "dm"]]);

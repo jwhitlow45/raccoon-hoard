@@ -283,6 +283,8 @@ type Held = {
   /** The wait before the next try after a refused or failed store, 0 while none failed. */
   retry: number;
   retryTimer: ReturnType<typeof setTimeout> | null;
+  /** The secrets placed beside a block no store holds yet, whose stores wait for the body's (M5-ANCHOR-UNSTORED). */
+  waiting: Set<string>;
 };
 
 /**
@@ -348,7 +350,7 @@ export class Rooms {
       return { refused: "busy" };
     }
     // Another load cannot have landed meanwhile: both run on the campaign's executor, one task at a time.
-    const fresh: Held = { room: loaded.room, left: null, idle: setTimeout(() => undefined, 0), rev: loaded.rev ?? 0, unstored: new Map(), marks: new Map(), retry: 0, retryTimer: null };
+    const fresh: Held = { room: loaded.room, left: null, idle: setTimeout(() => undefined, 0), rev: loaded.rev ?? 0, unstored: new Map(), marks: new Map(), retry: 0, retryTimer: null, waiting: new Set() };
     clearTimeout(fresh.idle);
     fresh.idle = this.#idleTimer(fresh);
     this.#rooms.set(key(campaign, page), fresh);
@@ -398,6 +400,21 @@ export class Rooms {
   }
 
   /**
+   * The reason a new secret at `anchor` is refused (M5-ANCHOR-UNSTORED):
+   * the body's store was refused for it, and the body's stored state lacks
+   * the block the anchor names. Stored then, the secret's anchor would
+   * resolve nowhere in what is stored once the room unloads with the body's
+   * changes. Null when the anchor resolves in what is stored, or when the
+   * body's store only waits for its timer, which the secret's store then
+   * waits for.
+   */
+  anchorRefused(room: Room, anchor: Uint8Array): UnstoredWhy | null {
+    const held = this.#rooms.get(key(room.campaign, room.page));
+    if (!held || held.room !== room || anchorStored(room.body, anchor)) return null;
+    return held.unstored.get("body")?.refused ?? null;
+  }
+
+  /**
    * Stores an edit before the room takes it, in that edit's own task on the
    * campaign's executor, so nothing changes the room between the store and
    * the take (section 5.5, Appendix L step 8). The store runs as the edit's
@@ -437,18 +454,23 @@ export class Rooms {
     const docs = new Set(first.scratches.keys());
     const deleted = [...room.secrets.keys()].filter((id) => !first.places.has(id));
     let outcome: StoreOutcome;
-    try {
-      outcome = await store({ room, rev: held.rev, docs, times: new Map([...docs].map((doc) => [doc, first.edit.at])), authors: [first.edit.account], first });
-    } catch (err) {
-      if (!(err instanceof CommitOutcomeUnknown)) throw err;
-      this.#d.log.error({ err, campaignId: room.campaign, pageId: room.page }, "room store failed");
+    const waits = this.#waitsForBody(room, first);
+    if (waits !== null) {
+      outcome = { refused: waits };
+    } else {
+      try {
+        outcome = await store({ room, rev: held.rev, docs, times: new Map([...docs].map((doc) => [doc, first.edit.at])), authors: [first.edit.account], first });
+      } catch (err) {
+        if (!(err instanceof CommitOutcomeUnknown)) throw err;
+        this.#d.log.error({ err, campaignId: room.campaign, pageId: room.page }, "room store failed");
+        if (this.#rooms.get(key(room.campaign, room.page)) !== held) return { unloaded: true };
+        const lost = new Set([...held.unstored.keys(), ...docs]);
+        this.#drop(held);
+        await this.#d.told?.changed(room, lost);
+        return { changed: true };
+      }
       if (this.#rooms.get(key(room.campaign, room.page)) !== held) return { unloaded: true };
-      const lost = new Set([...held.unstored.keys(), ...docs]);
-      this.#drop(held);
-      await this.#d.told?.changed(room, lost);
-      return { changed: true };
     }
-    if (this.#rooms.get(key(room.campaign, room.page)) !== held) return { unloaded: true };
     if ("stored" in outcome) {
       try {
         take({ stored: outcome.stored });
@@ -479,6 +501,7 @@ export class Rooms {
       for (const id of first.histories.keys()) room.deleted.delete(id);
       // Read in the edit's own task, so the marks name no edit after it.
       this.#d.told?.stored(room, outcome.stored, written, new Map(held.marks));
+      if (written.has("body")) this.#storeWaiting(held);
       return { stored: outcome.stored };
     }
     if ("refused" in outcome) {
@@ -508,6 +531,23 @@ export class Rooms {
     if (outcome.ended === "no_writer") return { refused: "read_only" };
     this.#lose(held, outcome.ended === "page_in_trash" ? "trashed" : "archived");
     return { refused: outcome.ended };
+  }
+
+  /**
+   * The body's refused reason when an edit stored first writes a secret placed beside a block the body's stored state
+   * lacks and leaves the body alone. Its store, which never writes the body (D-261222-24), would place that secret
+   * nowhere at every try until a store writes the body, so the edit meets the body's refusal without one and goes as
+   * any refusal goes: an action takes nothing, and another edit is taken unstored, its secret then stored with the
+   * body by the room's retry (M5-ANCHOR-UNSTORED). Null where the edit writes the body or no such secret.
+   */
+  #waitsForBody(room: Room, first: StoreFirst): UnstoredWhy | null {
+    if (first.scratches.has("body")) return null;
+    for (const doc of first.scratches.keys()) {
+      const placed = first.places.get(doc);
+      const why = placed === undefined ? null : this.anchorRefused(room, placed.anchor);
+      if (why !== null) return why;
+    }
+    return null;
   }
 
   /** The page's subscriptions in edit mode: with none left, the room unloads after `leftMs`. */
@@ -560,6 +600,13 @@ export class Rooms {
     if (this.#stopped) return;
     clearTimeout(held.idle);
     held.idle = this.#idleTimer(held);
+  }
+
+  /** Stores each secret that waited for the body's store, now that one wrote the body. */
+  #storeWaiting(held: Held): void {
+    const waiting = new Set([...held.waiting].filter((doc) => held.unstored.has(doc)));
+    held.waiting.clear();
+    if (waiting.size > 0) this.#storeLater(held, waiting);
   }
 
   /** A document a store wrote, or a secret one deleted, holds nothing unstored, and its timer ends. */
@@ -639,13 +686,25 @@ export class Rooms {
    * room while it runs, and every change of `docs` the room holds when it
    * starts is in what it writes. A store that throws tries again later.
    */
-  async #store(held: Held, docs: ReadonlySet<string>): Promise<void> {
+  async #store(held: Held, due: ReadonlySet<string>): Promise<void> {
     const store = this.#d.store;
     if (store === undefined) return;
-    for (const doc of docs) {
+    for (const doc of due) {
       const u = held.unstored.get(doc);
       if (u?.timer) clearTimeout(u.timer);
       if (u) u.timer = null;
+    }
+    // A secret placed beside a block no store holds yet waits for the body's store, which a store set off by a secret
+    // never writes (D-261222-24), since its anchor would resolve nowhere in what is stored (M5-ANCHOR-UNSTORED).
+    const docs = new Set(due);
+    if (!docs.has("body")) {
+      for (const doc of due) {
+        const secret = held.room.secrets.get(doc);
+        if (secret === undefined || anchorStored(held.room.body, secret.anchor)) continue;
+        docs.delete(doc);
+        held.waiting.add(doc);
+      }
+      if (docs.size === 0) return;
     }
     const times = new Map<string, string>();
     const authors = new Map<string, number>();
@@ -679,6 +738,7 @@ export class Rooms {
       // campaign's executor and no edit was accepted between its start and here. Marks read anywhere else would name
       // edits the store never took.
       this.#d.told?.stored(held.room, outcome.stored, written, new Map(held.marks));
+      if (written.has("body")) this.#storeWaiting(held);
       return;
     }
     if ("refused" in outcome) {
@@ -742,6 +802,15 @@ export class Rooms {
 
 function key(campaign: string, page: string): string {
   return `${campaign} ${page}`;
+}
+
+/**
+ * Whether an anchor resolves in the body's stored state: it names the
+ * body's start, or a block that state holds, by the stored state vector.
+ */
+export function anchorStored(body: RoomDoc, anchor: Uint8Array): boolean {
+  const item = Y.decodeRelativePosition(anchor).item;
+  return item === null || (Y.decodeStateVector(body.storedSv).get(item.client) ?? 0) > item.clock;
 }
 
 /** Whether a store's refusal is one of room, which keeps the edits and tries again. */

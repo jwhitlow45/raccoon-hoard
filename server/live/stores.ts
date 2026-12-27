@@ -201,15 +201,30 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
   }
   const placed = first?.places ?? new Map([...room.secrets].map(([id, s]) => [id, { anchor: s.anchor, place: s.place }]));
   const places = new Map<string, { anchor: Uint8Array; at: number; place: number }>();
+  const unplaced: string[] = [];
   try {
     for (const [id, s] of placed) {
       const at = indexOf(s.anchor);
-      // A secret placed beside a block no store holds yet waits for the body's store (M5-ANCHOR-UNSTORED).
-      if (at === null) throw new Error("a secret's anchor resolves nowhere in the body the store leaves");
-      places.set(id, { anchor: s.anchor, at, place: s.place });
+      if (at !== null) {
+        places.set(id, { anchor: s.anchor, at, place: s.place });
+        continue;
+      }
+      // A secret placed beside a block no store holds yet waits for the body's store (M5-ANCHOR-UNSTORED): the room
+      // never asks to write it before, and a store that only keeps it keeps its stored anchor and place. Only a body
+      // left as stored can lack the block, so in a body the store writes such an anchor is a fault.
+      if (body !== undefined) throw new Error("a secret's anchor resolves nowhere in the body the store writes");
+      if (parts.has(id)) throw new Error("a secret the store writes is placed beside a block the body it leaves lacks");
+      unplaced.push(id);
     }
   } finally {
     destroy();
+  }
+  if (unplaced.length > 0) {
+    const kept = await tx.query<{ id: string; anchor: Buffer; at: number; place: number }>(
+      "select s.id::text as id, s.anchor, s.at, s.place from page_secrets s where s.campaign_id = $1 and s.page_id = $2 and s.id = any($3::uuid[])",
+      [room.campaign, room.page, unplaced],
+    );
+    for (const r of kept.rows) places.set(r.id, { anchor: new Uint8Array(r.anchor), at: r.at, place: r.place });
   }
   const secrets: CheckedSecret[] = [...parts.values()]
     .filter((p) => p.doc !== "body")

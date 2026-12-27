@@ -6,7 +6,7 @@ import type { StoredDocument } from "../pages/project.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
 import { CommitOutcomeUnknown } from "../auth/tx.ts";
 import { Executors, SYSTEM } from "./executor.ts";
-import { roomState, Rooms, storedState, type Loaded, type Room, type RoomSecret, type RoomTold, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
+import { anchorStored, roomState, Rooms, storedState, type Loaded, type Room, type RoomSecret, type RoomTold, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
 
 /**
  * The rooms' timers and registry (docs/design/m5-coediting.md, sections
@@ -578,6 +578,108 @@ describe("a room's stores", () => {
     assert.equal(t.asks.length, 2, "the room's retry");
     assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 1 }]]);
     await t.r.stop();
+  });
+
+  describe("a secret placed beside a block no store holds yet (M5-ANCHOR-UNSTORED)", () => {
+    /** A new block after the body's first, which no store holds, and `s1` moved beside it. */
+    function besideNewBlock(rm: Room): void {
+      const block = new Y.XmlElement("paragraph");
+      block.insert(0, [new Y.XmlText("New")]);
+      rm.body.ydoc.getXmlFragment(BODY_FRAGMENT).insert(1, [block]);
+      rm.secrets.get("s1")!.anchor = anchorsIn(rm.body.ydoc, [{ id: "s1", at: 2 }]).get("s1")!;
+      assert.ok(!anchorStored(rm.body, rm.secrets.get("s1")!.anchor));
+    }
+
+    test("waits for the body's store, which its own store never writes, and stores right after it", async () => {
+      const t = storing({ secrets: ["s1"] });
+      const rm = await opened(t.r);
+      besideNewBlock(rm);
+      t.r.accepted(rm, edit("a1", 1, { body: false }));
+      t.r.accepted(rm, edit("a1", 2, { s1: true }));
+      await wait(10);
+      assert.deepEqual(t.asks.length, 0, "the secret's store at once waits");
+      await wait(50);
+      assert.deepEqual(t.asks.map((a) => [...a.docs]), [["body"], ["s1"]]);
+      assert.deepEqual(t.told.map((x) => x[2]), [["body"], ["s1"]]);
+      assert.equal(t.r.unstoredOf(rm).size, 0);
+      await t.r.stop();
+    });
+
+    test("is written with the body by a store that writes both, as the shutdown's", async () => {
+      const t = storing({ secrets: ["s1"] });
+      const rm = await opened(t.r);
+      besideNewBlock(rm);
+      t.r.accepted(rm, edit("a1", 1, { body: false, s1: false }));
+      await t.r.stop();
+      assert.deepEqual(t.asks.map((a) => [...a.docs].sort()), [["body", "s1"]]);
+    });
+
+    test("waits for an edit's own store of the body too, and stores right after it", async () => {
+      let rev = 1;
+      const t = storing({ secrets: ["s1"], outcome: (ask) => ({ stored: ++rev, svs: new Map([...ask.docs].map((d) => [d, Y.encodeStateVector(ask.first?.scratches.get(d) ?? (d === "body" ? ask.room.body.ydoc : ask.room.secrets.get(d)!.ydoc))])) }) });
+      const rm = await opened(t.r);
+      besideNewBlock(rm);
+      t.r.accepted(rm, edit("a1", 1, { body: false, s1: true }));
+      await wait(10);
+      assert.deepEqual(t.asks.map((a) => [...a.docs]), [], "the secret waits for the body's timer");
+      const body = new Y.Doc();
+      Y.applyUpdate(body, Y.encodeStateAsUpdate(rm.body.ydoc));
+      const first: StoreFirst = { edit: edit("a1", 2, { body: false }), scratches: new Map([["body", body]]), places: new Map([["s1", { anchor: rm.secrets.get("s1")!.anchor, place: 0 }]]), histories: new Map(), took: new Set(), handles: new Map(), action: false };
+      assert.deepEqual(await t.r.storeFirst(rm, first, () => undefined), { stored: 2 });
+      await wait(10);
+      assert.deepEqual(t.asks.map((a) => [...a.docs]), [["body"], ["s1"]], "the secret's store right after the edit's");
+      await t.r.stop();
+    });
+
+    test("is refused with the body's refusal while the body's store is refused, and not while it only waits for its timer", async () => {
+      const t = storing({ secrets: ["s1"], retryMs: 10_000, outcome: () => ({ refused: "page_space" }) });
+      const rm = await opened(t.r);
+      besideNewBlock(rm);
+      const [unstoredAnchor, storedAnchor] = [rm.secrets.get("s1")!.anchor, anchorsIn(rm.body.ydoc, [{ id: "s2", at: 0 }]).get("s2")!];
+      t.r.accepted(rm, edit("a1", 1, { body: false }));
+      assert.equal(t.r.anchorRefused(rm, unstoredAnchor), null, "the body's store only waits");
+      await wait(50);
+      assert.deepEqual(t.told, [["unstored", "body", "page_space"]]);
+      assert.equal(t.r.anchorRefused(rm, unstoredAnchor), "page_space");
+      assert.equal(t.r.anchorRefused(rm, storedAnchor), null, "an anchor at the body's start resolves in what is stored");
+      await t.r.stop();
+    });
+
+    test("an edit stored first that writes such a secret and leaves the body meets the body's refusal with no store: an action takes nothing, and another edit is taken unstored and stored with the body by the room's retry", async () => {
+      for (const action of [true, false]) {
+        let full = true;
+        let rev = 1;
+        const t = storing({
+          secrets: ["s1"],
+          outcome: (ask) => (full ? { refused: "page_space" } : { stored: ++rev, svs: new Map([...ask.docs].map((d) => [d, Y.encodeStateVector(d === "body" ? ask.room.body.ydoc : ask.room.secrets.get(d)!.ydoc)])) }),
+        });
+        const rm = await opened(t.r);
+        besideNewBlock(rm);
+        t.r.accepted(rm, edit("a1", 1, { body: true }));
+        await wait(10);
+        assert.deepEqual(t.r.refused(CAMPAIGN, PAGE), new Map([["body", "page_space"]]));
+        const scratch = new Y.Doc();
+        Y.applyUpdate(scratch, Y.encodeStateAsUpdate(rm.secrets.get("s1")!.ydoc));
+        ((scratch.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "Old ");
+        const first: StoreFirst = { edit: edit("a2", 1, { s1: false }), scratches: new Map([["s1", scratch]]), places: new Map([["s1", { anchor: rm.secrets.get("s1")!.anchor, place: 0 }]]), histories: new Map(), took: new Set(), handles: new Map(), action };
+        const asked = t.asks.length;
+        const taken: unknown[] = [];
+        const outcome = await t.r.storeFirst(rm, first, (x) => taken.push(x));
+        assert.equal(t.asks.length, asked, "no store, which would place the secret nowhere");
+        if (action) {
+          assert.deepEqual([outcome, taken], [{ refused: "page_space" }, []]);
+          await t.r.stop();
+          continue;
+        }
+        assert.deepEqual([outcome, taken], [{ unstored: "page_space" }, [{ unstored: "page_space" }]]);
+        assert.deepEqual(t.r.refused(CAMPAIGN, PAGE), new Map([["body", "page_space"], ["s1", "page_space"]]));
+        full = false;
+        await wait(200);
+        assert.deepEqual(t.asks.slice(asked).map((a) => [...a.docs].sort()), [["body", "s1"]], "the retry stores the secret with the body");
+        assert.equal(t.r.unstoredOf(rm).size, 0);
+        await t.r.stop();
+      }
+    });
   });
 
   describe("an edit stored first (Appendix L step 8)", () => {
