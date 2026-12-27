@@ -309,7 +309,7 @@ export async function storePage(tx: Queryable, deps: PageDeps, campaignId: strin
   // budget leaves out those it newly wrote, while they still count in the page's bytes and any other growth meets it.
   const stamped = stamps === null ? 0 : await writeDeletionStamps(tx, campaignId, pageId, stamps, stampAt);
   if (anchors !== null) await writeOrderChanges(tx, campaignId, pageId, secrets, stampAt);
-  if (room !== null) await writeRoomRevisions(tx, deps, campaignId, pageId, room, secrets.removed, row.body_rev);
+  if (room !== null) await writeRoomRevisions(tx, deps, campaignId, pageId, room, save.deleted, row.body_rev);
   await storeBytes(tx, deps, campaignId, { id: pageId, ownerId: page.ownerId, textBytes: row.text_bytes }, { allowance: stamped * STAMP_BYTES });
   return row.body_rev;
 }
@@ -328,17 +328,20 @@ function roomAnchors(room: RoomWrite, secrets: SecretPlan): Map<string, Uint8Arr
 /**
  * What a room's store writes once its rows are: each deleted secret's ID
  * with the store's revision, so a replayed `add` of it is answered as
- * deleted (D-261222-18), the store's revision as the `secret_rev` of each
- * document a secret action took blocks from (D-261222-159), and the disk
+ * deleted (D-261222-18). A secret no store wrote counts too, one an edit
+ * added and the room took unstored after a refusal for room, since the
+ * tab that sent its `add` may send it again once the room that knew of
+ * the deletion is gone. Then the store's revision as the `secret_rev` of
+ * each document a secret action took blocks from (D-261222-159), and the disk
  * check, which refuses a store that leaves the page counting more bytes
  * while the disk is past its stop. The counted bytes read here are still
  * those before the store, since `storeBytes()` writes them after.
  */
-async function writeRoomRevisions(tx: Queryable, deps: PageDeps, campaignId: string, pageId: string, room: RoomWrite, removed: readonly string[], rev: number): Promise<void> {
-  if (removed.length > 0) {
+async function writeRoomRevisions(tx: Queryable, deps: PageDeps, campaignId: string, pageId: string, room: RoomWrite, deleted: readonly string[], rev: number): Promise<void> {
+  if (deleted.length > 0) {
     await tx.query(
       "insert into page_deleted_secrets (campaign_id, page_id, id, deleted_rev) select $1, $2, d.id, $4 from unnest($3::uuid[]) as d (id) on conflict (page_id, id) do nothing",
-      [campaignId, pageId, removed, rev],
+      [campaignId, pageId, deleted, rev],
     );
   }
   if (room.took.has("body")) await tx.query("update pages set secret_rev = $3 where campaign_id = $1 and id = $2", [campaignId, pageId, rev]);

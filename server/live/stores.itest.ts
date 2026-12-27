@@ -329,7 +329,7 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
    * Rooms over the store `wrap` makes of the real one, whose `changed` loads the page again in the store's task as the
    * page subscriptions do, with what each tell named.
    */
-  function roomsOver(wrap: (ask: StoreAsk, real: RoomStore) => Promise<StoreOutcome>) {
+  function roomsOver(wrap: (ask: StoreAsk, real: RoomStore) => Promise<StoreOutcome>, opts: { retryMs?: number } = {}) {
     const executors = new Executors();
     const real = roomStore({ pool, pages: pageDeps(freeDisk), editors: () => [], members: () => [] });
     const told: unknown[] = [];
@@ -347,7 +347,7 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
           await rooms.open(room.campaign, room.loader, room.page);
         },
       },
-      retryMs: 50,
+      retryMs: opts.retryMs ?? 50,
     });
     return { rooms, executors, told };
   }
@@ -598,6 +598,29 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
       [[made.id, made.history, doc(paragraph(text("Kept on the device")))]],
     );
     await w.rooms.stop();
+  });
+
+  test("keeps the ID of a secret an action deletes though no store wrote it, so the room's next load knows it (D-261222-18)", async () => {
+    const dm = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+    const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+    // No retry within the test, so no store writes the added secret before its deletion.
+    const w = roomsOver((ask, real) => real(ask), { retryMs: 60_000 });
+    const room = await opened(w.rooms, campaign, dm, page);
+    const made = await addSecret(room, dm, 1, "Never stored");
+    const fill = 256 * 1024 * 1024;
+    await owner.query("update page_bytes set bytes = bytes + $2 where campaign_id = $1 and owner_id is null", [campaign, fill]);
+    const added = await w.executors.run(campaign, dm, 0, () => w.rooms.storeFirst(room, made.first, takingAdd(room, made, [])));
+    assert.deepEqual(added, { value: { unstored: "page_space" } });
+    await owner.query("update page_bytes set bytes = bytes - $2 where campaign_id = $1 and owner_id is null", [campaign, fill]);
+    const deleting: StoreFirst = { edit: { account: dm, tab: "t1", n: 2, at: await now(), docs: new Map() }, scratches: new Map(), places: new Map(), histories: new Map(), took: new Set(), handles: new Map(), action: true };
+    const ran = await w.executors.run(campaign, dm, 0, () => w.rooms.storeFirst(room, deleting, () => room.secrets.delete(made.id)));
+    assert.ok("value" in ran && "stored" in ran.value, JSON.stringify(ran));
+    assert.deepEqual(await secretRows(page), [], "no store wrote it");
+    const rows = await owner.query<{ id: string; rev: number }>("select id::text as id, deleted_rev as rev from page_deleted_secrets where page_id = $1", [page]);
+    assert.deepEqual(rows.rows, [{ id: made.id, rev: ran.value.stored }]);
+    await w.rooms.stop();
+    assert.deepEqual([...(await load(campaign, dm, page)).deleted], [made.id], "the next load knows it, so the tab's add sent again is answered as deleted");
   });
 
   test("an edit whose store stood but lost its COMMIT's answer ends on the page once: the room loads again from what is stored, the tab's copy changes nothing, and no store of the old room writes over it", async () => {

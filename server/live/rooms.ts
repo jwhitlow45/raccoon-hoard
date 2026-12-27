@@ -86,6 +86,12 @@ export type Room = {
   readonly secrets: Map<string, RoomSecret>;
   /** Handles accepted edits added or corrections renewed that no store has written, until one does or the room unloads (section 5.7). */
   readonly handles: Map<string, RoomHandle>;
+  /**
+   * The IDs of the page's deleted secrets: each in `page_deleted_secrets` with no secret of that ID stored on the page,
+   * read at the load, and each a store of this room deleted since. A stored secret wins, so a secret a save from
+   * milestone 4c put back under a deleted ID is not refused at every edit (D-261222-18).
+   */
+  readonly deleted: Set<string>;
 };
 
 /**
@@ -466,7 +472,11 @@ export class Rooms {
         this.#forget(held, doc);
         written.set(doc, sv);
       }
-      for (const id of deleted) this.#forget(held, id);
+      for (const id of deleted) {
+        this.#forget(held, id);
+        room.deleted.add(id);
+      }
+      for (const id of first.histories.keys()) room.deleted.delete(id);
       // Read in the edit's own task, so the marks name no edit after it.
       this.#d.told?.stored(room, outcome.stored, written, new Map(held.marks));
       return { stored: outcome.stored };
@@ -946,12 +956,14 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
           for (const [id, anchor] of built) anchors.set(id, b64(anchor));
         }
         if (wrote) await tx.query("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1 and id = $2", [campaign, page]);
+        const gone = await tx.query<{ id: string }>("select d.id::text as id from page_deleted_secrets d where d.campaign_id = $1 and d.page_id = $2", [campaign, page]);
+        const deleted = new Set(gone.rows.map((r) => r.id).filter((id) => !stored.secrets.has(id)));
         const docOf = (t: Taken): RoomDoc => ({ ydoc: t.ydoc, history: t.history, storedSv: Y.encodeStateVector(t.ydoc) });
         const secretOf = (id: string, t: Taken): RoomSecret => {
           const s = stored.secrets.get(id)!;
           return { ...docOf(t), anchor: built.get(id) ?? new Uint8Array(s.anchor), place: s.place };
         };
-        const room: Room = { campaign, page, loader: account, client: draw(), owner: stored.ownerId, body: docOf(body), secrets: new Map(taken.slice(1).map(([id, t]) => [id, secretOf(id, t)])), handles: new Map() };
+        const room: Room = { campaign, page, loader: account, client: draw(), owner: stored.ownerId, body: docOf(body), secrets: new Map(taken.slice(1).map(([id, t]) => [id, secretOf(id, t)])), handles: new Map(), deleted };
         return { room, changed, anchors, rev: stored.rev };
       }));
     } catch (err) {

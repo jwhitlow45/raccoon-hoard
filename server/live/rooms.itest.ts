@@ -550,6 +550,18 @@ describe("a writer's open", () => {
     assert.equal(liveOf(app).rooms.size, 0);
     for (const id of [page, trashed]) assert.equal((await storedPage(id)).ydoc_id, null);
   });
+
+  test("keeps the page's deleted IDs, but for an ID a secret of the page is stored under, as a save from milestone 4c can put one back (D-261222-18)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, body: doc(paragraph(text("Harbor lights"))) });
+    const back = await insertSecret(owner, { campaign: w.campaign, page, at: 1, body: doc(paragraph(text("Put back"))) });
+    const gone = randomUUID();
+    await owner.query("insert into page_deleted_secrets (campaign_id, page_id, id, deleted_rev) values ($1, $2, $3, 1), ($1, $2, $4, 1)", [w.campaign, page, back, gone]);
+    const loaded = await loadRoom(pool, { warn: () => undefined, error: () => undefined })(w.campaign, w.dm.account, page);
+    assert.ok("room" in loaded);
+    assert.deepEqual([...loaded.room.deleted], [gone], "a stored secret wins");
+    assert.deepEqual([...loaded.room.secrets.keys()], [back]);
+  });
 });
 
 describe("what an open sends", () => {

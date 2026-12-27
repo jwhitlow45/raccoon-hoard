@@ -26,7 +26,7 @@ function room(page = PAGE, secrets: readonly string[] = []): Room {
     const secret = buildDocument(BODY, 43);
     return [id, { ydoc: secret, history: `h-${id}`, storedSv: Y.encodeStateVector(secret), anchor: anchorsIn(ydoc, [{ id, at: 1 }]).get(id)!, place }];
   });
-  return { campaign: CAMPAIGN, page, loader: "a1", client: 2 ** 28, owner: null, body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map(docs), handles: new Map() };
+  return { campaign: CAMPAIGN, page, loader: "a1", client: 2 ** 28, owner: null, body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map(docs), handles: new Map(), deleted: new Set() };
 }
 
 function rooms(opts: { leftMs?: number; idleMs?: number } = {}) {
@@ -653,6 +653,7 @@ describe("a room's stores", () => {
       assert.deepEqual(t.told, [["stored", 2, ["body", "s2"], { "t-a2": 1, "t-a1": 4 }]]);
       assert.deepEqual([...t.r.unstoredOf(rm)], ["s3"]);
       assert.deepEqual([...rm.secrets.keys()], ["s3", "s2"]);
+      assert.deepEqual([...rm.deleted], ["s1"], "a deleted secret's ID, which a replayed add then meets");
       assert.deepEqual(rm.body.storedSv, Y.encodeStateVector(first.scratches.get("body")!));
       assert.deepEqual(rm.secrets.get("s2")!.storedSv, Y.encodeStateVector(first.scratches.get("s2")!));
       assert.deepEqual([...rm.handles.keys()], [], "a handle the store wrote never joins the room's unstored ones");
@@ -672,6 +673,7 @@ describe("a room's stores", () => {
         assert.deepEqual(await t.r.storeFirst(rm, first, taking(rm, first, calls, t.asks)), refusal);
         assert.deepEqual(calls, [], JSON.stringify(refusal));
         assert.deepEqual([...rm.secrets.keys()], ["s1"]);
+        assert.deepEqual([...rm.deleted], []);
         assert.deepEqual([...rm.handles.keys()], []);
         assert.deepEqual(t.told, []);
         assert.deepEqual(t.r.refused(CAMPAIGN, PAGE), new Map(), "no document of the room was refused");
