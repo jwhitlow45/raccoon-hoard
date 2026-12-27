@@ -974,8 +974,11 @@ describe("a room", () => {
 });
 
 describe("a room's stores, as the app wires them", () => {
-  /** Applies an edit to the room's document `id` and accepts it as `who`'s, in a task on the campaign's executor, as an edit message would. */
-  async function edit(w: World, who: TestSession, page: string, id: string, words: string): Promise<void> {
+  /**
+   * Applies an edit to the room's document `id` and accepts it as `who`'s, from `tab` with the number `n`, in a task on
+   * the campaign's executor, as an edit message would.
+   */
+  async function edit(w: World, who: TestSession, page: string, id: string, words: string, from: { tab?: string; n?: number } = {}): Promise<void> {
     const { rows } = await owner.query<{ at: string }>("select clock_timestamp()::text as at");
     const live = liveOf(app);
     const ran = await live.executors.run(w.campaign, SYSTEM, 0, async () => {
@@ -983,7 +986,7 @@ describe("a room's stores, as the app wires them", () => {
       assert.ok(room, "the room is loaded");
       const held = id === "body" ? room.body : room.secrets.get(id)!;
       ((held.ydoc.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, words);
-      return live.rooms.accepted(room, { account: who.account, tab: randomUUID(), n: 1, at: rows[0]!.at, docs: new Map([[id, { urgent: false }]]) });
+      return live.rooms.accepted(room, { account: who.account, tab: from.tab ?? randomUUID(), n: from.n ?? 1, at: rows[0]!.at, docs: new Map([[id, { urgent: false }]]) });
     });
     assert.deepEqual(ran, { value: true });
   }
@@ -1005,6 +1008,53 @@ describe("a room's stores, as the app wires them", () => {
     assert.ok(!dm.messages.some((m) => m.t === "closed"), "no subscription closed");
     assert.ok(liveOf(app).rooms.get(w.campaign, page) !== null);
     assert.deepEqual(unloadedLines(page), []);
+  });
+
+  test("a store sends stored to each writer holding what it wrote, with the page's revision, the state vector stored and its tab's highest accepted edit, and nothing to a reader (section 5.8)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const hidden = await insertSecret(owner, { campaign: w.campaign, page, at: 0, body: doc(paragraph(text("Only the DMs"))) });
+    const dm = await connect(w, w.dm);
+    await answer(dm, dm.open(page));
+    const laptop = await connect(w, w.dm);
+    await answer(laptop, laptop.open(page));
+    const player = await connect(w, w.player);
+    await answer(player, player.open(page));
+    const isStored = (m: Record<string, unknown>) => m.t === "stored" && (m.docs as Record<string, unknown>)[hidden] !== undefined;
+    await edit(w, w.dm, page, hidden, "Old ", { tab: dm.tab!, n: 3 });
+    await until("the store's word", () => dm.messages.some(isStored) && laptop.messages.some(isStored));
+    const sv = Buffer.from(liveOf(app).rooms.get(w.campaign, page)!.secrets.get(hidden)!.storedSv).toString("base64");
+    const rev = (await storedPage(page)).body_rev;
+    assert.deepEqual(dm.messages.filter(isStored), [{ t: "stored", page, rev, docs: { [hidden]: { sv, n: 3 } } }]);
+    assert.deepEqual(laptop.messages.filter(isStored), [{ t: "stored", page, rev, docs: { [hidden]: { sv } } }], "another tab with no edit accepted gets no number");
+    await settled(player);
+    assert.ok(!player.messages.some((m) => m.t === "stored" || m.t === "unstored"), "a reader hears nothing of a store");
+  });
+
+  test("a store refused for the DMs' budget sends unstored to each writer holding the document, and to a writer who opens it then, and stores on the retry once there is room (section 5.8, D-261222-140)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const hidden = await insertSecret(owner, { campaign: w.campaign, page, at: 0, body: doc(paragraph(text("Only the DMs"))) });
+    const dm = await connect(w, w.dm);
+    await answer(dm, dm.open(page));
+    const player = await connect(w, w.player);
+    await answer(player, player.open(page));
+    // The DMs' other pages fill their budget, as far as the store's check reads it.
+    const fill = 256 * 1024 * 1024;
+    await owner.query("update page_bytes set bytes = bytes + $2 where campaign_id = $1 and owner_id is null", [w.campaign, fill]);
+    await edit(w, w.dm, page, hidden, "Old ");
+    const word = { t: "unstored", page, doc: hidden, why: "page_space" };
+    assert.deepEqual(await dm.next("unstored"), word);
+    const laptop = await connect(w, w.dm);
+    const o = laptop.open(page);
+    assert.equal((await answer(laptop, o)).t, "opened");
+    assert.deepEqual(await laptop.next("unstored"), word, "a writer who opens the page while the store is refused hears why");
+    await owner.query("update page_bytes set bytes = bytes - $2 where campaign_id = $1 and owner_id is null", [w.campaign, fill]);
+    const stored = await dm.next("stored", 15_000);
+    assert.deepEqual(Object.keys(stored.docs as Record<string, unknown>), [hidden]);
+    assert.ok(contentOf((await storedSecrets(page)).get(hidden)!.ydoc!.toString("base64")).includes("Old Only the DMs"));
+    await settled(player);
+    assert.ok(!player.messages.some((m) => m.t === "stored" || m.t === "unstored"), "a reader of the body alone hears nothing");
   });
 
   test("a store that meets the trash unloads the room, and only the subscriptions holding a document with unstored changes close busy", async () => {

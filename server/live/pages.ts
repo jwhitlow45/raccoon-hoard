@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type pg from "pg";
 import * as Y from "yjs";
 import { BUSY_CLOSE_MS, BUSY_GAP_MS, BUSY_RETRY_S, CLOSE, PAGES_A_SOCKET } from "#shared/live/limits.ts";
-import type { ClosedWhy, LiveDocState, LiveFacts, LiveMode, LiveSecretDoc, ModeMessage, ModeWhy, OpenedMessage } from "#shared/live/messages.ts";
+import type { ClosedWhy, LiveDocState, LiveFacts, LiveMode, LiveSecretDoc, ModeMessage, ModeWhy, OpenedMessage, StoredMessage, UnstoredWhy } from "#shared/live/messages.ts";
 import { PREVIEW_PARTY } from "#shared/preview.ts";
 import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
 import { PoolBusy } from "../db.ts";
@@ -82,6 +82,8 @@ export type Subscription = {
 export type PageSocket = Omit<Subscriber, "pages"> & {
   readonly campaign: string;
   readonly seat: Seat;
+  /** The tab `hello` named, whose highest accepted edit number a `stored` carries. */
+  readonly tab: string | null;
   readonly pages: Map<string, Subscription>;
   /**
    * Each page an open is queued for or reading, with the open's number and
@@ -517,7 +519,48 @@ export class LivePages {
     const opened: OpenedMessage = { t: "opened", page, o, mode: sub.mode, m: ++s.modes, body, secrets, facts };
     if (access.rev !== null) opened.rev = access.rev;
     this.#send(s, opened);
-    if (sub.mode === "edit") this.#d.rooms.editors(s.campaign, page, 1);
+    if (sub.mode === "edit") {
+      this.#d.rooms.editors(s.campaign, page, 1);
+      this.#unstoredFor(s, sub);
+    }
+  }
+
+  /**
+   * A store committed (section 5.8): each edit-mode subscription holding a document it wrote, under the history the
+   * room holds, hears `stored` with the page's revision and, for those documents alone, the state vector stored and
+   * its tab's highest edit number the room accepted. A store takes every change the room holds when it starts, so that
+   * number is the tab's watermark for each document it wrote. A tab with no edit accepted gets no number.
+   */
+  stored(room: Room, rev: number, docs: ReadonlyMap<string, Uint8Array>, marks: ReadonlyMap<string, number>): void {
+    for (const s of this.#d.socketsOf(room.campaign)) {
+      const sub = s.pages.get(room.page);
+      if (sub === undefined || !writing(sub)) continue;
+      const n = s.tab === null ? undefined : marks.get(s.tab);
+      const named: StoredMessage["docs"] = {};
+      for (const [doc, sv] of docs) if (holdsAsRoom(sub, room, doc)) named[doc] = { sv: Buffer.from(sv).toString("base64"), ...(n === undefined ? {} : { n }) };
+      if (Object.keys(named).length > 0) this.#send(s, { t: "stored", page: room.page, rev, docs: named });
+    }
+  }
+
+  /** A document's store was refused: each edit-mode subscription holding it hears `unstored` with the reason (section 5.8, D-261222-140). */
+  unstored(room: Room, doc: string, why: UnstoredWhy): void {
+    for (const s of this.#d.socketsOf(room.campaign)) {
+      const sub = s.pages.get(room.page);
+      if (sub !== undefined && writing(sub) && holdsAsRoom(sub, room, doc)) this.#send(s, { t: "unstored", page: room.page, doc, why });
+    }
+  }
+
+  /**
+   * The `unstored` of each document the subscription holds whose store the room was refused, or of those in `only`, for
+   * one that opened in edit mode, turned to it or gained a secret since the refusal, which the room tells nobody again
+   * until the reason changes.
+   */
+  #unstoredFor(s: PageSocket, sub: Subscription, only: ReadonlySet<string> | null = null): void {
+    const room = this.#d.rooms.get(s.campaign, sub.page);
+    if (room === null || !writing(sub)) return;
+    for (const [doc, why] of this.#d.rooms.refused(s.campaign, sub.page)) {
+      if ((only === null || only.has(doc)) && holdsAsRoom(sub, room, doc)) this.#send(s, { t: "unstored", page: sub.page, doc, why });
+    }
   }
 
   /**
@@ -625,6 +668,9 @@ export class LivePages {
           return gained.size > 0 ? [{ page, secrets: [...gained] }] : [];
         }),
     );
+    // Who hears the room's refusals after the loop: a subscription that turned to edit mode of every document it holds,
+    // one already in it of the secrets it gained.
+    const toldUnstored: Array<{ s: PageSocket; sub: Subscription; only: ReadonlySet<string> | null }> = [];
     for (const { s, sub } of subs) {
       if (s.closing || s.pages.get(sub.page) !== sub) continue;
       const access = read?.access.get(sub.page);
@@ -639,7 +685,8 @@ export class LivePages {
         continue;
       }
       const facts = read?.facts.get(sub.page);
-      if (changedMode(sub, access)) {
+      const turned = changedMode(sub, access);
+      if (turned) {
         if (!facts) throw new Error("a page whose mode changed was read without its facts");
         sub.mode = access.edit ? "edit" : "read";
         sub.why = access.why;
@@ -648,6 +695,7 @@ export class LivePages {
         if (access.why !== null) msg.why = access.why;
         if (access.rev !== null) msg.rev = access.rev;
         this.#send(s, msg);
+        if (sub.mode === "edit") toldUnstored.push({ s, sub, only: null });
       }
       const ids = access.secrets.map((x) => x.id);
       // Each secret it read before and reads now whose stored anchor is no longer the one it holds, as a save that moves
@@ -686,7 +734,10 @@ export class LivePages {
       }
       sub.facts = factsDigest(facts);
       this.#send(s, { t: "update", page: sub.page, secrets: { ...(add.length > 0 ? { add } : {}), ...(remove.length > 0 ? { remove } : {}), order: ids, ...anchors }, facts });
+      if (!turned && sub.mode === "edit" && add.length > 0) toldUnstored.push({ s, sub, only: new Set(add.map((x) => x.id)) });
     }
+    // After each subscription's `update`, so a refused secret it gains in the same recheck is one it holds by then.
+    for (const { s, sub, only } of toldUnstored) if (!s.closing && s.pages.get(sub.page) === sub) this.#unstoredFor(s, sub, only);
   }
 
   /** The `reset` of each document a reload built that the subscription holds and its viewer's access, just read, still lists. */
@@ -714,6 +765,17 @@ export class LivePages {
   #closed(s: PageSocket, page: string, o: number, why: ClosedWhy, retry?: number): void {
     this.#send(s, retry === undefined ? { t: "closed", page, o, why } : { t: "closed", page, o, why, retry });
   }
+}
+
+/** A subscription that writes the page as its socket's own viewer, the one a `stored` or `unstored` reaches. */
+function writing(sub: Subscription): boolean {
+  return sub.mode === "edit" && sub.preview === null;
+}
+
+/** Whether the subscription holds the room's document `doc` under the history the room holds it as. */
+function holdsAsRoom(sub: Subscription, room: Room, doc: string): boolean {
+  const history = doc === "body" ? room.body.history : room.secrets.get(doc)?.history;
+  return history !== undefined && history !== null && sub.docs.get(doc) === history;
 }
 
 /**

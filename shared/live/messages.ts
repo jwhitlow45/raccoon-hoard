@@ -348,8 +348,8 @@ export type ClosedMessage = { t: "closed"; page: string; o: number; why: ClosedW
  * names held changes no store took as it was applied, as for an edit that
  * changed nothing the room did not hold already, a copy sent again after
  * a reconnect: no `stored` would name its number, so the tab takes it as
- * stored at once. With `refused`, `stored` and `unstored` it goes out with
- * part C's last piece, which puts `edit` in the socket's union too.
+ * stored at once. With `refused` it goes out with part C's last piece,
+ * which puts `edit` in the socket's union too.
  */
 export type AcceptedMessage = { t: "accepted"; page: string; n: number; stored?: true };
 
@@ -406,12 +406,14 @@ export type UnstoredWhy = "page_space" | "storage_full";
 /** A document's store refused, sent to each edit-mode subscription holding it until its `stored`. */
 export type UnstoredMessage = { t: "unstored"; page: string; doc: string; why: UnstoredWhy };
 
-/** What the server sends today. `facts`, `accepted`, `refused`, `stored` and `unstored` join with part C's last piece. */
-export type ServerMessage = WelcomeMessage | PongMessage | OpenedMessage | UpdateMessage | ModeMessage | ResetMessage | ClosedMessage;
+/** What the server sends today. `facts`, `accepted` and `refused` join with part C's last piece. */
+export type ServerMessage = WelcomeMessage | PongMessage | OpenedMessage | UpdateMessage | ModeMessage | ResetMessage | ClosedMessage | StoredMessage | UnstoredMessage;
 
 /**
  * How the client reads a server message: the types it knows, loosely,
  * since a newer server's extra field is no reason to drop the socket.
+ * Only the socket's own messages: the client hands each message about a
+ * page to that page as it comes, and drops a type it knows nowhere.
  */
 export const ServerMessageIn = z.discriminatedUnion("t", [
   z.object({ t: z.literal("welcome"), v: z.number().int(), member: z.string(), name: z.string(), color: z.number().int() }),

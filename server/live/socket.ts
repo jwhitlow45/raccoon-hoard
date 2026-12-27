@@ -269,7 +269,12 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
       editors: (campaign, page) => [...new Set(checks.socketsOf(campaign).flatMap((s) => (s.pages.get(page)?.mode === "edit" ? [s.account] : [])))],
       members: (campaign) => [...new Set(checks.socketsOf(campaign).map((s) => s.account))],
     }),
-    told: { lost: (room, docs) => pages.lost(room, docs), changed: (room, docs) => pages.changed(room, docs) },
+    told: {
+      stored: (room, rev, docs, marks) => pages.stored(room, rev, docs, marks),
+      unstored: (room, doc, why) => pages.unstored(room, doc, why),
+      lost: (room, docs) => pages.lost(room, docs),
+      changed: (room, docs) => pages.changed(room, docs),
+    },
   });
   const pages = new LivePages({
     read: readAccess(pool),

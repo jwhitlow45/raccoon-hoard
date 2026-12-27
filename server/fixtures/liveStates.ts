@@ -40,7 +40,13 @@ export function bytesOf(msg: Message): Buffer[] {
     add((d as Partial<SecretDoc>).anchor);
   }
   if (msg.t === "update") for (const a of Object.values((msg.secrets as { anchors?: Record<string, string> }).anchors ?? {})) add(a);
+  for (const sv of storedVectors(msg)) add(sv);
   return out;
+}
+
+/** The state vectors a `stored` carries, one for each document it names. */
+function storedVectors(msg: Message): string[] {
+  return msg.t === "stored" ? Object.values(msg.docs as Record<string, { sv: string }>).map((d) => d.sv) : [];
 }
 
 /** Whether any byte string a message carries holds `canary`, as UTF-8, the way Yjs writes every string. */
@@ -176,6 +182,11 @@ export function comparableStream(messages: readonly Message[]): unknown[] {
       if (m.doc === "body") keepBody(page, { history: m.history as string, state: m.state as string });
       return { ...m, bytes, history: label(m.history as string), state: structs(m.state as string) };
     }
+    if (m.t === "stored") {
+      // A state vector is encoded by client number, which each build draws at random, so its entries compare by label.
+      const docs = m.docs as Record<string, { sv: string; n?: number }>;
+      return { ...m, bytes, docs: Object.fromEntries(Object.entries(docs).map(([doc, d]) => [doc, { ...d, sv: vector(d.sv)!.sort((x, y) => String(x[0]).localeCompare(String(y[0]))) }])) };
+    }
     return { ...m, bytes };
   });
   for (const body of bodies.values()) body.doc.destroy();
@@ -229,6 +240,7 @@ export function clientsOf(msg: Message): number[] {
     }
     for (const sv of [d.sv, d.storedSv]) if (sv) out.push(...Y.decodeStateVector(Buffer.from(sv, "base64")).keys());
   }
+  for (const sv of storedVectors(msg)) out.push(...Y.decodeStateVector(Buffer.from(sv, "base64")).keys());
   const anchors = [...docsOf(msg).map(({ d }) => (d as Partial<SecretDoc>).anchor), ...(msg.t === "update" ? Object.values((msg.secrets as { anchors?: Record<string, string> }).anchors ?? {}) : [])];
   for (const a of anchors) {
     if (a === undefined) continue;

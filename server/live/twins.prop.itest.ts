@@ -5,6 +5,7 @@ import { runSettings } from "#core/testing/property.ts";
 import { spliceDocument } from "#shared/editor/secrets.ts";
 import { PAGE_SESSION_HEADER, type Page } from "#shared/pages.ts";
 import type pg from "pg";
+import * as Y from "yjs";
 import { CLOSE } from "#shared/live/limits.ts";
 import { closeTwin, buildCase, canariesFor, hiddenChange, hiddenChangeOn, hiddenTwin, IMAGE_CANARY, plant, readsPage, readsSecret, seeded, VIEWERS, VIEWER_LABELS, type Canaries, type Device, type TwinCase, type ViewerName } from "../fixtures/twins.ts";
 import { insertSession, openSocket, refusedUpgradeWhole, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
@@ -12,9 +13,10 @@ import { openLiveTwin, type LiveTwin, type TwinClock } from "../fixtures/liveTwi
 import { bytesHold, clientsOf, comparableStream, haveOf } from "../fixtures/liveStates.ts";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { insertPage, insertSecret, seedWorld, type SeedPage, type SeedWorld } from "../itesting.ts";
-import { buildAnchors } from "../pages/secrets.ts";
+import { BODY_FRAGMENT, buildAnchors } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { MESSAGE_CLASSES } from "./deliver.ts";
+import { SYSTEM } from "./executor.ts";
 import { liveOf } from "./socket.ts";
 
 /**
@@ -34,7 +36,9 @@ import { liveOf } from "./socket.ts";
  * with `have`, each twin's socket naming what it holds. Then the same
  * writes it can see run in both, a secret hidden from it, a page it reads
  * sent to the trash, and a page of its own sent to the trash and back,
- * with a DM's saves of a page it holds before the hide: a hidden secret
+ * whose room then stores an edit, is refused for a budget full in both
+ * and stores it on the retry, with a DM's saves of a page it holds
+ * before the hide: a hidden secret
  * that mentions pages put in before a shared one and moved past it, to
  * between two secrets the viewer reads, in twin B alone, the shared one's
  * text changed alone in both and then the hidden one's in twin B alone,
@@ -630,6 +634,60 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
             const mine = sessionOf(writer, c.viewer.account!);
             await both((t) => call(t, mine, writer.ip, "DELETE", route(own.id)), "a trash of the viewer's own page");
             await both((t) => call(t, mine, writer.ip, "POST", `${route(own.id)}/restore`), "its restore");
+
+            // Opened again in edit mode, so a room holds it in each twin: an edit its room takes is stored, refused once its
+            // writers' budget is full in both, and stored on the room's retry once there is room, each told to the
+            // viewer alike (section 5.8, D-261222-140).
+            for (const s of [p.a, p.b]) s.send({ t: "close", page: own.id });
+            const o = p.a.open(own.id);
+            assert.equal(p.b.open(own.id), o);
+            await answered(p, o);
+            assert.equal(p.a.messages.find((m) => m.t === "opened" && m.o === o)?.mode, "edit", "the viewer writes its own page");
+            const budget = async (t: LiveTwin) =>
+              BigInt((await t.owner.query<{ bytes: string }>("select coalesce(sum(bytes), 0)::text as bytes from page_bytes where campaign_id = $1 and owner_id is not distinct from $2", [c.campaign, own.owner])).rows[0]!.bytes);
+            const addBudget = (t: LiveTwin, by: bigint) =>
+              t.owner.query("insert into page_bytes as b (campaign_id, owner_id, bytes) values ($1, $2, $3) on conflict (campaign_id, owner_id) do update set bytes = b.bytes + excluded.bytes", [c.campaign, own.owner, by.toString()]);
+            /** An edit of the room's body as the viewer's tab on that twin's socket, written as the room's own drawn client, which the room takes and stores at once. */
+            const take = async (t: LiveTwin, tab: string, n: number) => {
+              const live = liveOf(t.app);
+              const at = (await t.owner.query<{ at: string }>("select clock_timestamp()::text as at")).rows[0]!.at;
+              const ran = await live.executors.run(c.campaign, SYSTEM, 0, async () => {
+                const room = live.rooms.get(c.campaign, own.id);
+                assert.ok(room, "the viewer's open loaded its page's room");
+                const scratch = new Y.Doc();
+                Y.applyUpdate(scratch, Y.encodeStateAsUpdate(room.body.ydoc));
+                // Set after the apply: Yjs gives a document a new client, one no build drew, when an update writes as its own.
+                scratch.clientID = room.client;
+                const before = Y.encodeStateVector(room.body.ydoc);
+                const paragraph = new Y.XmlElement("paragraph");
+                paragraph.insert(0, [new Y.XmlText(`Tide ${n}`)]);
+                scratch.getXmlFragment(BODY_FRAGMENT).push([paragraph]);
+                Y.applyUpdate(room.body.ydoc, Y.encodeStateAsUpdate(scratch, before));
+                scratch.destroy();
+                return live.rooms.accepted(room, { account: c.viewer.account!, tab, n, at, docs: new Map([["body", { urgent: true }]]) });
+              });
+              assert.deepEqual(ran, { value: true });
+            };
+            const told = (s: TestSocket, t: string, count: number) => s.messages.filter((m) => m.t === t && m.page === own.id).length >= count;
+            // Twin B's budget may differ in rows the viewer cannot read, so it takes twin A's for these stores.
+            const over = (await budget(b)) - (await budget(a));
+            await addBudget(b, -over);
+            try {
+              await take(a, p.a.tab!, 1);
+              await take(b, p.b.tab!, 1);
+              await until("the viewer's store", () => told(p.a, "stored", 1) && told(p.b, "stored", 1), WAIT_MS);
+              const full = 2n ** 40n;
+              for (const t of [a, b]) await addBudget(t, full);
+              await take(a, p.a.tab!, 2);
+              await take(b, p.b.tab!, 2);
+              await until("the refused store", () => told(p.a, "unstored", 1) && told(p.b, "unstored", 1), WAIT_MS);
+              for (const t of [a, b]) await addBudget(t, -full);
+              await until("the store on the retry", () => told(p.a, "stored", 2) && told(p.b, "stored", 2), WAIT_MS);
+            } finally {
+              await addBudget(b, over);
+            }
+            await settle(p);
+            compare("after the viewer's own page was stored, refused for its budget and stored again");
           }
           // A narrowing hold on a page the viewer cannot read, in twin B alone.
           const hidden = twin.pages.find((pg) => pg.campaign === c.campaign && pg.owner === null && pg.trashedAt === null && !readsPage(twin, c.viewer.reader, pg));

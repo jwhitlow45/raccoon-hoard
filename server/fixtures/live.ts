@@ -53,6 +53,8 @@ export type TestSocket = {
   open(page: string, preview?: string, have?: Record<string, { history: string; sv: string }>): number;
   /** Sends `hello` for the session, and waits for `welcome`. */
   hello(session: TestSession, opts?: { v?: number }): Promise<Record<string, unknown>>;
+  /** The tab the last `hello` named, null before one. */
+  tab: string | null;
 };
 
 type OpenOpts = { cookie?: string; origin?: string | null; headers?: Record<string, string>; port: number; campaign: string; path?: string };
@@ -120,9 +122,11 @@ export function openSocket(opts: OpenOpts): Promise<TestSocket> {
         return o;
       },
       async hello(session, helloOpts = {}) {
-        socket.send({ t: "hello", v: helloOpts.v ?? LIVE_VERSION, session: session.id, tab: randomUUID() });
+        socket.tab = randomUUID();
+        socket.send({ t: "hello", v: helloOpts.v ?? LIVE_VERSION, session: session.id, tab: socket.tab });
         return socket.next("welcome");
       },
+      tab: null,
     };
     ws.once("open", () => resolve(socket));
   });

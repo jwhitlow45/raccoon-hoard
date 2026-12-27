@@ -126,15 +126,12 @@ export type StoreOutcome =
 
 export type RoomStore = (ask: StoreAsk) => Promise<StoreOutcome>;
 
-/**
- * What a room's stores tell its page's subscriptions, which server/live/pages.ts sends. `stored` and `unstored` have
- * no message yet, so the socket leaves them out until those messages come (section 5.8, Appendix A).
- */
+/** What a room's stores tell its page's subscriptions, which server/live/pages.ts sends (section 5.8, Appendix A). */
 export type RoomTold = {
   /** A store committed: its revision, each document it wrote with its state vector, and each tab's highest accepted edit number. */
-  stored?(room: Room, rev: number, docs: ReadonlyMap<string, Uint8Array>, marks: ReadonlyMap<string, number>): void;
+  stored(room: Room, rev: number, docs: ReadonlyMap<string, Uint8Array>, marks: ReadonlyMap<string, number>): void;
   /** A document's store was refused, once for each new reason, until a store writes it. */
-  unstored?(room: Room, doc: string, why: UnstoredWhy): void;
+  unstored(room: Room, doc: string, why: UnstoredWhy): void;
   /**
    * The room unloaded holding changes no store holds, in these documents, after it took them out of the registry.
    * Answers how many subscriptions it closed.
@@ -249,6 +246,13 @@ export class Rooms {
 
   get(campaign: string, page: string): Room | null {
     return this.#rooms.get(key(campaign, page))?.room ?? null;
+  }
+
+  /** Each document of the page's room whose store was refused, with the last refusal, until a store writes it. */
+  refused(campaign: string, page: string): Map<string, UnstoredWhy> {
+    const out = new Map<string, UnstoredWhy>();
+    for (const [doc, u] of this.#rooms.get(key(campaign, page))?.unstored ?? []) if (u.refused !== null) out.set(doc, u.refused);
+    return out;
   }
 
   /** The campaign's rooms, or the one of its page. */
@@ -469,7 +473,7 @@ export class Rooms {
         held.unstored.delete(doc);
         written.set(doc, sv);
       }
-      this.#d.told?.stored?.(held.room, outcome.stored, written, new Map(held.marks));
+      this.#d.told?.stored(held.room, outcome.stored, written, new Map(held.marks));
       return;
     }
     if ("refused" in outcome) {
@@ -480,7 +484,7 @@ export class Rooms {
         this.#d.log.warn({ campaignId: held.room.campaign, pageId: held.room.page, doc: doc === "body" ? "body" : "secret", why: outcome.refused, tries: u.tries }, "live store unstored");
         if (u.refused === outcome.refused) continue;
         u.refused = outcome.refused;
-        this.#d.told?.unstored?.(held.room, doc, outcome.refused);
+        this.#d.told?.unstored(held.room, doc, outcome.refused);
       }
       this.#retry(held);
       return;

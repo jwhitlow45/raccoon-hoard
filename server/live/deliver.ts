@@ -41,7 +41,17 @@ import type { ServerMessage } from "#shared/live/messages.ts";
 export type MessageClass = "socket" | "subscription" | "member";
 
 /** Each type's class. The message catalog test grows with each type a commit adds. */
-export const MESSAGE_CLASSES = { welcome: "socket", pong: "socket", opened: "subscription", update: "subscription", mode: "subscription", reset: "subscription", closed: "subscription" } as const satisfies Record<
+export const MESSAGE_CLASSES = {
+  welcome: "socket",
+  pong: "socket",
+  opened: "subscription",
+  update: "subscription",
+  mode: "subscription",
+  reset: "subscription",
+  closed: "subscription",
+  stored: "subscription",
+  unstored: "subscription",
+} as const satisfies Record<
   ServerMessage["t"],
   MessageClass
 >;
@@ -264,9 +274,11 @@ export function deliverPage(o: Subscriber, msg: SubscriptionMessage, buffers: Se
         ? msg.secrets.map((x) => x.id)
         : msg.t === "update"
           ? [...(msg.parts ?? []).flatMap((x) => (x.doc === "body" ? [] : [x.doc])), ...(msg.secrets?.add ?? []).map((x) => x.id), ...(msg.secrets?.order ?? []), ...Object.keys(msg.secrets?.anchors ?? {})]
-          : msg.t === "reset" && msg.doc !== "body"
+          : (msg.t === "reset" || msg.t === "unstored") && msg.doc !== "body"
             ? [msg.doc]
-            : [];
+            : msg.t === "stored"
+              ? Object.keys(msg.docs).filter((doc) => doc !== "body")
+              : [];
     for (const id of named) if (!reads.has(id)) throw new Error(`${msg.t} names a secret the subscription does not read`);
   }
   if (o.closing || o.ws.readyState !== o.ws.OPEN) return false;

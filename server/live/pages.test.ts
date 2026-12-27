@@ -13,7 +13,7 @@ import { Executors, SYSTEM, WaitingInput } from "./executor.ts";
 import { LivePages, type AccessRead, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
 import { buildDocument } from "../pages/secrets.ts";
-import { Rooms, type Loaded, type Room, type StoreOutcome } from "./rooms.ts";
+import { Rooms, type Loaded, type Room, type StoreAsk, type StoreOutcome } from "./rooms.ts";
 
 /**
  * The access table's own counts, bounds and orders
@@ -51,7 +51,7 @@ function noRooms(): Rooms {
   return new Rooms({ load: () => Promise.reject(new Error("no load here")), executors: new Executors(), log: { warn: () => undefined, error: () => undefined } });
 }
 
-function socket(account = "a"): PageSocket & { ws: FakeWs; closedBy: number[] } {
+function socket(account = "a", tab: string | null = null): PageSocket & { ws: FakeWs; closedBy: number[] } {
   const seat = { session: `s-${account}`, account, campaign: CAMPAIGN, address: "x", ended: false, onEnded: null, role: "player" } as unknown as Seat;
   return {
     id: `o-${account}`,
@@ -60,6 +60,7 @@ function socket(account = "a"): PageSocket & { ws: FakeWs; closedBy: number[] } 
     address: "x",
     campaign: CAMPAIGN,
     seat,
+    tab,
     ws: new FakeWs() as unknown as WebSocket & FakeWs,
     queued: 0,
     settled: false,
@@ -480,7 +481,7 @@ describe("a room's unload and its page's subscriptions", () => {
    * A page with a secret whose room each load builds anew, under the history `h<loads>`, and the access `access()`
    * gives each viewer, with what the rooms and the pages log. `store` answers the rooms' stores, none by default.
    */
-  function unloading(opts: { access: (account: string) => LiveAccess | undefined; store?: () => StoreOutcome; dms?: () => readonly string[] }) {
+  function unloading(opts: { access: (account: string) => LiveAccess | undefined; store?: (ask: StoreAsk) => StoreOutcome; dms?: () => readonly string[] }) {
     const lines: Lines = [];
     const log = { warn: (fields: Record<string, unknown>, msg: string) => lines.push([msg, fields]), error: () => undefined };
     let loads = 0;
@@ -496,8 +497,13 @@ describe("a room's unload and its page's subscriptions", () => {
       },
       executors,
       log,
-      ...(opts.store ? { store: async () => opts.store!() } : {}),
-      told: { lost: (room, docs) => pages!.lost(room, docs), changed: (room, docs) => pages!.changed(room, docs) },
+      ...(opts.store ? { store: async (ask: StoreAsk) => opts.store!(ask) } : {}),
+      told: {
+        stored: (room, rev, docs, marks) => pages!.stored(room, rev, docs, marks),
+        unstored: (room, doc, why) => pages!.unstored(room, doc, why),
+        lost: (room, docs) => pages!.lost(room, docs),
+        changed: (room, docs) => pages!.changed(room, docs),
+      },
       quietMs: 1,
       firstMs: 1,
     });
@@ -521,9 +527,9 @@ describe("a room's unload and its page's subscriptions", () => {
       close: () => undefined,
       now: () => 0,
     });
-    /** A socket of `account` holding the page with `docs`, in edit mode or read. */
-    const holder = (account: string, docs: Record<string, string | null>, mode: "edit" | "read" = "read") => {
-      const s = socket(account);
+    /** A socket of `account`, in `tab`, holding the page with `docs`, in edit mode or read. */
+    const holder = (account: string, docs: Record<string, string | null>, mode: "edit" | "read" = "read", tab: string | null = null) => {
+      const s = socket(account, tab);
       s.pages.set("p1", { page: "p1", o: 7, preview: null, mode, why: mode === "edit" ? null : "role", secrets: "s1" in docs ? ["s1"] : [], anchors: new Map(), bodyState: true, docs: new Map(Object.entries(docs)), facts: "" });
       sockets.push(s);
       return s;
@@ -533,8 +539,8 @@ describe("a room's unload and its page's subscriptions", () => {
       assert.ok("room" in got);
       return got.room;
     };
-    const edit = (room: Room, docs: string[], urgent = false) =>
-      assert.ok(rooms.accepted(room, { account: "dm", tab: "t1", n: 1, at: "2026-12-26 10:00:00+00", docs: new Map(docs.map((doc) => [doc, { urgent }])) }));
+    const edit = (room: Room, docs: string[], urgent = false, tab = "t1", n = 1) =>
+      assert.ok(rooms.accepted(room, { account: "dm", tab, n, at: "2026-12-26 10:00:00+00", docs: new Map(docs.map((doc) => [doc, { urgent }])) }));
     const busy = (s: ReturnType<typeof socket>) => s.ws.sent.some((m) => m.t === "closed" && m.why === "busy" && m.retry === BUSY_RETRY_S);
     const line = (msg: string) => lines.filter(([m]) => m === msg).map(([, fields]) => fields);
     return { rooms, pages, lines, line, holder, loaded, edit, busy, loads: () => loads };
@@ -653,6 +659,80 @@ describe("a room's unload and its page's subscriptions", () => {
     assert.deepEqual(t.line("room reset").map((f) => f.why), ["guard"]);
     assert.deepEqual(t.line("live store unloaded"), [], "no unload line: the page loaded again");
     t.rooms.stop();
+  });
+
+  describe("a store's word to the page's writers", () => {
+    const sv = (doc: string) => new Uint8Array([doc.length, 7]);
+    const b64 = (doc: string) => Buffer.from(sv(doc)).toString("base64");
+    const until = async (done: () => boolean) => {
+      for (let i = 0; i < 40 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    const ofType = (s: ReturnType<typeof socket>, type: string) => s.ws.sent.filter((m) => m.t === type);
+    const kinds = (s: ReturnType<typeof socket>) => s.ws.sent.map((m) => m.t);
+
+    test("stored goes to each edit-mode subscription holding a document the store wrote under the room's history, with only those documents and its tab's highest accepted edit number (section 5.8, D-261222-160)", async () => {
+      let rev = 4;
+      const t = unloading({ access: () => writes(H1), store: (ask) => ({ stored: ++rev, svs: new Map([...ask.docs].map((doc) => [doc, sv(doc)])) }) });
+      const dm = t.holder("dm", { body: "h1", s1: "h-s1" }, "edit", "t1");
+      const dm2 = t.holder("dm2", { body: "h1" }, "edit", "t2");
+      const idle = t.holder("dm3", { body: "h1", s1: "h-s1" }, "edit", "t3");
+      const older = t.holder("dm4", { body: "h0" }, "edit", "t4");
+      const player = t.holder("p", { body: "h1", s1: "h-s1" }, "read", "t5");
+      const previewing = t.holder("dm5", { body: "h1" }, "edit", "t6");
+      previewing.pages.set("p1", { ...previewing.pages.get("p1")!, preview: "party" });
+      const room = await t.loaded();
+
+      t.edit(room, ["s1"], true, "t1", 3);
+      await until(() => ofType(dm, "stored").length > 0);
+      assert.deepEqual(ofType(dm, "stored"), [{ t: "stored", page: "p1", rev: 5, docs: { s1: { sv: b64("s1"), n: 3 } } }]);
+      assert.deepEqual(ofType(idle, "stored"), [{ t: "stored", page: "p1", rev: 5, docs: { s1: { sv: b64("s1") } } }], "a tab with no edit accepted gets no number");
+      assert.deepEqual(ofType(dm2, "stored"), [], "nothing for a writer holding no document the store wrote");
+
+      t.edit(room, ["body"], false, "t2", 2);
+      t.edit(room, ["body"], false, "t1", 4);
+      await t.rooms.stop();
+      assert.deepEqual(ofType(dm, "stored").at(-1), { t: "stored", page: "p1", rev: 6, docs: { body: { sv: b64("body"), n: 4 } } });
+      assert.deepEqual(ofType(dm2, "stored"), [{ t: "stored", page: "p1", rev: 6, docs: { body: { sv: b64("body"), n: 2 } } }]);
+      assert.deepEqual(ofType(idle, "stored").at(-1), { t: "stored", page: "p1", rev: 6, docs: { body: { sv: b64("body") } } });
+      for (const [s, who] of [
+        [older, "a writer holding the body under another history"],
+        [player, "a reader"],
+        [previewing, "a preview"],
+      ] as const) {
+        assert.deepEqual(s.ws.sent, [], `nothing for ${who}`);
+      }
+    });
+
+    test("unstored goes to each edit-mode subscription holding the document, and to one that opens in edit mode, turns to it or gains the secret before a store writes it (section 5.8, D-261222-140)", async () => {
+      const t = unloading({ access: () => writes(H1), store: () => ({ refused: "page_space" }) });
+      const dm = t.holder("dm", { body: "h1", s1: "h-s1" }, "edit", "t1");
+      const dm2 = t.holder("dm2", { body: "h1" }, "edit", "t2");
+      const player = t.holder("p", { body: "h1", s1: "h-s1" }, "read", "t3");
+      // The anchors their access gives, so a recheck sends none.
+      for (const s of [dm, player]) s.pages.get("p1")!.anchors.set("s1", "AA==");
+      const room = await t.loaded();
+      const word = { t: "unstored", page: "p1", doc: "s1", why: "page_space" };
+
+      t.edit(room, ["s1"], true);
+      await until(() => dm.ws.sent.length > 0);
+      assert.deepEqual(dm.ws.sent, [word]);
+      assert.deepEqual(dm2.ws.sent, [], "nothing for a writer not holding the secret");
+      assert.deepEqual(player.ws.sent, [], "nothing for a reader");
+
+      await t.pages.recheck(CAMPAIGN, [dm, dm2, player], "p1");
+      assert.deepEqual(kinds(player), ["mode", "unstored"], "a reader made a writer hears it after its mode");
+      assert.deepEqual(player.ws.sent.at(-1), word);
+      assert.deepEqual(kinds(dm2), ["update", "unstored"], "a writer that gains the secret hears it after the update that adds it");
+      assert.deepEqual(dm2.ws.sent.at(-1), word);
+      assert.deepEqual(dm.ws.sent, [word], "nothing again for a writer told already");
+
+      const opener = socket("dm3", "t4");
+      t.pages.open(opener, "p1", null, 9, 10);
+      await until(() => opener.ws.sent.length > 1);
+      assert.deepEqual(kinds(opener), ["opened", "unstored"]);
+      assert.deepEqual(opener.ws.sent.at(-1), word);
+      await t.rooms.stop();
+    });
   });
 });
 

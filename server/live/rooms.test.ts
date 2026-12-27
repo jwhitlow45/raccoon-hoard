@@ -308,9 +308,11 @@ describe("a room's stores", () => {
     const t = storing({ retryMs: 60, outcome: (ask) => (refusals-- > 0 ? { refused: "storage_full" } : { stored: 5, svs: new Map([...ask.docs].map((d) => [d, new Uint8Array([0])])) }) });
     const rm = await opened(t.r);
     t.r.accepted(rm, edit("a1", 1, { body: false }));
+    assert.deepEqual(t.r.refused(CAMPAIGN, PAGE), new Map(), "an edit no store refused yet");
     await wait(45);
     assert.equal(t.asks.length, 1);
     assert.deepEqual(t.told, [["unstored", "body", "storage_full"]]);
+    assert.deepEqual(t.r.refused(CAMPAIGN, PAGE), new Map([["body", "storage_full"]]), "what an open in edit mode is told");
     for (let n = 2; n <= 4; n++) t.r.accepted(rm, edit("a1", n, { body: true }));
     await wait(20);
     assert.equal(t.asks.length, 1, "no try at each edit, links or not");
@@ -323,6 +325,7 @@ describe("a room's stores", () => {
     assert.equal(t.asks.length, 3);
     assert.deepEqual(t.told.at(-1), ["stored", 5, ["body"], { "t-a1": 4 }]);
     assert.equal(t.r.unstoredOf(rm).size, 0);
+    assert.deepEqual(t.r.refused(CAMPAIGN, PAGE), new Map(), "nothing once a store wrote it");
     await t.r.stop();
   });
 
