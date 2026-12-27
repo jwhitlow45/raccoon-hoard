@@ -196,6 +196,7 @@ export class Holds {
   readonly #settler: Settler;
   readonly #recheck: Recheck;
   readonly #live: (campaign: string, page: string) => boolean;
+  readonly #storeRoom: (campaign: string, page: string) => Promise<void>;
   readonly #waitMs: number;
   /**
    * Each reserve's accounts holding room there, from the count until the
@@ -217,8 +218,9 @@ export class Holds {
 
   readonly #log: HoldsLog;
 
-  constructor(opts: { executors: Executors; settler: Settler; recheck: Recheck; log: HoldsLog; capacity?: HoldCapacity; waitMs?: number; live?: (campaign: string, page: string) => boolean }) {
+  constructor(opts: { executors: Executors; settler: Settler; recheck: Recheck; log: HoldsLog; capacity?: HoldCapacity; waitMs?: number; live?: (campaign: string, page: string) => boolean; storeRoom?: (campaign: string, page: string) => Promise<void> }) {
     this.#live = opts.live ?? (() => false);
+    this.#storeRoom = opts.storeRoom ?? (async () => undefined);
     this.#log = opts.log;
     this.#executors = opts.executors;
     this.#settler = opts.settler;
@@ -344,6 +346,16 @@ export class Holds {
    */
   live(campaign: string, page: string): boolean {
     return this.#live(liveKey(campaign), liveKey(page));
+  }
+
+  /**
+   * Stores the page's loaded room inside a save's hold, before the save writes, so what the room took reaches the page
+   * first and the save's recheck finds nothing of the room unstored (section 6, rule 3). Only a hold keeps every edit
+   * of the campaign out between this store and the save.
+   */
+  async storeRoom(campaign: string, page: string): Promise<void> {
+    if (holding.getStore()?.ended !== false) throw new Error("a room stored for a save outside its hold");
+    await this.#storeRoom(liveKey(campaign), liveKey(page));
   }
 
   /**

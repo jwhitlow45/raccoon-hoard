@@ -307,6 +307,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     recheck: (campaign, page, outcome) => checks.recheck(campaign, page, outcome),
     capacity: new HoldCapacity(opts.holds ?? {}),
     live: (campaign, page) => pages.live(campaign, page),
+    storeRoom: (campaign, page) => rooms.storeNow(campaign, page),
   });
   const live: Live = { registry, buffers, sockets, connections, executors, pages, rooms, rechecks: checks, holds, settler };
   lives.set(app, live);

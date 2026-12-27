@@ -21,7 +21,7 @@ import { LogCapture } from "../testing.ts";
 import { asOneRequest, workDoneInRequest } from "../auth/tx.ts";
 import { SYSTEM } from "./executor.ts";
 import { liveOf } from "./socket.ts";
-import { loadRoom, type RoomLog } from "./rooms.ts";
+import { drawClient, loadRoom, type RoomLog, type StoreFirst } from "./rooms.ts";
 import { boundedApply, ConflictsPastBound } from "./conflicts.ts";
 
 /**
@@ -1124,5 +1124,206 @@ describe("a room's stores, as the app wires them", () => {
     assert.equal(line.why, "guard");
     assert.ok((line.bytes as number) > 0);
     assert.deepEqual(unloadedLines(page), [], "a changed store is no unload");
+  });
+
+  test("a save that leaves every document's JSON as it was gives the room its revision, so the room's next store stores and resets no one (Appendix J, the room's guard)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const kept = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, body: doc(paragraph(text("Kept secret"))) });
+    const dm = await connect(w, w.dm);
+    const built = await answer(dm, dm.open(page));
+    const player = await connect(w, w.player);
+    await answer(player, player.open(page));
+    const room = liveOf(app).rooms.get(w.campaign, page);
+    const saved = await call(w, w.dm, "POST", `/pages/${page}/body`, { baseRev: built.rev, saveId: randomUUID(), doc: doc(paragraph(text("Harbor lights")), secret(kept, paragraph(text("Kept secret")))), deleted: [] });
+    assert.equal(saved.statusCode, 200, saved.body);
+    const rev = (await storedPage(page)).body_rev;
+    assert.ok(rev > (built.rev as number), "the save raised the revision");
+    assert.equal((await storedPage(page)).ydoc_id, (built.body as Doc).history, "and kept the body's history");
+    const [dmFrom, playerFrom] = [dm.messages.length, player.messages.length];
+    await edit(w, w.dm, page, "body", "Old ");
+    await until("the room's store", async () => (await storedPage(page)).body_rev > rev);
+    assert.ok(contentOf((await storedPage(page)).body_ydoc!.toString("base64")).includes("Old Harbor lights"));
+    await settled(dm);
+    await settled(player);
+    for (const [s, from] of [
+      [dm, dmFrom],
+      [player, playerFrom],
+    ] as const) {
+      assert.deepEqual(
+        s.messages.slice(from).filter((m) => m.t === "reset" || m.t === "closed"),
+        [],
+        "no reset and no close",
+      );
+    }
+    assert.ok(!log.entries().some((l) => l.msg === "room reset" && l.pageId === page), "the store's guard found no other revision");
+    assert.equal(liveOf(app).rooms.get(w.campaign, page), room, "the same room");
+  });
+
+  /**
+   * Three secrets of a page a DM's room holds, `moved` after the first block and `first` and `later` in that order after
+   * the second, then a save of `content` in place of their order, with every document's JSON kept, then an edit of the
+   * room's body and its store. Answers the secrets' order as stored after the save and after the store.
+   */
+  async function movedBySave(content: (ids: { moved: string; first: string; later: string }) => unknown[]): Promise<{ ids: { moved: string; first: string; later: string }; saved: string[]; stored: string[] }> {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights")), paragraph(text("Second"))) });
+    const ids = {
+      moved: await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, place: 0, body: doc(paragraph(text("Moved"))) }),
+      first: await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 2, place: 0, body: doc(paragraph(text("First"))) }),
+      later: await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 2, place: 1, body: doc(paragraph(text("Later"))) }),
+    };
+    const dm = await connect(w, w.dm);
+    const built = await answer(dm, dm.open(page));
+    const historiesOf = async () => [(await storedPage(page)).ydoc_id, ...[...(await storedSecrets(page)).values()].map((r) => r.ydoc_id).sort()];
+    const histories = await historiesOf();
+    const room = liveOf(app).rooms.get(w.campaign, page);
+    const order = async () => {
+      const { rows } = await owner.query<{ id: string }>("select id::text as id from page_secrets where page_id = $1 order by at, place", [page]);
+      return rows.map((r) => r.id);
+    };
+    const saved = await call(w, w.dm, "POST", `/pages/${page}/body`, { baseRev: built.rev, saveId: randomUUID(), doc: doc(...content(ids)), deleted: [] });
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.deepEqual(await historiesOf(), histories, "every history stays");
+    const afterSave = await order();
+    await until("the room loaded again", () => ![room, null].includes(liveOf(app).rooms.get(w.campaign, page)));
+    const rev = (await storedPage(page)).body_rev;
+    await edit(w, w.dm, page, "body", "Old ");
+    await until("the room's store", async () => (await storedPage(page)).body_rev > rev);
+    assert.ok(contentOf((await storedPage(page)).body_ydoc!.toString("base64")).includes("Old Harbor lights"));
+    return { ids, saved: afterSave, stored: await order() };
+  }
+
+  const keptSecret = (id: string, words: string) => secret(id, paragraph(text(words)));
+
+  test("a save that moves a secret keeps every history and loads the room again, so the room's next store keeps the move", async () => {
+    const { ids, saved, stored } = await movedBySave(({ moved, first, later }) => [paragraph(text("Harbor lights")), paragraph(text("Second")), keptSecret(first, "First"), keptSecret(later, "Later"), keptSecret(moved, "Moved")]);
+    assert.deepEqual(saved, [ids.first, ids.later, ids.moved]);
+    assert.deepEqual(stored, saved, "the room's store keeps the move");
+  });
+
+  test("a save that changes the order of two secrets beside one block keeps every history and loads the room again, so the room's next store keeps the order", async () => {
+    const { ids, saved, stored } = await movedBySave(({ moved, first, later }) => [paragraph(text("Harbor lights")), keptSecret(moved, "Moved"), paragraph(text("Second")), keptSecret(later, "Later"), keptSecret(first, "First")]);
+    assert.deepEqual(saved, [ids.moved, ids.later, ids.first]);
+    assert.deepEqual(stored, saved, "the room's store keeps the order");
+  });
+
+  test("a save's hold stores the room before the save writes, so the room's edit is stored, no writer loses it, and a save from the revision before answers page_changed (section 6, rule 3)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const dm = await connect(w, w.dm);
+    const built = await answer(dm, dm.open(page));
+    const from = dm.messages.length;
+    await edit(w, w.dm, page, "body", "Old ");
+    const saved = await call(w, w.dm, "POST", `/pages/${page}/body`, { baseRev: built.rev, saveId: randomUUID(), doc: doc(paragraph(text("Tide changed"))), deleted: [] });
+    const row = await storedPage(page);
+    assert.deepEqual([saved.statusCode, saved.json().error, saved.json().bodyRev], [409, "page_changed", row.body_rev], saved.body);
+    assert.equal(row.body_rev, (built.rev as number) + 1, "the room's store alone");
+    assert.ok(contentOf(row.body_ydoc!.toString("base64")).includes("Old Harbor lights"), "the room's edit is stored");
+    assert.equal(row.ydoc_id, (built.body as Doc).history);
+    await settled(dm);
+    const after = dm.messages.slice(from);
+    assert.deepEqual(
+      after.filter((m) => m.t === "closed" || m.t === "reset"),
+      [],
+      "no writer loses the edit",
+    );
+    assert.deepEqual(
+      after.filter((m) => m.t === "stored").map((m) => m.rev),
+      [row.body_rev],
+    );
+  });
+
+  /** A recheck of the whole campaign with no write before it, as a change of members, an audience or a role makes one. */
+  async function recheckCampaign(w: World): Promise<void> {
+    const live = liveOf(app);
+    const ran = await live.executors.run(w.campaign, SYSTEM, 0, () => live.pages.recheck(w.campaign, [...live.sockets].filter((s) => s.campaign === w.campaign), null));
+    assert.ok("value" in ran, JSON.stringify(ran));
+  }
+
+  const fillDmBudget = (w: World, bytes: number) => owner.query("update page_bytes set bytes = bytes + $2 where campaign_id = $1 and owner_id is null", [w.campaign, bytes]);
+  const FILL = 256 * 1024 * 1024;
+
+  test("a recheck with no write before it keeps a room holding a secret an edit moved that no store has written, as while its store is refused for room, and the room stores the move once there is room", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights")), paragraph(text("Second"))) });
+    const moved = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, body: doc(paragraph(text("Moved"))) });
+    const dm = await connect(w, w.dm);
+    await answer(dm, dm.open(page));
+    const live = liveOf(app);
+    const room = live.rooms.get(w.campaign, page)!;
+    await fillDmBudget(w, FILL);
+    const { rows } = await owner.query<{ at: string }>("select clock_timestamp()::text as at");
+    // The edit grows the body, so its store meets the full budget, and moves the secret after the second block, as an
+    // edit of the body moves a secret's anchor.
+    const ran = await live.executors.run(w.campaign, SYSTEM, 0, async () => {
+      ((room.body.ydoc.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "Old ");
+      room.secrets.get(moved)!.anchor = anchorsIn(room.body.ydoc, [{ id: moved, at: 2 }]).get(moved)!;
+      return live.rooms.accepted(room, { account: w.dm.account, tab: dm.tab!, n: 1, at: rows[0]!.at, docs: new Map([["body", { urgent: false }]]) });
+    });
+    assert.deepEqual(ran, { value: true });
+    assert.deepEqual(await dm.next("unstored"), { t: "unstored", page, doc: "body", why: "page_space" });
+    const from = dm.messages.length;
+    await recheckCampaign(w);
+    assert.equal(live.rooms.get(w.campaign, page), room, "the same room");
+    await fillDmBudget(w, -FILL);
+    await dm.next("stored", 15_000);
+    assert.equal((await storedSecrets(page)).get(moved)!.at, 2, "the room's store writes the move");
+    assert.ok(contentOf((await storedPage(page)).body_ydoc!.toString("base64")).includes("Old Harbor lights"));
+    await settled(dm);
+    assert.deepEqual(
+      dm.messages.slice(from).filter((m) => m.t === "closed" || m.t === "reset"),
+      [],
+      "no writer loses the edit",
+    );
+    assert.deepEqual(unloadedLines(page), []);
+  });
+
+  test("a recheck with no write before it keeps a room holding a secret an edit added that no store has written, as while its store is refused for room, and the room stores the secret under its history once there is room, after which it counts like any other", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const dm = await connect(w, w.dm);
+    await answer(dm, dm.open(page));
+    const live = liveOf(app);
+    const room = live.rooms.get(w.campaign, page)!;
+    await fillDmBudget(w, FILL);
+    const { rows } = await owner.query<{ at: string }>("select clock_timestamp()::text as at");
+    const [id, history] = [randomUUID(), randomUUID()];
+    const scratch = buildDocument(doc(paragraph(text("Kept on the device"))) as BodyJson, drawClient());
+    const first: StoreFirst = {
+      edit: { account: w.dm.account, tab: dm.tab!, n: 1, at: rows[0]!.at, docs: new Map([[id, { urgent: false }]]) },
+      scratches: new Map([[id, scratch]]),
+      places: new Map([[id, { anchor: anchorsIn(room.body.ydoc, [{ id, at: 1 }]).get(id)!, place: 0 }]]),
+      histories: new Map([[id, history]]),
+      took: new Set(),
+      handles: new Map(),
+      action: false,
+    };
+    // The take as the edit's wiring plays it for an added secret: the secret joins the room.
+    const take = () => void room.secrets.set(id, { ydoc: scratch, history, storedSv: new Uint8Array([0]), ...first.places.get(id)! });
+    const ran = await live.executors.run(w.campaign, w.dm.account, 0, () => live.rooms.storeFirst(room, first, take));
+    assert.deepEqual(ran, { value: { unstored: "page_space" } });
+    const from = dm.messages.length;
+    await recheckCampaign(w);
+    assert.equal(live.rooms.get(w.campaign, page), room, "the same room");
+    // A save of the same text, from a tab that never held the secret, raises the revision and moves no secret it lists.
+    const same = await call(w, w.dm, "POST", `/pages/${page}/body`, { baseRev: (await storedPage(page)).body_rev, saveId: randomUUID(), doc: doc(paragraph(text("Harbor lights"))), deleted: [] });
+    assert.equal(same.statusCode, 200, same.body);
+    assert.equal(live.rooms.get(w.campaign, page), room, "the same room after the save");
+    await fillDmBudget(w, -FILL);
+    await until("the retry's store", async () => (await storedSecrets(page)).has(id), 15_000);
+    assert.equal((await storedSecrets(page)).get(id)!.ydoc_id, history);
+    await settled(dm);
+    assert.deepEqual(
+      dm.messages.slice(from).filter((m) => m.t === "closed" || m.t === "reset"),
+      [],
+      "no writer loses the edit",
+    );
+    assert.deepEqual(unloadedLines(page), []);
+    // Written now, the secret counts like any other: a save that deletes it loads the room again without it.
+    const saved = await call(w, w.dm, "POST", `/pages/${page}/body`, { baseRev: (await storedPage(page)).body_rev, saveId: randomUUID(), doc: doc(paragraph(text("Harbor lights"))), deleted: [id] });
+    assert.equal(saved.statusCode, 200, saved.body);
+    await until("the room loaded again", () => ![room, null].includes(live.rooms.get(w.campaign, page)));
+    assert.ok(!live.rooms.get(w.campaign, page)!.secrets.has(id), "the save's deletion stands");
   });
 });

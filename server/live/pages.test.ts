@@ -546,7 +546,9 @@ describe("a room's unload and its page's subscriptions", () => {
     return { rooms, pages, lines, line, holder, loaded, edit, busy, loads: () => loads };
   }
 
-  const writes = (histories: LiveAccess["histories"]): LiveAccess => ({ edit: true, why: null, rev: 1, secrets: [{ id: "s1", anchor: "AA==" }], histories });
+  /** The anchor each load of the harness gives s1, at the body's start, so a writer's read places it where the room does. */
+  const S1_ANCHOR = Buffer.from(anchorsIn(buildDocument({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "load 1" }] }] }, 42), [{ id: "s1", at: 0 }]).get("s1")!).toString("base64");
+  const writes = (histories: LiveAccess["histories"]): LiveAccess => ({ edit: true, why: null, rev: 1, secrets: [{ id: "s1", anchor: S1_ANCHOR }], histories });
   const H1: LiveAccess["histories"] = { body: "h1", secrets: new Map([["s1", "h-s1"]]) };
 
   test("ends only the subscriptions holding a document whose changes went, one with an open queued without a word, and logs how many (M5D-ASTRA-33, M5D-OPUS-56)", async () => {
@@ -709,7 +711,7 @@ describe("a room's unload and its page's subscriptions", () => {
       const dm2 = t.holder("dm2", { body: "h1" }, "edit", "t2");
       const player = t.holder("p", { body: "h1", s1: "h-s1" }, "read", "t3");
       // The anchors their access gives, so a recheck sends none.
-      for (const s of [dm, player]) s.pages.get("p1")!.anchors.set("s1", "AA==");
+      for (const s of [dm, player]) s.pages.get("p1")!.anchors.set("s1", S1_ANCHOR);
       const room = await t.loaded();
       const word = { t: "unstored", page: "p1", doc: "s1", why: "page_space" };
 

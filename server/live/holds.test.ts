@@ -859,4 +859,18 @@ describe("a hold's recheck", () => {
     assert.equal(purge.value, "purged");
     assert.deepEqual(rechecks, [["c1", null, "known"]]);
   });
+
+  test("a save's store of its page's room runs only inside its hold, before the write (section 6, rule 3)", async () => {
+    const executors = new Executors();
+    const settler = { settle: async () => ({ outcome: "committed", terminated: false, tookMs: 0, asked: false }), follow: async () => null } as unknown as Settler;
+    const calls: string[] = [];
+    const holds = new Holds({ executors, settler, recheck: async () => undefined, log: { info: () => undefined, error: () => undefined }, storeRoom: async (campaign, page) => void calls.push(`store ${campaign} ${page}`) });
+    await assert.rejects(holds.storeRoom("c1", "p1"), /outside its hold/);
+    const answer = await holds.run(request(PAGE_NARROWS), "a", need(["c1"], "others", "p1"), async () => {
+      await holds.storeRoom("c1", "p1");
+      calls.push("write");
+      return "saved";
+    });
+    assert.deepEqual([answer, calls], ["saved", ["store c1 p1", "write"]]);
+  });
 });

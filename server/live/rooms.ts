@@ -6,7 +6,7 @@ import type { LiveDocState, UnstoredWhy } from "#shared/live/messages.ts";
 import { asOneRequest, CommitOutcomeUnknown } from "../auth/tx.ts";
 import { lockCampaignShared, withScope } from "../campaigns/scope.ts";
 import { projectDocuments, type StoredDocument } from "../pages/project.ts";
-import { anchorsIn, buildDocument, documentHolds } from "../pages/secrets.ts";
+import { anchorsIn, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { APPLY_CPU_MS, ApplyPastClock, boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
 import type { UnstoredHandle } from "./corrections.ts";
@@ -207,7 +207,8 @@ export type RoomTold = {
 /**
  * Why a room unloaded, as `live store unloaded` names it (Appendix D): the last try's refusal or `no_writer` when no
  * writer was left for its store (D-261222-19), its own timers, the shutdown, an archive or a trash, a write outside it
- * that gave one of its documents another history, or a recheck whose read failed or whose write's outcome stayed unknown.
+ * that gave one of its documents another history or moved a secret, or a recheck whose read failed or whose write's
+ * outcome stayed unknown.
  */
 export type UnloadWhy = UnstoredWhy | "no_writer" | "left" | "idle" | "shutdown" | "archived" | "trashed" | "rewritten" | "unknown";
 
@@ -285,6 +286,8 @@ type Held = {
   retryTimer: ReturnType<typeof setTimeout> | null;
   /** The secrets placed beside a block no store holds yet, whose stores wait for the body's (M5-ANCHOR-UNSTORED). */
   waiting: Set<string>;
+  /** The secrets edits added that no store has written, each taken unstored after a refusal for room, until a store writes or deletes it. */
+  unwritten: Set<string>;
 };
 
 /**
@@ -350,7 +353,7 @@ export class Rooms {
       return { refused: "busy" };
     }
     // Another load cannot have landed meanwhile: both run on the campaign's executor, one task at a time.
-    const fresh: Held = { room: loaded.room, left: null, idle: setTimeout(() => undefined, 0), rev: loaded.rev ?? 0, unstored: new Map(), marks: new Map(), retry: 0, retryTimer: null, waiting: new Set() };
+    const fresh: Held = { room: loaded.room, left: null, idle: setTimeout(() => undefined, 0), rev: loaded.rev ?? 0, unstored: new Map(), marks: new Map(), retry: 0, retryTimer: null, waiting: new Set(), unwritten: new Set() };
     clearTimeout(fresh.idle);
     fresh.idle = this.#idleTimer(fresh);
     this.#rooms.set(key(campaign, page), fresh);
@@ -516,6 +519,7 @@ export class Rooms {
         throw err;
       }
       for (const [handle, h] of first.handles) room.handles.set(handle, h);
+      for (const id of first.histories.keys()) held.unwritten.add(id);
       this.accepted(room, first.edit);
       this.#refused(held, docs, outcome.refused);
       this.#retry(held);
@@ -576,6 +580,46 @@ export class Rooms {
   }
 
   /**
+   * Stores every document the page's room holds unstored at once, in the
+   * task of the caller, which holds the campaign's executor: a save's hold,
+   * before the save writes (section 6, rule 3). A save that changes a
+   * document's JSON then unloads a room with nothing unstored, so it costs
+   * no writer a word. A room with nothing unstored stores nothing, and the
+   * save meets the revision it knew. A refused store keeps its changes for
+   * the room's retry, and one that finds another revision loads the room
+   * again first, as on a timer.
+   */
+  async storeNow(campaign: string, page: string): Promise<void> {
+    const held = this.#rooms.get(key(campaign, page));
+    if (held && held.unstored.size > 0) await this.#store(held, new Set(held.unstored.keys()));
+  }
+
+  /**
+   * The page's revision as a writer read it after a write outside the room
+   * that left each document's history as the room holds it, as a save that
+   * changes no document's JSON does. A save raises `body_rev` all the same,
+   * and the room's next store, guarding on the revision it loaded, would
+   * find another and reset every reader (Appendix J, the room's guard).
+   */
+  revised(campaign: string, page: string, rev: number): void {
+    const held = this.#rooms.get(key(campaign, page));
+    if (held) held.rev = rev;
+  }
+
+  /** The page's revision the room loaded, last stored or was given, null with no room loaded. */
+  revision(campaign: string, page: string): number | null {
+    return this.#rooms.get(key(campaign, page))?.rev ?? null;
+  }
+
+  /**
+   * The room's secrets that edits added and no store has written, as while their store is refused for room. No read of
+   * the page lists them, so a recheck leaves them out of what it compares, or each recheck would drop the room.
+   */
+  unwritten(campaign: string, page: string): ReadonlySet<string> {
+    return this.#rooms.get(key(campaign, page))?.unwritten ?? new Set();
+  }
+
+  /**
    * Shutdown: no load starts after, and every room goes on its campaign's
    * executor, one with nothing unstored too, so an edit whose task is
    * under way finishes first and what to store is decided after it. Each
@@ -614,6 +658,7 @@ export class Rooms {
     const u = held.unstored.get(doc);
     if (u?.timer) clearTimeout(u.timer);
     held.unstored.delete(doc);
+    held.unwritten.delete(doc);
   }
 
   /**
@@ -732,6 +777,7 @@ export class Rooms {
         if (sv === undefined || roomDoc === undefined) continue;
         roomDoc.storedSv = sv;
         held.unstored.delete(doc);
+        held.unwritten.delete(doc);
         written.set(doc, sv);
       }
       // The marks are read after the store, so they name only edits it took, because the store runs as a task on the
@@ -818,11 +864,31 @@ function isUnstoredWhy(why: string): why is UnstoredWhy {
   return why === "page_space" || why === "storage_full";
 }
 
-/** Whether a room's documents have the histories a viewer who reads every one of them now reads. */
-export function sameHistories(room: Room, now: { body: string | null; secrets: ReadonlyMap<string, string | null> }): boolean {
-  if (now.body !== room.body.history || now.secrets.size !== room.secrets.size) return false;
-  for (const [id, doc] of room.secrets) if (now.secrets.get(id) !== doc.history) return false;
+/**
+ * Whether a room's documents have the histories a viewer who reads every one of them now reads, leaving out each secret
+ * of `unwritten` the read does not list, since no store has written it.
+ */
+export function sameHistories(room: Room, now: { body: string | null; secrets: ReadonlyMap<string, string | null> }, unwritten: ReadonlySet<string> = new Set()): boolean {
+  if (now.body !== room.body.history) return false;
+  for (const [id, history] of now.secrets) if (room.secrets.get(id)?.history !== history) return false;
+  for (const id of room.secrets.keys()) if (!now.secrets.has(id) && !unwritten.has(id)) return false;
   return true;
+}
+
+/**
+ * Whether a room holds each secret where a writer's read of the page has it: every ID, by the order of its index in the
+ * room's body, its place and its ID, as the read orders them, and each with the anchor the read gives, leaving out each
+ * secret of `unwritten` the read does not list. A save that moves a secret or changes the order of two keeps every
+ * history, but not this, and the room's next store would write the old places back.
+ */
+export function samePlaces(room: Room, secrets: readonly { id: string; anchor: string }[], unwritten: ReadonlySet<string> = new Set()): boolean {
+  const listed = new Set(secrets.map((s) => s.id));
+  const held = [...room.secrets]
+    .filter(([id]) => listed.has(id) || !unwritten.has(id))
+    .map(([id, s]) => ({ id, anchor: s.anchor, place: s.place, at: indexIn(room.body.ydoc, s.anchor) ?? -1 }));
+  if (held.length !== secrets.length) return false;
+  held.sort((a, b) => a.at - b.at || a.place - b.place || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return held.every((h, i) => h.id === secrets[i]!.id && Buffer.from(h.anchor).toString("base64") === secrets[i]!.anchor);
 }
 
 /**

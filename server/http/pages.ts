@@ -218,7 +218,13 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
           }
         }
         const narrows = input.deleted.length > 0 ? "others" : null;
-        return await deps.holds.run(req, actor.account, { campaigns: [actor.campaign], page: pageId, narrows, record: input }, write);
+        return await deps.holds.run(req, actor.account, { campaigns: [actor.campaign], page: pageId, narrows, record: input }, async () => {
+          // The page's room stores first, so a save that changes a document's JSON, which unloads the room, loses no
+          // edit the room took, and a save from a revision before that store answers `409 page_changed` with its
+          // text kept (section 6, rule 3, D-261225-6).
+          await deps.holds.storeRoom(actor.campaign, pageId);
+          return write();
+        });
       } catch (err) {
         // An image the page cannot use answers `400 image_refused` from the save itself (server/pages/images.ts). The
         // check keeps every string storable, so a data error means one

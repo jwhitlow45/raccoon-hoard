@@ -10,7 +10,7 @@ import { projectDocuments, projectLive, projectLiveFacts, type LiveAccess, type 
 import { deliverPage, type OverloadLog, type SendBuffers, type Subscriber, type SubscriptionMessage } from "./deliver.ts";
 import type { Executors } from "./executor.ts";
 import type { Seat } from "./registry.ts";
-import { roomState, sameHistories, servesStored, storedState, type Have, type Loaded, type Room, type RoomDoc, type Rooms } from "./rooms.ts";
+import { roomState, sameHistories, samePlaces, servesStored, storedState, type Have, type Loaded, type Room, type RoomDoc, type Rooms } from "./rooms.ts";
 
 /**
  * Pages opened over the socket (docs/design/m5-coediting.md, sections 1,
@@ -567,10 +567,10 @@ export class LivePages {
    * Each room of the campaign, or of the page, read again under the scope of a writer with the page open in edit mode,
    * or with none its loader's: a room whose documents a write outside it gave another history, as a save or the hide's
    * rewrite does, unloads, and while that writer still writes the page loads again from what is stored, under its
-   * scope (section 6, rule 3, D-261225-6). Answers each load by page, whose `reset`s `#apply()` sends each
-   * subscription only after its viewer's access is read again, and only for the documents that access still lists, so
-   * a write that took a document from a viewer never sends that viewer its new text first (ROOMS-OPUS-3,
-   * ROOMS-FABLE-2). A trash or an archive unloads the room, an event every writer sees (D-261222-30). A room whose
+   * scope (section 6, rule 3, D-261225-6), as does one a save moved a secret of. A room whose histories and secrets'
+   * places all stay takes the page's revision the writer read, and one whose histories stay at its own revision stays. Answers each load by page, whose `reset`s `#apply()` sends each subscription only after its viewer's access
+   * is read again, and only for the documents that access still lists, so a write that took a document from a viewer
+   * never sends that viewer its new text first (ROOMS-OPUS-3, ROOMS-FABLE-2). A trash or an archive unloads the room, an event every writer sees (D-261222-30). A room whose
    * writers no longer write the page or no longer read it, as after a demotion, a hide or a **Delete now**, stays, so
    * its edits store on its timers under a writer who still writes it, or go at its last store with none left
    * (D-261222-13, D-261222-19). A load that fails leaves the room unloaded, and the subscriptions whose documents no
@@ -587,7 +587,22 @@ export class LivePages {
       }
       // A writer's read lists every document, so its histories show any write outside the room. With no writer left, no
       // store can write the room's changes over such a write, and the documents the read lists are the ones to compare.
-      if (now.edit ? sameHistories(room, now.histories) : servesStored(room, now.histories)) continue;
+      // A secret an edit added that no store has written is in no read, and while its store is refused for room every
+      // recheck, as after a change of members, would drop the room, so both comparisons leave it out.
+      const unwritten = this.#d.rooms.unwritten(campaign, room.page);
+      // A write outside the room that keeps every history raises the revision all the same, and the room knows its own,
+      // so the secrets' places count only at another revision: at the room's own, a place an edit moved and no store
+      // has written yet is the room's, not a write outside it.
+      const own = now.rev === this.#d.rooms.revision(campaign, room.page);
+      if (now.edit && sameHistories(room, now.histories, unwritten) && (own || samePlaces(room, now.secrets, unwritten))) {
+        // A write that left every document's JSON and every secret's place as they were, as a save of the same text,
+        // raised the revision all the same, which the room's next store guards on (Appendix J, the room's guard). A
+        // save that moved a secret keeps every history, and the room loads again below, or its next store would put
+        // the secret back.
+        if (!own && now.rev !== null) this.#d.rooms.revised(campaign, room.page, now.rev);
+        continue;
+      }
+      if (!now.edit && servesStored(room, now.histories)) continue;
       this.#d.rooms.unload(campaign, room.page, "rewritten");
       if (!now.edit) continue;
       let loaded: Loaded;
