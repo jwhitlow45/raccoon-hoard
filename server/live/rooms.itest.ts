@@ -1503,4 +1503,74 @@ describe("a room's stores, as the app wires them", () => {
       assert.deepEqual(changes(s, at), [], "no one is sent the stored place back");
     }
   });
+
+  test("a loaded room gives each viewer a secret whose stored anchor resolves nowhere in the body at the index stored with it, in the page's stored order", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights")), paragraph(text("Second"))) });
+    const kept = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, body: doc(paragraph(text("Kept"))) });
+    const damaged = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 2, body: doc(paragraph(text("Damaged"))) });
+    const dm = await connect(w, w.dm);
+    await answer(dm, dm.open(page));
+    const live = liveOf(app);
+    // The first load built the body and wrote each anchor from its index. The next load keeps the stored state, so it
+    // takes the anchor written here, which no write of the app leaves, as it is.
+    await live.executors.run(w.campaign, SYSTEM, 0, async () => live.rooms.unload(w.campaign, page, "left"));
+    await owner.query("update page_secrets set anchor = '\\x01', at = 0 where page_id = $1 and id = $2", [page, damaged]);
+    const other = await connect(w, await secondDm(w));
+    await answer(other, other.open(page));
+    assert.ok(live.rooms.get(w.campaign, page) !== null, "the second DM's open loaded the room again");
+    const stored = await storedSecrets(page);
+    const placed = [[damaged, "AQ=="], [kept, stored.get(kept)!.anchor.toString("base64")]];
+    assert.deepEqual(secretsOpened(other.messages.find((m) => m.t === "opened" && m.page === page)!), placed);
+    const player = await connect(w, w.player);
+    assert.deepEqual(secretsOpened(await answer(player, player.open(page))), placed);
+  });
+
+  /** Moves a secret outside the room as a save writes a move: its index, its place and the anchor for that index in the stored body. */
+  async function moveOutside(page: string, id: string, at: number): Promise<string> {
+    const body = new Y.Doc();
+    Y.applyUpdate(body, (await storedPage(page)).body_ydoc!);
+    const anchor = Buffer.from(anchorsIn(body, [{ id, at }]).get(id)!);
+    await owner.query("update page_secrets set at = $3, place = 0, anchor = $4 where page_id = $1 and id = $2", [page, id, at, anchor]);
+    return anchor.toString("base64");
+  }
+
+  /** A page the party reads with two secrets the party reads and one only the DMs read, its room loaded by the DM's open. */
+  async function threeSecrets(w: World) {
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights")), paragraph(text("Second"))) });
+    const first = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, body: doc(paragraph(text("First"))) });
+    const moved = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 2, body: doc(paragraph(text("Moved"))) });
+    const hidden = await insertSecret(owner, { campaign: w.campaign, page, audience: "dms", at: 2, place: 1, body: doc(paragraph(text("Only the DMs"))) });
+    const dm = await connect(w, w.dm);
+    await answer(dm, dm.open(page));
+    const room = liveOf(app).rooms.get(w.campaign, page)!;
+    assert.ok(room !== null);
+    return { page, first, moved, hidden, dm, room };
+  }
+
+  test("an open of a page whose room a write outside it, which no recheck has followed yet, left with another order of the secrets its viewer reads rechecks the page and answers busy, and the next open takes the stored order (ROOMS-OPUS-2, STORE-OPUS-2)", async () => {
+    const w = await world();
+    const { page, first, moved, room } = await threeSecrets(w);
+    const anchor = await moveOutside(page, moved, 0);
+    const player = await connect(w, w.player);
+    const closed = await answer(player, player.open(page));
+    assert.deepEqual([closed.t, closed.why], ["closed", "busy"]);
+    assert.ok(![room, null].includes(liveOf(app).rooms.get(w.campaign, page)), "the recheck loaded the room again under the DM");
+    const stored = await storedSecrets(page);
+    assert.deepEqual(secretsOpened(await answer(player, player.open(page))), [
+      [moved, anchor],
+      [first, stored.get(first)!.anchor.toString("base64")],
+    ]);
+  });
+
+  test("a move outside the room of a secret an open's viewer may not read decides nothing for that open: it opens at once from the room, and hears nothing of it", async () => {
+    const w = await world();
+    const { page, first, moved, hidden, room } = await threeSecrets(w);
+    await moveOutside(page, hidden, 0);
+    const player = await connect(w, w.player);
+    const opened = await answer(player, player.open(page));
+    assert.equal(opened.t, "opened", "no busy");
+    assert.equal(liveOf(app).rooms.get(w.campaign, page), room, "and no recheck");
+    assert.deepEqual(secretsOpened(opened).map(([id]) => id), [first, moved]);
+  });
 });

@@ -11,7 +11,7 @@ import { indexIn } from "../pages/secrets.ts";
 import { deliverPage, type OverloadLog, type SendBuffers, type Subscriber, type SubscriptionMessage } from "./deliver.ts";
 import type { Executors } from "./executor.ts";
 import type { Seat } from "./registry.ts";
-import { roomState, sameAsStored, servesStored, storedState, type Have, type Loaded, type Room, type RoomDoc, type Rooms } from "./rooms.ts";
+import { listedAsStored, roomState, sameAsStored, storedState, type Have, type Loaded, type Room, type RoomDoc, type Rooms, type StoredPage } from "./rooms.ts";
 
 /**
  * Pages opened over the socket (docs/design/m5-coediting.md, sections 1,
@@ -388,9 +388,10 @@ export class LivePages {
    * nothing. A page a write still followed covers answers `busy` after the read, and only with access, so it names no
    * page its viewer cannot read (D-261225-2). A writer's open loads the page's room, in the same task, and a reader's
    * takes the room's documents when one is loaded and the stored ones, read with its access, otherwise. A room loaded
-   * before the open whose histories are not those the open's own read gives as stored, for the documents its viewer
-   * reads, as a write no recheck has followed yet leaves it, has the page rechecked in the same task, and the open
-   * answers `busy`, so its tab opens the page again from the room as the recheck left it (ROOMS-OPUS-2, ROOMS-FABLE-1).
+   * before the open whose histories, or whose secrets' anchors and order, are not those the open's own read gives as
+   * stored, for the documents its viewer reads, as a write no recheck has followed yet leaves it, has the page
+   * rechecked in the same task, and the open answers `busy`, so its tab opens the page again from the room as the
+   * recheck left it (ROOMS-OPUS-2, ROOMS-FABLE-1).
    */
   async #join(s: PageSocket, page: string, preview: string | null, o: number, have: Readonly<Record<string, Have>>, latest: () => boolean): Promise<void> {
     if (s.closing || s.seat.ended || !latest()) return;
@@ -429,7 +430,7 @@ export class LivePages {
     }
     let room: Room | null = this.#d.rooms.get(s.campaign, page);
     const onDisk = this.#d.rooms.stored(s.campaign, page);
-    if (room !== null && onDisk !== null && !servesStored(onDisk, access.histories)) {
+    if (room !== null && onDisk !== null && !listedAsStored(onDisk, access)) {
       try {
         await this.recheck(s.campaign, this.#d.socketsOf(s.campaign), page);
       } catch (err) {
@@ -511,7 +512,7 @@ export class LivePages {
     // A body with no state takes no anchors: after a hide's rewrite with no room held, or under a state marked −1, a save
     // makes every anchor again in a build, and a reader would meet other bytes for a secret no one changed.
     const anchored = body.state !== null;
-    const given = secretsOf(room, this.#d.rooms.unwritten(s.campaign, page), access);
+    const given = secretsOf(room, this.#d.rooms.stored(s.campaign, page), this.#d.rooms.unwritten(s.campaign, page), access);
     const secrets: LiveSecretDoc[] = given.map((x) => ({ id: x.id, ...(anchored ? { anchor: x.anchor } : {}), ...docState(room, stored, x.id, have[x.id], writer) }));
     const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: secrets.map((x) => x.id), anchors: new Map(), bodyState: anchored, docs: new Map(), facts: factsDigest(facts) };
     if (anchored) for (const x of given) sub.anchors.set(x.id, x.anchor);
@@ -591,7 +592,8 @@ export class LivePages {
         continue;
       }
       // A writer's read lists every document, so it shows any write outside the room. With no writer left, no store can
-      // write the room's changes over such a write, and the documents the read lists are the ones to compare.
+      // write the room's changes over such a write, and the documents the read lists, with their anchors and order, are
+      // the ones to compare.
       const onDisk = this.#d.rooms.stored(campaign, room.page);
       if (onDisk === null) continue;
       if (now.edit && sameAsStored(onDisk, now)) {
@@ -602,7 +604,7 @@ export class LivePages {
         if (now.rev !== null) this.#d.rooms.revised(campaign, room.page, now.rev);
         continue;
       }
-      if (!now.edit && servesStored(onDisk, now.histories)) continue;
+      if (!now.edit && listedAsStored(onDisk, now)) continue;
       this.#d.rooms.unload(campaign, room.page, "rewritten");
       if (!now.edit) continue;
       let loaded: Loaded;
@@ -665,7 +667,7 @@ export class LivePages {
     const given = new Map<string, readonly LiveSecret[]>();
     const givenOf = (page: string, access: LiveAccess): readonly LiveSecret[] => {
       let list = given.get(page);
-      if (list === undefined) given.set(page, (list = secretsOf(this.#d.rooms.get(campaign, page), this.#d.rooms.unwritten(campaign, page), access)));
+      if (list === undefined) given.set(page, (list = secretsOf(this.#d.rooms.get(campaign, page), this.#d.rooms.stored(campaign, page), this.#d.rooms.unwritten(campaign, page), access)));
       return list;
     };
     // Facts are read in the same transaction for each page whose mode, reason or secrets changed for any of the viewer's
@@ -896,15 +898,17 @@ function docState(room: Room | null, stored: StoredDocuments | null, doc: string
  * STORE-FABLE-9). Its stored access decides which. While the page's room is loaded, their order and anchors are the
  * room's, for every viewer, so a move the room took that no store has written yet stays with each reader of the
  * secret, and a recheck never sends the stored place back over the one relayed. A secret no store has written, which
- * no stored audience names yet, goes only to a viewer who writes the page.
+ * no stored audience names yet, goes only to a viewer who writes the page. An anchor that resolves nowhere in the
+ * room's body sorts by the index stored with it, as the page's stored order does. Only damaged data leaves one, since
+ * every write takes a secret's anchor from the stored body.
  */
-function secretsOf(room: Room | null, unwritten: ReadonlySet<string>, access: LiveAccess): readonly LiveSecret[] {
+function secretsOf(room: Room | null, stored: StoredPage | null, unwritten: ReadonlySet<string>, access: LiveAccess): readonly LiveSecret[] {
   if (room === null) return access.secrets;
   const reads = new Set(access.secrets.map((x) => x.id));
   if (access.edit) for (const id of unwritten) reads.add(id);
   const held = [...room.secrets]
     .filter(([id]) => reads.has(id))
-    .map(([id, x]) => ({ id, anchor: x.anchor, at: indexIn(room.body.ydoc, x.anchor) ?? Number.MAX_SAFE_INTEGER, place: x.place }))
+    .map(([id, x]) => ({ id, anchor: x.anchor, at: indexIn(room.body.ydoc, x.anchor) ?? stored?.secrets.get(id)?.at ?? Number.MAX_SAFE_INTEGER, place: x.place }))
     .sort((a, b) => a.at - b.at || a.place - b.place || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   // One the read lists that the room lacks, which only a write outside the room leaves and its recheck follows, keeps
   // its stored place.

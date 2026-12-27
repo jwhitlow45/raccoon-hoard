@@ -5,6 +5,7 @@ import { after, before, test } from "node:test";
 import fc from "fast-check";
 import type { FastifyInstance } from "fastify";
 import type pg from "pg";
+import * as Y from "yjs";
 import { runSettings } from "#core/testing/property.ts";
 import { CLOSE } from "#shared/live/limits.ts";
 import type { LiveFacts, ModeWhy } from "#shared/live/messages.ts";
@@ -16,6 +17,7 @@ import { asShown } from "../fixtures/asShown.ts";
 import { insertSession, liveConfig, openSocket, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
 import { freshIp, insertAccount, insertImage, insertPage, insertUse, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { projectImages, projectLabels, projectLinks } from "../pages/project.ts";
+import { anchorsIn } from "../pages/secrets.ts";
 import { LogCapture } from "../testing.ts";
 import { docsOf, editorJson, jsonOf } from "../fixtures/liveStates.ts";
 import { liveOf } from "./socket.ts";
@@ -517,11 +519,25 @@ async function seedRun(shape: Shape<typeof worldShape>): Promise<Run> {
   return { m, sessions, clients };
 }
 
-/** A secret as the owner, with an anchor of its own, so an anchor sent for another secret fails. */
+/**
+ * The anchor a write of the app gives a secret at block `at`: the one for that index in the page's stored body state.
+ * With no state, a room's load builds the body and each anchor again from its index, so until then the secret takes
+ * an anchor of its own, and an anchor sent for another secret fails.
+ */
+async function anchorFor(page: PageModel, id: string, at: number): Promise<Buffer> {
+  const { rows } = await owner.query<{ state: Buffer | null }>("select body_ydoc as state from pages where id = $1", [page.id]);
+  const state = rows[0]?.state ?? null;
+  if (state === null) return randomBytes(6);
+  const body = new Y.Doc();
+  Y.applyUpdate(body, state);
+  return Buffer.from(anchorsIn(body, [{ id, at }]).get(id)!);
+}
+
+/** A secret as the owner, with the anchor a write of the app gives it. */
 async function addSecret(m: Model, page: PageModel, s: Shape<typeof secretShape>): Promise<void> {
   const { audience, readers } = audienceOf(m, s.item);
   const id = randomUUID();
-  const anchor = randomBytes(6);
+  const anchor = await anchorFor(page, id, s.at);
   const body = wordsDoc(`The secret ${id}`);
   await owner.query("insert into page_secrets (campaign_id, page_id, id, audience, readers, body, anchor, at, place) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [
     m.campaign,
@@ -793,8 +809,10 @@ async function changeAsOwner(m: Model, change: Shape<typeof sqlShape>, departed:
     case "move": {
       const found = pick(liveSecrets(m), change.secret);
       if (!found) return false;
-      await owner.query("update page_secrets set at = $3, place = $4 where page_id = $1 and id = $2", [found.page.id, found.secret.id, change.at, change.place]);
-      Object.assign(found.secret, { at: change.at, place: change.place });
+      // As a save moves a secret: its index and place, with the anchor for that index.
+      const anchor = await anchorFor(found.page, found.secret.id, change.at);
+      await owner.query("update page_secrets set at = $3, place = $4, anchor = $5 where page_id = $1 and id = $2", [found.page.id, found.secret.id, change.at, change.place, anchor]);
+      Object.assign(found.secret, { at: change.at, place: change.place, anchor: anchor.toString("base64") });
       return true;
     }
     case "role": {

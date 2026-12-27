@@ -1161,9 +1161,24 @@ function shares(a: ReadonlySet<string> | undefined, b: ReadonlySet<string>): boo
  * the room shows here, as a save that moves a secret or changes the order of two, which keeps every history, while a
  * secret an edit added or moved that no store has written is in neither (STORE-FABLE-6).
  */
-export function sameAsStored(stored: StoredPage, now: { histories: { body: string | null; secrets: ReadonlyMap<string, string | null> }; secrets: readonly { id: string; anchor: string }[] }): boolean {
-  if (!servesStored(stored, now.histories) || now.histories.secrets.size !== stored.histories.size - (stored.histories.has("body") ? 1 : 0)) return false;
-  const held = [...stored.secrets].sort(([a, x], [b, y]) => x.at - y.at || x.place - y.place || (a < b ? -1 : a > b ? 1 : 0));
+export function sameAsStored(stored: StoredPage, now: StoredRead): boolean {
+  return now.histories.secrets.size === stored.histories.size - (stored.histories.has("body") ? 1 : 0) && now.secrets.length === stored.secrets.size && listedAsStored(stored, now);
+}
+
+/** A viewer's read of the page: the histories and the secrets, each with its anchor, in page order, of what it lists. */
+type StoredRead = { histories: { body: string | null; secrets: ReadonlyMap<string, string | null> }; secrets: readonly { id: string; anchor: string }[] };
+
+/**
+ * Whether a viewer's read finds the documents it lists as the room last loaded or stored them: each under the same
+ * history, and each secret it lists with the same anchor, in the same order among themselves. A room serves every
+ * viewer its own order and anchors (STORE-OPUS-2), so a write outside it that only moves a secret or changes the order
+ * of two, which keeps every history, must show here too. A secret the read does not list decides nothing, so no viewer
+ * learns from what follows that a secret it cannot read moved.
+ */
+export function listedAsStored(stored: StoredPage, now: StoredRead): boolean {
+  if (!servesStored(stored, now.histories)) return false;
+  const listed = new Set(now.secrets.map((x) => x.id));
+  const held = [...stored.secrets].filter(([id]) => listed.has(id)).sort(([a, x], [b, y]) => x.at - y.at || x.place - y.place || (a < b ? -1 : a > b ? 1 : 0));
   if (held.length !== now.secrets.length) return false;
   return held.every(([id, s], i) => id === now.secrets[i]!.id && Buffer.from(s.anchor).toString("base64") === now.secrets[i]!.anchor);
 }
