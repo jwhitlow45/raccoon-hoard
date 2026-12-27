@@ -445,8 +445,11 @@ export class Rooms {
    * the block the anchor names. Stored then, the secret's anchor would
    * resolve nowhere in what is stored once the room unloads with the body's
    * changes. Null when the anchor resolves in what is stored, or when the
-   * body's store only waits for its timer, which the secret's store then
-   * waits for.
+   * body's store only waits for its timer, which a timed store of the
+   * secret then waits for. For an edit stored first that state is a fault:
+   * every edit that adds a top-level block of the body is stored first, so
+   * no block the edit's secret is placed beside waits for the body's timer,
+   * and the store would throw on an anchor the body it leaves lacks.
    */
   anchorRefused(room: Room, anchor: Uint8Array): UnstoredWhy | null {
     const held = this.#rooms.get(key(room.campaign, room.page));
@@ -661,12 +664,15 @@ export class Rooms {
    * before the save writes (section 6, rule 3). A save that changes a
    * document's JSON then unloads a room with nothing unstored, so it costs
    * no writer a word. A room with nothing unstored stores nothing, and the
-   * save meets the revision it knew. A refused store keeps its changes for
-   * the room's retry, and one that finds another revision loads the room
-   * again first, as on a timer. A room with something to store asks
-   * `unless` first and stores nothing when it answers true, as for a save
-   * already applied, sent again after its answer was lost, whose revision
-   * and save ID the store would replace (STORE-OPUS-8, STORE-FABLE-7).
+   * save meets the revision it knew. A store that finds another revision
+   * loads the room again first, as on a timer. A store refused or one that
+   * threw keeps its changes for the room's retry, and the save goes on, so
+   * a save that changes a document's JSON then unloads the room, whose
+   * holders of what it held unstored close `busy`. A room with something
+   * to store asks `unless` first and stores nothing when it answers true,
+   * as for a save already applied, sent again after its answer was lost,
+   * whose revision and save ID the store would replace (STORE-OPUS-8,
+   * STORE-FABLE-7).
    */
   async storeNow(campaign: string, page: string, unless: () => Promise<boolean> = async () => false): Promise<void> {
     const held = this.#rooms.get(key(campaign, page));
@@ -1130,6 +1136,9 @@ function key(campaign: string, page: string): string {
 /**
  * Whether an anchor resolves in the body's stored state: it names the
  * body's start, or a block that state holds, by the stored state vector.
+ * It holds for an anchor the room placed, which always decodes, and throws
+ * on bytes that are no relative position, which only a test's fixture
+ * gives, where `indexIn()` reads them as resolving nowhere.
  */
 export function anchorStored(body: RoomDoc, anchor: Uint8Array): boolean {
   const item = Y.decodeRelativePosition(anchor).item;
