@@ -441,6 +441,16 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
     room.secrets.set(made.id, { ydoc: made.first.scratches.get(made.id)!, history: made.history, storedSv: new Uint8Array([0]), ...made.first.places.get(made.id)! });
   };
 
+  /** The take as the edit door plays it: each secret the edit adds joins the room, each it deletes goes, and each it keeps stands where the edit put it. */
+  const taking = (room: Room, first: StoreFirst) => () => {
+    for (const id of [...room.secrets.keys()]) if (!first.places.has(id)) room.secrets.delete(id);
+    for (const [id, p] of first.places) {
+      const s = room.secrets.get(id);
+      if (s !== undefined) Object.assign(s, p);
+      else room.secrets.set(id, { ydoc: first.scratches.get(id)!, history: first.histories.get(id)!, storedSv: new Uint8Array([0]), ...p });
+    }
+  };
+
   async function pageRow(page: string) {
     const { rows } = await owner.query<{ body: BodyJson; body_rev: number; secret_rev: number | null }>("select body, body_rev, secret_rev from pages where id = $1", [page]);
     return rows[0]!;
@@ -872,6 +882,49 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
         [id, doc(paragraph(text("New "), mention(handle, "Lantern")))],
       ]);
       assert.deepEqual(await linksOf(page), [{ id: handle, label: "Lantern", target: lantern, secret: id, detached: false }]);
+      await w.rooms.stop();
+    });
+
+    test("an edit stored first that moves the secret it was pasted into writes the secret it was cut from in the same store (STORE-OPUS-14)", async () => {
+      const asks: string[][] = [];
+      const w = roomsOver(
+        async (ask, real) => {
+          asks.push([...ask.docs]);
+          return real(ask);
+        },
+        { retryMs: 60_000 },
+      );
+      const { dm, campaign, lantern, page, handle, from, to, room } = await cut(true, w);
+      const pastedAt = await now();
+      const id = randomUUID();
+      const first: StoreFirst = {
+        edit: { account: dm, tab: "t1", n: 3, at: await now(), docs: new Map([[id, { urgent: false }], [to!, { urgent: false }]]) },
+        scratches: new Map([[id, buildDocument(doc(paragraph(text("New"))), drawClient())]]),
+        // The secret holding the mention moves before the one it was cut from.
+        places: new Map([
+          [to!, { anchor: room.secrets.get(to!)!.anchor, place: 0 }],
+          [from, { anchor: room.secrets.get(from)!.anchor, place: 1 }],
+          [id, { anchor: anchorsIn(room.body.ydoc, [{ id, at: 1 }]).get(id)!, place: 2 }],
+        ]),
+        histories: new Map([[id, randomUUID()]]),
+        took: new Set(),
+        handles: new Map(),
+        action: false,
+      };
+      const ran = await w.executors.run(campaign, dm, 0, async () => {
+        (fragmentOf(room.secrets.get(to!)!.ydoc).get(0) as Y.XmlElement).insert(1, [mentionNode(handle, "Lantern")]);
+        assert.ok(w.rooms.accepted(room, { account: dm, tab: "t1", n: 2, at: pastedAt, docs: new Map([[to!, { urgent: false }]]) }));
+        return w.rooms.storeFirst(room, first, taking(room, first));
+      });
+      assert.ok("value" in ran && "stored" in ran.value, JSON.stringify(ran));
+      assert.deepEqual(asks.map((a) => new Set(a)), [new Set([id, to, from])]);
+      assert.equal(w.rooms.unstoredOf(room).size, 0);
+      assert.deepEqual((await secretRows(page)).map((r) => [r.id, r.body]), [
+        [to, doc(paragraph(text("To "), mention(handle, "Lantern")))],
+        [from, doc(paragraph(text("From ")))],
+        [id, doc(paragraph(text("New")))],
+      ]);
+      assert.deepEqual(await linksOf(page), [{ id: handle, label: "Lantern", target: lantern, secret: to, detached: false }]);
       await w.rooms.stop();
     });
   });
@@ -1548,6 +1601,78 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
         );
         assert.deepEqual(await loadedOrder(campaign, dm, page), [b, a, n], label);
       }
+    });
+  });
+
+  describe("the secrets an edit stored first moves (STORE-OPUS-14, STORE-FABLE-14)", () => {
+    async function rowOf(id: string) {
+      const { rows } = await owner.query<{ at: number; place: number; body: BodyJson; updated: string }>("select at, place, body, updated_at::text as updated from page_secrets where id = $1", [id]);
+      return rows[0];
+    }
+
+    /** An edit that moves `moved` to the body's block at `to` and adds a secret at `add`, or deletes `gone`, the body left. */
+    async function moving(room: Room, account: string, moved: string, to: number, also: { add: number } | { gone: string }): Promise<StoreFirst> {
+      const places = new Map([...room.secrets].map(([id, s]) => [id, { anchor: s.anchor, place: s.place }]));
+      places.set(moved, { anchor: anchorsIn(room.body.ydoc, [{ id: moved, at: to }]).get(moved)!, place: 0 });
+      const at = await now();
+      if ("gone" in also) {
+        places.delete(also.gone);
+        return { edit: { account, tab: "t1", n: 2, at, docs: new Map([[moved, { urgent: false }]]) }, scratches: new Map(), places, histories: new Map(), took: new Set(), handles: new Map(), action: true };
+      }
+      const id = randomUUID();
+      places.set(id, { anchor: anchorsIn(room.body.ydoc, [{ id, at: also.add }]).get(id)!, place: 0 });
+      return {
+        edit: { account, tab: "t1", n: 2, at, docs: new Map([[id, { urgent: false }], [moved, { urgent: false }]]) },
+        scratches: new Map([[id, buildDocument(doc(paragraph(text("New"))), drawClient())]]),
+        places,
+        histories: new Map([[id, randomUUID()]]),
+        took: new Set(),
+        handles: new Map(),
+        action: false,
+      };
+    }
+
+    test("an add or a Delete secret that moves another secret writes the move with the edit's time, which an unload and a load keep", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      for (const kind of ["add", "delete"] as const) {
+        const w = roomsOver((ask, real) => real(ask), { retryMs: 60_000 });
+        const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights")), paragraph(text("Second"))) });
+        const moved = await insertSecret(owner, { campaign, page, at: 1, place: 0, body: doc(paragraph(text("Moved"))) });
+        const gone = await insertSecret(owner, { campaign, page, at: 1, place: 1, body: doc(paragraph(text("Gone"))) });
+        const room = await opened(w.rooms, campaign, dm, page);
+        const first = await moving(room, dm, moved, 2, kind === "add" ? { add: 1 } : { gone });
+        const ran = await w.executors.run(campaign, dm, 0, () => w.rooms.storeFirst(room, first, taking(room, first)));
+        assert.ok("value" in ran && "stored" in ran.value, `${kind}: ${JSON.stringify(ran)}`);
+        const row = (await rowOf(moved))!;
+        assert.deepEqual([row.at, row.updated], [2, first.edit.at], `${kind}: the edit's store wrote the move with the edit's time`);
+        assert.equal(w.rooms.unstoredOf(room).size, 0, `${kind}: nothing waits`);
+        await w.rooms.stop();
+        const loaded = await load(campaign, dm, page);
+        assert.equal(indexIn(loaded.body.ydoc, loaded.secrets.get(moved)!.anchor), 2, `${kind}: a load gives the move`);
+        assert.equal(loaded.secrets.has(gone), kind === "add", kind);
+      }
+    });
+
+    test("a moved secret's older change no store took goes in the edit's store with the move, at the edit's time, and nothing of it waits", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      const w = roomsOver((ask, real) => real(ask), { retryMs: 60_000 });
+      const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights")), paragraph(text("Second"))) });
+      const moved = await insertSecret(owner, { campaign, page, at: 1, place: 0, body: doc(paragraph(text("Moved"))) });
+      const room = await opened(w.rooms, campaign, dm, page);
+      const typedAt = await now();
+      const first = await moving(room, dm, moved, 2, { add: 1 });
+      const ran = await w.executors.run(campaign, dm, 0, async () => {
+        firstText(room.secrets.get(moved)!.ydoc).insert(0, "Typed ");
+        assert.ok(w.rooms.accepted(room, { account: dm, tab: "t1", n: 1, at: typedAt, docs: new Map([[moved, { urgent: false }]]) }));
+        return w.rooms.storeFirst(room, first, taking(room, first));
+      });
+      assert.ok("value" in ran && "stored" in ran.value, JSON.stringify(ran));
+      const row = (await rowOf(moved))!;
+      assert.deepEqual([row.at, row.body, row.updated], [2, doc(paragraph(text("Typed Moved"))), first.edit.at]);
+      assert.equal(w.rooms.unstoredOf(room).size, 0, "its own timer ends");
+      await w.rooms.stop();
     });
   });
 

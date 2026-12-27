@@ -139,9 +139,10 @@ export type StoreAsk = { room: Room; rev: number; docs: ReadonlySet<string>; tim
  * An edit the room stores before it takes it (section 5.5, Appendix L
  * step 8): a secret action (D-261222-17), another edit with an `add`, or
  * one that adds or removes a top-level block of the body (D-261222-24).
- * Its store writes the edit's scratches in place of the room's documents
- * and nothing else of the room, so each document the edit leaves keeps
- * its own timer.
+ * Its store writes the edit's scratches in place of the room's documents,
+ * each secret the edit moves as the room holds it, and each secret that
+ * joins them for a handle it shares with one (`#join()`), and nothing else
+ * of the room, so each document the edit leaves keeps its own timer.
  */
 export type StoreFirst = {
   edit: Accepted;
@@ -494,16 +495,21 @@ export class Rooms {
     if (store === undefined) throw new Error("a room with no store was asked to store an edit first");
     const held = this.#rooms.get(key(room.campaign, room.page));
     if (!held || held.room !== room) return { unloaded: true };
-    const docs = new Set(first.scratches.keys());
     const deleted = [...room.secrets.keys()].filter((id) => !first.places.has(id));
+    // Each secret the edit moves joins with its scratches, though the edit changes nothing of its own: the take moves it
+    // in the room, and no timer of its own would store the move (STORE-OPUS-14, STORE-FABLE-14). It joins before the
+    // secrets whose handles it holds do.
+    const moved = [...first.edit.docs.keys()].filter((doc) => doc !== "body" && !first.scratches.has(doc) && first.places.has(doc) && room.secrets.has(doc));
+    const docs = new Set([...first.scratches.keys(), ...moved]);
     this.#join(held, docs, first, deleted);
     let outcome: StoreOutcome;
     const waits = this.#waitsForBody(room, first, docs);
     if (waits !== null) {
       outcome = { refused: waits };
     } else {
-      // A secret that joined takes its own last change's time, the edit's documents the edit's.
-      const times = new Map([...docs].map((doc) => [doc, first.scratches.has(doc) ? first.edit.at : held.unstored.get(doc)!.changedAt]));
+      // A secret that joined takes its own last change's time, the edit's documents the edit's, a moved one's older change
+      // no store took included.
+      const times = new Map([...docs].map((doc) => [doc, first.scratches.has(doc) || moved.includes(doc) ? first.edit.at : held.unstored.get(doc)!.changedAt]));
       // Each document the edit changes, its scratches' and its moved secrets', takes the edit's time.
       const changes = new Map([...[...held.unstored].map(([doc, u]) => [doc, u.changedAt] as const), ...[...first.edit.docs.keys(), ...docs].map((doc) => [doc, times.get(doc) ?? first.edit.at] as const)]);
       try {

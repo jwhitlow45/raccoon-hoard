@@ -270,9 +270,9 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
       // A secret no store has written stays out until a store writes it, so `places` holds what the store writes.
       if (was === undefined && !parts.has(id)) continue;
       // A store that leaves the body as stored leaves every secret outside it as stored, its anchor, index and place,
-      // but for a place `restack()` numbers anew, the order kept: a secret's store writes only the secrets it names, and another secret's move waits for that secret's store or
-      // the body's (STORE-OPUS-12, STORE-FABLE-13). So a secret placed beside a block no store holds yet waits for the
-      // body's store too (M5-ANCHOR-UNSTORED).
+      // but for a place `restack()` numbers anew, the order kept: a secret's store writes only the secrets it names,
+      // and another secret's move waits for that secret's store or the body's (STORE-OPUS-12, STORE-FABLE-13). So a
+      // secret placed beside a block no store holds yet waits for the body's store too (M5-ANCHOR-UNSTORED).
       if (body === undefined && !parts.has(id)) {
         places.set(id, was!);
         continue;
