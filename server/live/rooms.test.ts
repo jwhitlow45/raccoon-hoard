@@ -728,8 +728,13 @@ describe("a room's stores", () => {
       await t.r.stop();
     });
 
-    test("never splits a refusal for room, or a throw of the connection, the pool, a clock or a lost COMMIT", async () => {
+    test("never splits a refusal for room, or a throw of the connection, the pool, a clock, a lost COMMIT or the server's want of disk, memory or connections", async () => {
+      // Postgres's class 53: no disk, no memory, too many connections, a configuration limit.
+      const resources = ["53000", "53100", "53200", "53300", "53400"].map((code) => () => {
+        throw Object.assign(new Error("insufficient resources"), { code });
+      });
       const fails: Array<() => StoreOutcome> = [
+        ...resources,
         () => ({ refused: "storage_full" }),
         () => {
           throw Object.assign(new Error("terminating connection due to administrator command"), { code: "57P01" });
@@ -757,6 +762,23 @@ describe("a room's stores", () => {
         await t.r.stop();
         assert.deepEqual(t.asks.map((a) => [...a.docs]), [["body", "s1"]], String(fail));
       }
+    });
+
+    test("splits a deadlock, which is over once one side ended, so the tries apart store at an unload", async () => {
+      let first = true;
+      const t = storing({
+        secrets: ["s1"],
+        outcome: (ask) => {
+          if (!first) return stores(ask);
+          first = false;
+          throw Object.assign(new Error("deadlock detected"), { code: "40P01" });
+        },
+      });
+      const rm = await opened(t.r);
+      t.r.accepted(rm, edit("a1", 1, { body: false, s1: false }));
+      await t.r.stop();
+      assert.deepEqual(t.asks.map((a) => [...a.docs]), [["body", "s1"], ["body"], ["s1"]]);
+      assert.deepEqual(t.told.filter(([kind]) => kind === "lost"), [], "nothing lost");
     });
 
     test("leaves out a secret placed beside a block no store holds while the body's try failed, and tells a refusal for room after the last try", async () => {

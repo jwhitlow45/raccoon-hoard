@@ -1213,8 +1213,11 @@ const CONNECTION_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "ECONNABORTED", 
 
 /**
  * Whether a try failed for what it holds, so its documents tried apart may store: the campaign's cap, or a throw that
- * is none of the connection's, the pool's, a clock's or a lost COMMIT's (STORE-OPUS-5). Those say nothing of the
- * documents, and each try apart would be one more transaction on the campaign's executor that meets them again.
+ * is none of the connection's, the pool's, a clock's, a lost COMMIT's or the server's want of a resource
+ * (STORE-OPUS-5). Those say nothing of the documents, and each try apart would be one more transaction on the
+ * campaign's executor that meets them again. A deadlock counts as the documents': it is over once one side ended, and
+ * the tries apart save the text at an unload. A lock's timeout cannot come, since the server's connections set
+ * `lock_timeout` to 0, which turns it off.
  */
 function ofContent(tried: Tried): boolean {
   if ("refused" in tried) return tried.refused === "secret_limit";
@@ -1222,9 +1225,9 @@ function ofContent(tried: Tried): boolean {
   const err = tried.threw;
   if (err instanceof CommitOutcomeUnknown || err instanceof PoolBusy || err instanceof CheckoutTimeout || err instanceof ApplyPastClock || err instanceof ConflictsPastBound) return false;
   // pg's connection exceptions (class 08), a server shutting down (57P01 to 57P03), a statement past its timeout
-  // (57014) and too many connections (53300).
+  // (57014), and the server out of disk, memory, connections or another resource (class 53).
   const code = (err as { code?: unknown } | null)?.code;
-  if (typeof code === "string" && (code.startsWith("08") || code.startsWith("57P") || code === "57014" || code === "53300" || CONNECTION_CODES.has(code))) return false;
+  if (typeof code === "string" && (code.startsWith("08") || code.startsWith("57P") || code === "57014" || code.startsWith("53") || CONNECTION_CODES.has(code))) return false;
   const message = err instanceof Error ? err.message : "";
   return !message.startsWith("Connection terminated") && message !== "Query read timeout";
 }
