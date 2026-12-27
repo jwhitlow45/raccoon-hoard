@@ -213,9 +213,11 @@ type Part = { doc: string; json: BodyJson; state: Uint8Array; structs: number };
  * The save and the room's write for `storeRoomPage()`, under the page's
  * lock: each document `ask.docs` names corrected, in the edit's scratch
  * where an edit waits for the store and in the room otherwise, encoded and
- * converted, a body it does not write as stored, every secret's place as
- * the room holds it, or as the edit leaves it, with its index into the
- * body the store leaves, and the unstored handles. Also each written
+ * converted, a body it does not write as stored, each stored or written
+ * secret's place as the room holds it, or as the edit leaves it, with its
+ * index into the body the store leaves, but as stored for one outside a
+ * store that leaves the body as stored, the times each such secret's
+ * change takes, and the unstored handles. Also each written
  * document's state vector, the handles the written documents hold,
  * which their rows now take, and the handles of deleted secrets that the
  * room keeps unstored (`rowsKept()`).
@@ -233,53 +235,72 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
   }
   const parts = await correct(tx, deps, room, ownerId, docs, { ydocOf, scratches, handles: unstored });
   const body = parts.get("body");
-  let bodyJson: BodyJson;
-  let indexOf: (anchor: Uint8Array) => number | null;
-  let destroy = () => undefined as void;
-  if (body !== undefined) {
-    bodyJson = body.json;
-    const bodyDoc = ydocOf("body");
-    indexOf = (anchor) => indexIn(bodyDoc, anchor);
-  } else {
-    // A store set off by a secret writes no body change the body's own timer has not reached: the body stays as
-    // stored, and each secret's index is read in the stored body's state.
+  // The stored body's state, read once where the store needs it.
+  let storedBody: { json: BodyJson; ydoc: Y.Doc } | undefined;
+  const readStored = async (): Promise<{ json: BodyJson; ydoc: Y.Doc }> => {
+    if (storedBody !== undefined) return storedBody;
     const stored = await projectDocuments(tx, room.campaign, room.page, { json: true, secrets: [], lock: false });
     // Another revision answers here, before the body it left is read: a save outside the room leaves the body no state.
     // At the room's own revision the body has one, since a rewrite, which keeps the revision, unloads the room first.
     if (stored !== null && stored.rev !== ask.rev) throw new HttpError(409, "page_changed");
     if (stored === null || stored.body.json === null || stored.body.state === null) throw new Error("a room's store read no stored body");
-    bodyJson = stored.body.json;
-    const storedBody = liveDoc();
-    Y.applyUpdate(storedBody, stored.body.state);
-    indexOf = (anchor) => indexIn(storedBody, anchor);
-    destroy = () => storedBody.destroy();
-  }
+    const ydoc = liveDoc();
+    Y.applyUpdate(ydoc, stored.body.state);
+    return (storedBody = { json: stored.body.json, ydoc });
+  };
+  const { rows: storedRows } = await tx.query<{ id: string; anchor: Buffer; at: number; place: number }>(
+    "select s.id::text as id, s.anchor, s.at, s.place from page_secrets s where s.campaign_id = $1 and s.page_id = $2",
+    [room.campaign, room.page],
+  );
+  const asStored = new Map(storedRows.map((r) => [r.id, { anchor: new Uint8Array(r.anchor), at: r.at, place: r.place }]));
+  const times = new Map([...ask.times].filter(([doc]) => parts.has(doc)));
   const placed = first?.places ?? new Map([...room.secrets].map(([id, s]) => [id, { anchor: s.anchor, place: s.place }]));
   const places = new Map<string, { anchor: Uint8Array; at: number; place: number }>();
-  const unplaced: string[] = [];
+  const secretTimes = new Map<string, { own: string | null; body: string | null }>();
+  let bodyJson: BodyJson;
   try {
+    // A store set off by a secret writes no body change the body's own timer has not reached: the body stays as
+    // stored, and each secret's index is read in the stored body's state.
+    const leaves = body === undefined ? await readStored() : null;
+    bodyJson = body?.json ?? leaves!.json;
+    const into = body === undefined ? leaves!.ydoc : ydocOf("body");
     for (const [id, s] of placed) {
-      const at = indexOf(s.anchor);
-      if (at !== null) {
-        places.set(id, { anchor: s.anchor, at, place: s.place });
+      const was = asStored.get(id);
+      // A secret no store has written stays out until a store writes it, so `places` holds what the store writes.
+      if (was === undefined && !parts.has(id)) continue;
+      // A store that leaves the body as stored leaves every secret outside it as stored, its anchor, index and place:
+      // a secret's store writes only the secrets it names, and another secret's move waits for that secret's store or
+      // the body's (STORE-OPUS-12, STORE-FABLE-13). So a secret placed beside a block no store holds yet waits for the
+      // body's store too (M5-ANCHOR-UNSTORED).
+      if (body === undefined && !parts.has(id)) {
+        places.set(id, was!);
         continue;
       }
-      // A secret placed beside a block no store holds yet waits for the body's store (M5-ANCHOR-UNSTORED): the room
-      // never asks to write it before, and a store that only keeps it keeps its stored anchor and place. Only a body
-      // left as stored can lack the block, so in a body the store writes such an anchor is a fault.
-      if (body !== undefined) throw new Error("a secret's anchor resolves nowhere in the body the store writes");
-      if (parts.has(id)) throw new Error("a secret the store writes is placed beside a block the body it leaves lacks");
-      unplaced.push(id);
+      const at = indexIn(into, s.anchor);
+      // Only a body left as stored can lack the block, so in a body the store writes such an anchor is a fault, and the
+      // room never asks to write a secret placed beside a block the stored body lacks before the body's store.
+      if (at === null) throw new Error(body !== undefined ? "a secret's anchor resolves nowhere in the body the store writes" : "a secret the store writes is placed beside a block the body it leaves lacks");
+      places.set(id, { anchor: s.anchor, at, place: s.place });
+    }
+    // The times a stored secret's change of body or index takes the later of: its own last change no store wrote,
+    // also where its content is not in the store, and the body's last change where the body's change moved it, which
+    // is where its anchor stands at another index in the stored body than in the body the store writes. Never the
+    // store's own time, nor that of a document its readers may not know of (STORE-OPUS-6, STORE-FABLE-5,
+    // STORE-FABLE-13). Its order stamps take the same times.
+    const bodyAt = body === undefined ? null : (times.get("body") ?? null);
+    for (const [id, p] of places) {
+      const was = asStored.get(id);
+      if (was === undefined) continue;
+      const own = times.get(id) ?? ask.changes.get(id) ?? null;
+      let moved = false;
+      if (bodyAt !== null && p.at !== was.at) {
+        const storedAt = Buffer.from(p.anchor).equals(Buffer.from(was.anchor)) ? was.at : indexIn((await readStored()).ydoc, p.anchor);
+        moved = storedAt !== p.at;
+      }
+      secretTimes.set(id, { own, body: moved ? bodyAt : null });
     }
   } finally {
-    destroy();
-  }
-  if (unplaced.length > 0) {
-    const kept = await tx.query<{ id: string; anchor: Buffer; at: number; place: number }>(
-      "select s.id::text as id, s.anchor, s.at, s.place from page_secrets s where s.campaign_id = $1 and s.page_id = $2 and s.id = any($3::uuid[])",
-      [room.campaign, room.page, unplaced],
-    );
-    for (const r of kept.rows) places.set(r.id, { anchor: new Uint8Array(r.anchor), at: r.at, place: r.place });
+    storedBody?.ydoc.destroy();
   }
   const secrets: CheckedSecret[] = [...parts.values()]
     .filter((p) => p.doc !== "body")
@@ -301,7 +322,6 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
   }
   const deleted = first === undefined ? [] : [...room.secrets.keys()].filter((id) => !first.places.has(id));
   const kept = await rowsKept(tx, room, deleted, parts, ydocOf);
-  const times = new Map([...ask.times].filter(([doc]) => parts.has(doc)));
   // The newest by the database, since each time is `clock_timestamp()` as text with microseconds a JavaScript date drops.
   // An edit's own time stands too, for a **Delete secret** that writes no document.
   const newest = await tx.query<{ at: string | null }>("select max(t)::text as at from unnest($1::timestamptz[]) as t", [[...times.values(), ...(first === undefined ? [] : [first.edit.at])]]);
@@ -320,6 +340,7 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
     renewed,
     labels,
     moved: kept.moved,
+    secretTimes,
   };
   const handles = new Set<string>();
   for (const p of parts.values()) for (const handle of handleKinds(p.json).keys()) if (unstored.has(handle)) handles.add(handle);
@@ -337,7 +358,7 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
  * handle and no document the store writes does (STORE-OPUS-4): a mention or page link moved out of that secret into a
  * document whose change no store has written yet. The deletion would take the row, and the room's handles end with the
  * room, so that document's next store would find no row and drop it. So the row moves, in the deletion's transaction,
- * to the public body when it holds the handle, else to the first stored secret in page order that does (`moved`),
+ * to the public body when it holds the handle, else to the first stored secret of the room that does (`moved`),
  * detached, with its label and its target, null included. Every read leaves detached rows out, and the handle was
  * relayed to that document's readers when it moved there. A handle that only secrets no store has written hold can
  * have no row there yet, so it goes into the room's handles renewed (`handles`), with the row's target and label,

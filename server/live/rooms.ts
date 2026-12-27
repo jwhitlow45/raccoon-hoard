@@ -127,10 +127,13 @@ export type RoomLog = { warn(fields: Record<string, unknown>, msg: string): void
  * A store a room asks for (section 5.8): the documents it writes, each
  * one's last accepted change time, the accounts whose accepted edits it
  * holds, newest first, and the page's revision the room last loaded or
- * stored, which guards it. `first` is the edit of a store an edit waits
- * for, whose scratches it writes in place of the room's documents.
+ * stored, which guards it. `changes` gives the last change no store wrote
+ * of every document the room holds unstored, those outside the store too,
+ * which a secret the store places takes (STORE-FABLE-13). `first` is the
+ * edit of a store an edit waits for, whose scratches it writes in place of
+ * the room's documents.
  */
-export type StoreAsk = { room: Room; rev: number; docs: ReadonlySet<string>; times: ReadonlyMap<string, string>; authors: readonly string[]; first?: StoreFirst };
+export type StoreAsk = { room: Room; rev: number; docs: ReadonlySet<string>; times: ReadonlyMap<string, string>; changes: ReadonlyMap<string, string>; authors: readonly string[]; first?: StoreFirst };
 
 /**
  * An edit the room stores before it takes it (section 5.5, Appendix L
@@ -489,8 +492,10 @@ export class Rooms {
     } else {
       // A secret that joined takes its own last change's time, the edit's documents the edit's.
       const times = new Map([...docs].map((doc) => [doc, first.scratches.has(doc) ? first.edit.at : held.unstored.get(doc)!.changedAt]));
+      // Each document the edit changes, its scratches' and its moved secrets', takes the edit's time.
+      const changes = new Map([...[...held.unstored].map(([doc, u]) => [doc, u.changedAt] as const), ...[...first.edit.docs.keys(), ...docs].map((doc) => [doc, times.get(doc) ?? first.edit.at] as const)]);
       try {
-        outcome = await store({ room, rev: held.rev, docs, times, authors: [first.edit.account], first });
+        outcome = await store({ room, rev: held.rev, docs, times, changes, authors: [first.edit.account], first });
       } catch (err) {
         if (!(err instanceof CommitOutcomeUnknown)) throw err;
         this.#d.log.error({ err, campaignId: room.campaign, pageId: room.page }, "room store failed");
@@ -914,7 +919,8 @@ export class Rooms {
       for (const [account, seq] of u.authors) authors.set(account, Math.max(authors.get(account) ?? 0, seq));
     }
     try {
-      return await this.#d.store!({ room: held.room, rev: held.rev, docs, times, authors: [...authors].sort((a, b) => b[1] - a[1]).map(([account]) => account) });
+      const changes = new Map([...held.unstored].map(([doc, u]) => [doc, u.changedAt]));
+      return await this.#d.store!({ room: held.room, rev: held.rev, docs, times, changes, authors: [...authors].sort((a, b) => b[1] - a[1]).map(([account]) => account) });
     } catch (err) {
       return { threw: err };
     }

@@ -405,14 +405,20 @@ function hex(bytes: Uint8Array): string {
 /**
  * What a room's store writes of its secrets beside their rows
  * (docs/design/m5-coediting.md, section 5.8): the state and struct count of
- * each secret it stores, the time each moves to when its body or its index
- * changes, its last accepted change's and never the store's own, and the
- * history the room gave each secret it adds.
+ * each secret it stores, each document's last accepted change time, which
+ * a secret it adds takes, the history the room gave each secret it adds,
+ * and for each stored secret it writes or places the times a change of
+ * its body or index moves its time to the later of: its own last change no
+ * store wrote, and the body's last change where the body's change moved
+ * it. Either may be null, and a secret with neither keeps its time, so no
+ * store gives a secret its own time or that of a document its readers may
+ * not know of (STORE-OPUS-6, STORE-FABLE-13).
  */
 export type RoomSecrets = {
   states: ReadonlyMap<string, { state: Uint8Array; structs: number }>;
   times: ReadonlyMap<string, string>;
   histories: ReadonlyMap<string, string>;
+  secretTimes: ReadonlyMap<string, { own: string | null; body: string | null }>;
 };
 
 /**
@@ -426,10 +432,10 @@ export type RoomSecrets = {
  * it takes are settled (`deleteSecrets()`).
  *
  * A room's store (`room`) writes each secret's state where the room gives
- * one and keeps every history, and a time that moves goes to the later of
- * the row's and the secret's own, so no store's time reaches a reader and
- * none moves back past a write between (docs/design/m5-coediting.md,
- * section 5.8).
+ * one and keeps every history, and a time that moves goes to the latest of
+ * the row's and those `room.secretTimes` gives it, staying where it gives
+ * none, so no store's time reaches a reader and none moves back past a
+ * write between (docs/design/m5-coediting.md, section 5.8).
  */
 export async function writeSecrets(tx: Queryable, campaignId: string, pageId: string, plan: SecretPlan, anchors: Map<string, Uint8Array>, at: string, room: RoomSecrets | null = null): Promise<void> {
   const added = new Set(plan.added);
@@ -453,8 +459,8 @@ export async function writeSecrets(tx: Queryable, campaignId: string, pageId: st
       `update page_secrets s
           set body = coalesce(v.b::jsonb, s.body), anchor = decode(v.a, 'hex'), at = v.at, place = v.place,
               ydoc = coalesce(v.y, s.ydoc), ydoc_structs = coalesce(v.n, s.ydoc_structs),
-              updated_at = case when (v.b is not null and s.body is distinct from v.b::jsonb) or s.at <> v.at then greatest(s.updated_at, v.t::timestamptz) else s.updated_at end
-         from unnest($3::uuid[], $4::text[], $5::text[], $6::int[], $7::int[], $8::bytea[], $9::int[], $10::text[]) as v (id, b, a, at, place, y, n, t)
+              updated_at = case when (v.b is not null and s.body is distinct from v.b::jsonb) or s.at <> v.at then greatest(s.updated_at, v.o::timestamptz, v.t::timestamptz) else s.updated_at end
+         from unnest($3::uuid[], $4::text[], $5::text[], $6::int[], $7::int[], $8::bytea[], $9::int[], $10::text[], $11::text[]) as v (id, b, a, at, place, y, n, o, t)
         where s.campaign_id = $1 and s.page_id = $2 and s.id = v.id`,
       [
         campaignId,
@@ -469,7 +475,8 @@ export async function writeSecrets(tx: Queryable, campaignId: string, pageId: st
           return state === undefined ? null : Buffer.from(state.state);
         }),
         stays.map((s) => room.states.get(s.id)?.structs ?? null),
-        stays.map((s) => room.times.get(s.id) ?? at),
+        stays.map((s) => room.secretTimes.get(s.id)?.own ?? null),
+        stays.map((s) => room.secretTimes.get(s.id)?.body ?? null),
       ],
     );
     if (rowCount !== stays.length) throw new Error("a page's secrets changed while its store held the page");
@@ -591,9 +598,14 @@ export async function deleteSecrets(tx: Queryable, campaignId: string, pageId: s
  * newer time of its own, and a pair whose order the save swapped is
  * stamped with the save's content time `at`. So a swap moves a reader's
  * page time only when the reader reads both secrets, which the rows' read
- * policy decides.
+ * policy decides. A room's store (`room`) stamps a pair with the later of
+ * its two secrets' times instead, the change that swapped them, never the
+ * newest of the store, and `at` only where neither has one, which no
+ * honest room leaves, since only a secret's own move changes its place
+ * against another's. No stamp moves back past a write between
+ * (STORE-FABLE-13, STORE-OPUS-13).
  */
-export async function writeOrderChanges(tx: Queryable, campaignId: string, pageId: string, plan: Pick<SecretPlan, "sharing" | "swapped">, at: string): Promise<void> {
+export async function writeOrderChanges(tx: Queryable, campaignId: string, pageId: string, plan: Pick<SecretPlan, "sharing" | "swapped">, at: string, room: Pick<RoomSecrets, "secretTimes"> | null = null): Promise<void> {
   await tx.query(
     `delete from secret_order_changes o
       where o.campaign_id = $1 and o.page_id = $2
@@ -601,10 +613,22 @@ export async function writeOrderChanges(tx: Queryable, campaignId: string, pageI
     [campaignId, pageId, plan.sharing.map((p) => p[0]), plan.sharing.map((p) => p[1])],
   );
   if (plan.swapped.length === 0) return;
+  const timesOf = (id: string) => room?.secretTimes.get(id) ?? { own: null, body: null };
   await tx.query(
     `insert into secret_order_changes (campaign_id, page_id, first_id, second_id, changed_at)
-     select $1, $2, k.f, k.s, $5::timestamptz from unnest($3::uuid[], $4::uuid[]) as k (f, s)
-     on conflict (page_id, first_id, second_id) do update set changed_at = excluded.changed_at`,
-    [campaignId, pageId, plan.swapped.map((p) => p[0]), plan.swapped.map((p) => p[1]), at],
+     select $1, $2, k.f, k.s, coalesce(greatest(k.a::timestamptz, k.b::timestamptz, k.c::timestamptz, k.d::timestamptz), $5::timestamptz)
+       from unnest($3::uuid[], $4::uuid[], $6::text[], $7::text[], $8::text[], $9::text[]) as k (f, s, a, b, c, d)
+     on conflict (page_id, first_id, second_id) do update set changed_at = greatest(secret_order_changes.changed_at, excluded.changed_at)`,
+    [
+      campaignId,
+      pageId,
+      plan.swapped.map((p) => p[0]),
+      plan.swapped.map((p) => p[1]),
+      at,
+      plan.swapped.map((p) => timesOf(p[0]).own),
+      plan.swapped.map((p) => timesOf(p[0]).body),
+      plan.swapped.map((p) => timesOf(p[1]).own),
+      plan.swapped.map((p) => timesOf(p[1]).body),
+    ],
   );
 }

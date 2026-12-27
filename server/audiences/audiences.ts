@@ -387,18 +387,20 @@ async function stampsOf(tx: Queryable, campaignId: string, pageId: string, rows:
  * added, a row it only moved not counted, so the write's budget can leave
  * them out: no deletion is refused for its own stamps (the owner's
  * decision, B4-FABLE-15). Every statement in the `with` reads the stamps
- * as they were before it, so `had` holds no row it adds.
+ * as they were before it, so `had` holds no row it adds. Neither a stamp
+ * nor the page's time moves back, since a room's store writes its edit's
+ * time, which a write between can pass (STORE-OPUS-13).
  */
 export async function writeDeletionStamps(tx: Queryable, campaignId: string, pageId: string, stamps: DeletionStamps, at: string): Promise<number> {
   const { rows } = await tx.query<{ added: number }>(
     `with had as (select s.reader from secret_stamps s where s.campaign_id = $1 and s.page_id = $2),
           put as (insert into secret_stamps (campaign_id, page_id, reader, stamped_at) select $1, $2, r, $4::timestamptz from unnest(array[null]::uuid[] || $3::uuid[]) as r
-                  on conflict on constraint secret_stamps_key do update set stamped_at = excluded.stamped_at
+                  on conflict on constraint secret_stamps_key do update set stamped_at = greatest(secret_stamps.stamped_at, excluded.stamped_at)
                   returning reader)
      select count(*)::int as added from put where not exists (select 1 from had where had.reader is not distinct from put.reader)`,
     [campaignId, pageId, stamps.readers, at],
   );
-  if (stamps.party) await tx.query("update pages set updated_at = $3::timestamptz where campaign_id = $1 and id = $2", [campaignId, pageId, at]);
+  if (stamps.party) await tx.query("update pages set updated_at = greatest(updated_at, $3::timestamptz) where campaign_id = $1 and id = $2", [campaignId, pageId, at]);
   return rows[0]?.added ?? 0;
 }
 

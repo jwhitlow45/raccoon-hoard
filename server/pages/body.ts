@@ -57,7 +57,7 @@ export type BodySave = { baseRev: number; saveId: string; body: BodyJson; secret
  * its corrections renewed.
  */
 export type RoomWrite = RoomSecrets & {
-  /** The newest of `times`, which the store's order changes and deletion stamps take. */
+  /** The newest of `times` and an edit stored first's own time, which the store's deletion stamps take. */
   at: string;
   places: ReadonlyMap<string, { anchor: Uint8Array; at: number; place: number }>;
   took: ReadonlySet<string>;
@@ -308,7 +308,8 @@ export async function storePage(tx: Queryable, deps: PageDeps, campaignId: strin
   );
   const row = saved.rows[0];
   if (saved.rowCount !== 1 || !row) return whyNotSaved(tx, campaignId, pageId, save);
-  // The order changes and deletion stamps of a room's store take its edits' time, as its documents do.
+  // The deletion stamps of a room's store take its edits' time, as its documents do, and its order changes the times of
+  // the changes that swapped each pair (`writeOrderChanges()`).
   const stampAt = room?.at ?? at;
   if (anchors !== null) await writeSecrets(tx, campaignId, pageId, secrets, anchors, at, room);
   await applyLinks(tx, campaignId, pageId, plan);
@@ -317,10 +318,13 @@ export async function storePage(tx: Queryable, deps: PageDeps, campaignId: strin
   await holdSecretsCap(tx, secrets.added.length, secrets.removed.length);
   // A save that deletes secrets is never refused for the stamps it writes (the owner's decision, B4-FABLE-18), so the
   // budget leaves out those it newly wrote, while they still count in the page's bytes and any other growth meets it.
+  // A room's store leaves out the deleted IDs' rows it newly inserted too, from the budget and from the disk
+  // (D-261225-54).
   const stamped = stamps === null ? 0 : await writeDeletionStamps(tx, campaignId, pageId, stamps, stampAt);
-  if (anchors !== null) await writeOrderChanges(tx, campaignId, pageId, secrets, stampAt);
-  if (room !== null) await writeRoomRevisions(tx, deps, campaignId, pageId, room, save.deleted, row.body_rev);
-  await storeBytes(tx, deps, campaignId, { id: pageId, ownerId: page.ownerId, textBytes: row.text_bytes }, { allowance: stamped * STAMP_BYTES });
+  if (anchors !== null) await writeOrderChanges(tx, campaignId, pageId, secrets, stampAt, room);
+  let allowance = stamped * STAMP_BYTES;
+  if (room !== null) allowance += (await writeRoomRevisions(tx, deps, campaignId, pageId, room, save.deleted, row.body_rev, allowance)) * DELETED_SECRET_BYTES;
+  await storeBytes(tx, deps, campaignId, { id: pageId, ownerId: page.ownerId, textBytes: row.text_bytes }, { allowance });
   return row.body_rev;
 }
 
@@ -345,21 +349,33 @@ function roomAnchors(room: RoomWrite, secrets: SecretPlan): Map<string, Uint8Arr
  * each document a secret action took blocks from (D-261222-159), and the disk
  * check, which refuses a store that leaves the page counting more bytes
  * while the disk is past its stop. The counted bytes read here are still
- * those before the store, since `storeBytes()` writes them after.
+ * those before the store, since `storeBytes()` writes them after. A
+ * deletion is never refused for what the deletion itself writes, so the
+ * check leaves out `allowance`, the bytes of the stamps it newly wrote,
+ * and the rows of the IDs it newly inserted, whose count it answers for
+ * the budget's check: an ID the page already keeps adds no row and earns
+ * nothing (D-261225-54).
  */
-async function writeRoomRevisions(tx: Queryable, deps: PageDeps, campaignId: string, pageId: string, room: RoomWrite, deleted: readonly string[], rev: number): Promise<void> {
+async function writeRoomRevisions(tx: Queryable, deps: PageDeps, campaignId: string, pageId: string, room: RoomWrite, deleted: readonly string[], rev: number, allowance: number): Promise<number> {
+  let inserted = 0;
   if (deleted.length > 0) {
-    await tx.query(
+    const { rowCount } = await tx.query(
       "insert into page_deleted_secrets (campaign_id, page_id, id, deleted_rev) select $1, $2, d.id, $4 from unnest($3::uuid[]) as d (id) on conflict (page_id, id) do nothing",
       [campaignId, pageId, deleted, rev],
     );
+    inserted = rowCount ?? 0;
   }
   if (room.took.has("body")) await tx.query("update pages set secret_rev = $3 where campaign_id = $1 and id = $2", [campaignId, pageId, rev]);
   const secrets = [...room.took].filter((doc) => doc !== "body");
   if (secrets.length > 0) await tx.query("update page_secrets set secret_rev = $4 where campaign_id = $1 and page_id = $2 and id = any($3::uuid[])", [campaignId, pageId, secrets, rev]);
-  if (await deps.disk.free()) return;
-  const { rows } = await tx.query<{ grew: boolean }>("select hoard_page_bytes(p.id) > p.text_bytes as grew from pages p where p.campaign_id = $1 and p.id = $2", [campaignId, pageId]);
+  if (await deps.disk.free()) return inserted;
+  const { rows } = await tx.query<{ grew: boolean }>("select hoard_page_bytes(p.id) - $3::bigint > p.text_bytes as grew from pages p where p.campaign_id = $1 and p.id = $2", [
+    campaignId,
+    pageId,
+    allowance + inserted * DELETED_SECRET_BYTES,
+  ]);
   if (rows[0]?.grew === true) throw new HttpError(507, "storage_full");
+  return inserted;
 }
 
 /**

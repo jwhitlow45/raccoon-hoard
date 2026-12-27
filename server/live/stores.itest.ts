@@ -83,8 +83,17 @@ async function now(): Promise<string> {
 
 type Corrected = Array<{ doc: string; update: Uint8Array }>;
 
-/** The store's answer to `docs` of the room, run as `authors` first, with what its corrections wrote. */
-async function store(room: Room, docs: readonly string[], authors: readonly string[], more: Partial<Pick<StoresDeps, "editors" | "members">> & { disk?: FreeDisk } = {}): Promise<{ outcome: StoreOutcome; corrected: Corrected }> {
+/**
+ * The store's answer to `docs` of the room, run as `authors` first, with what its corrections wrote. Each document's
+ * last change is now unless `times` gives it, and `changes` gives the last change of each document the room holds
+ * unstored outside the store.
+ */
+async function store(
+  room: Room,
+  docs: readonly string[],
+  authors: readonly string[],
+  more: Partial<Pick<StoresDeps, "editors" | "members">> & { disk?: FreeDisk; times?: ReadonlyMap<string, string>; changes?: ReadonlyMap<string, string> } = {},
+): Promise<{ outcome: StoreOutcome; corrected: Corrected }> {
   const corrected: Corrected = [];
   const run = roomStore({
     pool,
@@ -94,7 +103,8 @@ async function store(room: Room, docs: readonly string[], authors: readonly stri
     corrected: (_room, d, update) => corrected.push({ doc: d, update }),
   });
   const at = await now();
-  const ask: StoreAsk = { room, rev: (await storedBody(room.page)).body_rev, docs: new Set(docs), times: new Map(docs.map((d) => [d, at])), authors };
+  const times = new Map(docs.map((d) => [d, more.times?.get(d) ?? at]));
+  const ask: StoreAsk = { room, rev: (await storedBody(room.page)).body_rev, docs: new Set(docs), times, changes: new Map([...(more.changes ?? []), ...times]), authors };
   return { outcome: await run(ask), corrected };
 }
 
@@ -183,7 +193,8 @@ describe("a room's store answers", () => {
     const runStore = roomStore({ pool, pages: pageDeps(freeDisk), editors: () => [], members: () => [] });
     const rev = (await storedBody(moved.page)).body_rev;
     await owner.query("update pages set body_rev = body_rev + 1 where id = $1", [moved.page]);
-    assert.deepEqual(await runStore({ room: moved.room, rev, docs: new Set(["body"]), times: new Map([["body", await now()]]), authors: [dm] }), { changed: true });
+    const at = await now();
+    assert.deepEqual(await runStore({ room: moved.room, rev, docs: new Set(["body"]), times: new Map([["body", at]]), changes: new Map([["body", at]]), authors: [dm] }), { changed: true });
     const full = await fresh();
     assert.deepEqual((await store(full.room, ["body"], [dm], { disk: fullDisk })).outcome, { refused: "storage_full" });
     for (const w of [archived, trashed, full]) assert.deepEqual((await storedBody(w.page)).body, doc(paragraph(text("Harbor lights"))));
@@ -203,7 +214,8 @@ describe("a room's store answers", () => {
       JSON.stringify(doc(paragraph(text("Tide changed")))),
     ]);
     const runStore = roomStore({ pool, pages: pageDeps(freeDisk), editors: () => [], members: () => [] });
-    assert.deepEqual(await runStore({ room, rev, docs: new Set([secret]), times: new Map([[secret, await now()]]), authors: [dm] }), { changed: true });
+    const at = await now();
+    assert.deepEqual(await runStore({ room, rev, docs: new Set([secret]), times: new Map([[secret, at]]), changes: new Map([[secret, at]]), authors: [dm] }), { changed: true });
     const row = await owner.query<{ body: BodyJson }>("select body from page_secrets where id = $1", [secret]);
     assert.deepEqual(row.rows[0]!.body, doc(paragraph(text("Secret"))), "nothing stored");
   });
@@ -357,11 +369,19 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
     return { first, id, history };
   }
 
-  async function storeFirst(first: StoreFirst, room: Room, more: Partial<Pick<StoresDeps, "editors">> = {}): Promise<{ outcome: StoreOutcome; corrected: Corrected }> {
+  async function storeFirst(first: StoreFirst, room: Room, more: Partial<Pick<StoresDeps, "editors">> & { disk?: FreeDisk } = {}): Promise<{ outcome: StoreOutcome; corrected: Corrected }> {
     const corrected: Corrected = [];
-    const run = roomStore({ pool, pages: pageDeps(freeDisk), editors: more.editors ?? (() => []), members: () => [], corrected: (_room, d, update) => corrected.push({ doc: d, update }) });
+    const run = roomStore({ pool, pages: pageDeps(more.disk ?? freeDisk), editors: more.editors ?? (() => []), members: () => [], corrected: (_room, d, update) => corrected.push({ doc: d, update }) });
     const docs = new Set(first.scratches.keys());
-    const ask: StoreAsk = { room, rev: (await storedBody(room.page)).body_rev, docs, times: new Map([...docs].map((d) => [d, first.edit.at])), authors: [first.edit.account], first };
+    const ask: StoreAsk = {
+      room,
+      rev: (await storedBody(room.page)).body_rev,
+      docs,
+      times: new Map([...docs].map((d) => [d, first.edit.at])),
+      changes: new Map([...first.edit.docs.keys(), ...docs].map((d) => [d, first.edit.at])),
+      authors: [first.edit.account],
+      first,
+    };
     return { outcome: await run(ask), corrected };
   }
 
@@ -478,7 +498,9 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
     const { outcome } = await storeFirst(first, room);
     assert.ok("stored" in outcome, JSON.stringify(outcome));
     assert.deepEqual([...outcome.svs.keys()], []);
-    assert.deepEqual((await secretRows(page)).map((r) => [r.id, r.place]), [[kept, 0]]);
+    // The place the edit gives the other secret waits for a store that writes the body or that secret (STORE-OPUS-12).
+    assert.deepEqual((await secretRows(page)).map((r) => [r.id, r.place]), [[kept, 1]], "the other secret as stored");
+    assert.deepEqual(outcome.places?.get(kept)?.place, 1);
     const deleted = await owner.query<{ id: string; rev: number }>("select id::text as id, deleted_rev as rev from page_deleted_secrets where page_id = $1", [page]);
     assert.deepEqual(deleted.rows, [{ id: gone, rev: outcome.stored }]);
     const after = await storedBody(page);
@@ -1192,5 +1214,230 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
       assert.deepEqual(await rowOf(page, handle), row(null, lantern, false));
       assert.deepEqual((await storedBody(page)).body, doc(paragraph(text("Harbor lights"), mention(handle, "Lantern"))));
     });
+  });
+
+  describe("times and places (STORE-OPUS-6, STORE-FABLE-5, STORE-OPUS-12, STORE-OPUS-13, STORE-FABLE-13)", () => {
+    // Each change time is the database's clock after the rows were made and before the store runs, so a store that
+    // gave its own time would show, and `later()` gives a write between that a change before it must not pass.
+
+    /** The database's clock `seconds` on, as text with microseconds. */
+    async function later(seconds: number): Promise<string> {
+      const { rows } = await owner.query<{ at: string }>("select (clock_timestamp() + make_interval(secs => $1))::text as at", [seconds]);
+      return rows[0]!.at;
+    }
+
+    async function placeOf(id: string) {
+      const { rows } = await owner.query<{ anchor: Buffer; at: number; place: number; updated: string }>("select anchor, at, place, updated_at::text as updated from page_secrets where id = $1", [id]);
+      return rows[0]!;
+    }
+
+    async function pageTime(page: string): Promise<string> {
+      return (await owner.query<{ at: string }>("select updated_at::text as at from pages where id = $1", [page])).rows[0]!.at;
+    }
+
+    const moveTo = (room: Room, id: string, at: number) => {
+      room.secrets.get(id)!.anchor = anchorsIn(room.body.ydoc, [{ id, at }]).get(id)!;
+    };
+
+    test("a secret's store leaves another secret's unstored move as stored, anchor, index, place and time, and that secret's own store writes the move with its own change's time", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights")), paragraph(text("Second"))) });
+      const moved = await insertSecret(owner, { campaign, page, at: 1, place: 0, body: doc(paragraph(text("Moved"))) });
+      const typed = await insertSecret(owner, { campaign, page, at: 2, place: 0, body: doc(paragraph(text("Typed"))) });
+      const room = await load(campaign, dm, page);
+      const fresh = randomUUID();
+      room.secrets.set(fresh, { ydoc: buildDocument(doc(paragraph(text("Never stored"))), drawClient()), history: randomUUID(), storedSv: new Uint8Array([0]), anchor: anchorsIn(room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, place: 1 });
+      const before = await placeOf(moved);
+      const [movedAt, typedAt] = [await now(), await now()];
+      moveTo(room, moved, 2);
+      firstText(room.secrets.get(typed)!.ydoc).insert(0, "Now ");
+      const other = await store(room, [typed], [dm], { times: new Map([[typed, typedAt]]), changes: new Map([[moved, movedAt]]) });
+      assert.ok("stored" in other.outcome, JSON.stringify(other.outcome));
+      assert.deepEqual(await placeOf(moved), before, "the other secret's store wrote nothing of it");
+      assert.deepEqual(other.outcome.places?.get(moved), { anchor: new Uint8Array(before.anchor), at: 1, place: 0 }, "and its places say what it wrote");
+      assert.deepEqual([...(other.outcome.places?.keys() ?? [])].sort(), [moved, typed].sort(), "of the stored secrets alone, none for one no store wrote");
+      assert.equal((await placeOf(typed)).updated, typedAt);
+      const own = await store(room, [moved], [dm], { times: new Map([[moved, movedAt]]) });
+      assert.ok("stored" in own.outcome, JSON.stringify(own.outcome));
+      const after = await placeOf(moved);
+      assert.deepEqual([after.at, after.updated], [2, movedAt]);
+    });
+
+    test("the body's store gives a secret its change alone moved the body's last change time, and never the store's own", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+      const secret = await insertSecret(owner, { campaign, page, at: 1, place: 0, body: doc(paragraph(text("Secret"))) });
+      const room = await load(campaign, dm, page);
+      const bodyAt = await now();
+      const block = new Y.XmlElement("paragraph");
+      block.insert(0, [new Y.XmlText("New")]);
+      fragmentOf(room.body.ydoc).insert(0, [block]);
+      const { outcome } = await store(room, ["body"], [dm], { times: new Map([["body", bodyAt]]) });
+      assert.ok("stored" in outcome, JSON.stringify(outcome));
+      const after = await placeOf(secret);
+      assert.deepEqual([after.at, after.updated], [2, bodyAt]);
+      assert.equal(await pageTime(page), bodyAt);
+    });
+
+    test("the body's store gives a secret with a change of its own no store wrote that change's time, the later of it and the body's where the body's change moved the secret too, its content left out of the store", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      // A secret that moved itself to another block, while the body changed elsewhere later.
+      const page = await insertPage(owner, { campaign, body: doc(paragraph(text("One")), paragraph(text("Two")), paragraph(text("Three"))) });
+      const self = await insertSecret(owner, { campaign, page, at: 1, place: 0, body: doc(paragraph(text("Self"))) });
+      const room = await load(campaign, dm, page);
+      const [selfAt, bodyAt] = [await now(), await now()];
+      moveTo(room, self, 2);
+      firstText(room.body.ydoc).insert(0, "Old ");
+      const one = await store(room, ["body"], [dm], { times: new Map([["body", bodyAt]]), changes: new Map([[self, selfAt]]) });
+      assert.ok("stored" in one.outcome, JSON.stringify(one.outcome));
+      const moved = await placeOf(self);
+      assert.deepEqual([moved.at, moved.updated], [2, selfAt], "the body's change did not move it");
+      // Two secrets with changes of their own, one older and one newer than the block the body's change adds above them.
+      const other = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+      const older = await insertSecret(owner, { campaign, page: other, at: 1, place: 0, body: doc(paragraph(text("Older"))) });
+      const newer = await insertSecret(owner, { campaign, page: other, at: 1, place: 1, body: doc(paragraph(text("Newer"))) });
+      const room2 = await load(campaign, dm, other);
+      const [olderAt, blockAt, newerAt] = [await now(), await now(), await now()];
+      firstText(room2.secrets.get(older)!.ydoc).insert(0, "Now ");
+      firstText(room2.secrets.get(newer)!.ydoc).insert(0, "Now ");
+      const block = new Y.XmlElement("paragraph");
+      block.insert(0, [new Y.XmlText("New")]);
+      fragmentOf(room2.body.ydoc).insert(0, [block]);
+      const two = await store(room2, ["body"], [dm], { times: new Map([["body", blockAt]]), changes: new Map([[older, olderAt], [newer, newerAt]]) });
+      assert.ok("stored" in two.outcome, JSON.stringify(two.outcome));
+      const [o, n] = [await placeOf(older), await placeOf(newer)];
+      assert.deepEqual([o.at, o.updated, n.at, n.updated], [2, blockAt, 2, newerAt]);
+      const bodies = await owner.query<{ body: BodyJson }>("select body from page_secrets where page_id = $1 order by place", [other]);
+      assert.deepEqual(bodies.rows.map((r) => r.body), [doc(paragraph(text("Older"))), doc(paragraph(text("Newer")))], "their content waits for their own stores");
+    });
+
+    test("an order stamp takes the time of the change that swapped the pair, never the newest of the store, and no stamp moves back", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+      const a = await insertSecret(owner, { campaign, page, at: 1, place: 0, body: doc(paragraph(text("A"))) });
+      const b = await insertSecret(owner, { campaign, page, at: 1, place: 1, body: doc(paragraph(text("B"))) });
+      const [first, second] = a < b ? [a, b] : [b, a];
+      const stamp = async () => (await owner.query<{ at: string }>("select changed_at::text as at from secret_order_changes where page_id = $1 and first_id = $2 and second_id = $3", [page, first, second])).rows[0]?.at;
+      const room = await load(campaign, dm, page);
+      const [swapAt, bodyAt] = [await now(), await now()];
+      room.secrets.get(b)!.place = 0;
+      room.secrets.get(a)!.place = 1;
+      firstText(room.body.ydoc).insert(0, "Old ");
+      const one = await store(room, ["body"], [dm], { times: new Map([["body", bodyAt]]), changes: new Map([[b, swapAt]]) });
+      assert.ok("stored" in one.outcome, JSON.stringify(one.outcome));
+      assert.equal(await stamp(), swapAt);
+      // A write between gave the pair a newer stamp, and an older swap back leaves it.
+      const between = await later(40);
+      await owner.query("update secret_order_changes set changed_at = $4 where page_id = $1 and first_id = $2 and second_id = $3", [page, first, second, between]);
+      const backAt = await now();
+      room.secrets.get(a)!.place = 0;
+      room.secrets.get(b)!.place = 1;
+      const two = await store(room, ["body", a], [dm], { times: new Map([["body", bodyAt], [a, backAt]]) });
+      assert.ok("stored" in two.outcome, JSON.stringify(two.outcome));
+      assert.equal(await stamp(), between);
+    });
+
+    test("a deletion's stamps and the page's time never move back past a write between", async () => {
+      const [dm, player] = [await insertAccount(owner), await insertAccount(owner)];
+      const campaign = await seedCampaign(owner, [
+        [dm, "dm"],
+        [player, "player"],
+      ]);
+      const page = await insertPage(owner, { campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+      const gone = await insertSecret(owner, { campaign, page, audience: "party", at: 1, place: 0, body: doc(paragraph(text("Gone"))) });
+      const room = await load(campaign, dm, page);
+      const first: StoreFirst = { edit: { account: dm, tab: "t1", n: 1, at: await now(), docs: new Map() }, scratches: new Map(), places: new Map(), histories: new Map(), took: new Set(), handles: new Map(), action: true };
+      const between = await later(10);
+      await owner.query("update pages set updated_at = $2 where id = $1", [page, between]);
+      await owner.query("insert into secret_stamps (campaign_id, page_id, reader, stamped_at) values ($1, $2, null, $3)", [campaign, page, between]);
+      const { outcome } = await storeFirst(first, room);
+      assert.ok("stored" in outcome, JSON.stringify(outcome));
+      assert.equal(await pageTime(page), between);
+      const stamps = await owner.query<{ reader: string | null; at: string }>("select reader::text as reader, stamped_at::text as at from secret_stamps where page_id = $1 order by reader nulls first", [page]);
+      assert.deepEqual(stamps.rows, [{ reader: null, at: between }], "the DMs' row, as a party secret touches the page's own time");
+    });
+  });
+
+  describe("a deletion at a full page or disk (STORE-FABLE-4, STORE-OPUS-11)", () => {
+    const fill = 256 * 1024 * 1024;
+    const deleting = async (account: string): Promise<StoreFirst> => ({
+      edit: { account, tab: "t1", n: 1, at: await now(), docs: new Map() },
+      scratches: new Map(),
+      places: new Map(),
+      histories: new Map(),
+      took: new Set(),
+      handles: new Map(),
+      action: true,
+    });
+    const counted = async (page: string) => (await owner.query<{ text_bytes: number; counted: number }>("select text_bytes, hoard_page_bytes(id) as counted from pages where id = $1", [page])).rows[0]!;
+
+    /** A secret an edit added that no store wrote, as the room holds one after a refusal for room. */
+    function unwritten(room: Room): string {
+      const id = randomUUID();
+      room.secrets.set(id, { ydoc: buildDocument(doc(paragraph(text("Never stored"))), drawClient()), history: randomUUID(), storedSv: new Uint8Array([0]), anchor: anchorsIn(room.body.ydoc, [{ id, at: 1 }]).get(id)!, place: 0 });
+      return id;
+    }
+
+    test("deletes a secret no store wrote at a full budget and at a full disk, its ID's row counted in the page's bytes all the same", async () => {
+      for (const full of ["budget", "disk"] as const) {
+        const dm = await insertAccount(owner);
+        const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+        const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+        const room = await load(campaign, dm, page);
+        const id = unwritten(room);
+        const before = await counted(page);
+        if (full === "budget") await owner.query("update page_bytes set bytes = bytes + $2 where campaign_id = $1 and owner_id is null", [campaign, fill]);
+        const { outcome } = await storeFirst(await deleting(dm), room, full === "disk" ? { disk: fullDisk } : {});
+        assert.ok("stored" in outcome, `${full}: ${JSON.stringify(outcome)}`);
+        const rows = await owner.query<{ id: string }>("select id::text as id from page_deleted_secrets where page_id = $1", [page]);
+        assert.deepEqual(rows.rows, [{ id }]);
+        const after = await counted(page);
+        assert.deepEqual([after.text_bytes, after.counted], [before.text_bytes + 64, before.text_bytes + 64], full);
+      }
+    });
+
+    test("deletes at a full disk a small secret shared by name with six Players, whose stamps the page counts", async () => {
+      const dm = await insertAccount(owner);
+      const players: string[] = [];
+      for (let i = 0; i < 6; i++) players.push(await insertAccount(owner));
+      const campaign = await seedCampaign(owner, [[dm, "dm"], ...players.map((p) => [p, "player"] as [string, "player"])]);
+      const page = await insertPage(owner, { campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+      const gone = await insertSecret(owner, { campaign, page, audience: "chosen", readers: players, at: 1, place: 0, body: doc(paragraph(text("S"))) });
+      const room = await load(campaign, dm, page);
+      const { outcome } = await storeFirst(await deleting(dm), room, { disk: fullDisk });
+      assert.ok("stored" in outcome, JSON.stringify(outcome));
+      assert.equal(await placeExists(gone), false);
+      const stamps = await owner.query<{ n: number }>("select count(*)::int as n from secret_stamps where page_id = $1", [page]);
+      assert.equal(stamps.rows[0]!.n, 7, "the DMs' row and each Player's");
+      const after = await counted(page);
+      assert.equal(after.text_bytes, after.counted);
+    });
+
+    test("leaves out only ID rows the deletion newly inserts, so a growth of its own still meets the budget where the page already keeps the ID", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+      const room = await load(campaign, dm, page);
+      const id = unwritten(room);
+      await owner.query("insert into page_deleted_secrets (campaign_id, page_id, id, deleted_rev) values ($1, $2, $3, 0)", [campaign, page, id]);
+      await owner.query("update pages set text_bytes = hoard_page_bytes(id) where id = $1", [page]);
+      // A growth well under the 64 bytes an ID's row counts, so an allowance for the ID would let it through.
+      const body = new Y.Doc();
+      Y.applyUpdate(body, Y.encodeStateAsUpdate(room.body.ydoc));
+      firstText(body).insert(0, "x");
+      const first: StoreFirst = { ...(await deleting(dm)), edit: { account: dm, tab: "t1", n: 1, at: await now(), docs: new Map([["body", { urgent: true }]]) }, scratches: new Map([["body", body]]) };
+      const before = await counted(page);
+      await owner.query("update page_bytes set bytes = bytes + $2 where campaign_id = $1 and owner_id is null", [campaign, fill]);
+      assert.deepEqual((await storeFirst(first, room)).outcome, { refused: "page_space" });
+      assert.deepEqual(await counted(page), before);
+    });
+
+    async function placeExists(id: string): Promise<boolean> {
+      return (await owner.query("select 1 from page_secrets where id = $1", [id])).rowCount === 1;
+    }
   });
 });
