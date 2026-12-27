@@ -11,7 +11,7 @@ import { indexIn } from "../pages/secrets.ts";
 import { deliverPage, type OverloadLog, type SendBuffers, type Subscriber, type SubscriptionMessage } from "./deliver.ts";
 import type { Executors } from "./executor.ts";
 import type { Seat } from "./registry.ts";
-import { listedAsStored, roomState, sameAsStored, storedState, type Have, type Loaded, type Room, type RoomDoc, type Rooms, type StoredPage } from "./rooms.ts";
+import { listedAsStored, markOf, roomState, sameAsStored, storedState, type Have, type Loaded, type Room, type RoomDoc, type Rooms, type StoredPage } from "./rooms.ts";
 
 /**
  * Pages opened over the socket (docs/design/m5-coediting.md, sections 1,
@@ -533,13 +533,14 @@ export class LivePages {
    * A store committed (section 5.8): each edit-mode subscription holding a document it wrote, under the history the
    * room holds, hears `stored` with the page's revision and, for those documents alone, the state vector stored and
    * its tab's highest edit number the room accepted. A store takes every change the room holds when it starts, so that
-   * number is the tab's watermark for each document it wrote. A tab with no edit accepted gets no number.
+   * number is the tab's watermark for each document it wrote. A tab with no edit accepted gets no number, and a tab is
+   * its account's, so another account's tab of the same ID hears none of its numbers (STORE-FABLE-10).
    */
   stored(room: Room, rev: number, docs: ReadonlyMap<string, Uint8Array>, marks: ReadonlyMap<string, number>): void {
     for (const s of this.#d.socketsOf(room.campaign)) {
       const sub = s.pages.get(room.page);
       if (sub === undefined || !writing(sub)) continue;
-      const n = s.tab === null ? undefined : marks.get(s.tab);
+      const n = s.tab === null ? undefined : marks.get(markOf(s.account, s.tab));
       const named: StoredMessage["docs"] = {};
       for (const [doc, sv] of docs) if (holdsAsRoom(sub, room, doc)) named[doc] = { sv: Buffer.from(sv).toString("base64"), ...(n === undefined ? {} : { n }) };
       if (Object.keys(named).length > 0) this.#send(s, { t: "stored", page: room.page, rev, docs: named });

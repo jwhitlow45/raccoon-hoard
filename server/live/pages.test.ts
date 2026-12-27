@@ -541,8 +541,8 @@ describe("a room's unload and its page's subscriptions", () => {
       assert.ok("room" in got);
       return got.room;
     };
-    const edit = (room: Room, docs: string[], urgent = false, tab = "t1", n = 1) =>
-      assert.ok(rooms.accepted(room, { account: "dm", tab, n, at: "2026-12-26 10:00:00+00", docs: new Map(docs.map((doc) => [doc, { urgent }])) }));
+    const edit = (room: Room, docs: string[], urgent = false, tab = "t1", n = 1, account = "dm") =>
+      assert.ok(rooms.accepted(room, { account, tab, n, at: "2026-12-26 10:00:00+00", docs: new Map(docs.map((doc) => [doc, { urgent }])) }));
     const busy = (s: ReturnType<typeof socket>) => s.ws.sent.some((m) => m.t === "closed" && m.why === "busy" && m.retry === BUSY_RETRY_S);
     const line = (msg: string) => lines.filter(([m]) => m === msg).map(([, fields]) => fields);
     return { rooms, pages, lines, line, holder, loaded, edit, busy, loads: () => loads };
@@ -782,7 +782,7 @@ describe("a room's unload and its page's subscriptions", () => {
       assert.deepEqual(ofType(idle, "stored"), [{ t: "stored", page: "p1", rev: 5, docs: { s1: { sv: b64("s1") } } }], "a tab with no edit accepted gets no number");
       assert.deepEqual(ofType(dm2, "stored"), [], "nothing for a writer holding no document the store wrote");
 
-      t.edit(room, ["body"], false, "t2", 2);
+      t.edit(room, ["body"], false, "t2", 2, "dm2");
       t.edit(room, ["body"], false, "t1", 4);
       await t.rooms.stop();
       assert.deepEqual(ofType(dm, "stored").at(-1), { t: "stored", page: "p1", rev: 6, docs: { body: { sv: b64("body"), n: 4 } } });
@@ -795,6 +795,23 @@ describe("a room's unload and its page's subscriptions", () => {
       ] as const) {
         assert.deepEqual(s.ws.sent, [], `nothing for ${who}`);
       }
+    });
+
+    test("a tab's watermark is its account's, so another account's tab of the same ID hears none of its edit numbers (STORE-FABLE-10)", async () => {
+      let rev = 4;
+      const t = unloading({ access: () => writes(H1), store: (ask) => ({ stored: ++rev, svs: new Map([...ask.docs].map((doc) => [doc, sv(doc)])) }) });
+      const dm = t.holder("dm", { body: "h1" }, "edit", "t1");
+      const other = t.holder("dm2", { body: "h1" }, "edit", "t1");
+      const room = await t.loaded();
+      t.edit(room, ["body"], true, "t1", 3);
+      await until(() => ofType(dm, "stored").length > 0 && ofType(other, "stored").length > 0);
+      assert.deepEqual(ofType(dm, "stored"), [{ t: "stored", page: "p1", rev: 5, docs: { body: { sv: b64("body"), n: 3 } } }]);
+      assert.deepEqual(ofType(other, "stored"), [{ t: "stored", page: "p1", rev: 5, docs: { body: { sv: b64("body") } } }], "no number for the other account's tab");
+      t.edit(room, ["body"], true, "t1", 1, "dm2");
+      await until(() => ofType(other, "stored").length > 1);
+      assert.deepEqual(ofType(other, "stored").at(-1), { t: "stored", page: "p1", rev: 6, docs: { body: { sv: b64("body"), n: 1 } } });
+      assert.deepEqual(ofType(dm, "stored").at(-1), { t: "stored", page: "p1", rev: 6, docs: { body: { sv: b64("body"), n: 3 } } });
+      await t.rooms.stop();
     });
 
     test("unstored goes to each edit-mode subscription holding the document, and to one that opens in edit mode, turns to it or gains the secret before a store writes it (section 5.8, D-261222-140)", async () => {

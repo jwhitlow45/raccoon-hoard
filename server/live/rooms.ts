@@ -206,9 +206,17 @@ export type FirstOutcome =
 
 export type RoomStore = (ask: StoreAsk) => Promise<StoreOutcome>;
 
+/**
+ * The key of a tab's watermark, its account and its tab: a tab ID is its own client's choice, so two accounts may name
+ * one, and neither may hear the other's edit number (STORE-FABLE-10). An account ID holds no space.
+ */
+export function markOf(account: string, tab: string): string {
+  return `${account} ${tab}`;
+}
+
 /** What a room's stores tell its page's subscriptions, which server/live/pages.ts sends (section 5.8, Appendix A). */
 export type RoomTold = {
-  /** A store committed: its revision, each document it wrote with its state vector, and each tab's highest accepted edit number. */
+  /** A store committed: its revision, each document it wrote with its state vector, and each tab's highest accepted edit number, by `markOf()`. */
   stored(room: Room, rev: number, docs: ReadonlyMap<string, Uint8Array>, marks: ReadonlyMap<string, number>): void;
   /** A document's store was refused, once for each new reason, until a store writes it. */
   unstored(room: Room, doc: string, why: UnstoredWhy): void;
@@ -304,7 +312,7 @@ type Held = {
   /** The page's revision the room loaded or last stored. */
   rev: number;
   unstored: Map<string, Unstored>;
-  /** Each tab's highest accepted edit number. */
+  /** Each tab's highest accepted edit number, by `markOf()`. */
   marks: Map<string, number>;
   /** The wait before the next try after a refused or failed store, 0 while none failed. */
   retry: number;
@@ -409,7 +417,8 @@ export class Rooms {
     if (!held || held.room !== room) return false;
     const now = Date.now();
     const seq = ++this.#seq;
-    held.marks.set(edit.tab, Math.max(held.marks.get(edit.tab) ?? 0, edit.n));
+    const mark = markOf(edit.account, edit.tab);
+    held.marks.set(mark, Math.max(held.marks.get(mark) ?? 0, edit.n));
     this.#active(held);
     for (const [doc, { urgent }] of edit.docs) {
       let u = held.unstored.get(doc);
@@ -519,7 +528,8 @@ export class Rooms {
       }
       held.rev = outcome.stored;
       this.#stood(held);
-      held.marks.set(first.edit.tab, Math.max(held.marks.get(first.edit.tab) ?? 0, first.edit.n));
+      const mark = markOf(first.edit.account, first.edit.tab);
+      held.marks.set(mark, Math.max(held.marks.get(mark) ?? 0, first.edit.n));
       this.#active(held);
       const written = new Map<string, Uint8Array>();
       for (const doc of docs) {

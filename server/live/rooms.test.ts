@@ -262,7 +262,7 @@ describe("a room's stores", () => {
     assert.deepEqual([...t.asks[0]!.docs], ["body"]);
     assert.equal(t.asks[0]!.times.get("body"), "2026-12-25 10:00:02+00");
     assert.equal(t.asks[0]!.rev, 1);
-    assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 2 }]]);
+    assert.deepEqual(t.told, [["stored", 2, ["body"], { "a1 t-a1": 2 }]]);
     assert.equal(t.r.unstoredOf(rm).size, 0);
     t.r.accepted(rm, edit("a1", 3, { body: false }));
     await wait(60);
@@ -335,7 +335,7 @@ describe("a room's stores", () => {
     assert.equal(t.asks.length, 2, "the next retry waits twice as long");
     await wait(70);
     assert.equal(t.asks.length, 3);
-    assert.deepEqual(t.told.at(-1), ["stored", 5, ["body"], { "t-a1": 4 }]);
+    assert.deepEqual(t.told.at(-1), ["stored", 5, ["body"], { "a1 t-a1": 4 }]);
     assert.equal(t.r.unstoredOf(rm).size, 0);
     assert.deepEqual(t.r.refused(CAMPAIGN, PAGE), new Map(), "nothing once a store wrote it");
     await t.r.stop();
@@ -497,7 +497,7 @@ describe("a room's stores", () => {
     assert.equal(t.r.size, 1, "the edit started the idle timer again");
     await wait(60);
     assert.equal(t.r.size, 0);
-    assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 1 }]]);
+    assert.deepEqual(t.told, [["stored", 2, ["body"], { "a1 t-a1": 1 }]]);
   });
 
   test("tell what an unload asked from outside takes with it as lost", async () => {
@@ -527,7 +527,7 @@ describe("a room's stores", () => {
       { campaignId: CAMPAIGN, pageId: PAGE, doc: "secret", why: "page_space", tries: 2 },
     ]);
     assert.ok(!JSON.stringify(unstored).includes("s1"), "no secret's ID");
-    assert.deepEqual(t.told, [["unstored", "body", "page_space"], ["unstored", "s1", "page_space"], ["stored", 5, ["body", "s1"], { "t-a1": 1 }]], "each reason told once");
+    assert.deepEqual(t.told, [["unstored", "body", "page_space"], ["unstored", "s1", "page_space"], ["stored", 5, ["body", "s1"], { "a1 t-a1": 1 }]], "each reason told once");
     assert.equal(t.r.unstoredOf(rm).size, 0);
     await t.r.stop();
   });
@@ -593,7 +593,7 @@ describe("a room's stores", () => {
     await t.r.stop();
     assert.equal(t.r.size, 0);
     assert.equal(t.asks.length, 1, "the room with nothing to store stored nothing");
-    assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 1 }]]);
+    assert.deepEqual(t.told, [["stored", 2, ["body"], { "a1 t-a1": 1 }]]);
   });
 
   /** A task of `account` on the campaign's executor that holds it until `go()`, with `started` once it holds it. */
@@ -626,7 +626,7 @@ describe("a room's stores", () => {
     await Promise.all([editing.done, stopping]);
     assert.equal(held, true, "the room still held the edit, which may be answered accepted");
     assert.equal(t.asks.length, 1, "the shutdown's store took it");
-    assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 1 }]]);
+    assert.deepEqual(t.told, [["stored", 2, ["body"], { "a1 t-a1": 1 }]]);
     assert.equal(t.r.size, 0);
   });
 
@@ -658,7 +658,7 @@ describe("a room's stores", () => {
     await applied;
     assert.equal(t.asks.length, 1, "one store, the shutdown's");
     assert.deepEqual([...t.asks[0]!.docs].sort(), ["body", "s1"]);
-    assert.deepEqual(t.told, [["stored", 2, ["body", "s1"], { "t-a1": 2 }]]);
+    assert.deepEqual(t.told, [["stored", 2, ["body", "s1"], { "a1 t-a1": 2 }]]);
     await wait(150);
     assert.equal(t.asks.length, 1, "no timer stored again after the shutdown");
   });
@@ -673,7 +673,7 @@ describe("a room's stores", () => {
     assert.deepEqual(t.told, [], "no unstored names the cap");
     await wait(50);
     assert.equal(t.asks.length, 2, "the room's retry");
-    assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 1 }]]);
+    assert.deepEqual(t.told, [["stored", 2, ["body"], { "a1 t-a1": 1 }]]);
     await t.r.stop();
   });
 
@@ -708,7 +708,7 @@ describe("a room's stores", () => {
       t.r.accepted(rm, edit("a1", 1, { body: false, s1: false }));
       await t.r.stop();
       assert.deepEqual(t.asks.map((a) => [...a.docs]), [["body", "s1"], ["body"], ["s1"]]);
-      assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 1 }], ["lost", ["s1"]]]);
+      assert.deepEqual(t.told, [["stored", 2, ["body"], { "a1 t-a1": 1 }], ["lost", ["s1"]]]);
       assert.deepEqual(t.errors.map(([msg, f]) => [msg, f.doc, f.count]), [["room store failed", undefined, undefined], ["live store failed alone", "secret", 1]]);
     });
 
@@ -722,7 +722,7 @@ describe("a room's stores", () => {
       room = true;
       await until("the tries apart", () => t.asks.length >= 5);
       assert.deepEqual(t.asks.slice(2).map((a) => [...a.docs]), [["body", "s1"], ["body"], ["s1"]], "the retry's one store, then each apart");
-      assert.deepEqual(t.told.at(-1), ["stored", 2, ["body"], { "t-a1": 1 }]);
+      assert.deepEqual(t.told.at(-1), ["stored", 2, ["body"], { "a1 t-a1": 1 }]);
       assert.deepEqual(t.errors.at(-1)?.[0], "live store failed alone");
       assert.deepEqual([...t.r.unstoredOf(rm)], ["s1"]);
       await t.r.stop();
@@ -770,7 +770,7 @@ describe("a room's stores", () => {
       // A save's hold stores the room's whole unstored state in one store, as the retry does.
       await t.r.storeNow(CAMPAIGN, PAGE);
       assert.deepEqual(t.asks.map((a) => [...a.docs]), [["body", "s1", "s2"], ["body"], ["s1"]]);
-      assert.deepEqual(t.told, [["stored", 2, ["s1"], { "t-a1": 1 }], ["unstored", "body", "page_space"]], "unstored after the stored of the same store");
+      assert.deepEqual(t.told, [["stored", 2, ["s1"], { "a1 t-a1": 1 }], ["unstored", "body", "page_space"]], "unstored after the stored of the same store");
       assert.deepEqual(new Set(t.r.unstoredOf(rm).keys()), new Set(["body", "s2"]));
       await t.r.stop();
     });
@@ -1095,7 +1095,7 @@ describe("a room's stores", () => {
       assert.deepEqual(calls, [{ taken: { stored: 2 }, asked: 1 }], "taken once, after its store");
       const ask = t.asks[0]!;
       assert.deepEqual([[...ask.docs], ask.authors, [...ask.times.values()], ask.rev, ask.first], [["body", "s2"], ["a1"], [first.edit.at, first.edit.at], 1, first]);
-      assert.deepEqual(t.told, [["stored", 2, ["body", "s2"], { "t-a2": 1, "t-a1": 4 }]]);
+      assert.deepEqual(t.told, [["stored", 2, ["body", "s2"], { "a2 t-a2": 1, "a1 t-a1": 4 }]]);
       assert.deepEqual([...t.r.unstoredOf(rm)], ["s3"]);
       assert.deepEqual([...rm.secrets.keys()], ["s3", "s2"]);
       assert.deepEqual([...rm.deleted], ["s1"], "a deleted secret's ID, which a replayed add then meets");
@@ -1123,7 +1123,7 @@ describe("a room's stores", () => {
         assert.deepEqual(t.told, []);
         assert.deepEqual(t.r.refused(CAMPAIGN, PAGE), new Map(), "no document of the room was refused");
         await wait(50);
-        assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a2": 1 }]], "the body's timer, with no mark of the refused edit");
+        assert.deepEqual(t.told, [["stored", 2, ["body"], { "a2 t-a2": 1 }]], "the body's timer, with no mark of the refused edit");
         await t.r.stop();
       }
     });
@@ -1145,7 +1145,7 @@ describe("a room's stores", () => {
       assert.equal(t.asks.length, 1, "no timer of its own");
       await wait(40);
       assert.deepEqual(t.asks.slice(1).map((a) => [[...a.docs], a.authors]), [[["body", "s2"], ["a1"]]], "the room's retry");
-      assert.deepEqual(t.told.at(-1), ["stored", 2, ["body", "s2"], { "t-a1": 4 }]);
+      assert.deepEqual(t.told.at(-1), ["stored", 2, ["body", "s2"], { "a1 t-a1": 4 }]);
       await t.r.stop();
     });
 
@@ -1181,7 +1181,7 @@ describe("a room's stores", () => {
       assert.deepEqual(calls, [{ taken: { stored: 2 }, asked: 1 }], "taken once, after its store");
       assert.deepEqual([...t.asks[0]!.docs], ["s2"]);
       assert.deepEqual([...rm.secrets.keys()], ["s1", "s2"]);
-      assert.deepEqual(t.told, [["stored", 2, ["s2"], { "t-a1": 4 }]]);
+      assert.deepEqual(t.told, [["stored", 2, ["s2"], { "a1 t-a1": 4 }]]);
       await t.r.stop();
 
       const capped = storing({ secrets: ["s1"], outcome: (ask) => (ask.first !== undefined ? { refused: "secret_limit", max: 50_000 } : { stored: 2, svs: svsOf(ask) }) });
@@ -1264,7 +1264,7 @@ describe("a room's stores", () => {
       assert.deepEqual([calls, failed.told, [...rm.secrets.keys()]], [[], [], ["s1"]]);
       assert.equal(failed.r.size, 1);
       await wait(50);
-      assert.deepEqual(failed.told, [["stored", 2, ["body"], { "t-a2": 1 }]], "the body's own timer");
+      assert.deepEqual(failed.told, [["stored", 2, ["body"], { "a2 t-a2": 1 }]], "the body's own timer");
       await failed.r.stop();
     });
   });
