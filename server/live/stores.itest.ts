@@ -642,6 +642,46 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
     await w.rooms.stop();
   });
 
+  test("writes a secret the room took unstored that a later edit stored first changes, under the history the room gave it, and with the budget still full takes that edit unstored (STORE-FABLE-1)", async () => {
+    const fill = 256 * 1024 * 1024;
+    for (const full of [false, true]) {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      const w = roomsOver((ask, real) => real(ask), { retryMs: 60_000 });
+      const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+      const room = await opened(w.rooms, campaign, dm, page);
+      const made = await addSecret(room, dm, 1, "Never stored yet");
+      await owner.query("update page_bytes set bytes = bytes + $2 where campaign_id = $1 and owner_id is null", [campaign, fill]);
+      const added = await w.executors.run(campaign, dm, 0, () => w.rooms.storeFirst(room, made.first, takingAdd(room, made, [])));
+      assert.deepEqual(added, { value: { unstored: "page_space" } });
+      if (!full) await owner.query("update page_bytes set bytes = bytes - $2 where campaign_id = $1 and owner_id is null", [campaign, fill]);
+      // One edit that adds a block to the body and types in the secret, stored first for its new block. Its histories
+      // name only the secrets it adds, none.
+      const body = scratchOf(room.body.ydoc);
+      fragmentOf(body).insert(1, [block("Tide words")]);
+      const secret = scratchOf(room.secrets.get(made.id)!.ydoc);
+      firstText(secret).insert(0, "More ");
+      const first: StoreFirst = {
+        edit: { account: dm, tab: "t1", n: 2, at: await now(), docs: new Map([["body", { urgent: false }], [made.id, { urgent: false }]]) },
+        scratches: new Map([["body", body], [made.id, secret]]),
+        places: new Map([...room.secrets].map(([id, sec]) => [id, { anchor: sec.anchor, place: sec.place }])),
+        histories: new Map(),
+        took: new Set(),
+        handles: new Map(),
+        action: false,
+      };
+      const ran = await w.executors.run(campaign, dm, 0, () => w.rooms.storeFirst(room, first, () => undefined));
+      if (full) {
+        assert.deepEqual(ran, { value: { unstored: "page_space" } }, "taken unstored, as any edit at a full budget");
+        assert.deepEqual(await secretRows(page), []);
+      } else {
+        assert.ok("value" in ran && "stored" in ran.value, JSON.stringify(ran));
+        assert.deepEqual((await secretRows(page)).map((r) => [r.id, r.history, r.body]), [[made.id, made.history, doc(paragraph(text("More Never stored yet")))]]);
+      }
+      await w.rooms.stop();
+    }
+  });
+
   test("keeps the ID of a secret an action deletes though no store wrote it, so the room's next load knows it (D-261222-18)", async () => {
     const dm = await insertAccount(owner);
     const campaign = await seedCampaign(owner, [[dm, "dm"]]);

@@ -256,8 +256,9 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
     states: new Map([...parts].map(([doc, p]) => [doc, { state: p.state, structs: p.structs }])),
     times,
     // A secret no store holds yet takes the history the room gave it, and a stored one keeps its own, which the
-    // secrets' write never reads.
-    histories: first?.histories ?? new Map(secrets.map((s) => [s.id, docOf(room, s.id).history])),
+    // secrets' write never reads. An edit stored first names the histories of the secrets it adds, which win, and a
+    // secret an earlier edit added that no store has written takes the room's (STORE-FABLE-1).
+    histories: new Map([...secrets.filter((s) => room.secrets.has(s.id)).map((s) => [s.id, docOf(room, s.id).history] as const), ...(first?.histories ?? [])]),
     at,
     places,
     took: first?.took ?? new Set(),
