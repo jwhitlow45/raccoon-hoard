@@ -132,7 +132,7 @@ async function store(w: World, s: Store): Promise<number> {
     return { id, at: places.get(id)!.at, place: places.get(id)!.place, body: json, bytes: Buffer.byteLength(JSON.stringify(json)) };
   });
   const at = new Date(Math.max(...[...s.writes.values()].map((d) => d.getTime()))).toISOString();
-  const room: RoomWrite = { states, times, histories: new Map([...fresh].map(([id, f]) => [id, f.history])), at, places, took: s.took ?? new Set(), renewed: s.renewed ?? new Map(), labels: new Map() };
+  const room: RoomWrite = { states, times, histories: new Map([...fresh].map(([id, f]) => [id, f.history])), at, places, took: s.took ?? new Set(), renewed: s.renewed ?? new Map(), labels: new Map(), moved: new Map() };
   const baseRev = s.baseRev ?? (await storedBody(w.page)).body_rev;
   return withScope(pool, { account: w.dm, campaign: w.campaign }, (tx) =>
     storeRoomPage(tx, deps(s.disk ?? freeDisk), { account: w.dm, campaign: w.campaign }, w.page, async () => ({

@@ -96,9 +96,11 @@ export type LinkSource = { secret: string | null; doc: unknown };
  * Secrets the save does not send: those it keeps, whose stored bodies are
  * sources that make no new link but for the handles `renewed` names, each
  * with the target its old handle's row links to, null for a dead row's,
- * and those `deleted` names, whose rows go with them.
+ * and those `deleted` names, whose rows go with them, but for each handle
+ * `moved` names: a room's store moves that row to another document of the
+ * page, by its secret, null for the public body (STORE-OPUS-4).
  */
-export type HeldSecrets = { kept: ReadonlySet<string>; removed: ReadonlySet<string>; renewed?: ReadonlyMap<string, string | null> };
+export type HeldSecrets = { kept: ReadonlySet<string>; removed: ReadonlySet<string>; renewed?: ReadonlyMap<string, string | null>; moved?: ReadonlyMap<string, string | null> };
 
 const NO_SECRETS: HeldSecrets = { kept: new Set(), removed: new Set() };
 
@@ -116,6 +118,8 @@ export type LinkPlan = {
   bytes: number;
   /** The secrets `deleted` names, whose rows go with them once the links are applied, so the cap on detached rows leaves theirs out. */
   removed: string[];
+  /** Rows of those secrets that no source holds and `held.moved` names, each detached into the document it names, the public body's with no secret. */
+  move: Array<{ handle: string; secret: string | null }>;
 };
 
 /** The page's link rows, every part's and every secret's, attached or not. */
@@ -248,7 +252,9 @@ export function labelsRead(reading: LabelReading, targets: ReadonlyMap<string, L
  * hold it, but for one the save renewed (`sharedWithKept()`), which
  * `held.renewed` links to the page its old row did, or to none for a dead
  * row, whose label it keeps. A row of a secret `deleted` names that no
- * source holds goes with that secret.
+ * source holds goes with that secret, unless `held.moved` names its handle:
+ * it then stays as a row of the document `held.moved` gives, detached now,
+ * with its label and target, as a row the save detached counts.
  *
  * `given` passes the rows the save already read and the labels
  * `planLabels()` gave, which each new mention's row stores, and every
@@ -270,7 +276,7 @@ export async function planLinks(
   const fields = rows.filter((r) => r.part !== "body");
   const links = documentSentences(sources);
   const inBody = new Set(links.map((l) => l.handle));
-  const plan: LinkPlan = { keep: [], reattach: [], insert: [], detach: [], bytes: 0, removed: [...held.removed] };
+  const plan: LinkPlan = { keep: [], reattach: [], insert: [], detach: [], bytes: 0, removed: [...held.removed], move: [] };
   for (const link of links) {
     const row = byHandle.get(link.handle);
     const attached = { handle: link.handle, sentence: link.full, marks: link.marks, secret: link.secret };
@@ -287,15 +293,17 @@ export async function planLinks(
     if (row.part !== "body") continue;
     plan[row.detachedAt === null ? "keep" : "reattach"].push({ ...attached, label: null });
   }
+  // A deleted secret's row that no source holds goes with it or moves (`held.moved`), so the save never detaches it.
   const goes = (r: Row) => r.secret !== null && held.removed.has(r.secret);
+  plan.move = rows.filter((r) => r.part === "body" && goes(r) && !inBody.has(r.id) && held.moved?.has(r.id) === true).map((r) => ({ handle: r.id, secret: held.moved!.get(r.id)! }));
   plan.detach = rows.filter((r) => r.part === "body" && r.detachedAt === null && !inBody.has(r.id) && !goes(r)).map((r) => r.id);
   const reattached = new Set(plan.reattach.map((l) => l.handle));
-  // The detached rows once applied, newest first as the cap keeps them: the ones this save detaches, then the rest by
-  // when they were detached, ties by handle, as `capDetached()` orders them. A deleted secret's go with it. A row
+  // The detached rows once applied, newest first as the cap keeps them: the ones this save detaches or moves, then the
+  // rest by when they were detached, ties by handle, as `capDetached()` orders them. A deleted secret's go with it. A row
   // detached keeps its label and loses its sentence and marks.
   const stillDetached = rows.filter((r) => r.part === "body" && r.detachedAt !== null && !reattached.has(r.id) && !goes(r));
   const detachedAfter = [
-    ...plan.detach.map((id) => ({ id, at: Number.POSITIVE_INFINITY, sentenceBytes: 0, labelBytes: byHandle.get(id)?.labelBytes ?? 0 })),
+    ...[...plan.detach, ...plan.move.map((m) => m.handle)].map((id) => ({ id, at: Number.POSITIVE_INFINITY, sentenceBytes: 0, labelBytes: byHandle.get(id)?.labelBytes ?? 0 })),
     ...stillDetached.map((r) => ({ id: r.id, at: r.detachedAt!.getTime(), sentenceBytes: r.sentenceBytes + r.marksBytes, labelBytes: r.labelBytes })),
   ].sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
   const kept = detachedAfter.slice(0, DETACHED_MAX);
@@ -444,8 +452,19 @@ export async function applyLinks(tx: Queryable, campaignId: string, pageId: stri
       [campaignId, pageId, plan.detach],
     );
     if (rowCount !== plan.detach.length) throw new LinksMoved();
-    await capDetached(tx, campaignId, pageId, plan.removed);
   }
+  if (plan.move.length > 0) {
+    // Detached now, whenever its secret's store detached it, since a document of the page holds it now: neither the
+    // cap nor the 30 days' purge then takes it before that document's next store attaches it again.
+    const { rowCount } = await tx.query(
+      `update page_links l set source_secret = v.k, detached_at = now(), sentence = '', sentence_at = 0, sentence_len = 0, sentence_marks = null
+         from unnest($3::uuid[], $4::uuid[]) as v (id, k)
+        where l.campaign_id = $1 and l.source_page_id = $2 and l.id = v.id and l.source_part = 'body'`,
+      [campaignId, pageId, plan.move.map((m) => m.handle), plan.move.map((m) => m.secret)],
+    );
+    if (rowCount !== plan.move.length) throw new LinksMoved();
+  }
+  if (plan.detach.length > 0 || plan.move.length > 0) await capDetached(tx, campaignId, pageId, plan.removed);
   if (plan.insert.length > 0) await insertLinks(tx, campaignId, pageId, plan.insert);
 }
 

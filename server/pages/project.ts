@@ -1219,7 +1219,9 @@ export async function labelTargets(tx: Queryable, campaignId: string, ids: reado
  * The target of each of a page's body rows `handles` names, null for a
  * row whose target is gone, for a save that gives a kept secret's handle
  * its own row to the same page (`sharedWithKept()` in
- * server/pages/links.ts). The writer reads every row of a page it writes
+ * server/pages/links.ts), and for a room's store that keeps a deleted
+ * secret's row in the room's handles (`rowsKept()` in
+ * server/live/stores.ts). The writer reads every row of a page it writes
  * whole. Never for an answer.
  */
 export async function bodyRowTargets(q: Queryable, campaignId: string, pageId: string, handles: readonly string[]): Promise<Map<string, string | null>> {

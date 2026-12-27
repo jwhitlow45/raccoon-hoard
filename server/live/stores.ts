@@ -9,7 +9,7 @@ import { asOneRequest, type Queryable } from "../auth/tx.ts";
 import { withScope } from "../campaigns/scope.ts";
 import { storeRoomPage, type BodySave, type RoomWrite } from "../pages/body.ts";
 import type { PageDeps } from "../pages/pages.ts";
-import { projectDocuments } from "../pages/project.ts";
+import { bodyRowTargets, projectDocuments } from "../pages/project.ts";
 import { BODY_FRAGMENT, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
@@ -115,6 +115,7 @@ async function tryAs(deps: StoresDeps, ask: StoreAsk, account: string): Promise<
       let svs = new Map<string, Uint8Array>();
       let written = new Set<string>();
       let places: SecretPlaces = new Map();
+      let kept = new Map<string, RoomHandle>();
       try {
         // In a request's context of its own, as a load is, since the store's task runs in whatever request's context
         // started the executor's turn (ROOMS-OPUS-16).
@@ -125,11 +126,13 @@ async function tryAs(deps: StoresDeps, ask: StoreAsk, account: string): Promise<
               svs = prepared.svs;
               written = prepared.handles;
               places = prepared.room.places;
+              kept = prepared.kept;
               return prepared;
             }),
           ),
         );
         for (const handle of written) ask.room.handles.delete(handle);
+        for (const [handle, h] of kept) ask.room.handles.set(handle, h);
         return { stored: rev, svs, places };
       } catch (err) {
         const named = refusedLinks(err, ask, dead);
@@ -213,10 +216,11 @@ type Part = { doc: string; json: BodyJson; state: Uint8Array; structs: number };
  * converted, a body it does not write as stored, every secret's place as
  * the room holds it, or as the edit leaves it, with its index into the
  * body the store leaves, and the unstored handles. Also each written
- * document's state vector and the handles the written documents hold,
- * which their rows now take.
+ * document's state vector, the handles the written documents hold,
+ * which their rows now take, and the handles of deleted secrets that the
+ * room keeps unstored (`rowsKept()`).
  */
-async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: string | null, dead: ReadonlySet<string>): Promise<{ save: BodySave; room: RoomWrite; svs: Map<string, Uint8Array>; handles: Set<string> }> {
+async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: string | null, dead: ReadonlySet<string>): Promise<{ save: BodySave; room: RoomWrite; svs: Map<string, Uint8Array>; handles: Set<string>; kept: Map<string, RoomHandle> }> {
   const { room, first } = ask;
   const scratches = first?.scratches ?? new Map<string, Y.Doc>();
   const ydocOf = (doc: string): Y.Doc => scratches.get(doc) ?? docOf(room, doc).ydoc;
@@ -295,6 +299,8 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
     if (h.target !== null) newLinks[handle] = h.target;
     if (h.label !== null) labels.set(handle, h.label);
   }
+  const deleted = first === undefined ? [] : [...room.secrets.keys()].filter((id) => !first.places.has(id));
+  const kept = await rowsKept(tx, room, deleted, parts, ydocOf);
   const times = new Map([...ask.times].filter(([doc]) => parts.has(doc)));
   // The newest by the database, since each time is `clock_timestamp()` as text with microseconds a JavaScript date drops.
   // An edit's own time stands too, for a **Delete secret** that writes no document.
@@ -313,15 +319,70 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
     took: first?.took ?? new Set(),
     renewed,
     labels,
+    moved: kept.moved,
   };
   const handles = new Set<string>();
   for (const p of parts.values()) for (const handle of handleKinds(p.json).keys()) if (unstored.has(handle)) handles.add(handle);
   return {
-    save: { baseRev: ask.rev, saveId: randomUUID(), body: bodyJson, secrets, newLinks, deleted: first === undefined ? [] : [...room.secrets.keys()].filter((id) => !first.places.has(id)) },
+    save: { baseRev: ask.rev, saveId: randomUUID(), body: bodyJson, secrets, newLinks, deleted },
     room: write,
     svs: new Map([...parts].map(([doc]) => [doc, Y.encodeStateVector(ydocOf(doc))])),
     handles,
+    kept: kept.handles,
   };
+}
+
+/**
+ * Where each link row of the secrets an edit stored first deletes goes when another document of the room holds its
+ * handle and no document the store writes does (STORE-OPUS-4): a mention or page link moved out of that secret into a
+ * document whose change no store has written yet. The deletion would take the row, and the room's handles end with the
+ * room, so that document's next store would find no row and drop it. So the row moves, in the deletion's transaction,
+ * to the public body when it holds the handle, else to the first stored secret in page order that does (`moved`),
+ * detached, with its label and its target, null included. Every read leaves detached rows out, and the handle was
+ * relayed to that document's readers when it moved there. A handle that only secrets no store has written hold can
+ * have no row there yet, so it goes into the room's handles renewed (`handles`), with the row's target and label,
+ * which the store that writes the first of them takes. A handle no document holds goes with its secret, as with a
+ * save: a mention cut, its secret deleted, and only then pasted is lost.
+ */
+async function rowsKept(
+  tx: Queryable,
+  room: Room,
+  deleted: readonly string[],
+  parts: ReadonlyMap<string, Part>,
+  ydocOf: (doc: string) => Y.Doc,
+): Promise<{ moved: Map<string, string | null>; handles: Map<string, RoomHandle> }> {
+  const kept = { moved: new Map<string, string | null>(), handles: new Map<string, RoomHandle>() };
+  if (deleted.length === 0) return kept;
+  const { rows } = await tx.query<{ id: string; label: string | null }>(
+    "select l.id::text as id, l.label from page_links l where l.campaign_id = $1 and l.source_page_id = $2 and l.source_part = 'body' and l.source_secret = any($3::uuid[])",
+    [room.campaign, room.page, deleted],
+  );
+  // A document the store writes holds its handles in the save's sources, which keep their rows.
+  const written = new Set([...parts.values()].flatMap((p) => [...handleKinds(p.json).keys()]));
+  const left = rows.filter((r) => !written.has(r.id));
+  if (left.length === 0) return kept;
+  const gone = new Set(deleted);
+  const docs = ["body", ...room.secrets.keys()].filter((doc) => !gone.has(doc) && !parts.has(doc));
+  const stored = await tx.query<{ id: string }>("select s.id::text as id from page_secrets s where s.campaign_id = $1 and s.page_id = $2 and s.id = any($3::uuid[])", [room.campaign, room.page, docs.filter((doc) => doc !== "body")]);
+  const isStored = new Set(["body", ...stored.rows.map((r) => r.id)]);
+  const holders = docs.map((doc) => {
+    const ydoc = ydocOf(doc);
+    const c = convertPart({ ydoc, fragment: ydoc.getXmlFragment(BODY_FRAGMENT) }, null);
+    return { doc, holds: new Set(c === null ? [] : handleKinds(c.json).keys()) };
+  });
+  const unwritten = new Map<string, { label: string | null; secret: string }>();
+  for (const r of left) {
+    const to = holders.find((h) => h.holds.has(r.id) && isStored.has(h.doc));
+    if (to !== undefined) {
+      kept.moved.set(r.id, to.doc === "body" ? null : to.doc);
+      continue;
+    }
+    const by = holders.find((h) => h.holds.has(r.id));
+    if (by !== undefined) unwritten.set(r.id, { label: r.label, secret: by.doc });
+  }
+  const targets = await bodyRowTargets(tx, room.campaign, room.page, [...unwritten.keys()]);
+  for (const [handle, u] of unwritten) kept.handles.set(handle, { ...u, target: targets.get(handle) ?? null, renewed: true });
+  return kept;
 }
 
 function docOf(room: Room, doc: string): RoomDoc {

@@ -98,7 +98,7 @@ test("a save's refused targets are the new links' whose page the writer cannot r
       return { rows: targets.filter((t) => t === READ).map((id) => ({ id })), rowCount: 1 };
     },
   } as unknown as Queryable;
-  const plan = (...insert: LinkPlan["insert"]): LinkPlan => ({ keep: [], reattach: [], insert, detach: [], bytes: 0, removed: [] });
+  const plan = (...insert: LinkPlan["insert"]): LinkPlan => ({ keep: [], reattach: [], insert, detach: [], bytes: 0, removed: [], move: [] });
   const renewed = new Map<string, string | null>([
     [RENEWED, HIDDEN],
     [DEAD, null],

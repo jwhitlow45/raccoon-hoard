@@ -76,6 +76,16 @@ export type RoomWrite = RoomSecrets & {
    * decides whether a mention stays (section 5.7).
    */
   labels: ReadonlyMap<string, string>;
+  /**
+   * For each row of a secret the store deletes whose handle another
+   * document of the room holds and no document the store writes does, the
+   * document its row moves to, detached, by its secret, null for the public
+   * body (STORE-OPUS-4). The deletion would take it, and the room's handles
+   * end with the room, so that document's next store would find no row and
+   * drop the mention, while a row outlives the room and that store attaches
+   * it again as any detached row.
+   */
+  moved: ReadonlyMap<string, string | null>;
 };
 
 /**
@@ -261,7 +271,7 @@ export async function storePage(tx: Queryable, deps: PageDeps, campaignId: strin
   // kept secret's row. A kept secret's uses stay as stored, so the images' sources are the public body and the secrets
   // the document sends.
   const targets = new Map([...renewed.targets, ...roomRenewed.map(([handle, r]) => [handle, r.target] as const)]);
-  const plan = await planLinks(tx, campaignId, pageId, documentSources(secrets.body, secrets.secrets), save.newLinks, { ...held, renewed: targets }, { rows, labels: new Map([...named.labels, ...renewed.labels]) });
+  const plan = await planLinks(tx, campaignId, pageId, documentSources(secrets.body, secrets.secrets), save.newLinks, { ...held, renewed: targets, moved: room?.moved }, { rows, labels: new Map([...named.labels, ...renewed.labels]) });
   const refused = await refusedTargets(tx, campaignId, plan, targets);
   if (refused.length > 0) throw linksRefused(refused);
   const sources: LinkSource[] = documentSources(secrets.body, secrets.secrets.filter((s) => s.sent));

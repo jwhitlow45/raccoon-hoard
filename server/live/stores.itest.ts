@@ -1004,4 +1004,193 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
       assert.deepEqual(jsonOf(room.body.ydoc), doc(paragraph(text("Harbor lights"))), "the room's document lost it too");
     });
   });
+
+  describe("a mention moved out of a secret that is then deleted (STORE-OPUS-4)", () => {
+    async function linkRows(page: string) {
+      const { rows } = await owner.query<{ id: string; secret: string | null; label: string | null; target: string | null; detached: boolean; fresh: boolean | null }>(
+        `select id::text as id, source_secret::text as secret, label, target_page_id::text as target, detached_at is not null as detached,
+                detached_at > now() - interval '1 minute' as fresh
+           from page_links where source_page_id = $1`,
+        [page],
+      );
+      return new Map(rows.map((r) => [r.id, r]));
+    }
+
+    const row = (secret: string | null, target: string | null, detached: boolean) => ({ secret, label: "Lantern", target, detached });
+    const rowOf = async (page: string, handle: string) => {
+      const r = (await linkRows(page)).get(handle);
+      return r === undefined ? undefined : { secret: r.secret, label: r.label, target: r.target, detached: r.detached };
+    };
+
+    /** A secret's stored row for the mention `handle`, attached, labeled as the mention is. */
+    async function mentionRow(campaign: string, page: string, secret: string, handle: string, target: string | null): Promise<void> {
+      await owner.query(
+        `insert into page_links (source_page_id, id, campaign_id, source_part, source_secret, target_page_id, sentence, sentence_at, sentence_len, label)
+         values ($1, $2, $3, 'body', $4, $5, '', 0, 0, 'Lantern')`,
+        [page, handle, campaign, secret, target],
+      );
+    }
+
+    /** Moves the mention of `handle` from the first block of `from` to the end of the first block of `to`, as a cut and a paste in the room leave them. */
+    function moveMention(from: Y.Doc, to: Y.Doc, handle: string): void {
+      const source = fragmentOf(from).get(0) as Y.XmlElement;
+      const at = source.toArray().findIndex((n) => n instanceof Y.XmlElement && n.getAttribute("link") === handle);
+      assert.ok(at >= 0);
+      source.delete(at, 1);
+      const node = new Y.XmlElement("pageMention");
+      node.setAttribute("link", handle);
+      node.setAttribute("text", "Lantern");
+      const block = fragmentOf(to).get(0) as Y.XmlElement;
+      block.insert(block.length, [node]);
+    }
+
+    /** **Delete secret** of `gone`, as the edit's check leaves it, with no scratch and the places `places` gives every other secret. */
+    async function deleting(account: string, places: ReadonlyMap<string, { anchor: Uint8Array; place: number }>): Promise<StoreFirst> {
+      return { edit: { account, tab: "t1", n: 1, at: await now(), docs: new Map() }, scratches: new Map(), places, histories: new Map(), took: new Set(), handles: new Map(), action: true };
+    }
+
+    /** The take of a **Delete secret** as the edit door plays it: the secret leaves the room, and the others take their places. */
+    function take(room: Room, gone: string, first: StoreFirst): void {
+      room.secrets.delete(gone);
+      for (const [id, p] of first.places) Object.assign(room.secrets.get(id)!, p);
+    }
+
+    /** A secret no store has written, after the body's first block at `place`. */
+    function unwritten(room: Room, words: string, place: number): string {
+      const id = randomUUID();
+      room.secrets.set(id, { ydoc: buildDocument(doc(paragraph(text(words))), drawClient()), history: randomUUID(), storedSv: new Uint8Array([0]), anchor: anchorsIn(room.body.ydoc, [{ id, at: 1 }]).get(id)!, place });
+      return id;
+    }
+
+    const holds = (json: BodyJson, handle: string) => JSON.stringify(json).includes(`"link":"${handle}"`);
+
+    test("moves each row of the deleted secret whose handle another document holds to that document, detached: the body's with no secret, a stored secret's naming it, and one only a secret no store wrote holds into the room's handles, and each document's store attaches its own again", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      const lantern = await insertPage(owner, { campaign, title: "The Old Lantern" });
+      const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+      const [toBody, toKept, toUnwritten, stays] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+      const gone = await insertSecret(owner, {
+        campaign,
+        page,
+        at: 1,
+        place: 0,
+        body: doc(paragraph(text("Ask "), mention(toBody, "Lantern"), mention(toKept, "Lantern"), mention(toUnwritten, "Lantern"), mention(stays, "Lantern"))),
+      });
+      const kept = await insertSecret(owner, { campaign, page, at: 1, place: 1, body: doc(paragraph(text("Kept"))) });
+      for (const handle of [toBody, toKept, toUnwritten, stays]) await mentionRow(campaign, page, gone, handle, lantern);
+      const room = await load(campaign, dm, page);
+      const fresh = unwritten(room, "Unwritten", 2);
+      moveMention(room.secrets.get(gone)!.ydoc, room.body.ydoc, toBody);
+      moveMention(room.secrets.get(gone)!.ydoc, room.secrets.get(kept)!.ydoc, toKept);
+      moveMention(room.secrets.get(gone)!.ydoc, room.secrets.get(fresh)!.ydoc, toUnwritten);
+      const first = await deleting(
+        dm,
+        new Map([
+          [kept, { anchor: room.secrets.get(kept)!.anchor, place: 0 }],
+          [fresh, { anchor: room.secrets.get(fresh)!.anchor, place: 1 }],
+        ]),
+      );
+      const { outcome } = await storeFirst(first, room);
+      assert.ok("stored" in outcome, JSON.stringify(outcome));
+      assert.deepEqual(await rowOf(page, toBody), row(null, lantern, true));
+      assert.deepEqual(await rowOf(page, toKept), row(kept, lantern, true));
+      assert.equal(await rowOf(page, toUnwritten), undefined, "no stored secret holds it");
+      assert.deepEqual(room.handles.get(toUnwritten), { label: "Lantern", secret: fresh, target: lantern, renewed: true });
+      assert.equal(await rowOf(page, stays), undefined, "a handle no other document holds goes with its secret");
+      take(room, gone, first);
+      const stored = await store(room, ["body", kept, fresh], [dm]);
+      assert.ok("stored" in stored.outcome, JSON.stringify(stored.outcome));
+      assert.deepEqual(stored.corrected, [], "no mention went");
+      assert.deepEqual(await rowOf(page, toBody), row(null, lantern, false));
+      assert.deepEqual(await rowOf(page, toKept), row(kept, lantern, false));
+      assert.deepEqual(await rowOf(page, toUnwritten), row(fresh, lantern, false));
+      assert.ok(holds((await storedBody(page)).body, toBody));
+      const secrets = await secretRows(page);
+      assert.ok(holds(secrets.find((s) => s.id === kept)!.body, toKept));
+      assert.ok(holds(secrets.find((s) => s.id === fresh)!.body, toUnwritten));
+      assert.equal(room.handles.size, 0);
+    });
+
+    test("moves a row the deleted secret's own store detached before, newest among the page's detached rows, so neither the cap of 500 nor the 30 days' purge takes it before the body's store attaches it", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      const lantern = await insertPage(owner, { campaign, title: "The Old Lantern" });
+      const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+      const handle = randomUUID();
+      const gone = await insertSecret(owner, { campaign, page, at: 1, place: 0, body: doc(paragraph(text("Ask "), mention(handle, "Lantern"))) });
+      await mentionRow(campaign, page, gone, handle, lantern);
+      const room = await load(campaign, dm, page);
+      moveMention(room.secrets.get(gone)!.ydoc, room.body.ydoc, handle);
+      const own = await store(room, [gone], [dm]);
+      assert.ok("stored" in own.outcome, JSON.stringify(own.outcome));
+      assert.deepEqual(await rowOf(page, handle), row(gone, lantern, true), "the secret's own store detached it, and it stays the secret's");
+      // 500 other detached rows of the body, each newer than this one, which was detached 29 days ago.
+      await owner.query(
+        `insert into page_links (source_page_id, id, campaign_id, source_part, sentence, sentence_at, sentence_len, detached_at)
+         select $1, gen_random_uuid(), $2, 'body', '', 0, 0, now() - interval '1 day' - n * interval '1 second' from generate_series(1, 500) as n`,
+        [page, campaign],
+      );
+      await owner.query("update page_links set detached_at = now() - interval '29 days' where source_page_id = $1 and id = $2", [page, handle]);
+      const first = await deleting(dm, new Map());
+      const { outcome } = await storeFirst(first, room);
+      assert.ok("stored" in outcome, JSON.stringify(outcome));
+      const rows = await linkRows(page);
+      assert.deepEqual({ ...rows.get(handle), id: undefined }, { id: undefined, ...row(null, lantern, true), fresh: true });
+      assert.equal([...rows.values()].filter((r) => r.detached).length, 500, "the oldest other row went");
+      take(room, gone, first);
+      const stored = await store(room, ["body"], [dm]);
+      assert.ok("stored" in stored.outcome, JSON.stringify(stored.outcome));
+      assert.deepEqual(await rowOf(page, handle), row(null, lantern, false));
+      assert.ok(holds((await storedBody(page)).body, handle));
+    });
+
+    test("moves a dead link's row with its null target, and gives a dead one only a secret no store wrote holds its null target in the room's handles, so each stays a dead link with its label", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+      const [toBody, toUnwritten] = [randomUUID(), randomUUID()];
+      const gone = await insertSecret(owner, { campaign, page, at: 1, place: 0, body: doc(paragraph(text("Ask "), mention(toBody, "Lantern"), mention(toUnwritten, "Lantern"))) });
+      for (const handle of [toBody, toUnwritten]) await mentionRow(campaign, page, gone, handle, null);
+      const room = await load(campaign, dm, page);
+      const fresh = unwritten(room, "Unwritten", 1);
+      moveMention(room.secrets.get(gone)!.ydoc, room.body.ydoc, toBody);
+      moveMention(room.secrets.get(gone)!.ydoc, room.secrets.get(fresh)!.ydoc, toUnwritten);
+      const first = await deleting(dm, new Map([[fresh, { anchor: room.secrets.get(fresh)!.anchor, place: 0 }]]));
+      const { outcome } = await storeFirst(first, room);
+      assert.ok("stored" in outcome, JSON.stringify(outcome));
+      assert.deepEqual(await rowOf(page, toBody), row(null, null, true));
+      assert.deepEqual(room.handles.get(toUnwritten), { label: "Lantern", secret: fresh, target: null, renewed: true });
+      take(room, gone, first);
+      const stored = await store(room, ["body", fresh], [dm]);
+      assert.ok("stored" in stored.outcome, JSON.stringify(stored.outcome));
+      assert.deepEqual(stored.corrected, []);
+      assert.deepEqual(await rowOf(page, toBody), row(null, null, false));
+      assert.deepEqual(await rowOf(page, toUnwritten), row(fresh, null, false));
+      assert.ok(holds(jsonOf(room.body.ydoc), toBody) && holds(jsonOf(room.secrets.get(fresh)!.ydoc), toUnwritten));
+    });
+
+    test("keeps the moved row across an unload and a load before the body's store, so the body's change sent again to the new room keeps its mention, labeled from that row", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      const lantern = await insertPage(owner, { campaign, title: "The Old Lantern" });
+      const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+      const handle = randomUUID();
+      const gone = await insertSecret(owner, { campaign, page, at: 1, place: 0, body: doc(paragraph(text("Ask "), mention(handle, "Lantern"))) });
+      await mentionRow(campaign, page, gone, handle, lantern);
+      const room = await load(campaign, dm, page);
+      moveMention(room.secrets.get(gone)!.ydoc, room.body.ydoc, handle);
+      const { outcome } = await storeFirst(await deleting(dm, new Map()), room);
+      assert.ok("stored" in outcome, JSON.stringify(outcome));
+      // The room unloads without storing the body, and its tab sends the body's change again to the room the next open loads.
+      const again = await load(campaign, dm, page);
+      assert.equal(again.handles.size, 0);
+      Y.applyUpdate(again.body.ydoc, Y.encodeStateAsUpdate(room.body.ydoc, Y.encodeStateVector(again.body.ydoc)));
+      const stored = await store(again, ["body"], [dm]);
+      assert.ok("stored" in stored.outcome, JSON.stringify(stored.outcome));
+      assert.deepEqual(stored.corrected, [], "the mention stays");
+      assert.deepEqual(await rowOf(page, handle), row(null, lantern, false));
+      assert.deepEqual((await storedBody(page)).body, doc(paragraph(text("Harbor lights"), mention(handle, "Lantern"))));
+    });
+  });
 });
