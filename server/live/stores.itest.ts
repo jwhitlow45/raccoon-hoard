@@ -14,7 +14,7 @@ import type { PageDeps } from "../pages/pages.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds } from "../pages/secrets.ts";
 import { convertPart } from "./bounds.ts";
 import { Executors } from "./executor.ts";
-import { drawClient, loadRoom, Rooms, type Room, type RoomStore, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
+import { drawClient, loadRoom, Rooms, type Room, type RoomLog, type RoomStore, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
 import { roomStore, type StoresDeps } from "./stores.ts";
 
 /**
@@ -371,14 +371,14 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
    * Rooms over the store `wrap` makes of the real one, whose `changed` loads the page again in the store's task as the
    * page subscriptions do, with what each tell named.
    */
-  function roomsOver(wrap: (ask: StoreAsk, real: RoomStore) => Promise<StoreOutcome>, opts: { retryMs?: number } = {}) {
+  function roomsOver(wrap: (ask: StoreAsk, real: RoomStore) => Promise<StoreOutcome>, opts: { retryMs?: number; log?: RoomLog } = {}) {
     const executors = new Executors();
     const real = roomStore({ pool, pages: pageDeps(freeDisk), editors: () => [], members: () => [] });
     const told: unknown[] = [];
     const rooms: Rooms = new Rooms({
       load: loadRoom(pool, quiet),
       executors,
-      log: quiet,
+      log: opts.log ?? quiet,
       store: (ask) => wrap(ask, real),
       told: {
         stored: (_room, _rev, docs) => told.push(["stored", [...docs.keys()]]),
@@ -749,5 +749,108 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
     assert.equal(w.rooms.accepted(room, { account: dm, tab: "t1", n: 3, at, docs: new Map([["body", { urgent: false }]]) }), false, "the old room takes nothing");
     await w.rooms.stop();
     assert.deepEqual((await storedBody(page)).body, doc(paragraph(text("Old Harbor lights")), paragraph(text("Tide words"))), "the edit once");
+  });
+
+  describe("a mention cut from one secret and pasted into another (STORE-OPUS-3)", () => {
+    const mentionNode = (link: string, label: string) => {
+      const node = new Y.XmlElement("pageMention");
+      node.setAttribute("link", link);
+      node.setAttribute("text", label);
+      return node;
+    };
+
+    async function linksOf(page: string) {
+      const { rows } = await owner.query<{ id: string; label: string; target: string | null; secret: string | null; detached: boolean }>(
+        "select id::text as id, label, target_page_id::text as target, source_secret::text as secret, detached_at is not null as detached from page_links where source_page_id = $1",
+        [page],
+      );
+      return rows;
+    }
+
+    /** A page whose stored secret mentions a page, with the link row its write left, a second secret when `two`, and a room whose cut of the mention no store took. */
+    async function cut(two: boolean, w: ReturnType<typeof roomsOver>) {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      const lantern = await insertPage(owner, { campaign, title: "The Old Lantern" });
+      const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+      const handle = randomUUID();
+      const from = await insertSecret(owner, { campaign, page, at: 1, place: 0, body: doc(paragraph(text("From "), mention(handle, "Lantern"))) });
+      const to = two ? await insertSecret(owner, { campaign, page, at: 1, place: 1, body: doc(paragraph(text("To "))) }) : null;
+      await owner.query(
+        `insert into page_links (source_page_id, id, campaign_id, source_part, source_secret, target_page_id, sentence, sentence_at, sentence_len, label)
+         values ($1, $2, $3, 'body', $4, $5, 'From Lantern', 5, 7, 'Lantern')`,
+        [page, handle, campaign, from, lantern],
+      );
+      const room = await opened(w.rooms, campaign, dm, page);
+      const at = await now();
+      await w.executors.run(campaign, dm, 0, async () => {
+        (fragmentOf(room.secrets.get(from)!.ydoc).get(0) as Y.XmlElement).delete(1, 1);
+        return w.rooms.accepted(room, { account: dm, tab: "t1", n: 1, at, docs: new Map([[from, { urgent: false }]]) });
+      });
+      return { dm, campaign, lantern, page, handle, from, to, room };
+    }
+
+    test("the secret it is pasted into waits for the store of the one it was cut from, then stores right after it with the link row", async () => {
+      const asks: string[][] = [];
+      const errors: string[] = [];
+      const w = roomsOver(
+        async (ask, real) => {
+          asks.push([...ask.docs]);
+          return real(ask);
+        },
+        { retryMs: 60_000, log: { warn: () => undefined, error: (_fields, msg) => errors.push(msg) } },
+      );
+      const { dm, campaign, lantern, page, handle, from, to, room } = await cut(true, w);
+      const at = await now();
+      await w.executors.run(campaign, dm, 0, async () => {
+        (fragmentOf(room.secrets.get(to!)!.ydoc).get(0) as Y.XmlElement).insert(1, [mentionNode(handle, "Lantern")]);
+        return w.rooms.accepted(room, { account: dm, tab: "t1", n: 2, at, docs: new Map([[to!, { urgent: true }]]) });
+      });
+      await until("both stores", () => w.rooms.unstoredOf(room).size === 0);
+      assert.deepEqual(asks, [[from], [to]]);
+      assert.deepEqual(errors, []);
+      assert.deepEqual(w.told, [
+        ["stored", [from]],
+        ["stored", [to]],
+      ]);
+      assert.deepEqual((await secretRows(page)).map((r) => r.body), [doc(paragraph(text("From "))), doc(paragraph(text("To "), mention(handle, "Lantern")))]);
+      assert.deepEqual(await linksOf(page), [{ id: handle, label: "Lantern", target: lantern, secret: to, detached: false }]);
+      await w.rooms.stop();
+    });
+
+    test("an edit stored first that adds a secret holding it writes the secret it was cut from in the same store", async () => {
+      const asks: string[][] = [];
+      const w = roomsOver(
+        async (ask, real) => {
+          asks.push([...ask.docs]);
+          return real(ask);
+        },
+        { retryMs: 60_000 },
+      );
+      const { dm, campaign, lantern, page, handle, from, room } = await cut(false, w);
+      const [id, history] = [randomUUID(), randomUUID()];
+      const first: StoreFirst = {
+        edit: { account: dm, tab: "t1", n: 2, at: await now(), docs: new Map([[id, { urgent: false }]]) },
+        scratches: new Map([[id, buildDocument(doc(paragraph(text("New "), mention(handle, "Lantern"))), drawClient())]]),
+        places: new Map([
+          [from, { anchor: room.secrets.get(from)!.anchor, place: 0 }],
+          [id, { anchor: anchorsIn(room.body.ydoc, [{ id, at: 1 }]).get(id)!, place: 1 }],
+        ]),
+        histories: new Map([[id, history]]),
+        took: new Set(),
+        handles: new Map(),
+        action: false,
+      };
+      const ran = await w.executors.run(campaign, dm, 0, () => w.rooms.storeFirst(room, first, takingAdd(room, { first, id, history }, [])));
+      assert.ok("value" in ran && "stored" in ran.value, JSON.stringify(ran));
+      assert.deepEqual(asks.map((a) => new Set(a)), [new Set([id, from])]);
+      assert.equal(w.rooms.unstoredOf(room).size, 0);
+      assert.deepEqual((await secretRows(page)).map((r) => [r.id, r.body]), [
+        [from, doc(paragraph(text("From ")))],
+        [id, doc(paragraph(text("New "), mention(handle, "Lantern")))],
+      ]);
+      assert.deepEqual(await linksOf(page), [{ id: handle, label: "Lantern", target: lantern, secret: id, detached: false }]);
+      await w.rooms.stop();
+    });
   });
 });

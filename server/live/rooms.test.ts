@@ -5,6 +5,8 @@ import type { BodyJson } from "#shared/editor/check.ts";
 import type { StoredDocument } from "../pages/project.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
 import { CommitOutcomeUnknown } from "../auth/tx.ts";
+import { PoolBusy } from "../db.ts";
+import { ApplyPastClock } from "./conflicts.ts";
 import { Executors, SYSTEM } from "./executor.ts";
 import { anchorStored, roomState, Rooms, storedState, type Loaded, type Room, type RoomSecret, type RoomTold, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
 
@@ -20,10 +22,10 @@ const CAMPAIGN = "c1";
 const PAGE = "p1";
 const BODY: BodyJson = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Harbor lights" }] }] };
 
-function room(page = PAGE, secrets: readonly string[] = []): Room {
+function room(page = PAGE, secrets: readonly string[] = [], json: Readonly<Record<string, BodyJson>> = {}): Room {
   const ydoc = buildDocument(BODY, 42);
   const docs = secrets.map((id, place): [string, RoomSecret] => {
-    const secret = buildDocument(BODY, 43);
+    const secret = buildDocument(json[id] ?? BODY, 43);
     return [id, { ydoc: secret, history: `h-${id}`, storedSv: Y.encodeStateVector(secret), anchor: anchorsIn(ydoc, [{ id, at: 1 }]).get(id)!, place }];
   });
   return { campaign: CAMPAIGN, page, loader: "a1", client: 2 ** 28, owner: null, body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map(docs), handles: new Map(), deleted: new Set() };
@@ -196,10 +198,11 @@ describe("a document as a subscription takes it", () => {
 describe("a room's stores", () => {
   type Told = Array<[string, ...unknown[]]>;
 
-  function storing(opts: { outcome?: (ask: StoreAsk) => StoreOutcome; secrets?: string[]; leftMs?: number; idleMs?: number; retryMs?: number; closed?: number; changed?: () => Promise<void> } = {}) {
+  function storing(opts: { outcome?: (ask: StoreAsk) => StoreOutcome; secrets?: string[]; json?: Record<string, BodyJson>; leftMs?: number; idleMs?: number; retryMs?: number; closed?: number; changed?: () => Promise<void> } = {}) {
     const asks: StoreAsk[] = [];
     const told: Told = [];
     const lines: Array<[string, Record<string, unknown>]> = [];
+    const errors: Array<[string, Record<string, unknown>]> = [];
     let rev = 1;
     const outcome =
       opts.outcome ??
@@ -221,9 +224,9 @@ describe("a room's stores", () => {
     };
     const executors = new Executors();
     const r = new Rooms({
-      load: async (_c, _a, page): Promise<Loaded> => ({ room: room(page, opts.secrets ?? []), changed: new Set(), rev: 1 }),
+      load: async (_c, _a, page): Promise<Loaded> => ({ room: room(page, opts.secrets ?? [], opts.json), changed: new Set(), rev: 1 }),
       executors,
-      log: { warn: (fields, msg) => lines.push([msg, fields]), error: () => undefined },
+      log: { warn: (fields, msg) => lines.push([msg, fields]), error: (fields, msg) => errors.push([msg, fields]) },
       store: async (ask) => {
         asks.push(ask);
         return outcome(ask);
@@ -235,7 +238,7 @@ describe("a room's stores", () => {
       leftMs: opts.leftMs ?? 10_000,
       idleMs: opts.idleMs ?? 10_000,
     });
-    return { r, asks, told, lines, executors };
+    return { r, asks, told, lines, errors, executors };
   }
 
   async function opened(r: Rooms, page = PAGE): Promise<Room> {
@@ -672,6 +675,233 @@ describe("a room's stores", () => {
     assert.equal(t.asks.length, 2, "the room's retry");
     assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 1 }]]);
     await t.r.stop();
+  });
+
+  describe("a store of several documents that fails for what it holds (STORE-OPUS-5)", () => {
+    const stores = (ask: StoreAsk): StoreOutcome => ({ stored: 2, svs: new Map([...ask.docs].map((d) => [d, Y.encodeStateVector(d === "body" ? ask.room.body.ydoc : ask.room.secrets.get(d)!.ydoc)])) });
+    const unsure = (): never => {
+      throw new Error("a room's document holds an image ID that is not a UUID");
+    };
+
+    test("is tried again one group at a time in the same task, the body first, so at a shutdown only what cannot store is lost, with a line for it", async () => {
+      const t = storing({ secrets: ["s1"], outcome: (ask) => (ask.docs.has("s1") ? unsure() : stores(ask)) });
+      const rm = await opened(t.r);
+      t.r.accepted(rm, edit("a1", 1, { body: false, s1: false }));
+      await t.r.stop();
+      assert.deepEqual(t.asks.map((a) => [...a.docs]), [["body", "s1"], ["body"], ["s1"]]);
+      assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 1 }], ["lost", ["s1"]]]);
+      assert.deepEqual(t.errors.map(([msg, f]) => [msg, f.doc, f.count]), [["room store failed", undefined, undefined], ["live store failed alone", "secret", 1]]);
+    });
+
+    test("met at the campaign's cap on a retry stores the body apart from the secret the cap refuses", async () => {
+      let room = false;
+      const t = storing({ secrets: ["s1"], outcome: (ask) => (!room ? { refused: "page_space" } : ask.docs.has("s1") ? { refused: "secret_limit", max: 50_000 } : stores(ask)) });
+      const rm = await opened(t.r);
+      t.r.accepted(rm, edit("a1", 1, { body: true, s1: true }));
+      await wait(15);
+      assert.deepEqual(t.asks.map((a) => [...a.docs]), [["body"], ["s1"]], "each on its own timer, refused for room");
+      room = true;
+      await until("the tries apart", () => t.asks.length >= 5);
+      assert.deepEqual(t.asks.slice(2).map((a) => [...a.docs]), [["body", "s1"], ["body"], ["s1"]], "the retry's one store, then each apart");
+      assert.deepEqual(t.told.at(-1), ["stored", 2, ["body"], { "t-a1": 1 }]);
+      assert.deepEqual(t.errors.at(-1)?.[0], "live store failed alone");
+      assert.deepEqual([...t.r.unstoredOf(rm)], ["s1"]);
+      await t.r.stop();
+    });
+
+    test("never splits a refusal for room, or a throw of the connection, the pool, a clock or a lost COMMIT", async () => {
+      const fails: Array<() => StoreOutcome> = [
+        () => ({ refused: "storage_full" }),
+        () => {
+          throw Object.assign(new Error("terminating connection due to administrator command"), { code: "57P01" });
+        },
+        () => {
+          throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+        },
+        () => {
+          throw new Error("Connection terminated unexpectedly");
+        },
+        () => {
+          throw new PoolBusy("in_use", false, new Error("timeout exceeded when trying to connect"));
+        },
+        () => {
+          throw new CommitOutcomeUnknown(new Error("Connection terminated"));
+        },
+        () => {
+          throw new ApplyPastClock();
+        },
+      ];
+      for (const fail of fails) {
+        const t = storing({ secrets: ["s1"], outcome: fail });
+        const rm = await opened(t.r);
+        t.r.accepted(rm, edit("a1", 1, { body: false, s1: false }));
+        await t.r.stop();
+        assert.deepEqual(t.asks.map((a) => [...a.docs]), [["body", "s1"]], String(fail));
+      }
+    });
+
+    test("leaves out a secret placed beside a block no store holds while the body's try failed, and tells a refusal for room after the last try", async () => {
+      const t = storing({ secrets: ["s1", "s2"], outcome: (ask) => (ask.docs.size > 1 ? unsure() : ask.docs.has("body") ? { refused: "page_space" } : stores(ask)) });
+      const rm = await opened(t.r);
+      const block = new Y.XmlElement("paragraph");
+      block.insert(0, [new Y.XmlText("New")]);
+      rm.body.ydoc.getXmlFragment(BODY_FRAGMENT).insert(1, [block]);
+      rm.secrets.get("s2")!.anchor = anchorsIn(rm.body.ydoc, [{ id: "s2", at: 2 }]).get("s2")!;
+      t.r.accepted(rm, edit("a1", 1, { body: false, s1: false, s2: false }));
+      // A save's hold stores the room's whole unstored state in one store, as the retry does.
+      await t.r.storeNow(CAMPAIGN, PAGE);
+      assert.deepEqual(t.asks.map((a) => [...a.docs]), [["body", "s1", "s2"], ["body"], ["s1"]]);
+      assert.deepEqual(t.told, [["stored", 2, ["s1"], { "t-a1": 1 }], ["unstored", "body", "page_space"]], "unstored after the stored of the same store");
+      assert.deepEqual(new Set(t.r.unstoredOf(rm).keys()), new Set(["body", "s2"]));
+      await t.r.stop();
+    });
+  });
+
+  describe("a secret holding a handle another secret's stored JSON still holds (STORE-OPUS-3)", () => {
+    const handle = "6f2b8a64-0d4e-4c55-9a4b-2a3f6b1c9d01";
+    const other = "6f2b8a64-0d4e-4c55-9a4b-2a3f6b1c9d02";
+    const withMention = (link: string): BodyJson => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "To " }, { type: "pageMention", attrs: { link, text: "Lantern" } }] }] }) as BodyJson;
+    const stores = (ask: StoreAsk): StoreOutcome => ({ stored: 2, svs: new Map([...ask.docs].map((d) => [d, Y.encodeStateVector(ask.first?.scratches.get(d) ?? (d === "body" ? ask.room.body.ydoc : ask.room.secrets.get(d)!.ydoc))])) });
+
+    /** The take of an edit that adds `s2`, as the edit door plays it, deleting each secret its places leave out. */
+    const taken = (rm: Room) => () => {
+      rm.secrets.set("s2", { ydoc: buildDocument(withMention(other), 44), history: "h-s2", storedSv: new Uint8Array([0]), anchor: anchorsIn(rm.body.ydoc, [{ id: "s2", at: 1 }]).get("s2")!, place: 2 });
+    };
+
+    /** Moves the mention of `link` out of `from`'s document in the room and into `to`'s, as a cut and a paste leave them. */
+    function move(rm: Room, from: string, to: string, link: string): void {
+      const cut = rm.secrets.get(from)!.ydoc.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement;
+      cut.delete(cut.toArray().findIndex((x) => x instanceof Y.XmlElement && x.getAttribute("link") === link), 1);
+      const mention = new Y.XmlElement("pageMention");
+      mention.setAttribute("link", link);
+      mention.setAttribute("text", "Lantern");
+      (rm.secrets.get(to)!.ydoc.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).insert(1, [mention]);
+    }
+
+    test("waits for that secret's store while it holds unstored changes, and stores right after it", async () => {
+      const t = storing({ secrets: ["s1", "s2"], json: { s1: withMention(handle) }, outcome: stores });
+      const rm = await opened(t.r);
+      move(rm, "s1", "s2", handle);
+      t.r.accepted(rm, edit("a1", 1, { s1: false }));
+      t.r.accepted(rm, edit("a1", 2, { s2: true }));
+      await wait(10);
+      assert.deepEqual(t.asks.length, 0, "the secret holding the mention waits");
+      await until("both stores", () => t.asks.length >= 2);
+      assert.deepEqual(t.asks.map((a) => [...a.docs]), [["s1"], ["s2"]]);
+      assert.equal(t.r.unstoredOf(rm).size, 0);
+      await t.r.stop();
+    });
+
+    test("stores at once when that secret's last store took the handle out of its JSON", async () => {
+      const t = storing({ secrets: ["s1", "s2"], json: { s1: withMention(handle) }, outcome: stores });
+      const rm = await opened(t.r);
+      move(rm, "s1", "s2", handle);
+      t.r.accepted(rm, edit("a1", 1, { s1: true }));
+      await until("the first secret's store", () => t.asks.length >= 1);
+      t.r.accepted(rm, edit("a1", 2, { s1: false }));
+      t.r.accepted(rm, edit("a1", 3, { s2: true }));
+      await until("the second secret's store", () => t.asks.length >= 2);
+      assert.deepEqual(t.asks.map((a) => [...a.docs]), [["s1"], ["s2"]], "the handle went out of the first secret's stored JSON with its store");
+      assert.deepEqual([...t.r.unstoredOf(rm).keys()], ["s1"]);
+      await t.r.stop();
+    });
+
+    test("waiting on each other, two secrets store together on the room's retry", async () => {
+      const t = storing({ secrets: ["s1", "s2"], json: { s1: withMention(handle), s2: withMention(other) }, retryMs: 40, outcome: stores });
+      const rm = await opened(t.r);
+      move(rm, "s1", "s2", handle);
+      move(rm, "s2", "s1", other);
+      t.r.accepted(rm, edit("a1", 1, { s2: false }));
+      t.r.accepted(rm, edit("a1", 2, { s1: true }));
+      await until("the retry's store", () => t.asks.length >= 1);
+      assert.deepEqual(t.asks.map((a) => new Set(a.docs)), [new Set(["s1", "s2"])]);
+      assert.equal(t.r.unstoredOf(rm).size, 0);
+      await t.r.stop();
+    });
+
+    test("waiting on a secret that waits for a body refused for room, stores with both on the room's retry, a chain of three", async () => {
+      let room = false;
+      const t = storing({ secrets: ["s1", "s2"], json: { s1: withMention(handle) }, retryMs: 40, outcome: (ask) => (room ? stores(ask) : { refused: "page_space" }) });
+      const rm = await opened(t.r);
+      const block = new Y.XmlElement("paragraph");
+      block.insert(0, [new Y.XmlText("New")]);
+      rm.body.ydoc.getXmlFragment(BODY_FRAGMENT).insert(1, [block]);
+      rm.secrets.get("s1")!.anchor = anchorsIn(rm.body.ydoc, [{ id: "s1", at: 2 }]).get("s1")!;
+      move(rm, "s1", "s2", handle);
+      t.r.accepted(rm, edit("a1", 1, { body: true }));
+      await wait(10);
+      t.r.accepted(rm, edit("a1", 2, { s1: true }));
+      t.r.accepted(rm, edit("a1", 3, { s2: true }));
+      await wait(10);
+      assert.deepEqual(t.asks.map((a) => [...a.docs]), [["body"]], "each secret waits: the first for the body, the second for the first");
+      room = true;
+      await until("the retry's store", () => t.asks.length >= 2);
+      assert.deepEqual(new Set(t.asks[1]!.docs), new Set(["body", "s1", "s2"]));
+      assert.equal(t.r.unstoredOf(rm).size, 0);
+      await t.r.stop();
+    });
+
+    test("stays with that secret when a store tried apart splits", async () => {
+      const t = storing({
+        secrets: ["s1", "s2", "s3"],
+        json: { s1: withMention(handle) },
+        outcome: (ask) => {
+          if (ask.docs.has("body")) throw new Error("a room's document holds an image ID that is not a UUID");
+          return stores(ask);
+        },
+      });
+      const rm = await opened(t.r);
+      move(rm, "s1", "s2", handle);
+      t.r.accepted(rm, edit("a1", 1, { body: false, s1: false, s2: false, s3: false }));
+      await t.r.stop();
+      assert.deepEqual(t.asks.map((a) => [...a.docs].sort()), [["body", "s1", "s2", "s3"], ["body"], ["s1", "s2"], ["s3"]]);
+    });
+
+    test("joins an edit stored first that writes a secret holding the handle, again until none joins, but for a secret the edit deletes", async () => {
+      const t = storing({ secrets: ["s1", "s3"], json: { s1: withMention(handle), s3: withMention(other) }, outcome: stores });
+      const rm = await opened(t.r);
+      // s3's mention moved into s1 too, so s1 joining brings s3.
+      move(rm, "s1", "s3", handle);
+      move(rm, "s3", "s1", other);
+      t.r.accepted(rm, edit("a1", 1, { s1: false, s3: false }));
+      const places = new Map([...rm.secrets].map(([id, x]) => [id, { anchor: x.anchor, place: x.place }]));
+      places.set("s2", { anchor: anchorsIn(rm.body.ydoc, [{ id: "s2", at: 1 }]).get("s2")!, place: 2 });
+      const add = (keep: Map<string, { anchor: Uint8Array; place: number }>): StoreFirst => ({ edit: edit("a1", 2, { s2: false }), scratches: new Map([["s2", buildDocument(withMention(other), 44)]]), places: keep, histories: new Map([["s2", "h-s2"]]), took: new Set(), handles: new Map(), action: false });
+      assert.deepEqual(await t.r.storeFirst(rm, add(places), taken(rm)), { stored: 2 });
+      assert.deepEqual(new Set(t.asks[0]!.docs), new Set(["s2", "s1", "s3"]));
+      assert.deepEqual(t.asks[0]!.times.get("s1"), edit("a1", 1, {}).at, "a secret that joins keeps its own change's time");
+      assert.equal(t.r.unstoredOf(rm).size, 0, "every document the store wrote is stored");
+      await t.r.stop();
+
+      const u = storing({ secrets: ["s1", "s3"], json: { s1: withMention(handle), s3: withMention(other) }, outcome: stores });
+      const again = await opened(u.r);
+      move(again, "s3", "s1", other);
+      u.r.accepted(again, edit("a1", 1, { s1: false, s3: false }));
+      const keep = new Map([...again.secrets].filter(([id]) => id !== "s3").map(([id, x]) => [id, { anchor: x.anchor, place: x.place }]));
+      keep.set("s2", { anchor: anchorsIn(again.body.ydoc, [{ id: "s2", at: 1 }]).get("s2")!, place: 1 });
+      assert.deepEqual(await u.r.storeFirst(again, add(keep), taken(again)), { stored: 2 });
+      assert.deepEqual([...u.asks[0]!.docs], ["s2"], "a secret the edit deletes never joins");
+      await u.r.stop();
+    });
+
+    test("met by an edit stored first while the secret that would join waits for a body refused for room gives the body's refusal with no store", async () => {
+      const t = storing({ secrets: ["s1"], json: { s1: withMention(handle) }, retryMs: 10_000, outcome: () => ({ refused: "page_space" }) });
+      const rm = await opened(t.r);
+      const block = new Y.XmlElement("paragraph");
+      block.insert(0, [new Y.XmlText("New")]);
+      rm.body.ydoc.getXmlFragment(BODY_FRAGMENT).insert(1, [block]);
+      rm.secrets.get("s1")!.anchor = anchorsIn(rm.body.ydoc, [{ id: "s1", at: 2 }]).get("s1")!;
+      (rm.secrets.get("s1")!.ydoc.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).delete(1, 1);
+      t.r.accepted(rm, edit("a1", 1, { body: true, s1: false }));
+      await wait(10);
+      const asked = t.asks.length;
+      const places = new Map([...rm.secrets].map(([id, x]) => [id, { anchor: x.anchor, place: x.place }]));
+      places.set("s2", { anchor: anchorsIn(rm.body.ydoc, [{ id: "s2", at: 1 }]).get("s2")!, place: 1 });
+      const first: StoreFirst = { edit: edit("a1", 2, { s2: false }), scratches: new Map([["s2", buildDocument(withMention(handle), 44)]]), places, histories: new Map([["s2", "h-s2"]]), took: new Set(), handles: new Map(), action: true };
+      assert.deepEqual(await t.r.storeFirst(rm, first, () => undefined), { refused: "page_space" });
+      assert.equal(t.asks.length, asked, "no store");
+      await t.r.stop();
+    });
   });
 
   describe("a secret placed beside a block no store holds yet (M5-ANCHOR-UNSTORED)", () => {

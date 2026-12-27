@@ -3,13 +3,15 @@ import type pg from "pg";
 import * as Y from "yjs";
 import { liveDoc } from "#shared/live/liveDoc.ts";
 import type { LiveDocState, UnstoredWhy } from "#shared/live/messages.ts";
-import { asOneRequest, CommitOutcomeUnknown } from "../auth/tx.ts";
+import { asOneRequest, CheckoutTimeout, CommitOutcomeUnknown } from "../auth/tx.ts";
 import { lockCampaignShared, withScope } from "../campaigns/scope.ts";
+import { PoolBusy } from "../db.ts";
 import { projectDocuments, type StoredDocument } from "../pages/project.ts";
-import { anchorsIn, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
+import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { APPLY_CPU_MS, ApplyPastClock, boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
-import type { UnstoredHandle } from "./corrections.ts";
+import { convertPart } from "./bounds.ts";
+import { handleKinds, type UnstoredHandle } from "./corrections.ts";
 import { SYSTEM, type Executors } from "./executor.ts";
 
 /**
@@ -99,9 +101,9 @@ export type Room = {
  * document's history, and each stored secret's anchor, its index among the body's blocks and its place there, as the
  * load read them or the store wrote or kept them, never as the room holds them since. A recheck compares what it reads
  * with this, so it asks only whether somebody else wrote since: a secret an edit added or moved that no store has
- * written is in neither.
+ * written is in neither. Also the handles each stored secret's JSON holds, for which a store waits (STORE-OPUS-3).
  */
-export type StoredPage = { histories: Map<string, string>; secrets: Map<string, { anchor: Uint8Array; at: number; place: number }> };
+export type StoredPage = { histories: Map<string, string>; secrets: Map<string, { anchor: Uint8Array; at: number; place: number }>; handles: Map<string, ReadonlySet<string>> };
 
 /** Each secret's anchor, its index among the body's blocks and its place among the secrets at that index, by ID. */
 export type SecretPlaces = ReadonlyMap<string, { anchor: Uint8Array; at: number; place: number }>;
@@ -479,13 +481,16 @@ export class Rooms {
     if (!held || held.room !== room) return { unloaded: true };
     const docs = new Set(first.scratches.keys());
     const deleted = [...room.secrets.keys()].filter((id) => !first.places.has(id));
+    this.#join(held, docs, first, deleted);
     let outcome: StoreOutcome;
-    const waits = this.#waitsForBody(room, first);
+    const waits = this.#waitsForBody(room, first, docs);
     if (waits !== null) {
       outcome = { refused: waits };
     } else {
+      // A secret that joined takes its own last change's time, the edit's documents the edit's.
+      const times = new Map([...docs].map((doc) => [doc, first.scratches.has(doc) ? first.edit.at : held.unstored.get(doc)!.changedAt]));
       try {
-        outcome = await store({ room, rev: held.rev, docs, times: new Map([...docs].map((doc) => [doc, first.edit.at])), authors: [first.edit.account], first });
+        outcome = await store({ room, rev: held.rev, docs, times, authors: [first.edit.account], first });
       } catch (err) {
         if (!(err instanceof CommitOutcomeUnknown)) throw err;
         this.#d.log.error({ err, campaignId: room.campaign, pageId: room.page }, "room store failed");
@@ -528,7 +533,7 @@ export class Rooms {
       this.#wrote(held, written.keys(), deleted, outcome.places);
       // Read in the edit's own task, so the marks name no edit after it.
       this.#d.told?.stored(room, outcome.stored, written, new Map(held.marks));
-      if (written.has("body")) this.#storeWaiting(held);
+      if (written.size > 0) this.#storeWaiting(held);
       return { stored: outcome.stored };
     }
     if ("refused" in outcome) {
@@ -561,15 +566,46 @@ export class Rooms {
   }
 
   /**
-   * The body's refused reason when an edit stored first writes a secret placed beside a block the body's stored state
-   * lacks and leaves the body alone. Its store, which never writes the body (D-261222-24), would place that secret
-   * nowhere at every try until a store writes the body, so the edit meets the body's refusal without one and goes as
-   * any refusal goes: an action takes nothing, and another edit is taken unstored, its secret then stored with the
-   * body by the room's retry (M5-ANCHOR-UNSTORED). Null where the edit writes the body or no such secret.
+   * Adds to an edit stored first each secret it does not write that holds changes no store took and whose stored JSON
+   * holds a handle a secret of the store holds, again until none joins, leaving out the secrets the edit deletes. Such
+   * an edit cannot wait as a timed store does (`#unblocked()`), and stored without that secret it would rename the
+   * handle (STORE-OPUS-3). This leaves a small channel: a secret that joins reaches the disk at the moment of an edit to
+   * another secret, which its readers may not read.
    */
-  #waitsForBody(room: Room, first: StoreFirst): UnstoredWhy | null {
-    if (first.scratches.has("body")) return null;
-    for (const doc of first.scratches.keys()) {
+  #join(held: Held, docs: Set<string>, first: StoreFirst, deleted: readonly string[]): void {
+    const holds = new Map<string, ReadonlySet<string>>();
+    const holdsOf = (doc: string): ReadonlySet<string> => {
+      let h = holds.get(doc);
+      if (h === undefined) {
+        const ydoc = first.scratches.get(doc) ?? held.room.secrets.get(doc)?.ydoc;
+        holds.set(doc, (h = ydoc === undefined ? new Set() : handlesOf(ydoc)));
+      }
+      return h;
+    };
+    for (let joined = true; joined; ) {
+      joined = false;
+      for (const other of held.unstored.keys()) {
+        if (other === "body" || docs.has(other) || deleted.includes(other) || !held.room.secrets.has(other)) continue;
+        const kept = held.stored.handles.get(other);
+        if (kept === undefined || kept.size === 0) continue;
+        if (![...docs].some((doc) => doc !== "body" && shares(kept, holdsOf(doc)))) continue;
+        docs.add(other);
+        joined = true;
+      }
+    }
+  }
+
+  /**
+   * The body's refused reason when an edit stored first writes a secret placed beside a block the body's stored state
+   * lacks and leaves the body alone, a secret that joined it included. Its store, which never writes the body
+   * (D-261222-24), would place that secret nowhere at every try until a store writes the body, so the edit meets the
+   * body's refusal without one and goes as any refusal goes: an action takes nothing, and another edit is taken
+   * unstored, its secret then stored with the body by the room's retry (M5-ANCHOR-UNSTORED). Null where the edit writes
+   * the body or no such secret.
+   */
+  #waitsForBody(room: Room, first: StoreFirst, docs: ReadonlySet<string>): UnstoredWhy | null {
+    if (docs.has("body")) return null;
+    for (const doc of docs) {
       const placed = first.places.get(doc);
       const why = placed === undefined ? null : this.anchorRefused(room, placed.anchor);
       if (why !== null) return why;
@@ -667,7 +703,10 @@ export class Rooms {
     held.idle = this.#idleTimer(held);
   }
 
-  /** Stores each secret that waited for the body's store, now that one wrote the body. */
+  /**
+   * Stores each secret that waited for the body's store or another secret's, now that a store wrote one of them: what
+   * still waits waits again.
+   */
   #storeWaiting(held: Held): void {
     const waiting = new Set([...held.waiting].filter((doc) => held.unstored.has(doc)));
     held.waiting.clear();
@@ -683,18 +722,23 @@ export class Rooms {
 
   /**
    * What a store that stood leaves in the database, as the room keeps it: each document it wrote under the history the
-   * room holds, since a room's store keeps each history and gives a secret it adds the room's, each stored secret's
-   * place as the store wrote or kept it, and no deleted secret. A secret no store has written stays out, its place too.
+   * room holds, since a room's store keeps each history and gives a secret it adds the room's, each secret it wrote
+   * with the handles its JSON now holds, each stored secret's place as the store wrote or kept it, and no deleted
+   * secret. A secret no store has written stays out, its place too.
    */
   #wrote(held: Held, written: Iterable<string>, deleted: readonly string[], places: SecretPlaces | undefined): void {
     const { room, stored } = held;
     for (const doc of written) {
       const roomDoc = doc === "body" ? room.body : room.secrets.get(doc);
-      if (roomDoc !== undefined) stored.histories.set(doc, roomDoc.history);
+      if (roomDoc === undefined) continue;
+      stored.histories.set(doc, roomDoc.history);
+      // The room's document holds what the store wrote, its corrections and an edit's take included.
+      if (doc !== "body") stored.handles.set(doc, handlesOf(roomDoc.ydoc));
     }
     for (const id of deleted) {
       stored.histories.delete(id);
       stored.secrets.delete(id);
+      stored.handles.delete(id);
     }
     if (places === undefined) {
       // A store that names no places, as a test's, leaves every stored secret where it was, and places a new one as the room does.
@@ -787,28 +831,79 @@ export class Rooms {
    * room while it runs, and every change of `docs` the room holds when it
    * starts is in what it writes. A store that throws tries again later.
    * `retry` marks the room's retry's own store, whose failure alone
-   * doubles the wait.
+   * doubles the wait. A store of several groups that fails for what it
+   * holds tries them one at a time (`#storeApart()`).
    */
   async #store(held: Held, due: ReadonlySet<string>, retry = false): Promise<void> {
-    const store = this.#d.store;
-    if (store === undefined) return;
+    if (this.#d.store === undefined) return;
     for (const doc of due) {
       const u = held.unstored.get(doc);
       if (u?.timer) clearTimeout(u.timer);
       if (u) u.timer = null;
     }
-    // A secret placed beside a block no store holds yet waits for the body's store, which a store set off by a secret
-    // never writes (D-261222-24), since its anchor would resolve nowhere in what is stored (M5-ANCHOR-UNSTORED).
+    const docs = this.#unblocked(held, due);
+    if (docs.size === 0) return;
+    const tried = await this.#try(held, docs);
+    if (this.#rooms.get(key(held.room.campaign, held.room.page)) !== held) return;
+    if (docs.size > 1 && ofContent(tried)) {
+      const groups = this.#groupsOf(held, docs);
+      if (groups.length > 1) {
+        this.#d.log.error({ ...("threw" in tried ? { err: tried.threw } : { why: "secret_limit" }), campaignId: held.room.campaign, pageId: held.room.page }, "room store failed");
+        await this.#storeApart(held, groups, retry);
+        return;
+      }
+    }
+    await this.#settle(held, docs, tried, retry);
+  }
+
+  /**
+   * Of `due`, what a store set off by edits writes now, the rest waiting in `held.waiting` for the store that frees
+   * them. A secret placed beside a block no store holds yet waits for the body's store, which a store set off by a
+   * secret never writes (D-261222-24), since its anchor would resolve nowhere in what is stored (M5-ANCHOR-UNSTORED).
+   * A secret holding a handle another secret's stored JSON still holds, as a mention cut from that one and pasted into
+   * this one leaves it, waits while that other secret holds changes no store took and is not in the store: the page's
+   * write keeps a kept secret's handles, so it would rename this one's (STORE-OPUS-3). It then stores right after that
+   * secret, which leaves what that secret's readers see of the page as it was. A handle the body holds makes none
+   * wait, since the body is never kept. A wait that no document's own timer ends, as two secrets each waiting for the
+   * other or for one refused or waiting for the body, is ended by the room's retry, which stores every document with
+   * no timer of its own in one store, where nothing waits for what is in it.
+   */
+  #unblocked(held: Held, due: ReadonlySet<string>): Set<string> {
+    const { room } = held;
     const docs = new Set(due);
     if (!docs.has("body")) {
       for (const doc of due) {
-        const secret = held.room.secrets.get(doc);
-        if (secret === undefined || anchorStored(held.room.body, secret.anchor)) continue;
+        const secret = room.secrets.get(doc);
+        if (secret === undefined || anchorStored(room.body, secret.anchor)) continue;
         docs.delete(doc);
         held.waiting.add(doc);
       }
-      if (docs.size === 0) return;
     }
+    const now = new Map<string, ReadonlySet<string>>();
+    let stuck = false;
+    for (let moved = true; moved; ) {
+      moved = false;
+      const outside = [...held.unstored.keys()].filter((doc) => doc !== "body" && !docs.has(doc) && room.secrets.has(doc) && (held.stored.handles.get(doc)?.size ?? 0) > 0);
+      if (outside.length === 0) break;
+      for (const doc of docs) {
+        const secret = room.secrets.get(doc);
+        if (secret === undefined) continue;
+        let holds = now.get(doc);
+        if (holds === undefined) now.set(doc, (holds = handlesOf(secret.ydoc)));
+        const by = outside.filter((other) => shares(held.stored.handles.get(other), holds));
+        if (by.length === 0) continue;
+        docs.delete(doc);
+        held.waiting.add(doc);
+        moved = true;
+        if (by.some((other) => held.unstored.get(other)?.timer === null)) stuck = true;
+      }
+    }
+    if (stuck) this.#retry(held);
+    return docs;
+  }
+
+  /** One try of the room's store for `docs`, with each one's last change time and their authors, newest first, or its throw. */
+  async #try(held: Held, docs: ReadonlySet<string>): Promise<Tried> {
     const times = new Map<string, string>();
     const authors = new Map<string, number>();
     for (const doc of docs) {
@@ -816,54 +911,133 @@ export class Rooms {
       times.set(doc, u.changedAt);
       for (const [account, seq] of u.authors) authors.set(account, Math.max(authors.get(account) ?? 0, seq));
     }
-    let outcome: StoreOutcome;
     try {
-      outcome = await store({ room: held.room, rev: held.rev, docs, times, authors: [...authors].sort((a, b) => b[1] - a[1]).map(([account]) => account) });
+      return await this.#d.store!({ room: held.room, rev: held.rev, docs, times, authors: [...authors].sort((a, b) => b[1] - a[1]).map(([account]) => account) });
     } catch (err) {
-      this.#d.log.error({ err, campaignId: held.room.campaign, pageId: held.room.page }, "room store failed");
+      return { threw: err };
+    }
+  }
+
+  /**
+   * The groups a store tries one at a time, the body's first: the body alone, and each secret with every other of the
+   * store whose stored JSON holds a handle it holds, or that holds one its own stored JSON holds, since stored apart the
+   * one would rename the other's handle (STORE-OPUS-3).
+   */
+  #groupsOf(held: Held, docs: ReadonlySet<string>): Array<Set<string>> {
+    const secrets = [...docs].filter((doc) => doc !== "body");
+    const holds = new Map(secrets.map((id) => [id, handlesOf(held.room.secrets.get(id)!.ydoc)]));
+    const groupOf = new Map(secrets.map((id) => [id, new Set([id])]));
+    for (const a of secrets) {
+      for (const b of secrets) {
+        if (a === b || groupOf.get(a) === groupOf.get(b)) continue;
+        if (!shares(held.stored.handles.get(a), holds.get(b)!) && !shares(held.stored.handles.get(b), holds.get(a)!)) continue;
+        const into = groupOf.get(a)!;
+        for (const id of groupOf.get(b)!) {
+          into.add(id);
+          groupOf.set(id, into);
+        }
+      }
+    }
+    return [...(docs.has("body") ? [new Set(["body"])] : []), ...new Set(groupOf.values())];
+  }
+
+  /**
+   * A store of several groups that failed for what it holds, tried again one group at a time in the same task, the
+   * body's first (STORE-OPUS-5): one document that cannot store then holds back no other, and at an unload or a
+   * shutdown only it is lost. A secret placed beside a block no store holds yet is left out while the body did not
+   * store. A refusal for room is told after the last try, so no writer hears `unstored` before a `stored` of the same
+   * store. The connection's, the pool's, a clock's or a lost COMMIT's throw, another revision or an end stops the tries
+   * at once, since trying the rest would only meet it again. A group that fails alone for an unknown reason is logged
+   * and tells its writers only at the unload.
+   */
+  async #storeApart(held: Held, groups: ReadonlyArray<ReadonlySet<string>>, retry: boolean): Promise<void> {
+    const refusals: Array<[ReadonlySet<string>, UnstoredWhy]> = [];
+    let left = false;
+    let bodyLeft = false;
+    for (let i = 0; i < groups.length; i++) {
+      const group = new Set(groups[i]);
+      if (bodyLeft) {
+        for (const doc of group) {
+          const secret = held.room.secrets.get(doc);
+          if (secret === undefined || anchorStored(held.room.body, secret.anchor)) continue;
+          group.delete(doc);
+          held.waiting.add(doc);
+        }
+      }
+      if (group.size === 0) continue;
+      const tried = await this.#try(held, group);
+      if (this.#rooms.get(key(held.room.campaign, held.room.page)) !== held) return;
+      if ("stored" in tried) {
+        await this.#settle(held, group, tried, retry);
+        continue;
+      }
+      if (("refused" in tried && isUnstoredWhy(tried.refused)) || ofContent(tried)) {
+        if (ofContent(tried)) {
+          this.#d.log.error(
+            { ...("threw" in tried ? { err: tried.threw } : { why: "secret_limit" }), campaignId: held.room.campaign, pageId: held.room.page, doc: group.has("body") ? "body" : "secret", count: group.size },
+            "live store failed alone",
+          );
+          this.#failed(held, group);
+        } else refusals.push([group, (tried as { refused: UnstoredWhy }).refused]);
+        left = true;
+        if (group.has("body")) bodyLeft = true;
+        continue;
+      }
+      this.#failed(held, groups.slice(i + 1).flatMap((g) => [...g]));
+      for (const [docs, why] of refusals) this.#refused(held, docs, why);
+      await this.#settle(held, group, tried, retry);
+      return;
+    }
+    for (const [docs, why] of refusals) this.#refused(held, docs, why);
+    if (left) this.#retry(held, retry);
+  }
+
+  /** What one try's outcome leaves in the room, for `docs`, the documents it asked to write. */
+  async #settle(held: Held, docs: ReadonlySet<string>, tried: Tried, retry: boolean): Promise<void> {
+    if ("threw" in tried) {
+      this.#d.log.error({ err: tried.threw, campaignId: held.room.campaign, pageId: held.room.page }, "room store failed");
       this.#failed(held, docs);
       this.#retry(held, retry);
       return;
     }
-    if (this.#rooms.get(key(held.room.campaign, held.room.page)) !== held) return;
-    if ("stored" in outcome) {
-      held.rev = outcome.stored;
+    if ("stored" in tried) {
+      held.rev = tried.stored;
       this.#stood(held);
       const written = new Map<string, Uint8Array>();
       for (const doc of docs) {
-        const sv = outcome.svs.get(doc);
+        const sv = tried.svs.get(doc);
         const roomDoc = doc === "body" ? held.room.body : held.room.secrets.get(doc);
         if (sv === undefined || roomDoc === undefined) continue;
         roomDoc.storedSv = sv;
         held.unstored.delete(doc);
         written.set(doc, sv);
       }
-      this.#wrote(held, written.keys(), [], outcome.places);
+      this.#wrote(held, written.keys(), [], tried.places);
       // The marks are read after the store, so they name only edits it took, because the store runs as a task on the
       // campaign's executor and no edit was accepted between its start and here. Marks read anywhere else would name
       // edits the store never took.
-      this.#d.told?.stored(held.room, outcome.stored, written, new Map(held.marks));
-      if (written.has("body")) this.#storeWaiting(held);
+      this.#d.told?.stored(held.room, tried.stored, written, new Map(held.marks));
+      if (written.size > 0) this.#storeWaiting(held);
       return;
     }
-    if ("refused" in outcome) {
+    if ("refused" in tried) {
       // Only an edit's own store answers a writer's right, and every edit with an `add` is stored first, where the
       // campaign's cap refuses it with nothing taken. A timed store meets the cap only with a secret taken unstored after
       // a refusal for room whose retry finds the cap reached since, so trying again as after a throw is a safety net.
-      if (!isUnstoredWhy(outcome.refused)) {
-        this.#d.log.error({ campaignId: held.room.campaign, pageId: held.room.page, why: outcome.refused }, "room store failed");
+      if (!isUnstoredWhy(tried.refused)) {
+        this.#d.log.error({ campaignId: held.room.campaign, pageId: held.room.page, why: tried.refused }, "room store failed");
         this.#failed(held, docs);
-      } else this.#refused(held, docs, outcome.refused);
+      } else this.#refused(held, docs, tried.refused);
       this.#retry(held, retry);
       return;
     }
-    if ("changed" in outcome) {
+    if ("changed" in tried) {
       const lost = new Set(held.unstored.keys());
       this.#drop(held);
       await this.#d.told?.changed(held.room, lost);
       return;
     }
-    this.#lose(held, outcome.ended === "no_writer" ? (outcome.why ?? "no_writer") : outcome.ended === "page_in_trash" ? "trashed" : "archived");
+    this.#lose(held, tried.ended === "no_writer" ? (tried.why ?? "no_writer") : tried.ended === "page_in_trash" ? "trashed" : "archived");
   }
 
   /**
@@ -945,6 +1119,42 @@ function isUnstoredWhy(why: string): why is UnstoredWhy {
   return why === "page_space" || why === "storage_full";
 }
 
+/** A try of the room's store: its outcome, or what it threw. */
+type Tried = StoreOutcome | { threw: unknown };
+
+/** Node's and pg's codes for a connection that broke or never came. */
+const CONNECTION_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "EPIPE", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND", "EAI_AGAIN"]);
+
+/**
+ * Whether a try failed for what it holds, so its documents tried apart may store: the campaign's cap, or a throw that
+ * is none of the connection's, the pool's, a clock's or a lost COMMIT's (STORE-OPUS-5). Those say nothing of the
+ * documents, and each try apart would be one more transaction on the campaign's executor that meets them again.
+ */
+function ofContent(tried: Tried): boolean {
+  if ("refused" in tried) return tried.refused === "secret_limit";
+  if (!("threw" in tried)) return false;
+  const err = tried.threw;
+  if (err instanceof CommitOutcomeUnknown || err instanceof PoolBusy || err instanceof CheckoutTimeout || err instanceof ApplyPastClock || err instanceof ConflictsPastBound) return false;
+  // pg's connection exceptions (class 08), a server shutting down (57P01 to 57P03), a statement past its timeout
+  // (57014) and too many connections (53300).
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code === "string" && (code.startsWith("08") || code.startsWith("57P") || code === "57014" || code === "53300" || CONNECTION_CODES.has(code))) return false;
+  const message = err instanceof Error ? err.message : "";
+  return !message.startsWith("Connection terminated") && message !== "Query read timeout";
+}
+
+/** The handles a document's JSON holds, its mentions' and its page links'. */
+function handlesOf(ydoc: Y.Doc): ReadonlySet<string> {
+  const converted = convertPart({ ydoc, fragment: ydoc.getXmlFragment(BODY_FRAGMENT) }, null);
+  return new Set(converted === null ? [] : handleKinds(converted.json).keys());
+}
+
+function shares(a: ReadonlySet<string> | undefined, b: ReadonlySet<string>): boolean {
+  if (a === undefined) return false;
+  for (const handle of a) if (b.has(handle)) return true;
+  return false;
+}
+
 /**
  * Whether a writer's read of the page, which lists every document, finds the page as the room last loaded or stored
  * it: every document under the same history, and every secret with the same anchor, in the same order. A write outside
@@ -972,7 +1182,7 @@ export function servesStored(stored: StoredPage, now: { body: string | null; sec
 /** What the database holds of a room's page as the room holds it right after its load, for a load that gave none, as a test's. */
 function storedOf(room: Room): StoredPage {
   const histories = new Map([["body", room.body.history], ...[...room.secrets].map(([id, s]) => [id, s.history] as [string, string])]);
-  return { histories, secrets: new Map([...room.secrets.keys()].map((id) => [id, placeOf(room, id)])) };
+  return { histories, secrets: new Map([...room.secrets.keys()].map((id) => [id, placeOf(room, id)])), handles: new Map([...room.secrets].map(([id, s]) => [id, handlesOf(s.ydoc)])) };
 }
 
 /** A secret's anchor, its index in the room's body and its place, as the room holds it. */
@@ -1179,6 +1389,7 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
         const onDisk: StoredPage = {
           histories: new Map(taken.map(([doc, t]) => [doc, t.history])),
           secrets: new Map([...stored.secrets].map(([id, s]) => [id, { anchor: built.get(id) ?? new Uint8Array(s.anchor), at: s.at, place: s.place }])),
+          handles: new Map([...stored.secrets].map(([id, s]) => [id, new Set(handleKinds(s.json).keys())])),
         };
         return { room, changed, rev: stored.rev, stored: onDisk };
       }));
