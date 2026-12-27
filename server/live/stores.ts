@@ -216,7 +216,8 @@ type Part = { doc: string; json: BodyJson; state: Uint8Array; structs: number };
  * converted, a body it does not write as stored, each stored or written
  * secret's place as the room holds it, or as the edit leaves it, with its
  * index into the body the store leaves, but as stored for one outside a
- * store that leaves the body as stored, the times each such secret's
+ * store that leaves the body as stored, among which each secret it writes
+ * stands as `restack()` puts it, the times each such secret's
  * change takes, and the unstored handles. Also each written
  * document's state vector, the handles the written documents hold,
  * which their rows now take, and the handles of deleted secrets that the
@@ -268,8 +269,8 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
       const was = asStored.get(id);
       // A secret no store has written stays out until a store writes it, so `places` holds what the store writes.
       if (was === undefined && !parts.has(id)) continue;
-      // A store that leaves the body as stored leaves every secret outside it as stored, its anchor, index and place:
-      // a secret's store writes only the secrets it names, and another secret's move waits for that secret's store or
+      // A store that leaves the body as stored leaves every secret outside it as stored, its anchor, index and place,
+      // but for a place `restack()` numbers anew, the order kept: a secret's store writes only the secrets it names, and another secret's move waits for that secret's store or
       // the body's (STORE-OPUS-12, STORE-FABLE-13). So a secret placed beside a block no store holds yet waits for the
       // body's store too (M5-ANCHOR-UNSTORED).
       if (body === undefined && !parts.has(id)) {
@@ -282,6 +283,7 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
       if (at === null) throw new Error(body !== undefined ? "a secret's anchor resolves nowhere in the body the store writes" : "a secret the store writes is placed beside a block the body it leaves lacks");
       places.set(id, { anchor: s.anchor, at, place: s.place });
     }
+    if (body === undefined) restack(places, placed, parts, ydocOf("body"));
     // The times a stored secret's change of body or index takes the later of: its own last change no store wrote,
     // also where its content is not in the store, and the body's last change where the body's change moved it, which
     // is where its anchor stands at another index in the stored body than in the body the store writes. Never the
@@ -291,7 +293,9 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
     for (const [id, p] of places) {
       const was = asStored.get(id);
       if (was === undefined) continue;
-      const own = times.get(id) ?? ask.changes.get(id) ?? null;
+      // A secret outside a store that leaves the body as stored changes nothing of its own there, so it takes no time,
+      // and a pair it shares with a written secret takes that secret's.
+      const own = body === undefined && !parts.has(id) ? null : (times.get(id) ?? ask.changes.get(id) ?? null);
       let moved = false;
       if (bodyAt !== null && p.at !== was.at) {
         const storedAt = Buffer.from(p.anchor).equals(Buffer.from(was.anchor)) ? was.at : indexIn((await readStored()).ydoc, p.anchor);
@@ -351,6 +355,36 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
     handles,
     kept: kept.handles,
   };
+}
+
+/**
+ * Where each secret a store writes stands among the secrets at its index, for a store that leaves the body as stored
+ * and so every secret outside it too (STORE-OPUS-12, STORE-FABLE-13). Each, taken in the room's order, stands right
+ * after the nearest secret before it in the room's order that stands at that index in what the store leaves, else
+ * first, and that index's places are numbered anew. The room's own place would tie with a stored one's, and a load,
+ * which breaks a tie by ID or not at all, could turn round the order a person made, while the body's next store
+ * stamped the swap with a time not its own. Two secrets the store does not name keep their order, their index and
+ * their anchor, so the store gives neither a time nor their pair a stamp.
+ */
+function restack(places: Map<string, { anchor: Uint8Array; at: number; place: number }>, placed: ReadonlyMap<string, { anchor: Uint8Array; place: number }>, written: ReadonlyMap<string, unknown>, body: Y.Doc): void {
+  const byId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  const order = [...placed]
+    .map(([id, s]) => ({ id, at: indexIn(body, s.anchor) ?? Number.MAX_SAFE_INTEGER, place: s.place }))
+    .sort((a, b) => a.at - b.at || a.place - b.place || byId(a.id, b.id))
+    .map((s) => s.id);
+  const indexes = new Set([...places].filter(([id]) => written.has(id)).map(([, p]) => p.at));
+  for (const at of indexes) {
+    const stack = [...places]
+      .filter(([id, p]) => p.at === at && !written.has(id))
+      .sort(([a, x], [b, y]) => x.place - y.place || byId(a, b))
+      .map(([id]) => id);
+    for (const [i, id] of order.entries()) {
+      if (!written.has(id) || places.get(id)?.at !== at) continue;
+      const after = order.slice(0, i).findLast((other) => stack.includes(other));
+      stack.splice(after === undefined ? 0 : stack.indexOf(after) + 1, 0, id);
+    }
+    for (const [place, id] of stack.entries()) places.set(id, { ...places.get(id)!, place });
+  }
 }
 
 /**

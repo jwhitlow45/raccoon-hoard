@@ -11,7 +11,7 @@ import { FreeDisk } from "../disk.ts";
 import { until } from "../fixtures/live.ts";
 import { insertAccount, insertImage, insertPage, insertSecret, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import type { PageDeps } from "../pages/pages.ts";
-import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds } from "../pages/secrets.ts";
+import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
 import { convertPart } from "./bounds.ts";
 import { Executors, SYSTEM } from "./executor.ts";
 import { drawClient, loadRoom, Rooms, type Room, type RoomLog, type RoomStore, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
@@ -1359,6 +1359,195 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
       assert.equal(await pageTime(page), between);
       const stamps = await owner.query<{ reader: string | null; at: string }>("select reader::text as reader, stamped_at::text as at from secret_stamps where page_id = $1 order by reader nulls first", [page]);
       assert.deepEqual(stamps.rows, [{ reader: null, at: between }], "the DMs' row, as a party secret touches the page's own time");
+    });
+  });
+
+  describe("a written secret's place among the stored ones at its index while the body stays as stored (STORE-OPUS-12, STORE-FABLE-13)", () => {
+    // Each case runs with the IDs drawn both ways round, since a load breaks a tie of index and place by ID, or not at
+    // all, and either may give the room's order by chance.
+    const ids = (n: number) => [...Array(n)].map(() => randomUUID()).sort();
+
+    const newSecret = (words: string) => ({ ydoc: buildDocument(doc(paragraph(text(words))), drawClient()), history: randomUUID(), storedSv: new Uint8Array([0]) });
+
+    /** Lays the room's secrets out as `order` lists them, each at its index and numbered there in that order. */
+    const layOut = (room: Room, order: ReadonlyArray<readonly [string, number]>) => {
+      const next = new Map<number, number>();
+      for (const [id, at] of order) {
+        const s = room.secrets.get(id)!;
+        if (indexIn(room.body.ydoc, s.anchor) !== at) s.anchor = anchorsIn(room.body.ydoc, [{ id, at }]).get(id)!;
+        s.place = next.get(at) ?? 0;
+        next.set(at, s.place + 1);
+      }
+    };
+
+    /** The page's secrets in the order a load of it gives, no two sharing an index and a place. */
+    async function loadedOrder(campaign: string, account: string, page: string): Promise<string[]> {
+      const { rows } = await owner.query<{ id: string; at: number; place: number }>("select id::text as id, at, place from page_secrets where page_id = $1 order by at, place, id", [page]);
+      assert.equal(new Set(rows.map((r) => `${r.at} ${r.place}`)).size, rows.length, `no two secrets share an index and a place: ${JSON.stringify(rows)}`);
+      const room = await load(campaign, account, page);
+      return [...room.secrets]
+        .map(([id, s]) => ({ id, at: indexIn(room.body.ydoc, s.anchor) ?? -1, place: s.place }))
+        .sort((a, b) => a.at - b.at || a.place - b.place)
+        .map((s) => s.id);
+    }
+
+    async function stamps(page: string): Promise<Array<{ pair: string; at: string }>> {
+      const { rows } = await owner.query<{ first: string; second: string; at: string }>("select first_id::text as first, second_id::text as second, changed_at::text as at from secret_order_changes where page_id = $1 order by first_id, second_id", [page]);
+      return rows.map((r) => ({ pair: `${r.first} ${r.second}`, at: r.at }));
+    }
+
+    const pair = (x: string, y: string) => (x < y ? `${x} ${y}` : `${y} ${x}`);
+
+    async function rowsOf(page: string) {
+      const { rows } = await owner.query<{ id: string; anchor: Buffer; at: number; place: number; updated: string }>("select id::text as id, anchor, at, place, updated_at::text as updated from page_secrets where page_id = $1 order by at, place", [page]);
+      return rows;
+    }
+
+    test("a secret added before, between or after the stored ones at its index stands where the room has it, by its own store or by its edit's, one or two at once, and a load gives the room's order", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      for (const where of [[0], [1], [2], [1, 2], [0, 2]]) {
+        for (const low of [true, false]) {
+          for (const first of where.length === 1 && where[0] === 1 ? [false, true] : [false]) {
+            const label = `added at ${where.join(" and ")}, ${low ? "lower" : "higher"} IDs, by ${first ? "the edit's" : "its own"} store`;
+            const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+            const drawn = ids(2 + where.length);
+            const added = low ? drawn.slice(0, where.length) : drawn.slice(2);
+            // The stored pair's IDs run with their order, or against it.
+            const [a, b] = low ? drawn.slice(where.length) : drawn.slice(0, 2).reverse();
+            await insertSecret(owner, { campaign, page, id: a!, at: 1, place: 0, body: doc(paragraph(text("A"))) });
+            await insertSecret(owner, { campaign, page, id: b!, at: 1, place: 1, body: doc(paragraph(text("B"))) });
+            const room = await load(campaign, dm, page);
+            const order = [a!, b!];
+            for (const [i, at] of where.entries()) order.splice(at, 0, added[i]!);
+            for (const id of added) room.secrets.set(id, { ...newSecret("New"), anchor: anchorsIn(room.body.ydoc, [{ id, at: 1 }]).get(id)!, place: 0 });
+            layOut(room, order.map((id) => [id, 1] as const));
+            let outcome: StoreOutcome;
+            if (first) {
+              const id = added[0]!;
+              const made = room.secrets.get(id)!;
+              room.secrets.delete(id);
+              const edit: StoreFirst = {
+                edit: { account: dm, tab: "t1", n: 1, at: await now(), docs: new Map([[id, { urgent: false }]]) },
+                scratches: new Map([[id, made.ydoc]]),
+                places: new Map(order.map((x) => [x, x === id ? made : room.secrets.get(x)!])),
+                histories: new Map([[id, made.history]]),
+                took: new Set(),
+                handles: new Map(),
+                action: false,
+              };
+              outcome = (await storeFirst(edit, room)).outcome;
+            } else outcome = (await store(room, added, [dm])).outcome;
+            assert.ok("stored" in outcome, `${label}: ${JSON.stringify(outcome)}`);
+            assert.deepEqual(await loadedOrder(campaign, dm, page), order, label);
+          }
+        }
+      }
+    });
+
+    test("a secret moved before or after another at its index, by its own store, stands where the room has it, the swap stamped with the move's own time in that store, and the body's next store stamps it no more", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      for (const moved of ["before", "after"] as const) {
+        for (const low of [true, false]) {
+          const label = `moved ${moved}, ${low ? "lower" : "higher"} ID moving`;
+          const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+          const [x, y] = ids(2);
+          // B moves before A, or A after B: the mover's ID is the lower or the higher of the two.
+          const [a, b] = (moved === "before") === low ? [y!, x!] : [x!, y!];
+          await insertSecret(owner, { campaign, page, id: a, at: 1, place: 0, body: doc(paragraph(text("A"))) });
+          await insertSecret(owner, { campaign, page, id: b, at: 1, place: 1, body: doc(paragraph(text("B"))) });
+          const mover = moved === "before" ? b : a;
+          const still = mover === a ? b : a;
+          const room = await load(campaign, dm, page);
+          const movedAt = await now();
+          layOut(room, [
+            [b, 1],
+            [a, 1],
+          ]);
+          // The other secret's own change, newer and no store's yet, is no change of the pair's order.
+          const typedAt = await now();
+          firstText(room.secrets.get(still)!.ydoc).insert(0, "Now ");
+          const own = await store(room, [mover], [dm], { times: new Map([[mover, movedAt]]), changes: new Map([[still, typedAt]]) });
+          assert.ok("stored" in own.outcome, `${label}: ${JSON.stringify(own.outcome)}`);
+          assert.deepEqual(await stamps(page), [{ pair: pair(a, b), at: movedAt }], `${label}: the move's own store stamps the swap with the move's time`);
+          firstText(room.body.ydoc).insert(0, "Old ");
+          const next = await store(room, ["body"], [dm], { changes: new Map([[still, typedAt]]) });
+          assert.ok("stored" in next.outcome, `${label}: ${JSON.stringify(next.outcome)}`);
+          assert.deepEqual(await stamps(page), [{ pair: pair(a, b), at: movedAt }], `${label}: the body's next store stamps it no more`);
+          assert.deepEqual(await loadedOrder(campaign, dm, page), [b, a], label);
+        }
+      }
+    });
+
+    test("a secret moved in from another index, by its own store, stands where the room has it among the stored ones there, and a load gives the room's order", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      for (const low of [true, false]) {
+        const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights")), paragraph(text("Second"))) });
+        const drawn = ids(3);
+        const [c, a, b] = low ? drawn : [drawn[2]!, drawn[0]!, drawn[1]!];
+        await insertSecret(owner, { campaign, page, id: a!, at: 1, place: 0, body: doc(paragraph(text("A"))) });
+        await insertSecret(owner, { campaign, page, id: b!, at: 1, place: 1, body: doc(paragraph(text("B"))) });
+        await insertSecret(owner, { campaign, page, id: c!, at: 2, place: 0, body: doc(paragraph(text("C"))) });
+        const room = await load(campaign, dm, page);
+        layOut(room, [
+          [a!, 1],
+          [c!, 1],
+          [b!, 1],
+        ]);
+        const { outcome } = await store(room, [c!], [dm]);
+        assert.ok("stored" in outcome, JSON.stringify(outcome));
+        assert.deepEqual(await stamps(page), [], "no pair was at one index before");
+        assert.deepEqual(await loadedOrder(campaign, dm, page), [a, c, b], `${low ? "lower" : "higher"} ID moving`);
+      }
+    });
+
+    test("two secrets the store does not name keep their order, index and anchor and take no time and no stamp, an unstored move of one waiting for its own store, which then gives the room's order", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      for (const low of [true, false]) {
+        const label = `${low ? "lower" : "higher"} IDs added`;
+        const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+        const drawn = ids(3);
+        const [n, a, b] = low ? drawn : [drawn[2]!, drawn[0]!, drawn[1]!];
+        await insertSecret(owner, { campaign, page, id: a!, at: 1, place: 0, body: doc(paragraph(text("A"))) });
+        await insertSecret(owner, { campaign, page, id: b!, at: 1, place: 1, body: doc(paragraph(text("B"))) });
+        const room = await load(campaign, dm, page);
+        const before = await rowsOf(page);
+        // B moves before A, and no store writes that yet, then N is added last.
+        const movedAt = await now();
+        room.secrets.set(n!, { ...newSecret("N"), anchor: anchorsIn(room.body.ydoc, [{ id: n!, at: 1 }]).get(n!)!, place: 0 });
+        layOut(room, [
+          [b!, 1],
+          [a!, 1],
+          [n!, 1],
+        ]);
+        const added = await store(room, [n!], [dm], { changes: new Map([[b!, movedAt]]) });
+        assert.ok("stored" in added.outcome, `${label}: ${JSON.stringify(added.outcome)}`);
+        const rows = await rowsOf(page);
+        assert.deepEqual(
+          rows.map((r) => r.id),
+          [a, n, b],
+          `${label}: N stands right after A, the nearest before it in the room's order that stands at its index`,
+        );
+        for (const id of [a!, b!]) {
+          const [was, is] = [before.find((r) => r.id === id)!, rows.find((r) => r.id === id)!];
+          assert.deepEqual([is.anchor, is.at, is.updated], [was.anchor, was.at, was.updated], `${label}: an unnamed secret keeps its anchor, index and time`);
+        }
+        assert.deepEqual(await stamps(page), [], `${label}: no pair is stamped`);
+        const own = await store(room, [b!], [dm], { times: new Map([[b!, movedAt]]) });
+        assert.ok("stored" in own.outcome, `${label}: ${JSON.stringify(own.outcome)}`);
+        assert.deepEqual(
+          await stamps(page),
+          [
+            { pair: pair(a!, b!), at: movedAt },
+            { pair: pair(b!, n!), at: movedAt },
+          ].sort((x, y) => (x.pair < y.pair ? -1 : 1)),
+          `${label}: B's store stamps the pairs its move swapped with its time`,
+        );
+        assert.deepEqual(await loadedOrder(campaign, dm, page), [b, a, n], label);
+      }
     });
   });
 

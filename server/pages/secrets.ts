@@ -601,8 +601,11 @@ export async function deleteSecrets(tx: Queryable, campaignId: string, pageId: s
  * policy decides. A room's store (`room`) stamps a pair with the later of
  * its two secrets' times instead, the change that swapped them, never the
  * newest of the store, and `at` only where neither has one, which no
- * honest room leaves, since only a secret's own move changes its place
- * against another's. No stamp moves back past a write between
+ * room's store meets: only a secret's own move changes its order against
+ * another's, and the store that writes the move, the secret's own or the
+ * body's, has the move's time, since a store that leaves the body as
+ * stored leaves no two secrets tied (`restack()` in
+ * server/live/stores.ts). No stamp moves back past a write between
  * (STORE-FABLE-13, STORE-OPUS-13).
  */
 export async function writeOrderChanges(tx: Queryable, campaignId: string, pageId: string, plan: Pick<SecretPlan, "sharing" | "swapped">, at: string, room: Pick<RoomSecrets, "secretTimes"> | null = null): Promise<void> {
