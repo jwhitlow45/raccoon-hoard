@@ -51,7 +51,10 @@ before(async () => {
   await prepareTestDatabase(db.url);
   pool = testPool({ connectionString: db.url });
   owner = ownerPool(db.url);
-  app = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { rooms: { leftMs: LEFT_MS, draw } } });
+  // A campaign's first timed check falls at random within its period of the campaign's first socket. An hour keeps it out
+  // of every test, where a recheck between a write outside the room and the room's store would load the room before
+  // the store's guard meets that write.
+  app = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { rooms: { leftMs: LEFT_MS, draw }, checkMs: 3_600_000 } });
   await app.listen({ port: 0, host: "127.0.0.1" });
   port = (app.server.address() as AddressInfo).port;
 });
