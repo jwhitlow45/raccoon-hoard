@@ -34,7 +34,7 @@ function rooms(opts: { leftMs?: number; idleMs?: number } = {}) {
   const made = new Rooms({
     load: async (_campaign, _account, page): Promise<Loaded> => {
       loads++;
-      return { room: room(page), changed: new Set(["body"]), anchors: new Map(), rev: 1 };
+      return { room: room(page), changed: new Set(["body"]), rev: 1 };
     },
     executors: new Executors(),
     log: { warn: () => undefined, error: () => undefined },
@@ -53,7 +53,7 @@ describe("rooms", () => {
     const second = await t.rooms.open(CAMPAIGN, "a2", PAGE);
     assert.ok("room" in second);
     assert.equal(second.room, first.room);
-    assert.deepEqual([second.changed.size, second.anchors.size], [0, 0]);
+    assert.equal(second.changed.size, 0);
     assert.equal(t.loads(), 1);
     t.rooms.stop();
   });
@@ -74,7 +74,7 @@ describe("rooms", () => {
 
   test("a left timer that comes due while an editor's open waits for the executor unloads nothing once that open holds the room (ROOMS-OPUS-8)", async () => {
     const executors = new Executors();
-    const r = new Rooms({ load: async (_c, _a, page): Promise<Loaded> => ({ room: room(page), changed: new Set(), anchors: new Map(), rev: 1 }), executors, log: { warn: () => undefined, error: () => undefined }, leftMs: 10 });
+    const r = new Rooms({ load: async (_c, _a, page): Promise<Loaded> => ({ room: room(page), changed: new Set(), rev: 1 }), executors, log: { warn: () => undefined, error: () => undefined }, leftMs: 10 });
     await r.open(CAMPAIGN, "a1", PAGE);
     // The editor's open holds the executor, so the timer's unload queues behind it.
     let release = () => {};
@@ -123,7 +123,7 @@ describe("rooms", () => {
         await new Promise<void>((resolve) => {
           finish = resolve;
         });
-        return { room: made, changed: new Set(["body"]), anchors: new Map(), rev: 1 };
+        return { room: made, changed: new Set(["body"]), rev: 1 };
       },
       executors: new Executors(),
       log: { warn: () => undefined, error: () => undefined },
@@ -213,7 +213,7 @@ describe("a room's stores", () => {
     };
     const executors = new Executors();
     const r = new Rooms({
-      load: async (_c, _a, page): Promise<Loaded> => ({ room: room(page, opts.secrets ?? []), changed: new Set(), anchors: new Map(), rev: 1 }),
+      load: async (_c, _a, page): Promise<Loaded> => ({ room: room(page, opts.secrets ?? []), changed: new Set(), rev: 1 }),
       executors,
       log: { warn: (fields, msg) => lines.push([msg, fields]), error: () => undefined },
       store: async (ask) => {

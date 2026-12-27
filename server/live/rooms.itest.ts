@@ -146,8 +146,8 @@ async function storedPage(page: string) {
 
 /** Each stored secret of a page, by ID. */
 async function storedSecrets(page: string) {
-  const { rows } = await owner.query<{ id: string; ydoc: Buffer | null; ydoc_id: string | null; ydoc_structs: number | null; ydoc_build_structs: number | null; anchor: Buffer; at: number }>(
-    "select id::text as id, ydoc, ydoc_id::text as ydoc_id, ydoc_structs, ydoc_build_structs, anchor, at from page_secrets where page_id = $1",
+  const { rows } = await owner.query<{ id: string; ydoc: Buffer | null; ydoc_id: string | null; ydoc_structs: number | null; ydoc_build_structs: number | null; anchor: Buffer; at: number; place: number }>(
+    "select id::text as id, ydoc, ydoc_id::text as ydoc_id, ydoc_structs, ydoc_build_structs, anchor, at, place from page_secrets where page_id = $1",
     [page],
   );
   return new Map(rows.map((r) => [r.id, r]));
@@ -1353,5 +1353,154 @@ describe("a room's stores, as the app wires them", () => {
     assert.equal(saved.statusCode, 200, saved.body);
     await until("the room loaded again", () => ![room, null].includes(live.rooms.get(w.campaign, page)));
     assert.ok(!live.rooms.get(w.campaign, page)!.secrets.has(id), "the save's deletion stands");
+  });
+
+  /**
+   * An edit that adds a secret after the body's first block, stored first while the DMs' budget is full, so the room
+   * takes it unstored. The take is the one the edit's wiring plays: the secret joins the room, and each writer's
+   * subscription takes it as the relay's `update` leaves it.
+   */
+  async function addUnstored(w: World, page: string, dm: TestSocket): Promise<{ id: string; anchor: string }> {
+    const live = liveOf(app);
+    const room = live.rooms.get(w.campaign, page)!;
+    await fillDmBudget(w, FILL);
+    const { rows } = await owner.query<{ at: string }>("select clock_timestamp()::text as at");
+    const [id, history] = [randomUUID(), randomUUID()];
+    const scratch = buildDocument(doc(paragraph(text("Kept on the device"))) as BodyJson, drawClient());
+    const anchor = anchorsIn(room.body.ydoc, [{ id, at: 1 }]).get(id)!;
+    const first: StoreFirst = {
+      edit: { account: w.dm.account, tab: dm.tab!, n: 1, at: rows[0]!.at, docs: new Map([[id, { urgent: false }]]) },
+      scratches: new Map([[id, scratch]]),
+      places: new Map([[id, { anchor, place: 0 }]]),
+      histories: new Map([[id, history]]),
+      took: new Set(),
+      handles: new Map(),
+      action: false,
+    };
+    const take = () => {
+      room.secrets.set(id, { ydoc: scratch, history, storedSv: new Uint8Array([0]), anchor, place: 0 });
+      for (const s of live.sockets) {
+        const sub = s.pages.get(page);
+        if (sub?.mode !== "edit") continue;
+        sub.secrets.push(id);
+        sub.docs.set(id, history);
+        sub.anchors.set(id, Buffer.from(anchor).toString("base64"));
+      }
+    };
+    const ran = await live.executors.run(w.campaign, w.dm.account, 0, () => live.rooms.storeFirst(room, first, take));
+    assert.deepEqual(ran, { value: { unstored: "page_space" } });
+    return { id, anchor: Buffer.from(anchor).toString("base64") };
+  }
+
+  /** A second DM of the campaign. */
+  async function secondDm(w: World): Promise<TestSession> {
+    const dm = await signedIn(owner);
+    await owner.query("insert into campaign_members (campaign_id, account_id, role) values ($1, $2, 'dm')", [w.campaign, dm.account]);
+    return dm;
+  }
+
+  const secretsOpened = (opened: Record<string, unknown>) => (opened.secrets as Array<{ id: string; anchor?: string }>).map((x) => [x.id, x.anchor]);
+  const changes = (s: TestSocket, from: number) => s.messages.slice(from).filter((m) => m.t === "update" || m.t === "closed" || m.t === "reset");
+
+  test("a recheck leaves a secret an edit added that no store has written with each writer holding it, a DM who opens then is given it with its refusal and a Player is not, and the retry's store tells each writer it stored (ROOMS-STORE-ASTRA-01, STORE-OPUS-2, STORE-FABLE-9)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const dm = await connect(w, w.dm);
+    await answer(dm, dm.open(page));
+    const live = liveOf(app);
+    const room = live.rooms.get(w.campaign, page)!;
+    const added = await addUnstored(w, page, dm);
+    const from = dm.messages.length;
+    await recheckCampaign(w);
+    assert.equal(live.rooms.get(w.campaign, page), room, "the same room");
+    await settled(dm);
+    assert.deepEqual(changes(dm, from), [], "the writer keeps the secret");
+    const other = await connect(w, await secondDm(w));
+    assert.deepEqual(secretsOpened(await answer(other, other.open(page))), [[added.id, added.anchor]]);
+    assert.deepEqual(await other.next("unstored"), { t: "unstored", page, doc: added.id, why: "page_space" });
+    const player = await connect(w, w.player);
+    assert.deepEqual(secretsOpened(await answer(player, player.open(page))), [], "no stored audience names the secret yet");
+    await fillDmBudget(w, -FILL);
+    for (const s of [dm, other]) {
+      const stored = await s.next("stored", 15_000);
+      assert.ok(added.id in (stored.docs as Record<string, unknown>), "the store tells each writer holding the secret");
+    }
+    assert.ok((await storedSecrets(page)).has(added.id));
+    await settled(dm);
+    assert.deepEqual(changes(dm, from), []);
+  });
+
+  test("an unload whose store is refused for room ends each subscription holding a secret an edit added that no store has written, after a recheck kept it there (STORE-OPUS-2)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const dm = await connect(w, w.dm);
+    await answer(dm, dm.open(page));
+    const player = await connect(w, w.player);
+    await answer(player, player.open(page));
+    const live = liveOf(app);
+    const added = await addUnstored(w, page, dm);
+    await recheckCampaign(w);
+    const from = player.messages.length;
+    await live.executors.run(w.campaign, SYSTEM, 0, async () => live.rooms.unload(w.campaign, page, "left"));
+    const closed = await dm.next("closed");
+    assert.deepEqual([closed.page, closed.why, closed.retry], [page, "busy", BUSY_RETRY_S], "its writer hears it lost");
+    assert.deepEqual(unloadedLines(page).map((l) => [l.why, l.closed]), [["left", 1]]);
+    await settled(player);
+    assert.deepEqual(changes(player, from), [], "a reader never held the secret");
+    assert.ok(!(await storedSecrets(page)).has(added.id));
+    await fillDmBudget(w, -FILL);
+  });
+
+  test("a recheck leaves a secret an edit moved that no store has written where the room holds it, in the room's order, for each writer and each reader of it, one who opens then is given that place, and the retry's store moves nothing back (ROOMS-STORE-ASTRA-01, STORE-OPUS-2)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights")), paragraph(text("Second"))) });
+    const moved = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, body: doc(paragraph(text("Moved"))) });
+    const kept = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 2, body: doc(paragraph(text("Kept"))) });
+    const dm = await connect(w, w.dm);
+    await answer(dm, dm.open(page));
+    const player = await connect(w, w.player);
+    await answer(player, player.open(page));
+    const live = liveOf(app);
+    const room = live.rooms.get(w.campaign, page)!;
+    await fillDmBudget(w, FILL);
+    const { rows } = await owner.query<{ at: string }>("select clock_timestamp()::text as at");
+    let fresh = "";
+    // The edit grows the body, so its store meets the full budget, and moves the secret after the other one, past the
+    // second block, which each holder of the two takes as the relay leaves it.
+    const ran = await live.executors.run(w.campaign, SYSTEM, 0, async () => {
+      ((room.body.ydoc.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "Old ");
+      const anchor = anchorsIn(room.body.ydoc, [{ id: moved, at: 2 }]).get(moved)!;
+      fresh = Buffer.from(anchor).toString("base64");
+      Object.assign(room.secrets.get(moved)!, { anchor, place: 1 });
+      for (const s of live.sockets) {
+        const sub = s.pages.get(page);
+        if (sub === undefined) continue;
+        sub.anchors.set(moved, fresh);
+        sub.secrets = [kept, moved];
+      }
+      return live.rooms.accepted(room, { account: w.dm.account, tab: dm.tab!, n: 1, at: rows[0]!.at, docs: new Map([["body", { urgent: false }]]) });
+    });
+    assert.deepEqual(ran, { value: true });
+    await dm.next("unstored");
+    const from = { dm: dm.messages.length, player: player.messages.length };
+    await recheckCampaign(w);
+    assert.equal(live.rooms.get(w.campaign, page), room, "the same room");
+    await settled(dm);
+    await settled(player);
+    assert.deepEqual(changes(dm, from.dm), [], "the writer keeps the relayed place");
+    assert.deepEqual(changes(player, from.player), [], "the reader keeps the relayed place");
+    const placed = [[kept, Buffer.from(room.secrets.get(kept)!.anchor).toString("base64")], [moved, fresh]];
+    const other = await connect(w, await secondDm(w));
+    assert.deepEqual(secretsOpened(await answer(other, other.open(page))), placed);
+    const reader = await connect(w, w.player);
+    assert.deepEqual(secretsOpened(await answer(reader, reader.open(page))), placed);
+    await fillDmBudget(w, -FILL);
+    await dm.next("stored", 15_000);
+    const stored = await storedSecrets(page);
+    assert.deepEqual([kept, moved].map((id) => [stored.get(id)!.at, stored.get(id)!.place]), [[2, 0], [2, 1]], "the room's store writes the move");
+    for (const [s, at] of [[dm, from.dm], [player, from.player]] as const) {
+      await settled(s);
+      assert.deepEqual(changes(s, at), [], "no one is sent the stored place back");
+    }
   });
 });

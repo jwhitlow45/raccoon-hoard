@@ -436,7 +436,7 @@ describe("a recheck of a room", () => {
     const rooms = new Rooms({
       load: async (campaign, account, page): Promise<Loaded> => {
         const ydoc = new Y.Doc();
-        return { room: { campaign, page, loader: account, client: 2 ** 28, owner: null, body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map(), handles: new Map(), deleted: new Set() }, changed: new Set(), anchors: new Map(), rev: 1 };
+        return { room: { campaign, page, loader: account, client: 2 ** 28, owner: null, body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map(), handles: new Map(), deleted: new Set() }, changed: new Set(), rev: 1 };
       },
       executors: new Executors(),
       log: { warn: () => undefined, error: () => undefined },
@@ -494,7 +494,7 @@ describe("a room's unload and its page's subscriptions", () => {
         const ydoc = buildDocument({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: `load ${loads}` }] }] }, 42);
         const secret = new Y.Doc();
         const room: Room = { campaign, page, loader: account, client: 2 ** 28, owner: null, body: { ydoc, history: `h${loads}`, storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map([["s1", { ydoc: secret, history: "h-s1", storedSv: Y.encodeStateVector(secret), anchor: anchorsIn(ydoc, [{ id: "s1", at: 0 }]).get("s1")!, place: 0 }]]), handles: new Map(), deleted: new Set() };
-        return { room, changed: new Set(loads > 1 ? ["body"] : []), anchors: new Map(), rev: loads };
+        return { room, changed: new Set(loads > 1 ? ["body"] : []), rev: loads };
       },
       executors,
       log,
@@ -845,7 +845,7 @@ describe("a load's resets", () => {
     // What is stored once the load committed: the body under the history it built.
     const histories: LiveAccess["histories"] = { body: "h1", secrets: new Map() };
     const rooms = new Rooms({
-      load: async (campaign, account, page): Promise<Loaded> => ({ room: { campaign, page, loader: account, client: 2 ** 28, owner: null, body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map(), handles: new Map(), deleted: new Set() }, changed: new Set(["body"]), anchors: new Map(), rev: 1 }),
+      load: async (campaign, account, page): Promise<Loaded> => ({ room: { campaign, page, loader: account, client: 2 ** 28, owner: null, body: { ydoc, history: "h1", storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map(), handles: new Map(), deleted: new Set() }, changed: new Set(["body"]), rev: 1 }),
       executors: new Executors(),
       log: { warn: () => undefined, error: () => undefined },
     });

@@ -108,15 +108,14 @@ export type SecretPlaces = ReadonlyMap<string, { anchor: Uint8Array; at: number;
 
 /**
  * What a load answers: the room, with the documents it built, each under a
- * new history, `body` or a secret's ID, and the anchors of a body it built,
- * by secret ID, base64, or `gone` for a page its loader may not read, or
- * `busy`. An open of a room already loaded changes nothing.
+ * new history, `body` or a secret's ID, or `gone` for a page its loader may
+ * not read, or `busy`. An open of a room already loaded changes nothing.
  */
 /**
  * A room an open took, with the page's revision its load read, or null for a room loaded before the open, and what the
  * database held of its page then, which a load from the database always gives.
  */
-export type Loaded = { room: Room; changed: Set<string>; anchors: Map<string, string>; rev: number | null; stored?: StoredPage } | { refused: "gone" | "busy" };
+export type Loaded = { room: Room; changed: Set<string>; rev: number | null; stored?: StoredPage } | { refused: "gone" | "busy" };
 
 export type RoomLoad = (campaign: string, account: string, page: string) => Promise<Loaded>;
 
@@ -357,7 +356,7 @@ export class Rooms {
     const held = this.#rooms.get(key(campaign, page));
     if (held) {
       this.#writing(held);
-      return { room: held.room, changed: new Set(), anchors: new Map(), rev: null };
+      return { room: held.room, changed: new Set(), rev: null };
     }
     if (this.#stopped) return { refused: "busy" };
     const loaded = await this.#d.load(campaign, account, page);
@@ -1098,7 +1097,6 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
           if (t.costly === "clock") log.warn({ pageId: page, ...(doc === "body" ? {} : { secretId: doc }), code: "clock" }, "document state past the apply clock");
         }
         const body = taken[0]![1];
-        const anchors = new Map<string, string>();
         const changed = new Set<string>();
         let wrote = false;
         for (const [doc, t] of taken) {
@@ -1122,7 +1120,6 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
             ids,
             ids.map((id) => Buffer.from(built.get(id)!)),
           ]);
-          for (const [id, anchor] of built) anchors.set(id, b64(anchor));
         }
         if (wrote) await tx.query("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1 and id = $2", [campaign, page]);
         const gone = await tx.query<{ id: string }>("select d.id::text as id from page_deleted_secrets d where d.campaign_id = $1 and d.page_id = $2", [campaign, page]);
@@ -1137,7 +1134,7 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
           histories: new Map(taken.map(([doc, t]) => [doc, t.history])),
           secrets: new Map([...stored.secrets].map(([id, s]) => [id, { anchor: built.get(id) ?? new Uint8Array(s.anchor), at: s.at, place: s.place }])),
         };
-        return { room, changed, anchors, rev: stored.rev, stored: onDisk };
+        return { room, changed, rev: stored.rev, stored: onDisk };
       }));
     } catch (err) {
       if (err instanceof StoreRefused) return { refused: "busy" };
