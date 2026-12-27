@@ -282,6 +282,11 @@ type Unstored = {
   authors: Map<string, number>;
   /** The last store's refusal, until a store writes it. A refused document tries again on the room's retry alone. */
   refused: UnstoredWhy | null;
+  /**
+   * Whether its last store was refused or threw, so it tries again on the room's retry alone, never on a timer an edit
+   * sets, until a store writes it: a store that fails at every try waits as long as a refused one (STORE-FABLE-2).
+   */
+  retries: boolean;
   /** The stores refused since one last wrote it, which `live store unstored` counts. */
   tries: number;
   timer: ReturnType<typeof setTimeout> | null;
@@ -299,6 +304,8 @@ type Held = {
   /** The wait before the next try after a refused or failed store, 0 while none failed. */
   retry: number;
   retryTimer: ReturnType<typeof setTimeout> | null;
+  /** When the retry timer comes due, by the room's clock, while one is set. */
+  retryAt: number;
   /** The secrets placed beside a block no store holds yet, whose stores wait for the body's (M5-ANCHOR-UNSTORED). */
   waiting: Set<string>;
   /** What the database held of the page when the room last loaded or stored. */
@@ -368,7 +375,7 @@ export class Rooms {
       return { refused: "busy" };
     }
     // Another load cannot have landed meanwhile: both run on the campaign's executor, one task at a time.
-    const fresh: Held = { room: loaded.room, left: null, idle: setTimeout(() => undefined, 0), rev: loaded.rev ?? 0, unstored: new Map(), marks: new Map(), retry: 0, retryTimer: null, waiting: new Set(), stored: loaded.stored ?? storedOf(loaded.room) };
+    const fresh: Held = { room: loaded.room, left: null, idle: setTimeout(() => undefined, 0), rev: loaded.rev ?? 0, unstored: new Map(), marks: new Map(), retry: 0, retryTimer: null, retryAt: 0, waiting: new Set(), stored: loaded.stored ?? storedOf(loaded.room) };
     clearTimeout(fresh.idle);
     fresh.idle = this.#idleTimer(fresh);
     this.#rooms.set(key(campaign, page), fresh);
@@ -380,8 +387,9 @@ export class Rooms {
    * executor (section 5.8). Each document it changed stores 1 second after
    * its own last accepted edit, at most 5 seconds after its own first
    * unstored one, and at once for one that added links or images. A
-   * document whose last store was refused waits for the room's retry, so
-   * a full disk is not tried at every edit. The room's idle timer starts
+   * document whose last store was refused or threw waits for the room's
+   * retry, so a full disk or a database away is not tried at every edit
+   * (STORE-FABLE-2). The room's idle timer starts
    * again. During a shutdown the edit is recorded as unstored all the
    * same, with no timer, so the shutdown's store, which runs after it on
    * the executor, takes it (EDIT-OPUS-26).
@@ -400,11 +408,11 @@ export class Rooms {
     this.#active(held);
     for (const [doc, { urgent }] of edit.docs) {
       let u = held.unstored.get(doc);
-      if (!u) held.unstored.set(doc, (u = { first: now, last: now, changedAt: edit.at, authors: new Map(), refused: null, tries: 0, timer: null }));
+      if (!u) held.unstored.set(doc, (u = { first: now, last: now, changedAt: edit.at, authors: new Map(), refused: null, retries: false, tries: 0, timer: null }));
       u.last = now;
       u.changedAt = edit.at;
       u.authors.set(edit.account, seq);
-      if (u.refused !== null || this.#stopped) continue;
+      if (u.retries || this.#stopped) continue;
       if (u.timer !== null) clearTimeout(u.timer);
       const due = urgent ? 0 : Math.max(0, Math.min(u.last + (this.#d.quietMs ?? STORE_QUIET_MS), u.first + (this.#d.firstMs ?? STORE_FIRST_MS)) - now);
       const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
@@ -500,7 +508,7 @@ export class Rooms {
         throw err;
       }
       held.rev = outcome.stored;
-      held.retry = 0;
+      this.#stood(held);
       held.marks.set(first.edit.tab, Math.max(held.marks.get(first.edit.tab) ?? 0, first.edit.n));
       this.#active(held);
       const written = new Map<string, Uint8Array>();
@@ -706,11 +714,23 @@ export class Rooms {
       if (!u) continue;
       if (u.timer !== null) clearTimeout(u.timer);
       u.timer = null;
+      u.retries = true;
       u.tries++;
       this.#d.log.warn({ campaignId: held.room.campaign, pageId: held.room.page, doc: doc === "body" ? "body" : "secret", why, tries: u.tries }, "live store unstored");
       if (u.refused === why) continue;
       u.refused = why;
       this.#d.told?.unstored(held.room, doc, why);
+    }
+  }
+
+  /** Each of `docs` the room holds unstored meets a store that threw, and waits for the room's retry as a refused one does. */
+  #failed(held: Held, docs: Iterable<string>): void {
+    for (const doc of docs) {
+      const u = held.unstored.get(doc);
+      if (!u) continue;
+      if (u.timer !== null) clearTimeout(u.timer);
+      u.timer = null;
+      u.retries = true;
     }
   }
 
@@ -743,21 +763,22 @@ export class Rooms {
     }
   }
 
-  /** Stores `docs` of the room on the system's own turn, those still unstored then. */
-  #storeLater(held: Held, docs: ReadonlySet<string>): void {
+  /** Stores `docs` of the room on the system's own turn, those still unstored then, `retry` for the room's retry's own store. */
+  #storeLater(held: Held, docs: ReadonlySet<string>, retry = false): void {
     const { campaign, page } = held.room;
     void this.#d.executors
       .run(campaign, SYSTEM, 0, async () => {
         if (this.#rooms.get(key(campaign, page)) !== held) return;
         const due = new Set([...docs].filter((doc) => held.unstored.has(doc)));
-        if (due.size > 0) await this.#store(held, due);
+        if (due.size > 0) await this.#store(held, due, retry);
       })
       .then((ran) => {
-        if ("refused" in ran) this.#retry(held);
+        if ("refused" in ran) this.#retry(held, retry);
       })
       .catch((err: unknown) => {
         this.#d.log.error({ err, campaignId: campaign, pageId: page }, "room store failed");
-        this.#retry(held);
+        this.#failed(held, docs);
+        this.#retry(held, retry);
       });
   }
 
@@ -765,8 +786,10 @@ export class Rooms {
    * One store, in a task on the campaign's executor, so no edit changes the
    * room while it runs, and every change of `docs` the room holds when it
    * starts is in what it writes. A store that throws tries again later.
+   * `retry` marks the room's retry's own store, whose failure alone
+   * doubles the wait.
    */
-  async #store(held: Held, due: ReadonlySet<string>): Promise<void> {
+  async #store(held: Held, due: ReadonlySet<string>, retry = false): Promise<void> {
     const store = this.#d.store;
     if (store === undefined) return;
     for (const doc of due) {
@@ -798,13 +821,14 @@ export class Rooms {
       outcome = await store({ room: held.room, rev: held.rev, docs, times, authors: [...authors].sort((a, b) => b[1] - a[1]).map(([account]) => account) });
     } catch (err) {
       this.#d.log.error({ err, campaignId: held.room.campaign, pageId: held.room.page }, "room store failed");
-      this.#retry(held);
+      this.#failed(held, docs);
+      this.#retry(held, retry);
       return;
     }
     if (this.#rooms.get(key(held.room.campaign, held.room.page)) !== held) return;
     if ("stored" in outcome) {
       held.rev = outcome.stored;
-      held.retry = 0;
+      this.#stood(held);
       const written = new Map<string, Uint8Array>();
       for (const doc of docs) {
         const sv = outcome.svs.get(doc);
@@ -826,9 +850,11 @@ export class Rooms {
       // Only an edit's own store answers a writer's right, and every edit with an `add` is stored first, where the
       // campaign's cap refuses it with nothing taken. A timed store meets the cap only with a secret taken unstored after
       // a refusal for room whose retry finds the cap reached since, so trying again as after a throw is a safety net.
-      if (!isUnstoredWhy(outcome.refused)) this.#d.log.error({ campaignId: held.room.campaign, pageId: held.room.page, why: outcome.refused }, "room store failed");
-      else this.#refused(held, docs, outcome.refused);
-      this.#retry(held);
+      if (!isUnstoredWhy(outcome.refused)) {
+        this.#d.log.error({ campaignId: held.room.campaign, pageId: held.room.page, why: outcome.refused }, "room store failed");
+        this.#failed(held, docs);
+      } else this.#refused(held, docs, outcome.refused);
+      this.#retry(held, retry);
       return;
     }
     if ("changed" in outcome) {
@@ -841,21 +867,41 @@ export class Rooms {
   }
 
   /**
-   * Tries again after the room's retry, which doubles with each failure up to `STORE_RETRY_MAX_MS`, every unstored
-   * document with no timer of its own, whatever stopped its store: a refusal, a throw or a full executor. The room
-   * keeps one retry timer, so a second document's failure before it fires must not leave the first's out
-   * (LIVE-ASTRA-13).
+   * Sets the room's retry, which tries again every unstored document with no timer of its own, whatever stopped its
+   * store: a refusal, a throw or a full executor. The room keeps one retry timer, so a second document's failure before
+   * it fires must not leave the first's out (LIVE-ASTRA-13), and one already set stays, so edits refused one after
+   * another never push it back (STORE-FABLE-3, STORE-OPUS-7). The wait starts at `STORE_RETRY_MS` and doubles, up to
+   * `STORE_RETRY_MAX_MS`, only when the retry's own store (`own`) left one of its documents unstored.
    */
-  #retry(held: Held): void {
+  #retry(held: Held, own = false): void {
     if (this.#rooms.get(key(held.room.campaign, held.room.page)) !== held || this.#stopped) return;
-    held.retry = held.retry === 0 ? (this.#d.retryMs ?? STORE_RETRY_MS) : Math.min(held.retry * 2, STORE_RETRY_MAX_MS);
+    if (held.retry === 0) held.retry = this.#d.retryMs ?? STORE_RETRY_MS;
+    else if (own) held.retry = Math.min(held.retry * 2, STORE_RETRY_MAX_MS);
+    if (held.retryTimer !== null && !own) return;
+    this.#retryIn(held, held.retry);
+  }
+
+  #retryIn(held: Held, ms: number): void {
     if (held.retryTimer !== null) clearTimeout(held.retryTimer);
     const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
       if (held.retryTimer === timer) held.retryTimer = null;
-      this.#storeLater(held, new Set([...held.unstored].filter(([, u]) => u.timer === null).map(([doc]) => doc)));
-    }, held.retry);
+      this.#storeLater(held, new Set([...held.unstored].filter(([, u]) => u.timer === null).map(([doc]) => doc)), true);
+    }, ms);
     timer.unref();
     held.retryTimer = timer;
+    held.retryAt = Date.now() + ms;
+  }
+
+  /**
+   * A store stood, so what still waits for the retry is tried at the earlier of the retry's own time and
+   * `STORE_RETRY_MS` from now, and the wait starts again from there (STORE-OPUS-7). Only the earlier: a body that stores
+   * every second would otherwise push it back for good. While other stores keep standing, a document refused for room
+   * is so tried every `STORE_RETRY_MS`, which is accepted.
+   */
+  #stood(held: Held): void {
+    held.retry = 0;
+    const soon = this.#d.retryMs ?? STORE_RETRY_MS;
+    if (held.retryTimer !== null && held.retryAt > Date.now() + soon) this.#retryIn(held, soon);
   }
 
   /**

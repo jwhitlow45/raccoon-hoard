@@ -45,6 +45,14 @@ function rooms(opts: { leftMs?: number; idleMs?: number } = {}) {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+async function until(what: string, ok: () => boolean, ms = 1_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!ok()) {
+    if (Date.now() > end) throw new Error(`no ${what} in ${ms} ms`);
+    await wait(5);
+  }
+}
+
 describe("rooms", () => {
   test("load a page once, and an open of a loaded room changes nothing", async () => {
     const t = rooms();
@@ -355,6 +363,92 @@ describe("a room's stores", () => {
       assert.equal(t.r.unstoredOf(rm).size, 0, name);
       await t.r.stop();
     }
+  });
+
+  test("wait for the room's retry after a store that threw, never storing at every edit, links or not (STORE-FABLE-2)", async () => {
+    const t = storing({
+      retryMs: 200,
+      outcome: () => {
+        throw new Error("the database is away");
+      },
+    });
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: true }));
+    await wait(15);
+    assert.equal(t.asks.length, 1);
+    for (let n = 2; n <= 11; n++) {
+      t.r.accepted(rm, edit("a1", n, { body: n % 2 === 0 }));
+      await wait(10);
+    }
+    assert.equal(t.asks.length, 1, "no store at an edit after the throw");
+    await wait(150);
+    assert.equal(t.asks.length, 2, "the room's retry");
+    await t.r.stop();
+  });
+
+  /** A refusal for room of every store that names `refuse`, and a store of the rest, each ask's time beside it. */
+  function timed(refuse: (ask: StoreAsk) => boolean, retryMs: number) {
+    const t0 = Date.now();
+    const at: Array<[number, string[]]> = [];
+    const t = storing({
+      secrets: ["s1"],
+      retryMs,
+      outcome: (ask) => {
+        at.push([Date.now() - t0, [...ask.docs]]);
+        return refuse(ask) ? { refused: "page_space" } : { stored: 2, svs: new Map([...ask.docs].map((d) => [d, Y.encodeStateVector(d === "body" ? ask.room.body.ydoc : ask.room.secrets.get(d)!.ydoc)])) };
+      },
+    });
+    return { ...t, at, since: () => Date.now() - t0 };
+  }
+
+  test("keep a retry already set when edits stored first are refused one after another, so it still comes (STORE-FABLE-3, STORE-OPUS-7)", async () => {
+    const t = timed(() => true, 60);
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { s1: true }));
+    await wait(10);
+    const first = (n: number): StoreFirst => ({ edit: edit("a1", n, { body: false }), scratches: new Map([["body", rm.body.ydoc]]), places: new Map([...rm.secrets].map(([id, x]) => [id, { anchor: x.anchor, place: x.place }])), histories: new Map(), took: new Set(), handles: new Map(), action: false });
+    // A new block each 20 ms for 300 ms, each stored first and refused for room.
+    for (let n = 2; n <= 16; n++) {
+      const ran = await t.executors.run(CAMPAIGN, "a1", 0, () => t.r.storeFirst(rm, first(n), () => undefined));
+      assert.deepEqual(ran, { value: { unstored: "page_space" } });
+      await wait(20);
+    }
+    const retries = t.at.filter(([, docs]) => docs.includes("s1") && docs.includes("body"));
+    assert.ok(retries.length >= 2, `the retry came at 60 ms and again 120 ms after, not pushed back by the edits: ${JSON.stringify(t.at)}`);
+    await t.r.stop();
+  });
+
+  test("double the retry's wait only when its own store leaves a document unstored, never at another store's refusal (STORE-OPUS-7)", async () => {
+    const t = timed(() => true, 100);
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: true }));
+    await wait(40);
+    t.r.accepted(rm, edit("a1", 2, { s1: true }));
+    await until("the retry", () => t.at.length >= 3);
+    assert.ok(t.at[2]![0] < 150, `the retry 100 ms after the first refusal, not pushed back by the second: ${JSON.stringify(t.at)}`);
+    assert.deepEqual(new Set(t.at[2]![1]), new Set(["body", "s1"]));
+    await until("the next retry", () => t.at.length >= 4);
+    assert.ok(t.at[3]![0] - t.at[2]![0] >= 190, `the next waits twice as long once the retry's own store was refused: ${JSON.stringify(t.at)}`);
+    await t.r.stop();
+  });
+
+  test("try what waits for the retry at the earlier of the retry's own time and the first wait after a store that stands (STORE-OPUS-7)", async () => {
+    const t = timed((ask) => ask.docs.has("s1"), 200);
+    const tries = () => t.at.filter(([, docs]) => docs.includes("s1")).map(([ms]) => ms);
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { s1: true }));
+    await wait(120);
+    t.r.accepted(rm, edit("a1", 2, { body: true }));
+    await until("the retry", () => tries().length >= 2);
+    assert.ok(tries()[1]! < 270, `the retry keeps its own time, before the first wait from the body's store: ${JSON.stringify(t.at)}`);
+    // Refused by its own store, the retry waits 200 ms again, the body's store having started the wait over, then 400 ms.
+    await until("the third try", () => tries().length >= 3);
+    await wait(30);
+    const before = t.since();
+    t.r.accepted(rm, edit("a1", 3, { body: true }));
+    await until("the fourth try", () => tries().length >= 4);
+    assert.ok(tries()[3]! - before < 300, `the body's store brings the retry within 200 ms, not 400: ${JSON.stringify(t.at)}`);
+    await t.r.stop();
   });
 
   test("leave the registry at a store that found another revision, telling its subscriptions to load it again", async () => {
