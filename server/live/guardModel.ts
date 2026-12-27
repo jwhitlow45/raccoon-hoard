@@ -293,6 +293,13 @@ export class World {
   readonly #copied = new Set<string>();
   /** Each change the room passed, by its ID, which tells a paste in another tab whether the cut it pastes took the words already. */
   readonly #passed = new Set<number>();
+  /**
+   * The words another tab pasted while the cut they came from still waited, by that cut's change: excused as a copy's
+   * until the room passes the cut, which took them from where they stood (EDIT-OPUS-53). Those that stand in a secret
+   * and in the body by then stay excused, as order S leaves them: the paste went beside the cut, so they stand twice by
+   * the person's act (EDIT-FABLE-73). A refused cut never passes, so its words stay excused, as a copy's.
+   */
+  readonly #pastedWhileWaiting = new Map<number, Set<string>>();
   readonly #seen = new Set<string>();
   #rev = 0;
   #relayNo = 0;
@@ -493,7 +500,9 @@ export class World {
    * waits nothing may ever take the words away, and once a refusal dropped the cut nothing did, so they stand twice
    * by the person's choice, as with a copy (EDIT-FABLE-63). Once the room passed the cut, another tab's paste moves
    * words: counted as a copy, it would excuse the words the cut did take, and the second tab's half of EDIT-OPUS-11's
-   * property could never fail.
+   * property would fail much later. A paste in another tab while the cut waits is excused until the room passes the
+   * cut, and after it only for the words that stand in a secret and in the body by then, so a leak after that is still
+   * found (EDIT-OPUS-53, EDIT-FABLE-73).
    */
   paste(t: number, doc: string, block: number, at: number): boolean {
     const tab = this.tabs[t]!;
@@ -501,8 +510,12 @@ export class World {
     if (clip === null || clip.chars === "") return false;
     const done = this.#inBlock(t, doc, block, (b, start) => new Transform(b.doc).insert(start + (at % (b.node.content.size + 1)), editorSchema.text(clip.chars)).doc, `paste ${clip.chars}`);
     if (!done) return false;
-    const moves = clip.cut && (clip.tab === tab || this.#passed.has(clip.change)) && !clip.refused && clip.pasted === 0 && clip.doc === doc && tab.rev <= clip.rev;
-    if (!moves) for (const c of clip.chars) this.#copied.add(c);
+    const first = clip.cut && !clip.refused && clip.pasted === 0 && clip.doc === doc && tab.rev <= clip.rev;
+    if (first && clip.tab !== tab && !this.#passed.has(clip.change)) {
+      const words = this.#pastedWhileWaiting.get(clip.change) ?? new Set<string>();
+      for (const c of clip.chars) words.add(c);
+      this.#pastedWhileWaiting.set(clip.change, words);
+    } else if (!first) for (const c of clip.chars) this.#copied.add(c);
     clip.pasted++;
     return true;
   }
@@ -874,7 +887,7 @@ export class World {
     if (nothing && msg.copy) {
       this.#mark(marking, this.#numbersNow());
       destroy();
-      for (const c of msg.changes) this.#passed.add(c);
+      for (const c of msg.changes) this.#pass(c);
       tab.inbox.push({ t: "accepted", n: msg.n });
       return;
     }
@@ -896,7 +909,7 @@ export class World {
     if (nothing) {
       this.#mark(marking, this.#numbersNow());
       destroy();
-      for (const c of msg.changes) this.#passed.add(c);
+      for (const c of msg.changes) this.#pass(c);
       tab.inbox.push({ t: "accepted", n: msg.n });
       return;
     }
@@ -939,7 +952,7 @@ export class World {
     this.#mark(marking, new Map(numbers));
     commit(numbers, roomWrote);
     for (const s of open) if (!(this.#skip && s.no === 3)) s.tab.inbox.push({ t: "relay", no: s.no, parts: relayParts, added: addedStates, deleted, rev: action === null ? null : this.#rev, took: action === null ? [] : [...action.takes.keys()] });
-    for (const c of msg.changes) this.#passed.add(c);
+    for (const c of msg.changes) this.#pass(c);
     tab.inbox.push({ t: "accepted", n: msg.n });
     this.#claim(`after tab ${tab.id - 1}'s edit ${msg.n}`);
   }
@@ -957,6 +970,17 @@ export class World {
     }
   }
 
+  /** The room passed a change, which ends the excuse of the words another tab pasted while it waited but where they stand twice already. */
+  #pass(change: number): void {
+    this.#passed.add(change);
+    const waited = this.#pastedWhileWaiting.get(change);
+    if (waited === undefined) return;
+    this.#pastedWhileWaiting.delete(change);
+    const body = new Set(this.text("body"));
+    const secrets = new Set([...this.#docs.keys()].filter((id) => id !== "body").flatMap((id) => [...this.text(id)]));
+    for (const c of waited) if (body.has(c) && secrets.has(c)) this.#copied.add(c);
+  }
+
   /** No word in a secret stands in the body unless a tab copied it. */
   /** Notes the moved words the tab's own view still shows on the other side of a secret's edge. */
   #sawTwice(tab: Tab, moved: readonly ProseMirrorNode[]): void {
@@ -969,14 +993,15 @@ export class World {
   #claim(when: string): void {
     if (this.bad.length > 0) return;
     const body = new Set(this.text("body"));
+    const excused = new Set([...this.#copied, ...[...this.#pastedWhileWaiting.values()].flatMap((words) => [...words])]);
     for (const id of this.#docs.keys()) {
       if (id === "body") continue;
       for (const c of this.text(id)) {
-        if (body.has(c) && this.#seen.has(c) && !this.#copied.has(c)) {
+        if (body.has(c) && this.#seen.has(c) && !excused.has(c)) {
           if (this.seenTwice.length === 0) this.seenTwice.push(`${when}: "${c}" stands in secret ${id} and in the body, both in view when its action was made`);
           continue;
         }
-        if (body.has(c) && !this.#copied.has(c)) {
+        if (body.has(c) && !excused.has(c)) {
           this.bad.push(`${when}: "${c}" stands in secret ${id} and in the body`);
           return;
         }
@@ -1214,8 +1239,10 @@ export class World {
           continue;
         }
         const ydoc = tab.docs.get(doc);
-        if (ydoc === undefined) {
-          // A secret another tab deleted, which the room refuses as `stale`.
+        // A secret another tab deleted, which the room refuses as `stale`. One the tab still holds is one too when the
+        // room's states lack it and no waiting change of the tab added it, since a real `opened` names no deleted
+        // secret: sent as an added secret, the room would leave it out and take the rest as a plain gain (EDIT-FABLE-71).
+        if (ydoc === undefined || (!held.has(doc) && !tab.pending.some((c) => c.action?.added.has(doc)))) {
           const touching = changes.filter((c) => c.docs.has(doc));
           if (touching.length > 0) parts.push({ doc, update: Y.mergeUpdates(touching.map((c) => c.docs.get(doc)!.update)), base: touching[0]!.docs.get(doc)!.pre, own: Y.mergeDeleteSets(touching.map((c) => c.docs.get(doc)!.own)), mine: mineOf(touching, doc) });
           continue;
@@ -1275,7 +1302,7 @@ function pmOf(tab: Tab, id: string, rendering = false) {
   ydoc.on("update", onUpdate);
   const { doc: node, meta } = initProseMirrorDoc(fragment, editorSchema);
   ydoc.off("update", onUpdate);
-  if (wrote && !rendering) throw new Error(`tab ${tab.id}'s drawing of ${id} wrote outside a render, where no change keeps it (EDIT-FABLE-60)`);
+  if (wrote && !rendering) throw new Error(`tab ${tab.id - 1}'s drawing of ${id} wrote outside a render, where no change keeps it (EDIT-FABLE-60)`);
   return { ydoc, fragment, node, meta };
 }
 

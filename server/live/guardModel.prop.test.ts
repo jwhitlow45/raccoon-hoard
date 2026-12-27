@@ -206,8 +206,10 @@ test("with reloads, a word made secret stands in public only where a reload forg
  * holds a block whose text begins another's and one whose text ends it, so
  * a block's text stands in another block's text too, as a short word does,
  * which an entry of another block kept in its place hid (EDIT-OPUS-43).
- * The page holds no empty block until commit 4. Two tabs that type into
- * one each put a text of their own into it, and the binding then writes
+ * The page holds no empty block until commit 4, and no word is typed into
+ * one: **Make secret** of the body's last block still leaves an empty
+ * paragraph in its place (EDIT-FABLE-69). Two tabs that type into one
+ * each put a text of their own into it, and the binding then writes
  * the block anew for one tab's next letter, deleting the other's text with
  * letters it never saw, so a word goes with nobody told (EDIT-FABLE-58).
  * The tab's writer by offset ends that (D-261225-50). Until then the fixed
@@ -281,7 +283,7 @@ test("tabs that only type, make secrets and reload never lose a word with nobody
           const docs = w.docsOf(t);
           const doc = docs[op.a % docs.length]!;
           const text = w.blockText(t, doc, op.b % 4);
-          if (text === null) continue;
+          if (text === null || text === "") continue;
           const block = blockOf(text);
           const count = words.get(block) ?? 0;
           const word = String.fromCharCode(TYPED + (shared ? count : next));

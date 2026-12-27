@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { newGuard, World } from "./guardModel.ts";
+import { newGuard, World, type GuardFactory } from "./guardModel.ts";
 
 /**
  * Races the guard must refuse (docs/design/m5-coediting.md, section 5.5,
@@ -644,6 +644,94 @@ describe("a clipboard belongs to a device, so any of its tabs moves the mark (ED
     assert.deepEqual(w.blockTexts("body"), ["abcdef", "gh"]);
     assert.deepEqual(w.blockTexts("s1"), ["cxy"]);
   });
+
+  test("the words of such a paste that do not stand twice by the time the room passes the cut stop being excused, so a guard that lets them leak after it is caught (EDIT-OPUS-53, ruling 154)", () => {
+    // A guard that reads every edit as typed, so an untyped edit never moves the mark.
+    const typedAlways: GuardFactory = (now) => {
+      const g = newGuard(now);
+      return { ...g, marks: (p, from, seen, sub) => g.marks!({ ...p, typed: true }, from, seen, sub), check: (input) => g.check({ ...input, parts: input.parts.map((p) => ({ ...p, typed: true })) }) };
+    };
+    const play = (guard: GuardFactory) => {
+      const w = new World({ guard, tabs: 3, devices: [0, 1, 1], body: ["ab", "cdef", "gh"] });
+      const up = (t: number) => {
+        w.send(t);
+        while (w.tabs[t]!.outbox.length > 0) w.process(t);
+      };
+      // A and B cut the same words. C, B's other tab, has seen A's cut pass and pastes B's while B's still waits.
+      assert.ok(w.cut(A, "body", 2, 2, 1));
+      assert.ok(w.cut(B, "body", 2, 2, 1));
+      up(A);
+      w.deliver(C);
+      assert.ok(w.paste(C, "body", 2, 1));
+      // B's cut passes, then A pastes its own cut and makes it secret.
+      up(B);
+      w.deliver(A);
+      up(C);
+      w.deliver(B);
+      w.deliver(C);
+      assert.ok(w.paste(A, "body", 1, 1));
+      assert.ok(w.makeSecret(A, 1, 0, null));
+      up(A);
+      assert.ok(w.drain(), "the room settles");
+      return w;
+    };
+    assert.deepEqual(play(newGuard).bad, [], "the guard as built lets nothing leak");
+    assert.notDeepEqual(play(typedAlways).bad, [], "C's words are excused no more once B's cut passed");
+  });
+
+  test("order S: such a paste stays the person's copy where its words stand in a secret and in the body by the time the room passes the cut, a limit of the mark (EDIT-FABLE-73, ruling 154)", () => {
+    const w = new World({ guard: newGuard, tabs: 3, devices: [0, 1, 1], body: ["ab", "cdef", "gh"] });
+    const up = (t: number) => {
+      w.send(t);
+      while (w.tabs[t]!.outbox.length > 0) w.process(t);
+    };
+    const take = (t: number) => {
+      while (w.tabs[t]!.inbox.length > 0) w.deliver(t);
+    };
+    // A and B cut cd at once. A's cut passes, and C, B's other tab, pastes B's waiting cut into gh.
+    assert.ok(w.cut(A, "body", 1, 0, 2));
+    assert.ok(w.cut(B, "body", 1, 0, 2));
+    up(A);
+    take(C);
+    assert.ok(w.paste(C, "body", 2, 0));
+    up(C);
+    // A pastes its own cut and makes it secret. No mark stands yet, so the action passes before B's cut lands.
+    assert.ok(w.paste(A, "body", 0, 0));
+    assert.ok(w.makeSecret(A, 0, 0, null));
+    for (let i = 0; i < 8; i++) {
+      up(A);
+      take(A);
+    }
+    up(B);
+    assert.ok(w.drain(), "the room settles");
+    // A later edit has the room check its claim again.
+    take(C);
+    assert.ok(w.type(C, "body", 0, 0, "q"));
+    up(C);
+    assert.deepEqual(
+      w.docs.map((doc) => `${doc}=${w.blockTexts(doc).join("|")}`),
+      ["body=qef|cdgh", "n1x2=cdab"],
+    );
+    assert.deepEqual(w.bad, [], "cd stands twice by the person's own paste beside the cut, as with a copy");
+  });
+});
+
+describe("a waiting change with a part in a secret another tab deleted", () => {
+  test("goes with that part, so the room refuses it, though the tab still holds the secret when it opens again (EDIT-FABLE-71, ruling 158)", () => {
+    const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "cdef", "gh", "ijk", "lm"], secrets: { s1: ["xy", "zw"] } });
+    // B drags xy out of s1 and waits. A drags the same block out and the room passes it.
+    assert.ok(w.dragOut(B, "s1", 0, 0));
+    assert.ok(w.dragOut(A, "s1", 0, 1));
+    w.send(A);
+    w.process(A);
+    // Offline, A deletes s1 and makes its own xy secret again.
+    w.offline(A);
+    assert.ok(w.deleteSecret(A, "s1"));
+    assert.ok(w.makeSecret(A, 2_120_151_955, 0, null));
+    holds(w, [/^tab 1 answered stale \(action\) \(copy\)$/]);
+    assert.ok(!w.blockTexts("body").includes("xy"), w.log.join("\n"));
+    assert.ok((w.told.get(B) ?? []).length > 0, "B is told");
+  });
 });
 
 describe("a relay the room wrote into is news to its sender (EDIT-FABLE-18)", () => {
@@ -818,7 +906,7 @@ describe("the binding's drawing", () => {
   test("writes nowhere but in a render: a tab that draws a hand-built block of two texts as it types, before any relay, throws (EDIT-FABLE-60, ruling 143)", () => {
     const w = new World({ guard: newGuard, tabs: 2, body: ["ab", "c"] });
     assert.ok(w.addText(B, "body", 1, "y"));
-    assert.throws(() => w.type(B, "body", 1, 0, "z"), /tab 2's drawing of body wrote outside a render/);
+    assert.throws(() => w.type(B, "body", 1, 0, "z"), /tab 1's drawing of body wrote outside a render/, "named by its index, as the log names it");
   });
 });
 
