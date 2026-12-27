@@ -1247,7 +1247,22 @@ describe("a room's stores, as the app wires them", () => {
   const fillDmBudget = (w: World, bytes: number) => owner.query("update page_bytes set bytes = bytes + $2 where campaign_id = $1 and owner_id is null", [w.campaign, bytes]);
   const FILL = 256 * 1024 * 1024;
 
-  test("a recheck with no write before it keeps a room holding a secret an edit moved that no store has written, as while its store is refused for room, and the room stores the move once there is room", async () => {
+  test("a recheck right after a load that built the body keeps the room, which keeps as stored the anchors that build wrote (STORE-FABLE-6)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights")), paragraph(text("Second"))) });
+    await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, body: doc(paragraph(text("Kept"))) });
+    const dm = await connect(w, w.dm);
+    await answer(dm, dm.open(page));
+    const live = liveOf(app);
+    const room = live.rooms.get(w.campaign, page)!;
+    const from = dm.messages.length;
+    await recheckCampaign(w);
+    assert.equal(live.rooms.get(w.campaign, page), room, "the same room");
+    await settled(dm);
+    assert.deepEqual(dm.messages.slice(from).filter((m) => m.t === "closed" || m.t === "reset"), []);
+  });
+
+  test("a recheck with no write before it, and a save of the same text, keep a room holding a secret an edit moved that no store has written, as while its store is refused for room, and the room stores the move once there is room (STORE-FABLE-6)", async () => {
     const w = await world();
     const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights")), paragraph(text("Second"))) });
     const moved = await insertSecret(owner, { campaign: w.campaign, page, audience: "party", at: 1, body: doc(paragraph(text("Moved"))) });
@@ -1269,6 +1284,16 @@ describe("a room's stores, as the app wires them", () => {
     const from = dm.messages.length;
     await recheckCampaign(w);
     assert.equal(live.rooms.get(w.campaign, page), room, "the same room");
+    // A save of the same text, the secret where it is stored, raises the revision and moves nothing.
+    const same = await call(w, w.dm, "POST", `/pages/${page}/body`, {
+      baseRev: (await storedPage(page)).body_rev,
+      saveId: randomUUID(),
+      doc: doc(paragraph(text("Harbor lights")), secret(moved, paragraph(text("Moved"))), paragraph(text("Second"))),
+      deleted: [],
+    });
+    assert.equal(same.statusCode, 200, same.body);
+    assert.equal((await storedSecrets(page)).get(moved)!.at, 1);
+    assert.equal(live.rooms.get(w.campaign, page), room, "the same room after the save");
     await fillDmBudget(w, -FILL);
     await dm.next("stored", 15_000);
     assert.equal((await storedSecrets(page)).get(moved)!.at, 2, "the room's store writes the move");

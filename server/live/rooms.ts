@@ -95,13 +95,28 @@ export type Room = {
 };
 
 /**
+ * What the database held of a room's page when the room last loaded or stored (STORE-FABLE-6): each stored
+ * document's history, and each stored secret's anchor, its index among the body's blocks and its place there, as the
+ * load read them or the store wrote or kept them, never as the room holds them since. A recheck compares what it reads
+ * with this, so it asks only whether somebody else wrote since: a secret an edit added or moved that no store has
+ * written is in neither.
+ */
+export type StoredPage = { histories: Map<string, string>; secrets: Map<string, { anchor: Uint8Array; at: number; place: number }> };
+
+/** Each secret's anchor, its index among the body's blocks and its place among the secrets at that index, by ID. */
+export type SecretPlaces = ReadonlyMap<string, { anchor: Uint8Array; at: number; place: number }>;
+
+/**
  * What a load answers: the room, with the documents it built, each under a
  * new history, `body` or a secret's ID, and the anchors of a body it built,
  * by secret ID, base64, or `gone` for a page its loader may not read, or
  * `busy`. An open of a room already loaded changes nothing.
  */
-/** A room an open took, with the page's revision its load read, or null for a room loaded before the open. */
-export type Loaded = { room: Room; changed: Set<string>; anchors: Map<string, string>; rev: number | null } | { refused: "gone" | "busy" };
+/**
+ * A room an open took, with the page's revision its load read, or null for a room loaded before the open, and what the
+ * database held of its page then, which a load from the database always gives.
+ */
+export type Loaded = { room: Room; changed: Set<string>; anchors: Map<string, string>; rev: number | null; stored?: StoredPage } | { refused: "gone" | "busy" };
 
 export type RoomLoad = (campaign: string, account: string, page: string) => Promise<Loaded>;
 
@@ -145,14 +160,15 @@ export type StoreFirst = {
 
 /**
  * How a store ended: stored at a revision, with each document's state
- * vector as written. Refused by a bound while its writers may still write,
+ * vector as written and each secret's anchor, index and place as the
+ * store wrote or kept it. Refused by a bound while its writers may still write,
  * which keeps the edits and tries again. Ended by an archive, a trash or
  * no writer left, with the refusal of the last try as a DM where one was
  * made (D-261222-19), after which the room unloads. Or another revision
  * found, after which the room unloads and its page loads again.
  */
 export type StoreOutcome =
-  | { stored: number; svs: ReadonlyMap<string, Uint8Array> }
+  | { stored: number; svs: ReadonlyMap<string, Uint8Array>; places?: SecretPlaces }
   | { refused: UnstoredWhy }
   | FirstRefusal
   | { ended: "campaign_archived" | "page_in_trash" }
@@ -286,8 +302,8 @@ type Held = {
   retryTimer: ReturnType<typeof setTimeout> | null;
   /** The secrets placed beside a block no store holds yet, whose stores wait for the body's (M5-ANCHOR-UNSTORED). */
   waiting: Set<string>;
-  /** The secrets edits added that no store has written, each taken unstored after a refusal for room, until a store writes or deletes it. */
-  unwritten: Set<string>;
+  /** What the database held of the page when the room last loaded or stored. */
+  stored: StoredPage;
 };
 
 /**
@@ -353,7 +369,7 @@ export class Rooms {
       return { refused: "busy" };
     }
     // Another load cannot have landed meanwhile: both run on the campaign's executor, one task at a time.
-    const fresh: Held = { room: loaded.room, left: null, idle: setTimeout(() => undefined, 0), rev: loaded.rev ?? 0, unstored: new Map(), marks: new Map(), retry: 0, retryTimer: null, waiting: new Set(), unwritten: new Set() };
+    const fresh: Held = { room: loaded.room, left: null, idle: setTimeout(() => undefined, 0), rev: loaded.rev ?? 0, unstored: new Map(), marks: new Map(), retry: 0, retryTimer: null, waiting: new Set(), stored: loaded.stored ?? storedOf(loaded.room) };
     clearTimeout(fresh.idle);
     fresh.idle = this.#idleTimer(fresh);
     this.#rooms.set(key(campaign, page), fresh);
@@ -502,6 +518,7 @@ export class Rooms {
         room.deleted.add(id);
       }
       for (const id of first.histories.keys()) room.deleted.delete(id);
+      this.#wrote(held, written.keys(), deleted, outcome.places);
       // Read in the edit's own task, so the marks name no edit after it.
       this.#d.told?.stored(room, outcome.stored, written, new Map(held.marks));
       if (written.has("body")) this.#storeWaiting(held);
@@ -519,7 +536,6 @@ export class Rooms {
         throw err;
       }
       for (const [handle, h] of first.handles) room.handles.set(handle, h);
-      for (const id of first.histories.keys()) held.unwritten.add(id);
       this.accepted(room, first.edit);
       this.#refused(held, docs, outcome.refused);
       this.#retry(held);
@@ -606,17 +622,15 @@ export class Rooms {
     if (held) held.rev = rev;
   }
 
-  /** The page's revision the room loaded, last stored or was given, null with no room loaded. */
-  revision(campaign: string, page: string): number | null {
-    return this.#rooms.get(key(campaign, page))?.rev ?? null;
+  /** What the database held of the page when its room last loaded or stored, null with no room loaded. */
+  stored(campaign: string, page: string): StoredPage | null {
+    return this.#rooms.get(key(campaign, page))?.stored ?? null;
   }
 
-  /**
-   * The room's secrets that edits added and no store has written, as while their store is refused for room. No read of
-   * the page lists them, so a recheck leaves them out of what it compares, or each recheck would drop the room.
-   */
+  /** The room's secrets that edits added and no store has written, as while their store is refused for room. */
   unwritten(campaign: string, page: string): ReadonlySet<string> {
-    return this.#rooms.get(key(campaign, page))?.unwritten ?? new Set();
+    const held = this.#rooms.get(key(campaign, page));
+    return new Set(held === undefined ? [] : [...held.room.secrets.keys()].filter((id) => !held.stored.histories.has(id)));
   }
 
   /**
@@ -658,7 +672,29 @@ export class Rooms {
     const u = held.unstored.get(doc);
     if (u?.timer) clearTimeout(u.timer);
     held.unstored.delete(doc);
-    held.unwritten.delete(doc);
+  }
+
+  /**
+   * What a store that stood leaves in the database, as the room keeps it: each document it wrote under the history the
+   * room holds, since a room's store keeps each history and gives a secret it adds the room's, each stored secret's
+   * place as the store wrote or kept it, and no deleted secret. A secret no store has written stays out, its place too.
+   */
+  #wrote(held: Held, written: Iterable<string>, deleted: readonly string[], places: SecretPlaces | undefined): void {
+    const { room, stored } = held;
+    for (const doc of written) {
+      const roomDoc = doc === "body" ? room.body : room.secrets.get(doc);
+      if (roomDoc !== undefined) stored.histories.set(doc, roomDoc.history);
+    }
+    for (const id of deleted) {
+      stored.histories.delete(id);
+      stored.secrets.delete(id);
+    }
+    if (places === undefined) {
+      // A store that names no places, as a test's, leaves every stored secret where it was, and places a new one as the room does.
+      for (const id of stored.histories.keys()) if (id !== "body" && !stored.secrets.has(id)) stored.secrets.set(id, placeOf(room, id));
+      return;
+    }
+    for (const [id, p] of places) if (stored.histories.has(id)) stored.secrets.set(id, p);
   }
 
   /**
@@ -777,9 +813,9 @@ export class Rooms {
         if (sv === undefined || roomDoc === undefined) continue;
         roomDoc.storedSv = sv;
         held.unstored.delete(doc);
-        held.unwritten.delete(doc);
         written.set(doc, sv);
       }
+      this.#wrote(held, written.keys(), [], outcome.places);
       // The marks are read after the store, so they name only edits it took, because the store runs as a task on the
       // campaign's executor and no edit was accepted between its start and here. Marks read anywhere else would name
       // edits the store never took.
@@ -865,41 +901,39 @@ function isUnstoredWhy(why: string): why is UnstoredWhy {
 }
 
 /**
- * Whether a room's documents have the histories a viewer who reads every one of them now reads, leaving out each secret
- * of `unwritten` the read does not list, since no store has written it.
+ * Whether a writer's read of the page, which lists every document, finds the page as the room last loaded or stored
+ * it: every document under the same history, and every secret with the same anchor, in the same order. A write outside
+ * the room shows here, as a save that moves a secret or changes the order of two, which keeps every history, while a
+ * secret an edit added or moved that no store has written is in neither (STORE-FABLE-6).
  */
-export function sameHistories(room: Room, now: { body: string | null; secrets: ReadonlyMap<string, string | null> }, unwritten: ReadonlySet<string> = new Set()): boolean {
-  if (now.body !== room.body.history) return false;
-  for (const [id, history] of now.secrets) if (room.secrets.get(id)?.history !== history) return false;
-  for (const id of room.secrets.keys()) if (!now.secrets.has(id) && !unwritten.has(id)) return false;
-  return true;
+export function sameAsStored(stored: StoredPage, now: { histories: { body: string | null; secrets: ReadonlyMap<string, string | null> }; secrets: readonly { id: string; anchor: string }[] }): boolean {
+  if (!servesStored(stored, now.histories) || now.histories.secrets.size !== stored.histories.size - (stored.histories.has("body") ? 1 : 0)) return false;
+  const held = [...stored.secrets].sort(([a, x], [b, y]) => x.at - y.at || x.place - y.place || (a < b ? -1 : a > b ? 1 : 0));
+  if (held.length !== now.secrets.length) return false;
+  return held.every(([id, s], i) => id === now.secrets[i]!.id && Buffer.from(s.anchor).toString("base64") === now.secrets[i]!.anchor);
 }
 
 /**
- * Whether a room holds each secret where a writer's read of the page has it: every ID, by the order of its index in the
- * room's body, its place and its ID, as the read orders them, and each with the anchor the read gives, leaving out each
- * secret of `unwritten` the read does not list. A save that moves a secret or changes the order of two keeps every
- * history, but not this, and the room's next store would write the old places back.
+ * Whether each document a viewer's access lists is under the history the room last loaded or stored it with, so the
+ * room may serve that viewer. A write outside the room that no recheck has followed yet leaves another history stored,
+ * and the room would serve the text from before it (ROOMS-OPUS-2).
  */
-export function samePlaces(room: Room, secrets: readonly { id: string; anchor: string }[], unwritten: ReadonlySet<string> = new Set()): boolean {
-  const listed = new Set(secrets.map((s) => s.id));
-  const held = [...room.secrets]
-    .filter(([id]) => listed.has(id) || !unwritten.has(id))
-    .map(([id, s]) => ({ id, anchor: s.anchor, place: s.place, at: indexIn(room.body.ydoc, s.anchor) ?? -1 }));
-  if (held.length !== secrets.length) return false;
-  held.sort((a, b) => a.at - b.at || a.place - b.place || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return held.every((h, i) => h.id === secrets[i]!.id && Buffer.from(h.anchor).toString("base64") === secrets[i]!.anchor);
+export function servesStored(stored: StoredPage, now: { body: string | null; secrets: ReadonlyMap<string, string | null> }): boolean {
+  if ((stored.histories.get("body") ?? null) !== now.body) return false;
+  for (const [id, history] of now.secrets) if ((stored.histories.get(id) ?? null) !== history) return false;
+  return true;
 }
 
-/**
- * Whether a room holds each document a viewer reads under the history the viewer's access reads as stored, so it may
- * serve that viewer. A write outside the room that no recheck has followed yet leaves another history stored, and the
- * room would serve the text from before it (ROOMS-OPUS-2).
- */
-export function servesStored(room: Room, now: { body: string | null; secrets: ReadonlyMap<string, string | null> }): boolean {
-  if (room.body.history !== now.body) return false;
-  for (const [id, history] of now.secrets) if (room.secrets.get(id)?.history !== history) return false;
-  return true;
+/** What the database holds of a room's page as the room holds it right after its load, for a load that gave none, as a test's. */
+function storedOf(room: Room): StoredPage {
+  const histories = new Map([["body", room.body.history], ...[...room.secrets].map(([id, s]) => [id, s.history] as [string, string])]);
+  return { histories, secrets: new Map([...room.secrets.keys()].map((id) => [id, placeOf(room, id)])) };
+}
+
+/** A secret's anchor, its index in the room's body and its place, as the room holds it. */
+function placeOf(room: Room, id: string): { anchor: Uint8Array; at: number; place: number } {
+  const s = room.secrets.get(id)!;
+  return { anchor: s.anchor, at: indexIn(room.body.ydoc, s.anchor) ?? -1, place: s.place };
 }
 
 /** What a document of a room or of the store gives a subscription, for a tab whose `have` holds its history only what it lacks. */
@@ -1099,7 +1133,11 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
           return { ...docOf(t), anchor: built.get(id) ?? new Uint8Array(s.anchor), place: s.place };
         };
         const room: Room = { campaign, page, loader: account, client: draw(), owner: stored.ownerId, body: docOf(body), secrets: new Map(taken.slice(1).map(([id, t]) => [id, secretOf(id, t)])), handles: new Map(), deleted };
-        return { room, changed, anchors, rev: stored.rev };
+        const onDisk: StoredPage = {
+          histories: new Map(taken.map(([doc, t]) => [doc, t.history])),
+          secrets: new Map([...stored.secrets].map(([id, s]) => [id, { anchor: built.get(id) ?? new Uint8Array(s.anchor), at: s.at, place: s.place }])),
+        };
+        return { room, changed, anchors, rev: stored.rev, stored: onDisk };
       }));
     } catch (err) {
       if (err instanceof StoreRefused) return { refused: "busy" };

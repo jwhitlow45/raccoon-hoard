@@ -7,12 +7,13 @@ import * as Y from "yjs";
 import { BUSY_CLOSE_MS, BUSY_GAP_MS, BUSY_RETRY_S, CLOSE, PAGES_A_SOCKET } from "#shared/live/limits.ts";
 import type { LiveFacts } from "#shared/live/messages.ts";
 import type { LiveAccess, StoredDocuments } from "../pages/project.ts";
+import { CommitOutcomeUnknown } from "../auth/tx.ts";
 import { PoolBusy } from "../db.ts";
 import { SendBuffers } from "./deliver.ts";
 import { Executors, SYSTEM, WaitingInput } from "./executor.ts";
 import { LivePages, type AccessRead, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
-import { anchorsIn, buildDocument } from "../pages/secrets.ts";
+import { anchorsIn, buildDocument, indexIn } from "../pages/secrets.ts";
 import { Rooms, type Loaded, type Room, type StoreAsk, type StoreOutcome } from "./rooms.ts";
 
 /**
@@ -481,7 +482,7 @@ describe("a room's unload and its page's subscriptions", () => {
    * A page with a secret whose room each load builds anew, under the history `h<loads>`, and the access `access()`
    * gives each viewer, with what the rooms and the pages log. `store` answers the rooms' stores, none by default.
    */
-  function unloading(opts: { access: (account: string) => LiveAccess | undefined; store?: (ask: StoreAsk) => StoreOutcome; dms?: () => readonly string[] }) {
+  function unloading(opts: { access: (account: string) => LiveAccess | undefined; store?: (ask: StoreAsk) => StoreOutcome; dms?: () => readonly string[]; retryMs?: number }) {
     const lines: Lines = [];
     const log = { warn: (fields: Record<string, unknown>, msg: string) => lines.push([msg, fields]), error: () => undefined };
     let loads = 0;
@@ -506,6 +507,7 @@ describe("a room's unload and its page's subscriptions", () => {
       },
       quietMs: 1,
       firstMs: 1,
+      ...(opts.retryMs === undefined ? {} : { retryMs: opts.retryMs }),
     });
     const sockets: Array<ReturnType<typeof socket>> = [];
     pages = new LivePages({
@@ -642,6 +644,96 @@ describe("a room's unload and its page's subscriptions", () => {
       ["rewritten"],
     );
     assert.equal(t.rooms.get(CAMPAIGN, "p1")?.loader, "dm2", "loaded again under the DM");
+    t.rooms.stop();
+  });
+
+  /** Waits a few milliseconds at a time until `done()`, at most a second. */
+  const until = async (done: () => boolean) => {
+    for (let i = 0; i < 200 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(done(), "in time");
+  };
+  /** s1's anchor after the body's one block, where an edit of the body can move it. */
+  const MOVED = Buffer.from(anchorsIn(buildDocument({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "load 1" }] }] }, 42), [{ id: "s1", at: 1 }]).get("s1")!).toString("base64");
+  const svsOf = (ask: StoreAsk) => new Map([...ask.docs].map((doc) => [doc, new Uint8Array([0])]));
+  /** Each secret's place as a store that writes the body writes it, from the room. */
+  const placesOf = (ask: StoreAsk) => new Map([...ask.room.secrets].map(([id, x]) => [id, { anchor: x.anchor, at: indexIn(ask.room.body.ydoc, x.anchor)!, place: x.place }]));
+
+  test("a recheck compares what is stored with what the room last loaded or stored, never with what it holds: a save that moved nothing keeps a room holding a move no store wrote, which its next store writes at the save's revision (STORE-FABLE-6)", async () => {
+    let access = writes(H1);
+    const asks: StoreAsk[] = [];
+    let room = false;
+    const t = unloading({ access: () => access, store: (ask) => (asks.push(ask), room ? { stored: ask.rev + 1, svs: svsOf(ask), places: placesOf(ask) } : { refused: "page_space" }), retryMs: 20 });
+    const dm = t.holder("dm", { body: "h1", s1: "h-s1" }, "edit");
+    const loaded = await t.loaded();
+    loaded.secrets.get("s1")!.anchor = Buffer.from(MOVED, "base64");
+    t.edit(loaded, ["body"]);
+    await until(() => asks.length === 1);
+    // A save of the same text with s1 where it is stored raises the revision.
+    access = { ...writes(H1), rev: 2 };
+    await t.pages.recheck(CAMPAIGN, [dm], "p1");
+    assert.equal(t.rooms.get(CAMPAIGN, "p1"), loaded, "the room stays");
+    assert.equal(t.busy(dm), false);
+    room = true;
+    await until(() => dm.ws.sent.some((m) => m.t === "stored"));
+    assert.equal(asks.at(-1)!.rev, 2, "the store guards on the save's revision");
+    // The store wrote the move, which the room keeps as stored, so a recheck that reads it keeps the room.
+    access = { ...writes(H1), rev: 3, secrets: [{ id: "s1", anchor: MOVED }] };
+    await t.pages.recheck(CAMPAIGN, [dm], "p1");
+    assert.equal(t.rooms.get(CAMPAIGN, "p1"), loaded, "the room stays after its store");
+    assert.deepEqual(t.line("live store unloaded"), []);
+    t.rooms.stop();
+  });
+
+  test("a recheck between a timed store whose COMMIT stood with its answer lost and that store's retry gives the room the new revision where the store moved no secret, so the retry stores and resets no one", async () => {
+    let access = writes(H1);
+    const asks: StoreAsk[] = [];
+    const t = unloading({
+      access: () => access,
+      store: (ask) => {
+        asks.push(ask);
+        if (asks.length > 1) return { stored: ask.rev + 1, svs: svsOf(ask) };
+        access = { ...writes(H1), rev: 2 };
+        throw new CommitOutcomeUnknown(new Error("the connection closed"));
+      },
+      retryMs: 50,
+    });
+    const dm = t.holder("dm", { body: "h1", s1: "h-s1" }, "edit");
+    const loaded = await t.loaded();
+    t.edit(loaded, ["body"]);
+    await until(() => asks.length === 1);
+    await t.pages.recheck(CAMPAIGN, [dm], "p1");
+    assert.equal(t.rooms.get(CAMPAIGN, "p1"), loaded, "the room stays");
+    await until(() => dm.ws.sent.some((m) => m.t === "stored"));
+    assert.equal(asks[1]!.rev, 2, "the retry guards on the revision the lost COMMIT left");
+    assert.equal(t.busy(dm), false);
+    assert.equal(dm.ws.sent.filter((m) => m.t === "reset").length, 0);
+    t.rooms.stop();
+  });
+
+  test("a recheck between a timed store whose COMMIT stood with its answer lost and that store's retry reads a secret the store moved as another's write, so the room loads again and the holders of what it held unstored end busy (Appendix J)", async () => {
+    let access = writes(H1);
+    let asks = 0;
+    const t = unloading({
+      access: () => access,
+      store: () => {
+        asks++;
+        access = { ...writes(H1), rev: 2, secrets: [{ id: "s1", anchor: MOVED }] };
+        throw new CommitOutcomeUnknown(new Error("the connection closed"));
+      },
+      retryMs: 60_000,
+    });
+    const dm = t.holder("dm", { body: "h1", s1: "h-s1" }, "edit");
+    const loaded = await t.loaded();
+    loaded.secrets.get("s1")!.anchor = Buffer.from(MOVED, "base64");
+    t.edit(loaded, ["body"]);
+    await until(() => asks === 1);
+    await t.pages.recheck(CAMPAIGN, [dm], "p1");
+    assert.notEqual(t.rooms.get(CAMPAIGN, "p1"), loaded, "loaded again");
+    assert.ok(t.busy(dm), "the holder of the body's unstored changes ends busy");
+    assert.deepEqual(
+      t.line("live store unloaded").map((l) => l.why),
+      ["rewritten"],
+    );
     t.rooms.stop();
   });
 

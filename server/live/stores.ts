@@ -14,7 +14,7 @@ import { BODY_FRAGMENT, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
 import { correctJson, handleKinds, planCorrections, writeCorrected, type UnstoredHandle } from "./corrections.ts";
-import type { Room, RoomDoc, RoomHandle, RoomStore, StoreAsk, StoreOutcome } from "./rooms.ts";
+import type { Room, RoomDoc, RoomHandle, RoomStore, SecretPlaces, StoreAsk, StoreOutcome } from "./rooms.ts";
 
 /*
  * A room's store (docs/design/m5-coediting.md, sections 2, 5.7 and 5.8):
@@ -95,6 +95,7 @@ async function tryAs(deps: StoresDeps, ask: StoreAsk, account: string): Promise<
   const { campaign, page } = ask.room;
   let svs = new Map<string, Uint8Array>();
   let written = new Set<string>();
+  let places: SecretPlaces = new Map();
   try {
     // In a request's context of its own, as a load is, since the store's task runs in whatever request's context
     // started the executor's turn (ROOMS-OPUS-16).
@@ -104,12 +105,13 @@ async function tryAs(deps: StoresDeps, ask: StoreAsk, account: string): Promise<
           const prepared = await prepare(tx, deps, ask, held.ownerId);
           svs = prepared.svs;
           written = prepared.handles;
+          places = prepared.room.places;
           return prepared;
         }),
       ),
     );
     for (const handle of written) ask.room.handles.delete(handle);
-    return { stored: rev, svs };
+    return { stored: rev, svs, places };
   } catch (err) {
     const outcome = outcomeOf(err);
     if (outcome === null) throw err;
