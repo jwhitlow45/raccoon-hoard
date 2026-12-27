@@ -358,7 +358,10 @@ export type CopyPart = {
   update: Uint8Array;
   /** The document's state vector and delete set just before the copy's oldest change the room does not hold. */
   base: Y.Snapshot;
-  /** The IDs the copy's changes since `base` deleted, a deleted block standing for what it held. */
+  /**
+   * Every ID the copy's changes since `base` deleted, the children of a deleted block among them (EDIT-OPUS-50). A
+   * struct inside a block it names still counts as deleted with that block, for what the copy never saw there.
+   */
   own: DeleteSet;
   /**
    * The clients the copy names as its own in `own`'s state vector, those
@@ -516,8 +519,9 @@ function markReading(edit: MarkFacts): MarkReading {
  * document's mark (D-261225-33), by what `readMark()` read of it. `set` when its own deletions meet
  * IDs the room holds deleted already, which a second move of the same
  * words does when it had not seen the first. A live edit's delete set
- * names only what its tab saw standing. For a copy, a deleted block stands
- * for what it held, and only deletions its `base` had not seen count.
+ * names only what its tab saw standing. For a copy, `own` names every ID
+ * it deleted, a struct inside a deleted block counting as deleted with it,
+ * and only deletions its `base` had not seen count.
  * `move` when it adds structs and might be the paste of such a move, or a
  * cut of one undone, which can come in an edit of its own after the cut:
  * any edit without `typed`, whoever sends it, and a `typed` one from a tab

@@ -1190,10 +1190,12 @@ export class World {
    * sessions held an empty block (EDIT-OPUS-43). The change is typed by what it wrote, as every change is
    * (D-261225-37): untyped, a moved letter made an honest action elsewhere meet the conflict words, and the move
    * deletes what it copies in the same change, so the guard still sees that deletion meet another's (LIVE-ASTRA-26).
-   * `typing` is false for a drawing right after an undo, a redo or a paste, since those changes are never typed. The
-   * drawing also deletes an element the schema refuses, and a text it cannot make nodes of, with everyone's words in
-   * them. The model's pages hold paragraphs alone, which the schema never refuses, so those two never come here. They
-   * are no deletion of the person's, and come with commit 4's page with a list (D-261225-49).
+   * `typing` is false for a drawing right after an undo or a redo, since those changes are never typed. No paste draws:
+   * a drawing that later moves a pasted word is typed by what it wrote, and the paste's own edit, untyped, moved the
+   * mark already (EDIT-FABLE-72). The drawing also deletes an element the schema refuses, and a text it cannot make
+   * nodes of, with everyone's words in them. The model's pages hold paragraphs alone, which the schema never refuses, so
+   * those two never come here. They are no deletion of the person's, and come with commit 4's page with a list
+   * (D-261225-49).
    */
   #render(tab: Tab, typing: boolean): void {
     const t = this.tabs.indexOf(tab);

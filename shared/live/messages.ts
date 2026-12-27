@@ -156,8 +156,9 @@ export const EditSecrets = z.strictObject({
  * changes, and a copy's edit, made under a subscription that is gone,
  * names in its place the `rev` its oldest waiting change was made under,
  * `base`, each document's state vector and delete set just before its
- * oldest change the room does not hold, and `own`, the delete set of the
- * IDs its changes since then deleted, each an encoded Yjs snapshot, the
+ * oldest change the room does not hold, and `own`, the delete set of every
+ * ID its changes since then deleted, the children of a deleted block among
+ * them (EDIT-OPUS-50), each an encoded Yjs snapshot, the
  * second's state vector naming each client those changes wrote, the only
  * clients whose structs the guard counts as the copy's own (EDIT-OPUS-32).
  * Its parts hold only what the room lacks. `typed`, on either, says no change in it
@@ -170,7 +171,9 @@ export const EditSecrets = z.strictObject({
  * back, and a device copy keeps the flag of each change beside `base` and
  * `own`. The socket
  * takes it with part C's last piece: until then `edit` is outside the
- * union and closes `4003`.
+ * union and closes `4003`. With that piece a live edit carries `own` too
+ * when its delete set holds more than the person deleted, and the refusal
+ * of `own` beside `seen` below changes with it (D-261225-49).
  */
 export const EditMessage = z
   .strictObject({
@@ -365,13 +368,15 @@ export type EditRefusal = "invalid" | "too_big" | "too_many_secrets" | "stale" |
  * `part` comes with `too_big`. `doc` comes with `gone`: the document's ID
  * as the edit named it, `body` or a secret's, which the tab takes out of
  * its copy before it sends the rest (D-261222-155), and which tells the
- * sender nothing it did not send. `max` comes with `secret_limit`, the
- * campaign's cap on secrets, as a save's `409` has it. `retry` comes with
- * `busy`, in seconds. `waiting` comes only with a `stale` of the waiting
- * kind, a structure or deletion waiting on another or a relay above
- * `seen` whose record is gone, after which the tab keeps its documents and
- * stamps, opens the page again and sends its changes once more as a
- * copy's edit. Any other `stale` drops the change.
+ * sender nothing it did not send. From commit 4 it also names a deleted
+ * secret an edit's `add` names, nothing of that edit applied, which the
+ * tab reads as the secret's removal (D-261222-15). `max` comes with
+ * `secret_limit`, the campaign's cap on secrets, as a save's `409` has it.
+ * `retry` comes with `busy`, in seconds. `waiting` comes only with a
+ * `stale` of the waiting kind, a structure or deletion waiting on another
+ * or a relay above `seen` whose record is gone, after which the tab keeps
+ * its documents and stamps, opens the page again and sends its changes
+ * once more as a copy's edit. Any other `stale` drops the change.
  */
 export type RefusedMessage = { t: "refused"; page: string; n: number } & (
   | { why: "too_big"; part: RefusedPart }
