@@ -557,7 +557,9 @@ export class Rooms {
       this.#wrote(held, written.keys(), deleted, outcome.places);
       // Read in the edit's own task, so the marks name no edit after it.
       this.#d.told?.stored(room, outcome.stored, written, new Map(held.marks));
-      if (written.size > 0) this.#storeWaiting(held);
+      // A secret that waited for a deleted one waits for no store now, and the deleted one's timer that would have
+      // started it is gone with it (STORE-OPUS-15, STORE-FABLE-16).
+      if (written.size > 0 || deleted.length > 0) this.#storeWaiting(held);
       return { stored: outcome.stored };
     }
     if ("refused" in outcome) {
@@ -737,8 +739,8 @@ export class Rooms {
   }
 
   /**
-   * Stores each secret that waited for the body's store or another secret's, now that a store wrote one of them: what
-   * still waits waits again.
+   * Stores each secret that waited for the body's store or another secret's, now that a store wrote one of them or
+   * deleted a secret: what still waits waits again.
    */
   #storeWaiting(held: Held): void {
     const waiting = new Set([...held.waiting].filter((doc) => held.unstored.has(doc)));

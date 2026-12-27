@@ -198,7 +198,7 @@ describe("a document as a subscription takes it", () => {
 describe("a room's stores", () => {
   type Told = Array<[string, ...unknown[]]>;
 
-  function storing(opts: { outcome?: (ask: StoreAsk) => StoreOutcome; secrets?: string[]; json?: Record<string, BodyJson>; leftMs?: number; idleMs?: number; retryMs?: number; closed?: number; changed?: () => Promise<void> } = {}) {
+  function storing(opts: { outcome?: (ask: StoreAsk) => StoreOutcome; secrets?: string[]; json?: Record<string, BodyJson>; leftMs?: number; idleMs?: number; retryMs?: number; quietMs?: number; firstMs?: number; closed?: number; changed?: () => Promise<void> } = {}) {
     const asks: StoreAsk[] = [];
     const told: Told = [];
     const lines: Array<[string, Record<string, unknown>]> = [];
@@ -232,8 +232,8 @@ describe("a room's stores", () => {
         return outcome(ask);
       },
       told: tells,
-      quietMs: 30,
-      firstMs: 100,
+      quietMs: opts.quietMs ?? 30,
+      firstMs: opts.firstMs ?? 100,
       retryMs: opts.retryMs ?? 40,
       leftMs: opts.leftMs ?? 10_000,
       idleMs: opts.idleMs ?? 10_000,
@@ -901,6 +901,35 @@ describe("a room's stores", () => {
       assert.deepEqual(await u.r.storeFirst(again, add(keep), taken(again)), { stored: 2 });
       assert.deepEqual([...u.asks[0]!.docs], ["s2"], "a secret the edit deletes never joins");
       await u.r.stop();
+    });
+
+    test("stores right after a Delete secret of that secret, with and without a refused store of its own before and typed in after (STORE-OPUS-15, STORE-FABLE-16)", async () => {
+      for (const refusedBefore of [false, true]) {
+        let refuse = refusedBefore;
+        // The cut secret's own timer comes due long after the test, so only the deletion can free the other.
+        const t = storing({ secrets: ["s1", "s3"], json: { s1: withMention(handle) }, quietMs: 10_000, firstMs: 10_000, retryMs: 20, outcome: (ask) => (refuse && ask.docs.has("s3") ? { refused: "page_space" } : stores(ask)) });
+        const rm = await opened(t.r);
+        if (refusedBefore) {
+          t.r.accepted(rm, edit("a1", 1, { s3: true }));
+          await until("the refused store", () => t.asks.length === 1);
+          refuse = false;
+        }
+        move(rm, "s1", "s3", handle);
+        t.r.accepted(rm, edit("a1", 2, { s1: false }));
+        // A refused secret's edit sets it no timer, and the room's retry tries it.
+        t.r.accepted(rm, edit("a1", 3, { s3: true }));
+        await wait(80);
+        const asked = t.asks.length;
+        assert.equal(asked, refusedBefore ? 1 : 0, "the secret holding the mention waits");
+        t.r.accepted(rm, edit("a1", 4, { s3: false }));
+        const places = new Map([...rm.secrets].filter(([id]) => id !== "s1").map(([id, x]) => [id, { anchor: x.anchor, place: x.place }]));
+        const deleting: StoreFirst = { edit: edit("a1", 5, {}), scratches: new Map(), places, histories: new Map(), took: new Set(), handles: new Map(), action: true };
+        assert.deepEqual(await t.r.storeFirst(rm, deleting, () => rm.secrets.delete("s1")), { stored: 2 });
+        await until("the waiting secret's store", () => t.asks.length >= asked + 2);
+        assert.deepEqual(t.asks.slice(asked).map((a) => [...a.docs]), [[], ["s3"]], `refused before: ${refusedBefore}`);
+        assert.equal(t.r.unstoredOf(rm).size, 0);
+        await t.r.stop();
+      }
     });
 
     test("met by an edit stored first while the secret that would join waits for a body refused for room gives the body's refusal with no store", async () => {
