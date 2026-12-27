@@ -9,11 +9,11 @@ import { CommitOutcomeUnknown } from "../auth/tx.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { FreeDisk } from "../disk.ts";
 import { until } from "../fixtures/live.ts";
-import { insertAccount, insertPage, insertSecret, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
+import { insertAccount, insertImage, insertPage, insertSecret, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import type { PageDeps } from "../pages/pages.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds } from "../pages/secrets.ts";
 import { convertPart } from "./bounds.ts";
-import { Executors } from "./executor.ts";
+import { Executors, SYSTEM } from "./executor.ts";
 import { drawClient, loadRoom, Rooms, type Room, type RoomLog, type RoomStore, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
 import { roomStore, type StoresDeps } from "./stores.ts";
 
@@ -851,6 +851,157 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
       ]);
       assert.deepEqual(await linksOf(page), [{ id: handle, label: "Lantern", target: lantern, secret: id, detached: false }]);
       await w.rooms.stop();
+    });
+  });
+
+  describe("a new link whose target goes before its store (STORE-OPUS-1, ROOMS-STORE-ASTRA-02)", () => {
+    async function linkRows(page: string) {
+      const { rows } = await owner.query<{ id: string; label: string | null; target: string | null; detached: boolean }>(
+        "select id::text as id, label, target_page_id::text as target, detached_at is not null as detached from page_links where source_page_id = $1",
+        [page],
+      );
+      return new Map(rows.map((r) => [r.id, { label: r.label, target: r.target, detached: r.detached }]));
+    }
+
+    /** Adds to the room's body a mention of `mentioned` and a page link to `linked`, each a handle the room holds unstored, as an edit leaves them. */
+    function addLinks(room: Room, mentioned: string, linked: string, renewed = false): { mention: string; link: string } {
+      const [m, l] = [randomUUID(), randomUUID()];
+      const para = fragmentOf(room.body.ydoc).get(0) as Y.XmlElement;
+      const node = new Y.XmlElement("pageMention");
+      node.setAttribute("link", m);
+      node.setAttribute("text", "Lantern");
+      const words = new Y.XmlText();
+      words.insert(0, "the inn", { pageLink: { link: l } });
+      para.insert(para.length, [node, words]);
+      room.handles.set(m, { label: "Lantern", secret: null, target: mentioned, renewed });
+      room.handles.set(l, { label: null, secret: null, target: linked, renewed });
+      return { mention: m, link: l };
+    }
+
+    const dead = (label: string | null) => ({ label, target: null, detached: false });
+
+    test("a DM's new mention and page link of a page deleted for good, and renewed ones whose target goes before their rows go in, are stored as dead links, attached with no target and the room's label", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      const gone = await insertPage(owner, { campaign, title: "The Old Lantern" });
+      const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+      const room = await load(campaign, dm, page);
+      const fresh = addLinks(room, gone, gone);
+      const renewed = addLinks(room, gone, gone, true);
+      await owner.query("delete from pages where id = $1", [gone]);
+      const { outcome } = await store(room, ["body"], [dm]);
+      assert.ok("stored" in outcome, JSON.stringify(outcome));
+      const rows = await linkRows(page);
+      for (const made of [fresh, renewed]) {
+        assert.deepEqual(rows.get(made.mention), dead("Lantern"));
+        assert.deepEqual(rows.get(made.link), dead(null));
+      }
+      assert.equal(room.handles.size, 0, "the store wrote every handle");
+      assert.deepEqual(jsonOf(room.body.ydoc), (await storedBody(page)).body, "the mentions and links stay in the text");
+    });
+
+    test("a Player's new mention and page link of a page hidden from the Player or put in the trash before the store are stored dead, and a DM's of a page in the trash keep their target", async () => {
+      const [dm, player] = [await insertAccount(owner), await insertAccount(owner)];
+      const campaign = await seedCampaign(owner, [
+        [dm, "dm"],
+        [player, "player"],
+      ]);
+      const hidden = await insertPage(owner, { campaign, title: "Hidden", audience: "party" });
+      const trashed = await insertPage(owner, { campaign, title: "Trashed", audience: "party" });
+      const mine = await insertPage(owner, { campaign, owner: player, body: doc(paragraph(text("My notes"))) });
+      const room = await load(campaign, player, mine);
+      const one = addLinks(room, hidden, trashed);
+      const two = addLinks(room, trashed, hidden);
+      const theirs = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+      const dmRoom = await load(campaign, dm, theirs);
+      const kept = addLinks(dmRoom, trashed, trashed);
+      await owner.query("update pages set audience = 'dms' where id = $1", [hidden]);
+      await owner.query("update pages set trashed_at = now(), trashed_by = $2 where id = $1", [trashed, dm]);
+      const { outcome } = await store(room, ["body"], [player]);
+      assert.ok("stored" in outcome, JSON.stringify(outcome));
+      const rows = await linkRows(mine);
+      for (const made of [one, two]) {
+        assert.deepEqual(rows.get(made.mention), dead("Lantern"));
+        assert.deepEqual(rows.get(made.link), dead(null));
+      }
+      const stored = await store(dmRoom, ["body"], [dm]);
+      assert.ok("stored" in stored.outcome, JSON.stringify(stored.outcome));
+      const dmRows = await linkRows(theirs);
+      assert.deepEqual(dmRows.get(kept.mention), { label: "Lantern", target: trashed, detached: false });
+      assert.deepEqual(dmRows.get(kept.link), { label: null, target: trashed, detached: false });
+    });
+
+    test("a store refused for room after it found a link dead leaves the room's handle dead, an edit stored first's among them, and the retry stores it so", async () => {
+      const fill = 256 * 1024 * 1024;
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      const gone = await insertPage(owner, { campaign, title: "The Old Lantern" });
+      const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+      const asks: string[][] = [];
+      const w = roomsOver(
+        async (ask, real) => {
+          asks.push([...ask.docs]);
+          return real(ask);
+        },
+        { retryMs: 60_000 },
+      );
+      const room = await opened(w.rooms, campaign, dm, page);
+      // One edit that adds a block with a new mention, stored first for its new block.
+      const handle = randomUUID();
+      const body = scratchOf(room.body.ydoc);
+      const block = new Y.XmlElement("paragraph");
+      const node = new Y.XmlElement("pageMention");
+      node.setAttribute("link", handle);
+      node.setAttribute("text", "Lantern");
+      block.insert(0, [new Y.XmlText("Ask "), node]);
+      fragmentOf(body).insert(1, [block]);
+      const first: StoreFirst = {
+        edit: { account: dm, tab: "t1", n: 1, at: await now(), docs: new Map([["body", { urgent: false }]]) },
+        scratches: new Map([["body", body]]),
+        places: new Map(),
+        histories: new Map(),
+        took: new Set(),
+        handles: new Map([[handle, { label: "Lantern", secret: null, target: gone, renewed: false }]]),
+        action: false,
+      };
+      await owner.query("delete from pages where id = $1", [gone]);
+      await owner.query("update page_bytes set bytes = bytes + $2 where campaign_id = $1 and owner_id is null", [campaign, fill]);
+      const take = () => Y.applyUpdate(room.body.ydoc, Y.encodeStateAsUpdate(body, Y.encodeStateVector(room.body.ydoc)));
+      const ran = await w.executors.run(campaign, dm, 0, () => w.rooms.storeFirst(room, first, take));
+      assert.deepEqual(ran, { value: { unstored: "page_space" } });
+      assert.deepEqual(room.handles.get(handle), { label: "Lantern", secret: null, target: null, renewed: true }, "taken dead, so no later store asks again");
+      // A timed store's own new links, refused for room the same way.
+      const timed = addLinks(room, gone, gone);
+      const refused = await w.executors.run(campaign, SYSTEM, 0, () => w.rooms.storeNow(campaign, page));
+      assert.ok("value" in refused, JSON.stringify(refused));
+      assert.deepEqual(w.rooms.unstoredOf(room), new Set(["body"]));
+      for (const h of [timed.mention, timed.link]) assert.equal(room.handles.get(h)?.target, null, "left dead by the timed store");
+      assert.equal(room.handles.get(timed.mention)?.renewed, true);
+      await owner.query("update page_bytes set bytes = bytes - $2 where campaign_id = $1 and owner_id is null", [campaign, fill]);
+      const stored = await w.executors.run(campaign, SYSTEM, 0, () => w.rooms.storeNow(campaign, page));
+      assert.ok("value" in stored, JSON.stringify(stored));
+      assert.equal(w.rooms.unstoredOf(room).size, 0);
+      const rows = await linkRows(page);
+      assert.deepEqual([handle, timed.mention, timed.link].map((h) => rows.get(h)), [dead("Lantern"), dead("Lantern"), dead(null)]);
+      assert.equal(room.handles.size, 0);
+      await w.rooms.stop();
+    });
+
+    test("an image swept before the store goes from the document the store writes, which stores", async () => {
+      const dm = await insertAccount(owner);
+      const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+      const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+      const asset = await insertImage(owner, { campaign });
+      const room = await load(campaign, dm, page);
+      const image = new Y.XmlElement("image");
+      image.setAttribute("asset", asset);
+      image.setAttribute("alt", "");
+      fragmentOf(room.body.ydoc).insert(1, [image]);
+      await owner.query("delete from assets where id = $1", [asset]);
+      const { outcome } = await store(room, ["body"], [dm]);
+      assert.ok("stored" in outcome, JSON.stringify(outcome));
+      assert.deepEqual((await storedBody(page)).body, doc(paragraph(text("Harbor lights"))));
+      assert.deepEqual(jsonOf(room.body.ydoc), doc(paragraph(text("Harbor lights"))), "the room's document lost it too");
     });
   });
 });

@@ -170,7 +170,7 @@ export type StoreFirst = {
  */
 export type StoreOutcome =
   | { stored: number; svs: ReadonlyMap<string, Uint8Array>; places?: SecretPlaces }
-  | { refused: UnstoredWhy }
+  | { refused: UnstoredWhy; dead?: ReadonlySet<string> }
   | FirstRefusal
   | { ended: "campaign_archived" | "page_in_trash" }
   | { ended: "no_writer"; why?: UnstoredWhy }
@@ -547,7 +547,9 @@ export class Rooms {
         await this.#d.told?.changed(room, lost);
         throw err;
       }
-      for (const [handle, h] of first.handles) room.handles.set(handle, h);
+      // A handle the store found dead keeps its null target, so no later store asks again (STORE-OPUS-1).
+      const dead = "dead" in outcome ? outcome.dead : undefined;
+      for (const [handle, h] of first.handles) room.handles.set(handle, dead?.has(handle) === true ? { ...h, target: null, renewed: true } : h);
       this.accepted(room, first.edit);
       this.#refused(held, docs, outcome.refused);
       this.#retry(held);
