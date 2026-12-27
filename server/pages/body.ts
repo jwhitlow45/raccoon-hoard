@@ -132,8 +132,19 @@ export async function mayWritePage(tx: Queryable, actor: Actor, pageId: string):
   await writablePage(tx, actor.campaign, pageId);
 }
 
+/**
+ * Whether a save is already applied, for the save route to ask in its hold before the page's room stores first, whose
+ * store would raise the revision and replace the save ID, so a save sent again after a lost answer would meet
+ * `409 page_changed` for text that is stored (STORE-OPUS-8, STORE-FABLE-7). It decides only whether the room stores
+ * first, and the save's own write gives the answer, so a page the scope does not read or write reads as not applied.
+ */
+export async function saveApplied(tx: Queryable, campaignId: string, pageId: string, save: Pick<BodySave, "saveId" | "baseRev">): Promise<boolean> {
+  const page = await readPage(tx, campaignId, pageId);
+  return page !== null && page.writes && applied(page, save);
+}
+
 /** Whether the page's body is this save's: its save ID at the revision after its base, so a retry answers as the first try did. */
-function applied(page: SavedPage, save: BodySave): boolean {
+function applied(page: SavedPage, save: Pick<BodySave, "saveId" | "baseRev">): boolean {
   return page.bodySave === save.saveId && page.bodyRev === save.baseRev + 1;
 }
 

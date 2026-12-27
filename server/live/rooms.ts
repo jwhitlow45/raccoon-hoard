@@ -653,11 +653,15 @@ export class Rooms {
    * no writer a word. A room with nothing unstored stores nothing, and the
    * save meets the revision it knew. A refused store keeps its changes for
    * the room's retry, and one that finds another revision loads the room
-   * again first, as on a timer.
+   * again first, as on a timer. A room with something to store asks
+   * `unless` first and stores nothing when it answers true, as for a save
+   * already applied, sent again after its answer was lost, whose revision
+   * and save ID the store would replace (STORE-OPUS-8, STORE-FABLE-7).
    */
-  async storeNow(campaign: string, page: string): Promise<void> {
+  async storeNow(campaign: string, page: string, unless: () => Promise<boolean> = async () => false): Promise<void> {
     const held = this.#rooms.get(key(campaign, page));
-    if (held && held.unstored.size > 0) await this.#store(held, new Set(held.unstored.keys()));
+    if (held === undefined || held.unstored.size === 0 || (await unless())) return;
+    if (this.#rooms.get(key(campaign, page)) === held && held.unstored.size > 0) await this.#store(held, new Set(held.unstored.keys()));
   }
 
   /**

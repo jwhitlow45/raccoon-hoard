@@ -1237,6 +1237,39 @@ describe("a room's stores, as the app wires them", () => {
     );
   });
 
+  test("a save sent again after its answer was lost answers its revision while the room holds an edit, which the room keeps and stores on its timer, and the room still stores first for another save (STORE-OPUS-8, STORE-FABLE-7)", async () => {
+    const w = await world();
+    const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights"))) });
+    const dm = await connect(w, w.dm);
+    const built = await answer(dm, dm.open(page));
+    const live = liveOf(app);
+    const save = { baseRev: built.rev, saveId: randomUUID(), doc: doc(paragraph(text("Tide changed"))), deleted: [] };
+    const first = await call(w, w.dm, "POST", `/pages/${page}/body`, save);
+    assert.equal(first.statusCode, 200, first.body);
+    const rev = first.json().bodyRev as number;
+    await settled(dm);
+    await until("the room loads again", () => live.rooms.get(w.campaign, page) !== null);
+    const from = dm.messages.length;
+    await edit(w, w.dm, page, "body", "Old ");
+    const again = await call(w, w.dm, "POST", `/pages/${page}/body`, save);
+    assert.deepEqual([again.statusCode, again.json().bodyRev], [200, rev], again.body);
+    assert.equal((await storedPage(page)).body_rev, rev, "the room did not store first");
+    await until("the room's edit stored on its timer", async () => (await storedPage(page)).body_rev === rev + 1);
+    assert.ok(contentOf((await storedPage(page)).body_ydoc!.toString("base64")).includes("Old Tide changed"));
+    await settled(dm);
+    const after = dm.messages.slice(from);
+    assert.deepEqual(
+      after.filter((m) => m.t === "closed" || m.t === "reset"),
+      [],
+      "no writer loses the edit",
+    );
+    // Another save, from the revision before the room's next edit, still meets the room's store first.
+    await edit(w, w.dm, page, "body", "New ");
+    const other = await call(w, w.dm, "POST", `/pages/${page}/body`, { ...save, saveId: randomUUID(), baseRev: rev + 1 });
+    assert.deepEqual([other.statusCode, other.json().error], [409, "page_changed"], other.body);
+    assert.equal((await storedPage(page)).body_rev, rev + 2, "the room's store alone");
+  });
+
   /** A recheck of the whole campaign with no write before it, as a change of members, an audience or a role makes one. */
   async function recheckCampaign(w: World): Promise<void> {
     const live = liveOf(app);

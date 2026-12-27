@@ -196,7 +196,7 @@ export class Holds {
   readonly #settler: Settler;
   readonly #recheck: Recheck;
   readonly #live: (campaign: string, page: string) => boolean;
-  readonly #storeRoom: (campaign: string, page: string) => Promise<void>;
+  readonly #storeRoom: (campaign: string, page: string, unless?: () => Promise<boolean>) => Promise<void>;
   readonly #waitMs: number;
   /**
    * Each reserve's accounts holding room there, from the count until the
@@ -218,7 +218,7 @@ export class Holds {
 
   readonly #log: HoldsLog;
 
-  constructor(opts: { executors: Executors; settler: Settler; recheck: Recheck; log: HoldsLog; capacity?: HoldCapacity; waitMs?: number; live?: (campaign: string, page: string) => boolean; storeRoom?: (campaign: string, page: string) => Promise<void> }) {
+  constructor(opts: { executors: Executors; settler: Settler; recheck: Recheck; log: HoldsLog; capacity?: HoldCapacity; waitMs?: number; live?: (campaign: string, page: string) => boolean; storeRoom?: (campaign: string, page: string, unless?: () => Promise<boolean>) => Promise<void> }) {
     this.#live = opts.live ?? (() => false);
     this.#storeRoom = opts.storeRoom ?? (async () => undefined);
     this.#log = opts.log;
@@ -351,11 +351,12 @@ export class Holds {
   /**
    * Stores the page's loaded room inside a save's hold, before the save writes, so what the room took reaches the page
    * first and the save's recheck finds nothing of the room unstored (section 6, rule 3). Only a hold keeps every edit
-   * of the campaign out between this store and the save.
+   * of the campaign out between this store and the save. A room with something to store asks `unless` first, and
+   * stores nothing when it answers true (`Rooms.storeNow()`).
    */
-  async storeRoom(campaign: string, page: string): Promise<void> {
+  async storeRoom(campaign: string, page: string, unless?: () => Promise<boolean>): Promise<void> {
     if (holding.getStore()?.ended !== false) throw new Error("a room stored for a save outside its hold");
-    await this.#storeRoom(liveKey(campaign), liveKey(page));
+    await this.#storeRoom(liveKey(campaign), liveKey(page), unless);
   }
 
   /**

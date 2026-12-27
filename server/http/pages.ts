@@ -25,7 +25,7 @@ import { requireMember } from "../campaigns/membership.ts";
 import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { FreeDisk } from "../disk.ts";
 import { SHORT_READ } from "../live/holds.ts";
-import { isDataError, mayWritePage, saveBody } from "../pages/body.ts";
+import { isDataError, mayWritePage, saveApplied, saveBody } from "../pages/body.ts";
 import { coverWrite, setCover } from "../pages/cover.ts";
 import { duplicatePage } from "../pages/duplicate.ts";
 import { retryIfLinksMoved } from "../pages/links.ts";
@@ -221,8 +221,11 @@ export async function registerPageRoutes(app: FastifyInstance, deps: AuthDeps, o
         return await deps.holds.run(req, actor.account, { campaigns: [actor.campaign], page: pageId, narrows, record: input }, async () => {
           // The page's room stores first, so a save that changes a document's JSON, which unloads the room, loses no
           // edit the room took, and a save from a revision before that store answers `409 page_changed` with its
-          // text kept (section 6, rule 3, D-261225-6).
-          await deps.holds.storeRoom(actor.campaign, pageId);
+          // text kept (section 6, rule 3, D-261225-6). A room with something to store first asks whether this save
+          // is already applied, as one sent again after its answer was lost, and then stores nothing, so the save
+          // answers its revision as before. A timed store between the save and its resend still gives `409`
+          // (STORE-OPUS-8, STORE-FABLE-7, Appendix J).
+          await deps.holds.storeRoom(actor.campaign, pageId, () => withScope(pool, actor, (tx) => saveApplied(tx, actor.campaign, pageId, input), SHORT_READ));
           return write();
         });
       } catch (err) {

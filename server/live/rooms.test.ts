@@ -677,6 +677,25 @@ describe("a room's stores", () => {
     await t.r.stop();
   });
 
+  test("a save's hold asks only a room with something to store whether to store, and the room stores nothing when told not to, as for a save already applied (STORE-OPUS-8, STORE-FABLE-7)", async () => {
+    const t = storing();
+    const rm = await opened(t.r);
+    let asked = 0;
+    const ask = (answer: boolean) => async () => {
+      asked++;
+      return answer;
+    };
+    await t.r.storeNow(CAMPAIGN, PAGE, ask(true));
+    assert.equal(asked, 0, "a room with nothing unstored asks nothing");
+    t.r.accepted(rm, edit("a1", 1, { body: false }));
+    await t.r.storeNow(CAMPAIGN, PAGE, ask(true));
+    assert.deepEqual([asked, t.asks.length], [1, 0], "told not to, it stores nothing");
+    assert.deepEqual([...t.r.unstoredOf(rm).keys()], ["body"], "and the edit waits for its timer");
+    await t.r.storeNow(CAMPAIGN, PAGE, ask(false));
+    assert.deepEqual([asked, t.asks.map((a) => [...a.docs])], [2, [["body"]]]);
+    await t.r.stop();
+  });
+
   describe("a store of several documents that fails for what it holds (STORE-OPUS-5)", () => {
     const stores = (ask: StoreAsk): StoreOutcome => ({ stored: 2, svs: new Map([...ask.docs].map((d) => [d, Y.encodeStateVector(d === "body" ? ask.room.body.ydoc : ask.room.secrets.get(d)!.ydoc)])) });
     const unsure = (): never => {
