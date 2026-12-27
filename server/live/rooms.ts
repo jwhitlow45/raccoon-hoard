@@ -3,7 +3,7 @@ import type pg from "pg";
 import * as Y from "yjs";
 import { liveDoc } from "#shared/live/liveDoc.ts";
 import type { LiveDocState, UnstoredWhy } from "#shared/live/messages.ts";
-import { asOneRequest } from "../auth/tx.ts";
+import { asOneRequest, CommitOutcomeUnknown } from "../auth/tx.ts";
 import { lockCampaignShared, withScope } from "../campaigns/scope.ts";
 import { projectDocuments, type StoredDocument } from "../pages/project.ts";
 import { anchorsIn, buildDocument, documentHolds } from "../pages/secrets.ts";
@@ -105,9 +105,37 @@ export type RoomLog = { warn(fields: Record<string, unknown>, msg: string): void
  * A store a room asks for (section 5.8): the documents it writes, each
  * one's last accepted change time, the accounts whose accepted edits it
  * holds, newest first, and the page's revision the room last loaded or
- * stored, which guards it.
+ * stored, which guards it. `first` is the edit of a store an edit waits
+ * for, whose scratches it writes in place of the room's documents.
  */
-export type StoreAsk = { room: Room; rev: number; docs: ReadonlySet<string>; times: ReadonlyMap<string, string>; authors: readonly string[] };
+export type StoreAsk = { room: Room; rev: number; docs: ReadonlySet<string>; times: ReadonlyMap<string, string>; authors: readonly string[]; first?: StoreFirst };
+
+/**
+ * An edit the room stores before it takes it (section 5.5, Appendix L
+ * step 8): a secret action (D-261222-17), another edit with an `add`, or
+ * one that adds or removes a top-level block of the body (D-261222-24).
+ * Its store writes the edit's scratches in place of the room's documents
+ * and nothing else of the room, so each document the edit leaves keeps
+ * its own timer.
+ */
+export type StoreFirst = {
+  edit: Accepted;
+  /** The edit's collected scratches by document: each document it changes, each secret it adds among them. */
+  scratches: ReadonlyMap<string, Y.Doc>;
+  /**
+   * Every secret the page holds after the edit, with its anchor into the body and its place among the secrets at the
+   * anchor's index, as the room will hold them. A secret of the room it leaves out is one the edit deletes.
+   */
+  places: ReadonlyMap<string, { anchor: Uint8Array; place: number }>;
+  /** Each secret the edit adds, with the history the room gives it. */
+  histories: ReadonlyMap<string, string>;
+  /** Each document the edit took blocks from, whose `secret_rev` the store's transaction sets to its revision (D-261222-159). */
+  took: ReadonlySet<string>;
+  /** The handles the edit added or its corrections renewed, which the room holds only once it takes the edit unstored. */
+  handles: ReadonlyMap<string, RoomHandle>;
+  /** A secret action, which every refusal refuses, and not another edit, which a refusal for room leaves unstored. */
+  action: boolean;
+};
 
 /**
  * How a store ended: stored at a revision, with each document's state
@@ -120,9 +148,35 @@ export type StoreAsk = { room: Room; rev: number; docs: ReadonlySet<string>; tim
 export type StoreOutcome =
   | { stored: number; svs: ReadonlyMap<string, Uint8Array> }
   | { refused: UnstoredWhy }
+  | FirstRefusal
   | { ended: "campaign_archived" | "page_in_trash" }
   | { ended: "no_writer"; why?: UnstoredWhy }
   | { changed: true };
+
+/**
+ * A refusal only a store an edit waits for answers: the campaign's cap on
+ * secrets, as a save's `409` has it, and an edit whose account no longer
+ * writes the page by the time its store holds the campaign's lock.
+ */
+export type FirstRefusal = { refused: "secret_limit"; max: number } | { refused: "read_only" };
+
+/**
+ * How an edit stored first ended (Appendix L step 8, Appendix B): stored
+ * at a revision and taken, which relays it with that revision for
+ * writers. An edit that is no secret action taken unstored after a
+ * refusal for room, relayed as any edit is (D-261222-140). Refused with the
+ * store's reason, nothing taken. Another revision found, or a COMMIT whose
+ * answer was lost, after which the page loaded again and the edit is
+ * answered `stale` with `waiting`. Or the room gone before the edit could
+ * be taken, which is never answered `accepted`.
+ */
+export type FirstOutcome =
+  | { stored: number }
+  | { unstored: UnstoredWhy }
+  | { refused: UnstoredWhy | "read_only" | "campaign_archived" | "page_in_trash" }
+  | { refused: "secret_limit"; max: number }
+  | { changed: true }
+  | { unloaded: true };
 
 export type RoomStore = (ask: StoreAsk) => Promise<StoreOutcome>;
 
@@ -317,10 +371,7 @@ export class Rooms {
     const now = Date.now();
     const seq = ++this.#seq;
     held.marks.set(edit.tab, Math.max(held.marks.get(edit.tab) ?? 0, edit.n));
-    if (!this.#stopped) {
-      clearTimeout(held.idle);
-      held.idle = this.#idleTimer(held);
-    }
+    this.#active(held);
     for (const [doc, { urgent }] of edit.docs) {
       let u = held.unstored.get(doc);
       if (!u) held.unstored.set(doc, (u = { first: now, last: now, changedAt: edit.at, authors: new Map(), refused: null, tries: 0, timer: null }));
@@ -338,6 +389,115 @@ export class Rooms {
       u.timer = timer;
     }
     return true;
+  }
+
+  /**
+   * Stores an edit before the room takes it, in that edit's own task on the
+   * campaign's executor, so nothing changes the room between the store and
+   * the take (section 5.5, Appendix L step 8). The store runs as the edit's
+   * account alone. Once it commits, `take` applies the scratches to the
+   * room, adds and removes the edit's secrets, relays the edit and answers
+   * it, and then the documents it wrote are stored: their own timers end
+   * and their writers hear `stored`. A store refused for room takes an edit
+   * that is no secret action all the same, unstored, as `accepted()` takes
+   * any edit, its documents then waiting for the room's retry
+   * (D-261222-24). Any other refusal takes nothing (D-261222-17), the
+   * campaign's cap on secrets among them. A store that found another
+   * revision loads the page again in this task, before the edit is
+   * answered, and one an archive or a trash ended unloads the room.
+   *
+   * A store whose COMMIT lost its answer may stand or not, and nobody can
+   * tell which (`CommitOutcomeUnknown`). It is taken as one that found
+   * another revision: the room drops, what it held unstored and each
+   * document of the edit are told lost, the page loads again from what is
+   * stored, and the caller answers the edit `stale` with `waiting`. A store
+   * that stood keeps each history, so the load resets no one, and only a
+   * holder ended `busy` opens again and takes the edit's structs, which
+   * every later relay builds on. The tab's copy of the edit then either
+   * changes nothing, the store having stood, or goes in again, so the edit
+   * ends on the page once, and no store of the dropped room can write over
+   * it. Any other throw of the store rolled it back: it takes nothing,
+   * leaves the room as it was, and goes on to the caller. A `take` that
+   * throws leaves the room half taken, so the room drops, its unstored
+   * documents and the edit's are told lost, and the page loads again from
+   * what is stored before that throw goes on: with the edit after a store
+   * that stood, and without it after a refusal for room.
+   */
+  async storeFirst(room: Room, first: StoreFirst, take: (taken: { stored: number } | { unstored: UnstoredWhy }) => void): Promise<FirstOutcome> {
+    const store = this.#d.store;
+    if (store === undefined) throw new Error("a room with no store was asked to store an edit first");
+    const held = this.#rooms.get(key(room.campaign, room.page));
+    if (!held || held.room !== room) return { unloaded: true };
+    const docs = new Set(first.scratches.keys());
+    const deleted = [...room.secrets.keys()].filter((id) => !first.places.has(id));
+    let outcome: StoreOutcome;
+    try {
+      outcome = await store({ room, rev: held.rev, docs, times: new Map([...docs].map((doc) => [doc, first.edit.at])), authors: [first.edit.account], first });
+    } catch (err) {
+      if (!(err instanceof CommitOutcomeUnknown)) throw err;
+      this.#d.log.error({ err, campaignId: room.campaign, pageId: room.page }, "room store failed");
+      if (this.#rooms.get(key(room.campaign, room.page)) !== held) return { unloaded: true };
+      const lost = new Set([...held.unstored.keys(), ...docs]);
+      this.#drop(held);
+      await this.#d.told?.changed(room, lost);
+      return { changed: true };
+    }
+    if (this.#rooms.get(key(room.campaign, room.page)) !== held) return { unloaded: true };
+    if ("stored" in outcome) {
+      try {
+        take({ stored: outcome.stored });
+      } catch (err) {
+        // The relay may have reached some holders of the edit's documents and not others.
+        const lost = new Set([...[...held.unstored.keys()].filter((doc) => !deleted.includes(doc)), ...docs]);
+        this.#drop(held);
+        await this.#d.told?.changed(room, lost);
+        throw err;
+      }
+      held.rev = outcome.stored;
+      held.retry = 0;
+      held.marks.set(first.edit.tab, Math.max(held.marks.get(first.edit.tab) ?? 0, first.edit.n));
+      this.#active(held);
+      const written = new Map<string, Uint8Array>();
+      for (const doc of docs) {
+        const sv = outcome.svs.get(doc);
+        const roomDoc = doc === "body" ? room.body : room.secrets.get(doc);
+        if (sv === undefined || roomDoc === undefined) throw new Error("an edit stored first was not taken into its room");
+        roomDoc.storedSv = sv;
+        this.#forget(held, doc);
+        written.set(doc, sv);
+      }
+      for (const id of deleted) this.#forget(held, id);
+      // Read in the edit's own task, so the marks name no edit after it.
+      this.#d.told?.stored(room, outcome.stored, written, new Map(held.marks));
+      return { stored: outcome.stored };
+    }
+    if ("refused" in outcome) {
+      if (first.action || !isUnstoredWhy(outcome.refused)) return outcome;
+      try {
+        take({ unstored: outcome.refused });
+      } catch (err) {
+        // Nothing of the edit is on disk, and the room may hold part of it with no timer that stores it.
+        const lost = new Set([...held.unstored.keys(), ...docs]);
+        this.#drop(held);
+        await this.#d.told?.changed(room, lost);
+        throw err;
+      }
+      for (const [handle, h] of first.handles) room.handles.set(handle, h);
+      this.accepted(room, first.edit);
+      this.#refused(held, docs, outcome.refused);
+      this.#retry(held);
+      return { unstored: outcome.refused };
+    }
+    if ("changed" in outcome) {
+      const lost = new Set(held.unstored.keys());
+      this.#drop(held);
+      await this.#d.told?.changed(room, lost);
+      return { changed: true };
+    }
+    // Only the timed stores' last try ends with no writer: an edit's own store answers `read_only` in its place.
+    if (outcome.ended === "no_writer") return { refused: "read_only" };
+    this.#lose(held, outcome.ended === "page_in_trash" ? "trashed" : "archived");
+    return { refused: outcome.ended };
   }
 
   /** The page's subscriptions in edit mode: with none left, the room unloads after `leftMs`. */
@@ -383,6 +543,38 @@ export class Rooms {
   #writing(held: Held): void {
     if (held.left !== null) clearTimeout(held.left);
     held.left = null;
+  }
+
+  /** An accepted edit starts the room's idle timer again, except during a shutdown, which unloads it next. */
+  #active(held: Held): void {
+    if (this.#stopped) return;
+    clearTimeout(held.idle);
+    held.idle = this.#idleTimer(held);
+  }
+
+  /** A document a store wrote, or a secret one deleted, holds nothing unstored, and its timer ends. */
+  #forget(held: Held, doc: string): void {
+    const u = held.unstored.get(doc);
+    if (u?.timer) clearTimeout(u.timer);
+    held.unstored.delete(doc);
+  }
+
+  /**
+   * Each of `docs` the room holds unstored was refused for `why`: counted and logged at each try, and told to its
+   * subscriptions once for each new reason. It waits for the room's retry alone, with no timer of its own.
+   */
+  #refused(held: Held, docs: ReadonlySet<string>, why: UnstoredWhy): void {
+    for (const doc of docs) {
+      const u = held.unstored.get(doc);
+      if (!u) continue;
+      if (u.timer !== null) clearTimeout(u.timer);
+      u.timer = null;
+      u.tries++;
+      this.#d.log.warn({ campaignId: held.room.campaign, pageId: held.room.page, doc: doc === "body" ? "body" : "secret", why, tries: u.tries }, "live store unstored");
+      if (u.refused === why) continue;
+      u.refused = why;
+      this.#d.told?.unstored(held.room, doc, why);
+    }
   }
 
   #idleTimer(held: Held): ReturnType<typeof setTimeout> {
@@ -473,19 +665,18 @@ export class Rooms {
         held.unstored.delete(doc);
         written.set(doc, sv);
       }
+      // The marks are read after the store, so they name only edits it took, because the store runs as a task on the
+      // campaign's executor and no edit was accepted between its start and here. Marks read anywhere else would name
+      // edits the store never took.
       this.#d.told?.stored(held.room, outcome.stored, written, new Map(held.marks));
       return;
     }
     if ("refused" in outcome) {
-      for (const doc of docs) {
-        const u = held.unstored.get(doc);
-        if (!u) continue;
-        u.tries++;
-        this.#d.log.warn({ campaignId: held.room.campaign, pageId: held.room.page, doc: doc === "body" ? "body" : "secret", why: outcome.refused, tries: u.tries }, "live store unstored");
-        if (u.refused === outcome.refused) continue;
-        u.refused = outcome.refused;
-        this.#d.told?.unstored(held.room, doc, outcome.refused);
-      }
+      // Only an edit's own store answers a writer's right, and every edit with an `add` is stored first, where the
+      // campaign's cap refuses it with nothing taken. A timed store meets the cap only with a secret taken unstored after
+      // a refusal for room whose retry finds the cap reached since, so trying again as after a throw is a safety net.
+      if (!isUnstoredWhy(outcome.refused)) this.#d.log.error({ campaignId: held.room.campaign, pageId: held.room.page, why: outcome.refused }, "room store failed");
+      else this.#refused(held, docs, outcome.refused);
       this.#retry(held);
       return;
     }
@@ -541,6 +732,11 @@ export class Rooms {
 
 function key(campaign: string, page: string): string {
   return `${campaign} ${page}`;
+}
+
+/** Whether a store's refusal is one of room, which keeps the edits and tries again. */
+function isUnstoredWhy(why: string): why is UnstoredWhy {
+  return why === "page_space" || why === "storage_full";
 }
 
 /** Whether a room's documents have the histories a viewer who reads every one of them now reads. */

@@ -3,9 +3,10 @@ import { describe, test } from "node:test";
 import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { StoredDocument } from "../pages/project.ts";
-import { anchorsIn, buildDocument } from "../pages/secrets.ts";
+import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
+import { CommitOutcomeUnknown } from "../auth/tx.ts";
 import { Executors, SYSTEM } from "./executor.ts";
-import { roomState, Rooms, storedState, type Loaded, type Room, type RoomSecret, type RoomTold, type StoreAsk, type StoreOutcome } from "./rooms.ts";
+import { roomState, Rooms, storedState, type Loaded, type Room, type RoomSecret, type RoomTold, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
 
 /**
  * The rooms' timers and registry (docs/design/m5-coediting.md, sections
@@ -563,5 +564,261 @@ describe("a room's stores", () => {
     assert.deepEqual(t.told, [["stored", 2, ["body", "s1"], { "t-a1": 2 }]]);
     await wait(150);
     assert.equal(t.asks.length, 1, "no timer stored again after the shutdown");
+  });
+
+  test("try again a timed store the campaign's cap refused, as after a throw, telling no one", async () => {
+    let refusals = 1;
+    const t = storing({ outcome: (ask) => (refusals-- > 0 ? { refused: "secret_limit", max: 50_000 } : { stored: 2, svs: new Map([...ask.docs].map((d) => [d, new Uint8Array([0])])) }) });
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: true }));
+    await wait(15);
+    assert.equal(t.asks.length, 1);
+    assert.deepEqual(t.told, [], "no unstored names the cap");
+    await wait(50);
+    assert.equal(t.asks.length, 2, "the room's retry");
+    assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a1": 1 }]]);
+    await t.r.stop();
+  });
+
+  describe("an edit stored first (Appendix L step 8)", () => {
+    /** A scratch of a room document, as the edit's check starts it. */
+    const scratchOf = (ydoc: Y.Doc): Y.Doc => {
+      const scratch = new Y.Doc();
+      Y.applyUpdate(scratch, Y.encodeStateAsUpdate(ydoc));
+      return scratch;
+    };
+
+    /** A Make secret of the body's block into a new secret `s2`, deleting `s1`, keeping every other secret where it is. */
+    function makeSecret(rm: Room, opts: { action?: boolean; n?: number } = {}): StoreFirst {
+      const body = scratchOf(rm.body.ydoc);
+      body.getXmlFragment(BODY_FRAGMENT).delete(0, 1);
+      const places = new Map([...rm.secrets].filter(([id]) => id !== "s1").map(([id, s]) => [id, { anchor: s.anchor, place: s.place }]));
+      places.set("s2", { anchor: anchorsIn(body, [{ id: "s2", at: 0 }]).get("s2")!, place: places.size });
+      return {
+        edit: edit("a1", opts.n ?? 4, { body: false, s2: false }),
+        scratches: new Map([
+          ["body", body],
+          ["s2", buildDocument(BODY, 44)],
+        ]),
+        places,
+        histories: new Map([["s2", "h-s2"]]),
+        took: new Set(["body"]),
+        handles: new Map([["k1", { label: "Lantern", secret: null, target: "p2", renewed: false }]]),
+        action: opts.action ?? true,
+      };
+    }
+
+    /** The edit door's take as a test plays it: each scratch into the room, the new secrets added and the deleted ones gone. */
+    function taking(rm: Room, first: StoreFirst, calls: unknown[], asks: StoreAsk[]) {
+      return (taken: unknown) => {
+        calls.push({ taken, asked: asks.length });
+        for (const [doc, scratch] of first.scratches) {
+          const target = doc === "body" ? rm.body.ydoc : rm.secrets.get(doc)?.ydoc;
+          if (target !== undefined) Y.applyUpdate(target, Y.encodeStateAsUpdate(scratch, Y.encodeStateVector(target)));
+          else rm.secrets.set(doc, { ydoc: scratch, history: first.histories.get(doc)!, storedSv: new Uint8Array([0]), ...first.places.get(doc)! });
+        }
+        for (const id of [...rm.secrets.keys()]) if (!first.places.has(id)) rm.secrets.delete(id);
+      };
+    }
+
+    const svsOf = (ask: StoreAsk) => new Map([...ask.docs].map((d) => [d, Y.encodeStateVector(ask.first?.scratches.get(d) ?? (d === "body" ? ask.room.body.ydoc : ask.room.secrets.get(d)!.ydoc))]));
+
+    /** An edit that is no secret action and adds a secret `s2` after the body's block, the body itself unchanged. */
+    function addSecret(rm: Room): StoreFirst {
+      const places = new Map([...rm.secrets].map(([id, s]) => [id, { anchor: s.anchor, place: s.place }]));
+      places.set("s2", { anchor: anchorsIn(rm.body.ydoc, [{ id: "s2", at: 1 }]).get("s2")!, place: places.size });
+      return {
+        edit: edit("a1", 4, { s2: false }),
+        scratches: new Map([["s2", buildDocument(BODY, 44)]]),
+        places,
+        histories: new Map([["s2", "h-s2"]]),
+        took: new Set(),
+        handles: new Map(),
+        action: false,
+      };
+    }
+
+    test("is stored as its account alone, then taken, ending the timers of the documents it wrote and of a secret it deleted, which another document's timer outlives", async () => {
+      let rev = 1;
+      const t = storing({ secrets: ["s1", "s3"], outcome: (ask) => ({ stored: ++rev, svs: svsOf(ask) }) });
+      const rm = await opened(t.r);
+      t.r.accepted(rm, edit("a2", 1, { body: false, s1: false, s3: false }));
+      const first = makeSecret(rm);
+      const calls: unknown[] = [];
+      const outcome = await t.r.storeFirst(rm, first, taking(rm, first, calls, t.asks));
+      assert.deepEqual(outcome, { stored: 2 });
+      assert.deepEqual(calls, [{ taken: { stored: 2 }, asked: 1 }], "taken once, after its store");
+      const ask = t.asks[0]!;
+      assert.deepEqual([[...ask.docs], ask.authors, [...ask.times.values()], ask.rev, ask.first], [["body", "s2"], ["a1"], [first.edit.at, first.edit.at], 1, first]);
+      assert.deepEqual(t.told, [["stored", 2, ["body", "s2"], { "t-a2": 1, "t-a1": 4 }]]);
+      assert.deepEqual([...t.r.unstoredOf(rm)], ["s3"]);
+      assert.deepEqual([...rm.secrets.keys()], ["s3", "s2"]);
+      assert.deepEqual(rm.body.storedSv, Y.encodeStateVector(first.scratches.get("body")!));
+      assert.deepEqual(rm.secrets.get("s2")!.storedSv, Y.encodeStateVector(first.scratches.get("s2")!));
+      assert.deepEqual([...rm.handles.keys()], [], "a handle the store wrote never joins the room's unstored ones");
+      await wait(50);
+      assert.deepEqual(t.asks.slice(1).map((a) => [[...a.docs], a.rev]), [[["s3"], 2]], "the kept secret's own timer, at the revision the edit's store wrote");
+      await t.r.stop();
+    });
+
+    test("refused as a secret action, with its store's reason, takes nothing, and the room's own edits wait on their timers", async () => {
+      const refusals: StoreOutcome[] = [{ refused: "page_space" }, { refused: "storage_full" }, { refused: "secret_limit", max: 50_000 }, { refused: "read_only" }];
+      for (const refusal of refusals) {
+        const t = storing({ secrets: ["s1"], outcome: (ask) => (ask.first !== undefined ? refusal : { stored: 2, svs: svsOf(ask) }) });
+        const rm = await opened(t.r);
+        t.r.accepted(rm, edit("a2", 1, { body: false }));
+        const first = makeSecret(rm);
+        const calls: unknown[] = [];
+        assert.deepEqual(await t.r.storeFirst(rm, first, taking(rm, first, calls, t.asks)), refusal);
+        assert.deepEqual(calls, [], JSON.stringify(refusal));
+        assert.deepEqual([...rm.secrets.keys()], ["s1"]);
+        assert.deepEqual([...rm.handles.keys()], []);
+        assert.deepEqual(t.told, []);
+        assert.deepEqual(t.r.refused(CAMPAIGN, PAGE), new Map(), "no document of the room was refused");
+        await wait(50);
+        assert.deepEqual(t.told, [["stored", 2, ["body"], { "t-a2": 1 }]], "the body's timer, with no mark of the refused edit");
+        await t.r.stop();
+      }
+    });
+
+    test("refused for room as an edit that is no secret action, is taken unstored as any edit is, its new secret too, told, and stored on the room's retry (D-261222-24)", async () => {
+      const t = storing({ secrets: ["s1"], outcome: (ask) => (ask.first !== undefined ? { refused: "page_space" } : { stored: 2, svs: svsOf(ask) }) });
+      const rm = await opened(t.r);
+      const first = makeSecret(rm, { action: false });
+      const calls: unknown[] = [];
+      assert.deepEqual(await t.r.storeFirst(rm, first, taking(rm, first, calls, t.asks)), { unstored: "page_space" });
+      assert.deepEqual(calls, [{ taken: { unstored: "page_space" }, asked: 1 }]);
+      assert.deepEqual([...rm.handles.keys()], ["k1"], "its handles wait with it");
+      assert.deepEqual(t.told, [
+        ["unstored", "body", "page_space"],
+        ["unstored", "s2", "page_space"],
+      ]);
+      assert.deepEqual(t.r.refused(CAMPAIGN, PAGE), new Map([["body", "page_space"], ["s2", "page_space"]]));
+      await wait(20);
+      assert.equal(t.asks.length, 1, "no timer of its own");
+      await wait(40);
+      assert.deepEqual(t.asks.slice(1).map((a) => [[...a.docs], a.authors]), [[["body", "s2"], ["a1"]]], "the room's retry");
+      assert.deepEqual(t.told.at(-1), ["stored", 2, ["body", "s2"], { "t-a1": 4 }]);
+      await t.r.stop();
+    });
+
+    test("loads the page again in its own task at a store that found another revision, unloads at one a trash ended, and finds a room gone before it, taking nothing", async () => {
+      const changed = storing({ outcome: () => ({ changed: true }) });
+      let rm = await opened(changed.r);
+      changed.r.accepted(rm, edit("a2", 1, { body: false }));
+      const calls: unknown[] = [];
+      let first = makeSecret(rm);
+      assert.deepEqual(await changed.r.storeFirst(rm, first, taking(rm, first, calls, changed.asks)), { changed: true });
+      assert.deepEqual(changed.told, [["changed", ["body"]]], "told before the edit is answered");
+      assert.equal(changed.r.size, 0);
+      await changed.r.stop();
+      const trashed = storing({ outcome: () => ({ ended: "page_in_trash" }) });
+      rm = await opened(trashed.r);
+      trashed.r.accepted(rm, edit("a2", 1, { body: false }));
+      first = makeSecret(rm);
+      assert.deepEqual(await trashed.r.storeFirst(rm, first, taking(rm, first, calls, trashed.asks)), { refused: "page_in_trash" });
+      assert.deepEqual(trashed.told, [["lost", ["body"]]]);
+      assert.equal(trashed.r.size, 0);
+      assert.deepEqual(await trashed.r.storeFirst(rm, first, taking(rm, first, calls, trashed.asks)), { unloaded: true });
+      assert.equal(trashed.asks.length, 1, "no store for a room that went");
+      assert.deepEqual(calls, []);
+      await trashed.r.stop();
+    });
+
+    test("an add outside a secret action is stored before the room takes it, and at the campaign's cap is refused with nothing taken", async () => {
+      const t = storing({ secrets: ["s1"], outcome: (ask) => ({ stored: 2, svs: svsOf(ask) }) });
+      const rm = await opened(t.r);
+      const first = addSecret(rm);
+      const calls: unknown[] = [];
+      assert.deepEqual(await t.r.storeFirst(rm, first, taking(rm, first, calls, t.asks)), { stored: 2 });
+      assert.deepEqual(calls, [{ taken: { stored: 2 }, asked: 1 }], "taken once, after its store");
+      assert.deepEqual([...t.asks[0]!.docs], ["s2"]);
+      assert.deepEqual([...rm.secrets.keys()], ["s1", "s2"]);
+      assert.deepEqual(t.told, [["stored", 2, ["s2"], { "t-a1": 4 }]]);
+      await t.r.stop();
+
+      const capped = storing({ secrets: ["s1"], outcome: (ask) => (ask.first !== undefined ? { refused: "secret_limit", max: 50_000 } : { stored: 2, svs: svsOf(ask) }) });
+      const other = await opened(capped.r);
+      const refused = addSecret(other);
+      const none: unknown[] = [];
+      assert.deepEqual(await capped.r.storeFirst(other, refused, taking(other, refused, none, capped.asks)), { refused: "secret_limit", max: 50_000 });
+      assert.deepEqual(none, [], "nothing taken");
+      assert.deepEqual([...other.secrets.keys()], ["s1"]);
+      assert.deepEqual([capped.told, [...capped.r.unstoredOf(other)]], [[], []]);
+      await wait(80);
+      assert.equal(capped.asks.length, 1, "no retry of what was never taken");
+      await capped.r.stop();
+    });
+
+    test("a take that throws drops the room and loads the page again, telling lost its unstored documents and the edit's, and the throw goes on", async () => {
+      const t = storing({ secrets: ["s1", "s3"], outcome: (ask) => ({ stored: 2, svs: svsOf(ask) }) });
+      const rm = await opened(t.r);
+      t.r.accepted(rm, edit("a2", 1, { body: false, s1: false, s3: false }));
+      const first = makeSecret(rm);
+      await assert.rejects(
+        t.r.storeFirst(rm, first, () => {
+          throw new Error("the relay failed");
+        }),
+        /the relay failed/,
+      );
+      assert.deepEqual(t.told, [["changed", ["body", "s3", "s2"]]], "the relay may have reached some holders of the body and s2, and s1 is deleted on disk");
+      assert.equal(t.r.size, 0);
+      await wait(80);
+      assert.equal(t.asks.length, 1, "no store of the dropped room");
+      await t.r.stop();
+
+      const full = storing({ secrets: ["s1"], outcome: (ask) => (ask.first !== undefined ? { refused: "page_space" } : { stored: 2, svs: svsOf(ask) }) });
+      const other = await opened(full.r);
+      full.r.accepted(other, edit("a2", 1, { s1: false }));
+      await assert.rejects(
+        full.r.storeFirst(other, addSecret(other), () => {
+          throw new Error("the relay failed");
+        }),
+        /the relay failed/,
+      );
+      assert.deepEqual(full.told, [["changed", ["s1", "s2"]]], "a refusal for room stored nothing, so the edit is lost with the rest");
+      assert.equal(full.r.size, 0);
+      await wait(80);
+      assert.equal(full.asks.length, 1, "no retry of the dropped room");
+      await full.r.stop();
+    });
+
+    test("a store whose COMMIT lost its answer drops the room, tells every unstored document and the edit's lost and loads the page again before the edit is answered, and any other throw takes nothing and leaves the room", async () => {
+      const unknown = storing({
+        secrets: ["s1"],
+        outcome: (ask) => {
+          if (ask.first !== undefined) throw new CommitOutcomeUnknown(new Error("the connection closed"));
+          return { stored: 2, svs: svsOf(ask) };
+        },
+      });
+      let rm = await opened(unknown.r);
+      unknown.r.accepted(rm, edit("a2", 1, { body: false, s1: false }));
+      let first = addSecret(rm);
+      const calls: unknown[] = [];
+      assert.deepEqual(await unknown.r.storeFirst(rm, first, taking(rm, first, calls, unknown.asks)), { changed: true });
+      assert.deepEqual(unknown.told, [["changed", ["body", "s1", "s2"]]], "everything unstored, and the edit's documents, whose holders a load at the same histories would never reset");
+      assert.deepEqual(calls, []);
+      assert.equal(unknown.r.size, 0);
+      await wait(80);
+      assert.equal(unknown.asks.length, 1, "no store of the dropped room");
+      await unknown.r.stop();
+
+      const failed = storing({
+        secrets: ["s1"],
+        outcome: (ask) => {
+          if (ask.first !== undefined) throw new Error("the pool is full");
+          return { stored: 2, svs: svsOf(ask) };
+        },
+      });
+      rm = await opened(failed.r);
+      failed.r.accepted(rm, edit("a2", 1, { body: false }));
+      first = addSecret(rm);
+      await assert.rejects(failed.r.storeFirst(rm, first, taking(rm, first, calls, failed.asks)), /the pool is full/);
+      assert.deepEqual([calls, failed.told, [...rm.secrets.keys()]], [[], [], ["s1"]]);
+      assert.equal(failed.r.size, 1);
+      await wait(50);
+      assert.deepEqual(failed.told, [["stored", 2, ["body"], { "t-a2": 1 }]], "the body's own timer");
+      await failed.r.stop();
+    });
   });
 });
