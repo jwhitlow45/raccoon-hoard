@@ -947,6 +947,42 @@ describe("a room's stores", () => {
       assert.deepEqual(t.asks.map((a) => [...a.docs].sort()), [["body", "s1", "s2", "s3"], ["body"], ["s1", "s2"], ["s3"]]);
     });
 
+    test("leaves out of a store tried apart, while the body did not store, a secret waiting for the body and each of its group holding a handle its stored JSON holds, again until none is left, and tries the rest (STORE-OPUS-18)", async () => {
+      for (const { waits, chain } of [
+        { waits: "s1", chain: false },
+        { waits: "s2", chain: false },
+        { waits: "s2", chain: true },
+      ]) {
+        const label = `${waits} waits for the body${chain ? ", s3 holding a handle s1's stored JSON holds" : ""}`;
+        // The real store throws for a secret tried without the one whose stored JSON holds its handle.
+        const t = storing({
+          secrets: chain ? ["s1", "s2", "s3"] : ["s1", "s2"],
+          json: { s2: withMention(handle), ...(chain ? { s1: withMention(other) } : {}) },
+          outcome: (ask) => {
+            if (ask.docs.has("body")) throw new Error("a room's document holds an image ID that is not a UUID");
+            if ((ask.docs.has("s1") && !ask.docs.has("s2")) || (chain && ask.docs.has("s3") && !ask.docs.has("s1"))) throw new Error("a handle the page's write renames");
+            return stores(ask);
+          },
+        });
+        const rm = await opened(t.r);
+        const block = new Y.XmlElement("paragraph");
+        block.insert(0, [new Y.XmlText("New")]);
+        rm.body.ydoc.getXmlFragment(BODY_FRAGMENT).insert(1, [block]);
+        rm.secrets.get(waits)!.anchor = anchorsIn(rm.body.ydoc, [{ id: waits, at: 2 }]).get(waits)!;
+        // A mention cut from s2 and pasted into s1, and in the chain one cut from s1 and pasted into s3.
+        move(rm, "s2", "s1", handle);
+        if (chain) move(rm, "s1", "s3", other);
+        t.r.accepted(rm, edit("a1", 1, { body: false, s1: false, s2: false, ...(chain ? { s3: false } : {}) }));
+        await t.r.stop();
+        assert.deepEqual(t.asks.map((a) => [...a.docs].sort()), waits === "s1" ? [["body", "s1", "s2"], ["body"], ["s2"]] : [[...rm.secrets.keys(), "body"].sort(), ["body"]], label);
+        assert.deepEqual(
+          t.errors.filter(([msg]) => msg === "live store failed alone").map(([, fields]) => fields.doc),
+          ["body"],
+          `${label}: no line for a secret that only waited`,
+        );
+      }
+    });
+
     test("joins an edit stored first that writes a secret holding the handle, again until none joins, but for a secret the edit deletes", async () => {
       const t = storing({ secrets: ["s1", "s3"], json: { s1: withMention(handle), s3: withMention(other) }, outcome: stores });
       const rm = await opened(t.r);

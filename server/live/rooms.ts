@@ -944,10 +944,21 @@ export class Rooms {
    * no timer of its own in one store, where nothing waits for what is in it.
    */
   #unblocked(held: Held, due: ReadonlySet<string>): Set<string> {
-    const { room } = held;
     const docs = new Set(due);
+    if (this.#holdBack(held, docs)) this.#retry(held);
+    return docs;
+  }
+
+  /**
+   * Takes out of `docs`, into `held.waiting`, each secret that must wait by `#unblocked()`'s rules: while `docs` leaves
+   * the body out, each secret placed beside a block no store holds yet, and then each secret holding a handle the stored
+   * JSON of a secret outside `docs` with changes no store took still holds, again until none is left to take out.
+   * Answers whether such an outside secret has no timer of its own, a wait that only the room's retry ends.
+   */
+  #holdBack(held: Held, docs: Set<string>): boolean {
+    const { room } = held;
     if (!docs.has("body")) {
-      for (const doc of due) {
+      for (const doc of [...docs]) {
         const secret = room.secrets.get(doc);
         if (secret === undefined || anchorStored(room.body, secret.anchor)) continue;
         docs.delete(doc);
@@ -973,8 +984,7 @@ export class Rooms {
         if (by.some((other) => held.unstored.get(other)?.timer === null)) stuck = true;
       }
     }
-    if (stuck) this.#retry(held);
-    return docs;
+    return stuck;
   }
 
   /** One try of the room's store for `docs`, with each one's last change time and their authors, newest first, or its throw. */
@@ -1020,8 +1030,9 @@ export class Rooms {
   /**
    * A store of several groups that failed for what it holds, tried again one group at a time in the same task, the
    * body's first (STORE-OPUS-5): one document that cannot store then holds back no other, and at an unload or a
-   * shutdown only it is lost. A secret placed beside a block no store holds yet is left out while the body did not
-   * store. A refusal for room is told after the last try, so no writer hears `unstored` before a `stored` of the same
+   * shutdown only it is lost. While the body did not store, a secret placed beside a block no store holds yet is left
+   * out, and with it each secret of its group holding a handle its stored JSON holds (`#holdBack()`). A refusal for
+   * room is told after the last try, so no writer hears `unstored` before a `stored` of the same
    * store. The connection's, the pool's, a clock's or a lost COMMIT's throw, another revision or an end stops the tries
    * at once, since trying the rest would only meet it again. A group that fails alone for an unknown reason is logged
    * and tells its writers only at the unload.
@@ -1032,14 +1043,10 @@ export class Rooms {
     let bodyLeft = false;
     for (let i = 0; i < groups.length; i++) {
       const group = new Set(groups[i]);
-      if (bodyLeft) {
-        for (const doc of group) {
-          const secret = held.room.secrets.get(doc);
-          if (secret === undefined || anchorStored(held.room.body, secret.anchor)) continue;
-          group.delete(doc);
-          held.waiting.add(doc);
-        }
-      }
+      // A secret that waits for the body takes along each of its group that holds a handle its stored JSON holds, and
+      // the rest of the group stores, since the wait goes one way only (STORE-OPUS-18). The room's retry, which the
+      // body's failure sets, frees them.
+      if (bodyLeft) this.#holdBack(held, group);
       if (group.size === 0) continue;
       const tried = await this.#try(held, group);
       if (this.#rooms.get(key(held.room.campaign, held.room.page)) !== held) return;
