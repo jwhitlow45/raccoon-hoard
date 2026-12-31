@@ -1,0 +1,72 @@
+{
+  "//": "The delivery pipeline (github.com/jwhitlow45/agent-pipeline). Private values live in pipeline.local.json, which is not committed.",
+  "project": "raccoon-hoard",
+  "decisions": {
+    "guessMode": true
+  },
+  "commits": {
+    "acceptedSignatures": ["good", "none"],
+    "forbiddenTrailers": ["^co-authored-by:", "^generated-by:", "^signed-off-by:", "generated with", "noreply@anthropic\\.com", "\\bclaude\\b", "\\banthropic\\b"]
+  },
+  "checks": {
+    "parallel": [
+      {
+        "name": "typecheck",
+        "run": "pnpm -s typecheck"
+      },
+      {
+        "name": "unit",
+        "run": "pnpm -s test"
+      },
+      {
+        "name": "build",
+        "run": "pnpm -s build"
+      }
+    ],
+    "integration": [
+      {
+        "name": "test:int",
+        "run": "pnpm -s test:int"
+      }
+    ],
+    "e2e": {
+      "command": "node --test --test-concurrency=1 --test-timeout=300000 --test-force-exit e2e/{file}.e2e.ts",
+      "files": ["account", "accounts", "asks", "breached", "campaignSettings", "campaigns", "composing", "copies", "covers", "deleteAccount", "duplicate", "editor", "email", "emailInvites", "feet", "forcedColors", "images", "invites", "layout", "links", "live", "look", "members", "menus", "middleLine", "pages", "preview", "reveals", "seats", "secrets", "sharing", "shell", "signUpInvites", "sso", "taps", "trash", "trueValues", "turnstile", "twoTabs", "whoKnows"],
+      "timeoutSec": 1500
+    },
+    "keepAwake": false
+  },
+  "tests": {
+    "pattern": "(^|/)e2e/|\\.(test|itest|e2e)\\.tsx?$"
+  },
+  "mutation": {
+    "required": true,
+    "command": "case {file} in *.e2e.ts) node_modules/.bin/vite build >&2 || exit 1;; esac; node --test {file}",
+    "link": ["node_modules"]
+  },
+  "push": {
+    "branches": ["ci/*"],
+    "public": true
+  },
+  "ci": {
+    "workflow": "CI",
+    "pollSec": 60,
+    "timeoutMin": 90
+  },
+  "deploy": {
+    "runBy": "agent",
+    "command": "jj bookmark set main -r {tip} && jj git push --remote origin --bookmark main",
+    "requiredChecks": []
+  },
+  "docs": {
+    "featureList": "FEATURES.md",
+    "behaviorPaths": ["client/**", "server/**", "shared/**"],
+    "separateCommit": false
+  },
+  "signoffs": {
+    "build": ["scope", "quality-pass"]
+  },
+  "notify": {
+    "command": ["agent-notify", "{message}"]
+  }
+}

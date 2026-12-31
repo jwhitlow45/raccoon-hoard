@@ -25,3 +25,7 @@ test-results/
 # partway.
 .core-sync-*/
 .core-old-*/
+
+# The delivery pipeline's private values and paths. What it shares is in the
+# committed pipeline.config.json.
+/pipeline.local.json
