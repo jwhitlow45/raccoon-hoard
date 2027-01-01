@@ -190,6 +190,16 @@ function atRules(doc: ProseMirrorNode, from: number | Selection, to = Number(fro
   return { plugin, view, said, press };
 }
 
+/** An event of the browser's over what is selected: whether the rules took it, whether the browser still does what it does, and what they said. `more` is what else the view holds. */
+function fire(type: "beforeinput" | "cut" | "keypress", event: object, doc: ProseMirrorNode, from: number | Selection, to?: number, { editable = true, ...more }: { editable?: boolean; composing?: boolean; someProp?: unknown } = {}) {
+  const { plugin, view, said } = atRules(doc, from, to, editable);
+  Object.assign(view, { composing: false, ...more });
+  let prevented = false;
+  const taken = plugin.props.handleDOMEvents![type]!.call(plugin, view, { cancelable: true, preventDefault: () => (prevented = true), ...event } as never);
+  return [taken, prevented, said];
+}
+const [REFUSED, LEFT] = [[true, true, [SECRET_WORDS.acrossEdge]], [false, false, []]];
+
 test("Backspace at a secret's first place and Delete at its last do nothing, and a line says why", () => {
   const { acrossEdge } = SECRET_WORDS;
   const [taken, left] = [[true, [acrossEdge]], [false, []]];
@@ -237,12 +247,9 @@ test("at the page's very start and end, where no block holds the cursor, the key
   for (const [what, content] of Object.entries(pages)) {
     const doc = editorSchema.nodeFromJSON({ type: "doc", content });
     for (const pos of [0, doc.content.size]) {
-      const { plugin, view, press } = atRules(doc, new GapCursor(doc.resolve(pos)));
-      for (const key of ["Backspace", "Delete"]) assert.deepEqual(press(key), [false, []], `${key} at ${pos}, ${what}`);
-      for (const inputType of ["deleteContentBackward", "deleteContentForward"]) {
-        const event = { inputType, cancelable: true, preventDefault: () => assert.fail("the rules take it") } as unknown as InputEvent;
-        assert.equal(plugin.props.handleDOMEvents!.beforeinput!.call(plugin, view, event), false, `${inputType} at ${pos}, ${what}`);
-      }
+      const cursor = new GapCursor(doc.resolve(pos));
+      for (const key of ["Backspace", "Delete"]) assert.deepEqual(atRules(doc, cursor).press(key), [false, []], `${key} at ${pos}, ${what}`);
+      for (const inputType of ["deleteContentBackward", "deleteContentForward"]) assert.deepEqual(fire("beforeinput", { inputType }, doc, cursor), LEFT, `${inputType} at ${pos}, ${what}`);
     }
   }
 });
@@ -265,13 +272,11 @@ test("what a phone's keyboard deletes at a secret's first or last place is a key
   };
   Object.defineProperty(globalThis, "KeyboardEvent", { value: made, configurable: true });
   t.after(() => void Reflect.deleteProperty(globalThis, "KeyboardEvent"));
-  const input = (inputType: string, pos: number, { cancelable = true, composing = false, editable = true } = {}) => {
-    const { plugin, view } = atRules(page, pos, pos, editable);
+  const input = (inputType: string, pos: number, { cancelable = true, ...more } = {}) => {
     const keys: string[] = [];
-    Object.assign(view, { composing, someProp: (_name: string, run: (press: unknown) => unknown) => run((_view: unknown, event: KeyboardEvent) => keys.push(`${event.type} ${event.key}`)) });
-    let prevented = false;
-    const taken = plugin.props.handleDOMEvents!.beforeinput!.call(plugin, view, { inputType, cancelable, preventDefault: () => (prevented = true) } as unknown as InputEvent);
-    assert.equal(prevented, taken, "the browser does it where the editor has no key for it");
+    const someProp = (_name: string, run: (press: unknown) => unknown) => run((_view: unknown, event: KeyboardEvent) => keys.push(`${event.type} ${event.key}`));
+    const done = fire("beforeinput", { inputType, cancelable }, page, pos, pos, { someProp, ...more });
+    assert.deepEqual(done, [keys.length > 0, keys.length > 0, []], "the browser does it where the editor has no key for it");
     return keys;
   };
   const [first, last] = [at("Vault"), at("Coin") + 4];
@@ -290,51 +295,34 @@ test("what a phone's keyboard deletes at a secret's first or last place is a key
 });
 
 test("a cut over a secret's edge leaves the clipboard as it was, and any other is ProseMirror's to do", () => {
-  const cut = (from: number, to: number, editable = true) => {
-    const { plugin, view, said } = atRules(page, from, to, editable);
-    let prevented = false;
-    const event = { preventDefault: () => (prevented = true) } as unknown as ClipboardEvent;
-    return [plugin.props.handleDOMEvents!.cut!.call(plugin, view, event), prevented, said];
-  };
-  const left = [false, false, []];
-  assert.deepEqual(cut(at("Mill") + 1, at("Vault") + 2), [true, true, [SECRET_WORDS.acrossEdge]]);
-  assert.deepEqual(cut(at("Coin") + 1, at("Key") + 2), [true, true, [SECRET_WORDS.acrossEdge]]);
-  assert.deepEqual(cut(at("Vault") + 1, at("Coin") + 2), left, "within a secret");
-  assert.deepEqual(cut(at("Harbor") + 1, at("Ferry") + 2), left, "over whole secrets, which stay by a rule of their own");
-  assert.deepEqual(cut(at("Mill"), at("Mill")), left, "a cursor");
-  assert.deepEqual(cut(at("Mill") + 1, at("Vault") + 2, false), left, "on a page that only reads");
+  const cut = (from: number, to: number, more = {}) => fire("cut", {}, page, from, to, more);
+  assert.deepEqual(cut(at("Mill") + 1, at("Vault") + 2), REFUSED);
+  assert.deepEqual(cut(at("Coin") + 1, at("Key") + 2), REFUSED);
+  assert.deepEqual(cut(at("Vault") + 1, at("Coin") + 2), LEFT, "within a secret");
+  assert.deepEqual(cut(at("Harbor") + 1, at("Ferry") + 2), LEFT, "over whole secrets, which stay by a rule of their own");
+  assert.deepEqual(cut(at("Mill"), at("Mill")), LEFT, "a cursor");
+  assert.deepEqual(cut(at("Mill") + 1, at("Vault") + 2, { editable: false }), LEFT, "on a page that only reads");
 });
 
 test("what a browser does by itself over a secret's edge is refused before it does it, so what is selected stays selected", () => {
-  const input = (inputType: string, from: number, to: number, { cancelable = true, composing = false, editable = true } = {}) => {
-    const { plugin, view, said } = atRules(page, from, to, editable);
-    Object.assign(view, { composing });
-    let prevented = false;
-    return [plugin.props.handleDOMEvents!.beforeinput!.call(plugin, view, { inputType, cancelable, preventDefault: () => (prevented = true) } as unknown as InputEvent), prevented, said];
-  };
-  const left = [false, false, []];
+  const input = (inputType: string, from: number, to: number, { cancelable = true, ...more } = {}) => fire("beforeinput", { inputType, cancelable }, page, from, to, more);
   const over = [at("Mill") + 1, at("Vault") + 2] as const;
   for (const kind of ["deleteContentBackward", "deleteContentForward", "deleteContent", "deleteByCut", "insertText", "insertParagraph", "insertLineBreak"]) {
-    assert.deepEqual(input(kind, ...over), [true, true, [SECRET_WORDS.acrossEdge]], kind);
-    assert.deepEqual(input(kind, at("Vault") + 1, at("Coin") + 2), left, `${kind}, within a secret`);
-    for (const why of [{ cancelable: false }, { composing: true }, { editable: false }]) assert.deepEqual(input(kind, ...over, why), left, `${kind}, ${JSON.stringify(why)}`);
+    assert.deepEqual(input(kind, ...over), REFUSED, kind);
+    assert.deepEqual(input(kind, at("Vault") + 1, at("Coin") + 2), LEFT, `${kind}, within a secret`);
+    for (const why of [{ cancelable: false }, { composing: true }, { editable: false }]) assert.deepEqual(input(kind, ...over, why), LEFT, `${kind}, ${JSON.stringify(why)}`);
   }
   // None of these takes what is selected away.
-  for (const kind of ["formatBold", "historyUndo", "insertFromDrop", "insertReplacementText"]) assert.deepEqual(input(kind, ...over), left, kind);
+  for (const kind of ["formatBold", "historyUndo", "insertFromDrop", "insertReplacementText"]) assert.deepEqual(input(kind, ...over), LEFT, kind);
 });
 
 test("Enter over a secret's edge says why where ProseMirror asks no rule, as on Android", () => {
-  const entered = (from: number, to: number, { key = "Enter", editable = true } = {}) => {
-    const { plugin, view, said } = atRules(page, from, to, editable);
-    let prevented = false;
-    return [plugin.props.handleDOMEvents!.keypress!.call(plugin, view, { key, preventDefault: () => (prevented = true) } as unknown as KeyboardEvent), prevented, said];
-  };
+  const entered = (from: number, to: number, { key = "Enter", ...more }: { key?: string; editable?: boolean } = {}) => fire("keypress", { key }, page, from, to, more);
   const over = [at("Mill") + 1, at("Vault") + 2] as const;
-  const left = [false, false, []];
-  assert.deepEqual(entered(...over), [true, true, [SECRET_WORDS.acrossEdge]]);
-  assert.deepEqual(entered(...over, { key: "x" }), left, "a letter goes the way of every step");
-  assert.deepEqual(entered(...over, { editable: false }), left);
-  assert.deepEqual(entered(at("Vault") + 1, at("Coin") + 2), left);
+  assert.deepEqual(entered(...over), REFUSED);
+  assert.deepEqual(entered(...over, { key: "x" }), LEFT, "a letter goes the way of every step");
+  assert.deepEqual(entered(...over, { editable: false }), LEFT);
+  assert.deepEqual(entered(at("Vault") + 1, at("Coin") + 2), LEFT);
 });
 
 test("a drag of text over a secret's edge drops nothing and says why, moved or copied, and a copy of a whole secret or of words in one says nothing", () => {
