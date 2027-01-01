@@ -14,9 +14,14 @@ import { onSessionsEnded, type SessionStore } from "../auth/sessions.ts";
 import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { Config } from "../config.ts";
 import type { PageDeps } from "../pages/pages.ts";
-import { RateGate, ReceivedAcross, type Clock } from "./budgets.ts";
+import { Allowances, RateGate, ReceivedAcross, type Clock } from "./budgets.ts";
+import { APPLY_CPU_MS } from "./conflicts.ts";
+import { planCorrections } from "./corrections.ts";
 import type { HttpConnections } from "./connections.ts";
 import { cut, deliver, LatestAnswer, ping, pong, SendBuffers, shut, type SendLimits } from "./deliver.ts";
+import { EditDoor } from "./door.ts";
+import { JoinBytes, listsPast } from "./editFrames.ts";
+import { LiveEdits } from "./edits.ts";
 import { Executors, WaitingInput, type ExecutorLimits } from "./executor.ts";
 import { HoldCapacity, Holds, type HoldLimits } from "./holds.ts";
 import { LivePages, readAccess, type Opening, type PageSocket, type Subscription } from "./pages.ts";
@@ -90,6 +95,9 @@ export type LiveOptions = {
   rooms?: { leftMs?: number; idleMs?: number; draw?: () => number };
   /** A socket's bound on received bytes, its floor of them and the cap above the floors across the server. */
   received?: { socket?: number; floor?: number; cap?: number };
+  /** Each account's allowance of thread time for its edits, and the edit's clock, in milliseconds. */
+  allowance?: { ms?: number; perSecondMs?: number };
+  editClockMs?: number;
 };
 
 /** `pages` is the page routes' own budget, limits and disk, which a room's store meets as a save does (section 5.8). */
@@ -172,6 +180,10 @@ export type Live = {
   readonly holds: Holds;
   readonly settler: Settler;
   readonly received: ReceivedAcross;
+  readonly door: EditDoor;
+  readonly edits: LiveEdits;
+  readonly allowances: Allowances;
+  readonly joins: JoinBytes;
 };
 
 const lives = new WeakMap<FastifyInstance, Live>();
@@ -284,7 +296,9 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
       loaded: (room) => pages.loaded(room),
     },
   });
+  const door = new EditDoor({ rooms, log: app.log, ...(opts.editClockMs === undefined ? {} : { clockMs: opts.editClockMs }) });
   const pages = new LivePages({
+    door,
     read: readAccess(pool),
     followed: (campaign, page) => holds.followed(campaign, page),
     executors,
@@ -317,7 +331,39 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     live: (campaign, page) => pages.live(campaign, page),
     storeRoom: (campaign, page, unless) => rooms.storeNow(campaign, page, unless),
   });
-  const live: Live = { registry, buffers, sockets, connections, executors, pages, rooms, rechecks: checks, holds, settler, received: across };
+  const allowances = new Allowances(now, opts.allowance);
+  const joins = new JoinBytes();
+  const edits = new LiveEdits({
+    rooms,
+    door,
+    pages,
+    socketsOf: (campaign) => checks.socketsOf(campaign),
+    // Each edit's corrections, read under its sender's scope as a save reads them, with the time of its task.
+    plan: (ask) =>
+      withScope(
+        pool,
+        { account: ask.account, campaign: ask.campaign },
+        async (tx) => {
+          const plans = await planCorrections(tx, ask.campaign, ask.page, ask.owner, ask.changed, ask.links, ask.handles, APPLY_CPU_MS);
+          if (plans === "invalid") return "invalid";
+          const { rows } = await tx.query<{ at: string }>("select clock_timestamp()::text as at");
+          return { plans, at: rows[0]!.at };
+        },
+        { readsOnly: true },
+      ),
+    allowances,
+    joins,
+    buffers,
+    log: app.log,
+    close: (s, code, reason) => shut(s, code, reason, graceMs),
+    abuse: (s, rate) => {
+      if (s.closing) return;
+      app.log.warn({ campaignId: s.campaign, accountId: s.account, socketId: s.id, rate }, "socket abuse");
+      cut(s, CLOSE.abuse);
+    },
+    now,
+  });
+  const live: Live = { registry, buffers, sockets, connections, executors, pages, rooms, rechecks: checks, holds, settler, received: across, door, edits, allowances, joins };
   lives.set(app, live);
 
   // A session's end closes its sockets right after its commit (D-261222-14).
@@ -590,6 +636,8 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         } catch {
           return violation("not json");
         }
+        // Each list a frame names is counted before the schema reads it.
+        if (listsPast(json)) return violation("past a list's bound");
         const parsed = ClientMessage.safeParse(json);
         if (!parsed.success) return violation("not a message");
         const msg = parsed.data;
@@ -603,6 +651,11 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
           return;
         }
         if (!s.helloed) return violation("before hello");
+        // An edit meets the edit rates, and every other message the rate of `open`, `close` and `ping`.
+        if (msg.t === "edit") {
+          edits.receive(s, msg, Buffer.byteLength(text));
+          return;
+        }
         const other = s.other.accept(now());
         if (other === "abuse") return abuse("other");
         if (other === "drop") return;
@@ -616,7 +669,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         if (msg.t === "open") {
           if (msg.have && !Object.values(msg.have).every((h) => isStateVector(h.sv))) return violation("not a state vector");
           // A preview is a DM's alone: anyone else's reads as a page they may not read.
-          pages.open(s, msg.page, msg.preview ?? null, msg.o, bytes, msg.have);
+          pages.open(s, msg.page, msg.preview ?? null, msg.o, bytes, msg.have, msg.stream ?? null);
           return;
         }
         pages.close(s, msg.page, bytes);
@@ -646,11 +699,12 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
       sockets.delete(s);
       checks.detach(s);
       pages.detach(s);
+      const accepted = edits.detach(s);
       s.clearTimers();
       buffers.settle(s);
       registry.release(seat);
       seat.onEnded = null;
-      log.info({ ...ids(), code, closedWith: s.closedWith, pages: s.mostPages, edits: 0 }, "socket closed");
+      log.info({ ...ids(), code, closedWith: s.closedWith, pages: s.mostPages, edits: accepted }, "socket closed");
     });
 
     const later = (ms: number, fn: () => void) => {

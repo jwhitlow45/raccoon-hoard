@@ -51,6 +51,8 @@ export const MESSAGE_CLASSES = {
   closed: "subscription",
   stored: "subscription",
   unstored: "subscription",
+  accepted: "subscription",
+  refused: "subscription",
 } as const satisfies Record<
   ServerMessage["t"],
   MessageClass
@@ -273,7 +275,9 @@ export function deliverPage(o: Subscriber, msg: SubscriptionMessage, buffers: Se
       msg.t === "opened"
         ? msg.secrets.map((x) => x.id)
         : msg.t === "update"
-          ? [...(msg.parts ?? []).flatMap((x) => (x.doc === "body" ? [] : [x.doc])), ...(msg.secrets?.add ?? []).map((x) => x.id), ...(msg.secrets?.order ?? []), ...Object.keys(msg.secrets?.anchors ?? {})]
+          ? [...(msg.parts ?? []).flatMap((x) => (x.doc === "body" ? [] : [x.doc])), ...(msg.secrets?.add ?? []).map((x) => x.id), ...(msg.secrets?.order ?? []), ...Object.keys(msg.secrets?.anchors ?? {}), ...Object.keys(msg.unseen ?? {}).filter((doc) => doc !== "body")]
+          : msg.t === "accepted"
+            ? Object.keys(msg.blocks ?? {}).filter((doc) => doc !== "body")
           : (msg.t === "reset" || msg.t === "unstored") && msg.doc !== "body"
             ? [msg.doc]
             : msg.t === "stored"

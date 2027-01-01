@@ -736,7 +736,9 @@ describe("the message catalog", () => {
       for (const t of ["welcome", "pong", "opened", "closed"]) assert.ok(got.has(t), `${VIEWER_LABELS[v]} received ${t}`);
     }
     const all = new Set([...received.values()].flatMap((s) => [...s]));
-    for (const t of Object.keys(MESSAGE_CLASSES)) assert.ok(all.has(t), `the twins sent ${t} (${MESSAGE_CLASSES[t as keyof typeof MESSAGE_CLASSES]})`);
+    // An edit's answers go to its sender alone, and the twins send no edit: server/live/edits.itest.ts holds them.
+    const answers = new Set(["accepted", "refused"]);
+    for (const t of Object.keys(MESSAGE_CLASSES)) if (!answers.has(t)) assert.ok(all.has(t), `the twins sent ${t} (${MESSAGE_CLASSES[t as keyof typeof MESSAGE_CLASSES]})`);
     for (const t of all) assert.ok(t in MESSAGE_CLASSES, `${t} has a class`);
     // A Player reads the changes a DM makes, and a writer meets a change of mode.
     for (const v of ["bree", "corin", "vale", "ashAsBree"] as const) assert.ok(received.get(v)?.has("update"), `${VIEWER_LABELS[v]} received update`);

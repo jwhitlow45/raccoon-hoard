@@ -1,5 +1,5 @@
 import { SECRETS_MAX } from "#shared/editor/check.ts";
-import { DOCS_A_PAGE, EDIT_BOUNDS, EDIT_JOINED_MAX, EditMessage, type EditPieceMessage } from "#shared/live/messages.ts";
+import { DOCS_A_PAGE, EDIT_BOUNDS, EDIT_JOINED_MAX, EditMessage, STREAMS_MAX, type EditPieceMessage } from "#shared/live/messages.ts";
 
 /**
  * An edit as the socket reads it (docs/design/m5-coediting.md, sections 5.5 and 5.6, Appendix A): its lists counted
@@ -44,7 +44,7 @@ function arrayPast(value: unknown, max: number): boolean {
 }
 
 /**
- * Whether a parsed frame holds a list past its bound: an edit's `links`, `base`, `own` and `parts`, its secrets' `add`,
+ * Whether a parsed frame holds a list past its bound: an edit's `links`, `base`, `own`, `parts` and `streams`, its secrets' `add`,
  * `delete` and `move` and each one's `order`, a piece's `histories`, and an open's `have`. A value of the wrong kind
  * passes here, and the schema refuses it after.
  */
@@ -54,7 +54,7 @@ export function listsPast(json: unknown): boolean {
   if (msg.t === "open") return keysPast(msg.have, LISTS.docs);
   if (msg.t !== "edit") return false;
   if (keysPast(msg.histories, LISTS.docs) || keysPast(msg.links, LISTS.links) || keysPast(msg.base, LISTS.docs) || keysPast(msg.own, LISTS.docs)) return true;
-  if (arrayPast(msg.parts, LISTS.docs)) return true;
+  if (arrayPast(msg.parts, LISTS.docs) || arrayPast(msg.streams, STREAMS_MAX)) return true;
   const secrets = msg.secrets;
   if (typeof secrets !== "object" || secrets === null) return false;
   const { add, delete: deleted, move } = secrets as Record<string, unknown>;

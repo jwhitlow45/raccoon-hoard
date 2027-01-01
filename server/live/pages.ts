@@ -98,7 +98,22 @@ export type Subscription = {
   sent: Map<string, Sent>;
   /** A digest of the facts last sent, so a document's change that changes them sends them, and one that does not sends nothing. */
   facts: string;
+  /** What the edit's wiring keeps of it, set at its open. */
+  edits?: SubscriptionEdits;
 };
+
+/**
+ * What the edit's wiring keeps of a subscription (section 5.5, D-261225-36): the key the guard knows it by, the stream
+ * its open named, an ID the tab's page object drew for itself, null where it named none, its mode
+ * number, raised by each `mode` and by the first `busy` after one, and the number of its last change of mode, which
+ * tells an edit that crossed a mode change from one that only crossed a `busy`, the seconds that `busy` asked its tab to
+ * wait, the number of the last relay it was sent, 0 after its `opened`, and whether a refusal other than `busy` dropped
+ * its later edits until its tab opens the page again.
+ */
+export type SubscriptionEdits = { readonly key: number; readonly stream: string | null; m: number; modeM: number; retry: number; no: number; dropping: boolean };
+
+/** Each subscription's key, once across the server. */
+let subscriptionKeys = 0;
 
 /** A subscription's count of one document (`Subscription.sent`). */
 export type Sent = { of: HistoryCount | null; changes: number };
@@ -174,6 +189,8 @@ export type LivePagesDeps = {
   log: OverloadLog & { error(fields: Record<string, unknown>, msg: string): void };
   close: (s: PageSocket, code: number, reason: string) => void;
   now: () => number;
+  /** The edit door's guard, which knows each subscription in edit mode from its open or its turn to edit mode until it ends (`EditDoor.meet()`). */
+  door?: { meet(campaign: string, page: string, sub: number, last: number): void; leave(campaign: string, page: string, sub: number): void };
 };
 
 export class LivePages {
@@ -195,6 +212,7 @@ export class LivePages {
     s.waiting.clear();
     s.opening.clear();
     const editing = [...s.pages.values()].filter((sub) => sub.mode === "edit").map((sub) => sub.page);
+    for (const sub of s.pages.values()) this.#left(s, sub);
     s.pages.clear();
     for (const page of editing) this.#editors(s.campaign, page, s);
   }
@@ -205,7 +223,7 @@ export class LivePages {
    * socket holds or is opening replaces it: only the latest open of a page
    * joins.
    */
-  open(s: PageSocket, page: string, preview: string | null, o: number, bytes: number, have: Readonly<Record<string, Have>> = {}): void {
+  open(s: PageSocket, page: string, preview: string | null, o: number, bytes: number, have: Readonly<Record<string, Have>> = {}, stream: string | null = null): void {
     if (!s.pages.has(page) && !s.opening.has(page) && placesTaken(s) >= PAGES_A_SOCKET) {
       this.#closed(s, page, o, "too_many_pages");
       return;
@@ -215,7 +233,7 @@ export class LivePages {
     let opening: Opening | null = null;
     const leave = this.#task(s, bytes, async () => {
       try {
-        await this.#join(s, page, preview, o, have, () => s.opening.get(page) === opening);
+        await this.#join(s, page, preview, o, have, () => s.opening.get(page) === opening, stream);
       } finally {
         if (s.opening.get(page) === opening) s.opening.delete(page);
       }
@@ -239,7 +257,9 @@ export class LivePages {
   close(s: PageSocket, page: string, bytes: number): void {
     s.opening.get(page)?.leave();
     s.opening.delete(page);
-    const editing = s.pages.get(page)?.mode === "edit";
+    const held = s.pages.get(page);
+    const editing = held?.mode === "edit";
+    if (held !== undefined) this.#left(s, held);
     s.pages.delete(page);
     if (editing) this.#editors(s.campaign, page, s);
     this.#task(s, bytes, async () => {});
@@ -272,7 +292,7 @@ export class LivePages {
       const sub = s.pages.get(room.page);
       if (!sub || ![...docs].some((doc) => sub.docs.has(doc))) continue;
       closed++;
-      if (s.opening.has(room.page)) s.pages.delete(room.page);
+      if (s.opening.has(room.page)) this.#gone(s, room.page);
       else this.#lost(s, room.page, sub.o, "busy", BUSY_RETRY_S);
     }
     return closed;
@@ -314,6 +334,9 @@ export class LivePages {
     for (const s of this.#d.socketsOf(room.campaign)) {
       const sub = s.pages.get(room.page);
       if (sub === undefined) continue;
+      // A load starts the room's guard with no records: each subscription in edit mode meets it with every relay it
+      // was sent, which the new room's records never hold.
+      if (sub.mode === "edit" && sub.edits !== undefined) this.#d.door?.meet(room.campaign, room.page, sub.edits.key, sub.edits.no);
       for (const [doc, at] of sub.sent) {
         const held = docOf(room, doc);
         if (held === undefined || sub.docs.get(doc) !== held.history || (at.of !== null && at.of.changes !== at.changes)) continue;
@@ -373,13 +396,18 @@ export class LivePages {
       const held = s.pages.get(page);
       if (!held) continue;
       dropped++;
-      if (s.opening.has(page)) s.pages.delete(page);
+      if (s.opening.has(page)) this.#gone(s, page);
       else this.#lost(s, page, held.o, "busy", BUSY_RETRY_S);
     }
     // The write may have changed the page's JSON, so no later open takes the room as it was. After the ends above, which
     // the unload's own ends of the holders of its unstored documents would otherwise take from this count.
     this.#d.rooms.unload(campaign, page, "unknown");
     return dropped;
+  }
+
+  /** An edit's task, queued as every task of the socket's account is (`#task()`). Answers whether it was queued. */
+  task(s: PageSocket, bytes: number, fn: () => Promise<void>): boolean {
+    return this.#task(s, bytes, fn) !== null;
   }
 
   /**
@@ -436,7 +464,7 @@ export class LivePages {
    * rechecked in the same task, and the open answers `busy`, so its tab opens the page again from the room as the
    * recheck left it (ROOMS-OPUS-2, ROOMS-FABLE-1).
    */
-  async #join(s: PageSocket, page: string, preview: string | null, o: number, have: Readonly<Record<string, Have>>, latest: () => boolean): Promise<void> {
+  async #join(s: PageSocket, page: string, preview: string | null, o: number, have: Readonly<Record<string, Have>>, latest: () => boolean, stream: string | null = null): Promise<void> {
     if (s.closing || s.seat.ended || !latest()) return;
     // Asked before the read: a follow that ends during it leaves `busy`, which a retry corrects, never a stale join.
     const followed = this.#d.followed(s.campaign, page);
@@ -557,15 +585,19 @@ export class LivePages {
     const anchored = body.state !== null;
     const given = secretsOf(room, this.#d.rooms.stored(s.campaign, page), this.#d.rooms.unwritten(s.campaign, page), access);
     const secrets: LiveSecretDoc[] = given.map((x) => ({ id: x.id, ...(anchored ? { anchor: x.anchor } : {}), ...docState(room, stored, x.id, have[x.id], writer) }));
-    const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: secrets.map((x) => x.id), anchors: new Map(), bodyState: anchored, docs: new Map(), sent: new Map(), facts: factsDigest(facts) };
+    const m = ++s.modes;
+    const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: secrets.map((x) => x.id), anchors: new Map(), bodyState: anchored, docs: new Map(), sent: new Map(), facts: factsDigest(facts), edits: { key: ++subscriptionKeys, stream, m, modeM: m, retry: 0, no: 0, dropping: false } };
     if (anchored) for (const x of given) sub.anchors.set(x.id, x.anchor);
     hold(sub, "body", body, room === null ? null : docOf(room, "body"));
     for (const x of secrets) hold(sub, x.id, x, room === null ? null : docOf(room, x.id));
+    const before = s.pages.get(page);
+    if (before !== undefined) this.#left(s, before);
     s.pages.set(page, sub);
     s.mostPages = Math.max(s.mostPages, s.pages.size);
-    const opened: OpenedMessage = { t: "opened", page, o, mode: sub.mode, m: ++s.modes, body, secrets, facts };
+    const opened: OpenedMessage = { t: "opened", page, o, mode: sub.mode, m, body, secrets, facts };
     if (access.rev !== null) opened.rev = access.rev;
     this.#send(s, opened);
+    if (sub.mode === "edit" && room !== null) this.#d.door?.meet(s.campaign, page, sub.edits!.key, 0);
     if (sub.mode === "edit") {
       this.#d.rooms.editors(s.campaign, page, 1);
       this.#unstoredFor(s, sub);
@@ -759,10 +791,17 @@ export class LivePages {
         sub.mode = access.edit ? "edit" : "read";
         sub.why = access.why;
         sub.facts = factsDigest(facts);
-        const msg: ModeMessage = { t: "mode", page: sub.page, mode: sub.mode, m: ++s.modes, facts };
+        const m = ++s.modes;
+        if (sub.edits !== undefined) sub.edits.m = sub.edits.modeM = m;
+        const msg: ModeMessage = { t: "mode", page: sub.page, mode: sub.mode, m, facts };
         if (access.why !== null) msg.why = access.why;
         if (access.rev !== null) msg.rev = access.rev;
         this.#send(s, msg);
+        // A subscription that turns to edit mode meets the guard with every relay it was sent.
+        if (sub.edits !== undefined) {
+          if (sub.mode === "edit") this.#d.door?.meet(campaign, sub.page, sub.edits.key, sub.edits.no);
+          else this.#d.door?.leave(campaign, sub.page, sub.edits.key);
+        }
         if (sub.mode === "edit") toldUnstored.push({ s, sub, only: null });
       }
       const list = givenOf(sub.page, access);
@@ -866,8 +905,20 @@ export class LivePages {
 
   /** Ends a page's subscription. An open of the page still queued keeps its place, and answers for itself. */
   #lost(s: PageSocket, page: string, o: number, why: ClosedWhy, retry?: number): void {
-    s.pages.delete(page);
+    this.#gone(s, page);
     this.#closed(s, page, o, why, retry);
+  }
+
+  /** A subscription ends, with no word. */
+  #gone(s: PageSocket, page: string): void {
+    const sub = s.pages.get(page);
+    if (sub !== undefined) this.#left(s, sub);
+    s.pages.delete(page);
+  }
+
+  /** The guard forgets a subscription that ends. */
+  #left(s: PageSocket, sub: Subscription): void {
+    if (sub.edits !== undefined) this.#d.door?.leave(s.campaign, sub.page, sub.edits.key);
   }
 
   #closed(s: PageSocket, page: string, o: number, why: ClosedWhy, retry?: number): void {

@@ -40,6 +40,33 @@ describe("an open's have", () => {
     assert.ok(frameBytes({ ...msg, have: { ...msg.have, [next[0]]: next[1] } }) > MAX_FRAME_BYTES, "the next would not fit");
   });
 
+  test("counts the stream with the rest of the frame, so a document that would fit only without the stream's bytes is left out", () => {
+    const page = randomUUID();
+    const stream = randomUUID();
+    const history = randomUUID();
+    const entry = (doc: string, sv: string) => JSON.stringify(doc).length + 1 + JSON.stringify({ history, sv }).length + 1;
+    // Documents of full state vectors up to the frame's bound, the stream counted, then one that fills the bytes a
+    // count without the stream would think left.
+    const held: Array<[string, HeldDoc]> = [];
+    let left = MAX_FRAME_BYTES - frameBytes({ t: "open", page, o: 7, stream, have: {} });
+    const full = "A".repeat(STATE_VECTOR_MAX);
+    while (left >= entry(randomUUID(), full) + 64) {
+      const doc = held.length === 0 ? "body" : randomUUID();
+      held.push([doc, { history, sv: full }]);
+      left -= entry(doc, full);
+    }
+    const last = randomUUID();
+    const streamBytes = JSON.stringify({ stream }).length - 1;
+    const sv = "A".repeat(Math.floor((left + streamBytes - entry(last, "")) / 4) * 4);
+    assert.ok(entry(last, sv) > left, "the last document fits only without the stream's bytes");
+    held.push([last, { history, sv }]);
+    const msg = openMessage({ page, o: 7, stream }, held);
+    assert.equal(msg.stream, stream);
+    assert.ok(frameBytes(msg) <= MAX_FRAME_BYTES, `${frameBytes(msg)} bytes`);
+    assert.deepEqual(Object.keys(msg.have ?? {}), held.slice(0, -1).map(([doc]) => doc), "the last one left out, to come whole");
+    assert.ok(ClientMessage.safeParse(msg).success);
+  });
+
   test("names every document of a page whose documents all fit, and leaves out one whose vector passes its own bound while the next still goes", () => {
     const held: Array<[string, HeldDoc]> = [
       ["body", { history: randomUUID(), sv: vectorOf(3) }],
@@ -67,6 +94,12 @@ describe("an edit", () => {
     assert.ok(!EditMessage.safeParse({ ...copy, seen: 1 }).success, "both");
     assert.ok(!EditMessage.safeParse(rest).success, "neither");
     assert.ok(!EditMessage.safeParse({ ...rest, rev: 40, base: { body: snapshot } }).success, "a copy's without own");
+    assert.ok(EditMessage.safeParse({ ...live, own: { body: snapshot } }).success, "a live edit's own beside seen, where its delete set holds more than its person deleted");
+    const streams = Array.from({ length: 8 }, () => randomUUID());
+    assert.ok(EditMessage.safeParse({ ...copy, streams }).success, "a copy's edit names its steps' streams, 8 at most");
+    assert.ok(!EditMessage.safeParse({ ...copy, streams: [...streams, randomUUID()] }).success, "9 streams");
+    assert.ok(!EditMessage.safeParse({ ...copy, streams: [streams[0], streams[0]] }).success, "a stream twice");
+    assert.ok(!EditMessage.safeParse({ ...live, streams: [streams[0]] }).success, "a live edit names none: its open does");
   });
 
   test("may say it was typed, live or a copy's, and never says it was not (ruling 32)", () => {
@@ -111,8 +144,11 @@ describe("an edit", () => {
     assert.ok(!EditPieceMessage.safeParse({ ...piece, slice: "x".repeat(EDIT_SLICE_MAX + 1) }).success);
   });
 
-  test("goes outside the socket's union until part C's last piece, so the socket closes it 4003", () => {
-    assert.ok(!ClientMessage.safeParse(live).success);
+  test("is in the socket's union, whole and in pieces", () => {
+    assert.deepEqual(ClientMessage.parse(live), live);
+    const piece = { t: "edit", page: randomUUID(), n: 4, m: 1, piece: { i: 0, of: 3 }, histories: { body: randomUUID() }, slice: "{" };
+    assert.deepEqual(ClientMessage.parse(piece), piece);
+    assert.ok(!ClientMessage.safeParse({ ...live, piece: piece.piece }).success, "a whole edit with a piece's field");
   });
 });
 
@@ -122,7 +158,7 @@ describe("a refusal", () => {
     const passes: RefusedMessage[] = [
       { t: "refused", page, n: 1, why: "too_big", part: "body" },
       { t: "refused", page, n: 2, why: "gone", doc: "body" },
-      { t: "refused", page, n: 3, why: "busy", retry: 2 },
+      { t: "refused", page, n: 3, why: "busy", retry: 2, m: 5 },
       { t: "refused", page, n: 4, why: "secret_limit", max: 50_000 },
       { t: "refused", page, n: 5, why: "stale", waiting: true },
       { t: "refused", page, n: 6, why: "stale" },

@@ -50,11 +50,19 @@ export const STATE_VECTOR_MAX = 4096;
  * tab holds, so `opened` sends only what it lacks of a document of the
  * same history (docs/design/m5-coediting.md, section 5.3).
  */
+/** The most streams a copy's edit names: past that its tab counts the oldest as another's. */
+export const STREAMS_MAX = 8;
+
+/**
+ * An `open` also names the tab's stream, an ID each of a tab's page objects draws for itself, and a copy's edit the
+ * streams its steps came from, so the guard tells a secret action of the edit's own streams from another's.
+ */
 export const OpenMessage = z.strictObject({
   t: z.literal("open"),
   page: LiveId,
   o: OpenNumber,
   preview: LivePreview.optional(),
+  stream: LiveId.optional(),
   have: z
     .record(LiveDoc, z.strictObject({ history: LiveId, sv: z.string().max(STATE_VECTOR_MAX).base64() }))
     .refine((have) => Object.keys(have).length <= DOCS_A_PAGE)
@@ -75,8 +83,9 @@ export type HeldDoc = { history: string; sv: string };
  * edits with a cap on received bytes across the server, holds every document of an ordinary page, and only a page of
  * many documents many people wrote meets the rule (ROOMS-OPUS-13, D-261225-60).
  */
-export function openMessage(open: { page: string; o: number; preview?: z.infer<typeof LivePreview> }, held: ReadonlyArray<readonly [string, HeldDoc]>): OpenMessage {
-  const base: OpenMessage = { t: "open", page: open.page, o: open.o, ...(open.preview === undefined ? {} : { preview: open.preview }) };
+export function openMessage(open: { page: string; o: number; preview?: z.infer<typeof LivePreview>; stream?: string }, held: ReadonlyArray<readonly [string, HeldDoc]>): OpenMessage {
+  // Every field but `have` is in the frame the count starts from, the stream among them.
+  const base: OpenMessage = { t: "open", page: open.page, o: open.o, ...(open.preview === undefined ? {} : { preview: open.preview }), ...(open.stream === undefined ? {} : { stream: open.stream }) };
   const have: Record<string, HeldDoc> = {};
   const ordered = [...held.filter(([doc]) => doc === "body"), ...held.filter(([doc]) => doc !== "body")];
   let bytes = utf8Bytes(JSON.stringify({ ...base, have: {} }));
@@ -171,8 +180,10 @@ export const EditSecrets = z
  * them (EDIT-OPUS-50), each an encoded Yjs snapshot, the
  * second's state vector naming each client those changes wrote, the only
  * clients whose structs the guard counts as the copy's own (EDIT-OPUS-32).
- * Each part of a copy's edit has its `base` and its `own`, or the edit
- * door answers it `invalid`. Its parts hold only what the room lacks. `typed`, on either, says no change in it
+ * Each part of a copy's edit has its `base` and its `own`, and a copy's
+ * `delete` of a secret the page holds comes with that secret's part, or
+ * the edit door answers it `invalid`. A copy's edit names in `streams` the streams
+ * its steps came from, each once, at most 8. Its parts hold only what the room lacks. `typed`, on either, says no change in it
  * came from a paste, a drop, undo, redo, **Keep my version** or device
  * text without the flag, and each put at most one word into Yjs, a run
  * with no white space of at most 40 letters, or 10 in a script written
@@ -180,11 +191,8 @@ export const EditSecrets = z
  * (D-261225-37). Such an edit leaves the guard's mark where it is. It is
  * never `false`: an edit without it counts as one that may bring words
  * back, and a device copy keeps the flag of each change beside `base` and
- * `own`. The socket
- * takes it with part C's last piece: until then `edit` is outside the
- * union and closes `4003`. With that piece a live edit carries `own` too
- * when its delete set holds more than the person deleted, and the refusal
- * of `own` beside `seen` below changes with it (D-261225-49).
+ * `own`. A live edit carries `own` too when its delete set holds more
+ * than the person deleted (D-261225-49).
  */
 export const EditMessage = z
   .strictObject({
@@ -196,12 +204,14 @@ export const EditMessage = z
     rev: Count.optional(),
     base: z.record(LiveDoc, YBytes).optional(),
     own: z.record(LiveDoc, YBytes).optional(),
+    streams: z.array(LiveId).max(STREAMS_MAX).optional(),
     typed: z.literal(true).optional(),
     parts: z.array(EditPart).max(DOCS_A_PAGE),
     links: z.record(LiveId, LiveId).optional(),
     secrets: EditSecrets.optional(),
   })
-  .refine((e) => (e.seen === undefined ? e.rev !== undefined && e.base !== undefined && e.own !== undefined : e.rev === undefined && e.base === undefined && e.own === undefined), "seen, or rev with base and own")
+  .refine((e) => (e.seen === undefined ? e.rev !== undefined && e.base !== undefined && e.own !== undefined : e.rev === undefined && e.base === undefined && e.streams === undefined), "seen, or rev with base and own")
+  .refine((e) => e.streams === undefined || new Set(e.streams).size === e.streams.length, "each stream once")
   .refine((e) => new Set(e.parts.map((p) => p.doc)).size === e.parts.length, "one part a document")
   .refine((e) => e.links === undefined || Object.keys(e.links).length <= EDIT_BOUNDS.links, "at most 500 links")
   .refine((e) => Object.keys(e.base ?? {}).length <= DOCS_A_PAGE && Object.keys(e.own ?? {}).length <= DOCS_A_PAGE, "one base and own a document");
@@ -232,7 +242,8 @@ export const EditPieceMessage = z
 
 export type EditPieceMessage = z.infer<typeof EditPieceMessage>;
 
-export const ClientMessage = z.discriminatedUnion("t", [HelloMessage, PingMessage, OpenMessage, CloseMessage]);
+/** What a client sends: an edit whole or in pieces, whose `t` is the same, beside the socket's and the pages' own. */
+export const ClientMessage = z.union([z.discriminatedUnion("t", [HelloMessage, PingMessage, OpenMessage, CloseMessage]), EditPieceMessage, EditMessage]);
 export type ClientMessage = z.infer<typeof ClientMessage>;
 
 /** The socket's answer to `hello`: the version, the member's account ID, display name and color, one of 8 by account ID. */
@@ -300,12 +311,21 @@ export type UpdatePart = { doc: string; update: string };
  * anchors leaves out, since no access changed. One that follows a `reset`
  * carries them where the document's change moved them (ROOMS-ASTRA-02).
  * It has no `no` and no record.
+ *
+ * A relay of an edit also names, in `unseen`, per document, what the
+ * edit's apply deleted of words the room held beyond its sender's own
+ * deletions, an encoded snapshot of a delete set, only the documents with
+ * a range that this subscription reads (D-261225-49). To its sender alone
+ * it names, in `edits`, the numbers of the edits it came from, and nobody
+ * else's relay names any.
  */
 export type UpdateMessage = {
   t: "update";
   page: string;
   no?: number;
   parts?: UpdatePart[];
+  unseen?: Record<string, string>;
+  edits?: number[];
   secrets?: { add?: LiveSecretDoc[]; remove?: string[]; order: string[]; anchors?: Record<string, string> };
   facts?: LiveFacts;
   rev?: number;
@@ -360,10 +380,13 @@ export type ClosedMessage = { t: "closed"; page: string; o: number; why: ClosedW
  * names held changes no store took as it was applied, as for an edit that
  * changed nothing the room did not hold already, a copy sent again after
  * a reconnect: no `stored` would name its number, so the tab takes it as
- * stored at once. With `refused` it goes out with part C's last piece,
- * which puts `edit` in the socket's union too.
+ * stored at once. It goes after the sender's own relay of the edit, and
+ * any `stored` of it after both. For a copy's edit, `blocks` gives, per
+ * document its sender reads, the lines the words `unseen` names stood
+ * in, as the editor's JSON from the room's document before the apply
+ * (D-261225-49).
  */
-export type AcceptedMessage = { t: "accepted"; page: string; n: number; stored?: true };
+export type AcceptedMessage = { t: "accepted"; page: string; n: number; stored?: true; blocks?: Record<string, unknown[]> };
 
 /** The bound a `too_big` refusal names (Appendix B). */
 export type RefusedPart = "body" | "secret" | "document" | "history";
@@ -384,7 +407,10 @@ export type EditRefusal = "invalid" | "too_big" | "too_many_secrets" | "stale" |
  * secret an edit's `add` names, nothing of that edit applied, which the
  * tab reads as the secret's removal (D-261222-15). `max` comes with
  * `secret_limit`, the campaign's cap on secrets, as a save's `409` has it.
- * `retry` comes with `busy`, in seconds. `waiting` comes only with a
+ * `retry` comes with `busy`, in seconds, and `m`, the subscription's mode
+ * number from then on: every later edit under an older one answers `busy`
+ * too, so none overtakes an edit told to wait, and the tab sends again
+ * what waits, oldest first, under `m`. `waiting` comes only with a
  * `stale` of the waiting kind, a structure or deletion waiting on another
  * or a relay above `seen` whose record is gone, after which the tab keeps
  * its documents and stamps, opens the page again and sends its changes
@@ -393,7 +419,7 @@ export type EditRefusal = "invalid" | "too_big" | "too_many_secrets" | "stale" |
 export type RefusedMessage = { t: "refused"; page: string; n: number } & (
   | { why: "too_big"; part: RefusedPart }
   | { why: "gone"; doc: string }
-  | { why: "busy"; retry: number }
+  | { why: "busy"; retry: number; m: number }
   | { why: "secret_limit"; max: number }
   | { why: "stale"; waiting?: true }
   | { why: Exclude<EditRefusal, "too_big" | "gone" | "busy" | "secret_limit" | "stale"> }
@@ -418,8 +444,8 @@ export type UnstoredWhy = "page_space" | "storage_full";
 /** A document's store refused, sent to each edit-mode subscription holding it until its `stored`. */
 export type UnstoredMessage = { t: "unstored"; page: string; doc: string; why: UnstoredWhy };
 
-/** What the server sends today. `facts`, `accepted` and `refused` join with part C's last piece. */
-export type ServerMessage = WelcomeMessage | PongMessage | OpenedMessage | UpdateMessage | ModeMessage | ResetMessage | ClosedMessage | StoredMessage | UnstoredMessage;
+/** What the server sends. `facts` joins with the stores that change a page's links and images for its readers. */
+export type ServerMessage = WelcomeMessage | PongMessage | OpenedMessage | UpdateMessage | ModeMessage | ResetMessage | ClosedMessage | StoredMessage | UnstoredMessage | AcceptedMessage | RefusedMessage;
 
 /**
  * How the client reads a server message: the types it knows, loosely,

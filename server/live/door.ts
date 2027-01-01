@@ -53,11 +53,14 @@ export type MoveIn = { id: string; anchor: Uint8Array };
 /** A secret an edit adds: placed as a moved one is, with its first state. */
 export type AddIn = MoveIn & { state: Uint8Array };
 
-/** A live edit's `seen` and the last relay number its subscription was sent, with its `own` by document where its delete set holds more than the person deleted (D-261225-49). */
-export type LiveBy = { seen: number; last: number; own: ReadonlyMap<string, Uint8Array> };
+/**
+ * A live edit's `seen` and the last relay number its subscription was sent, with its `own` by document where its delete
+ * set holds more than the person deleted (D-261225-49), and its tab's stream, the one its subscription's open named.
+ */
+export type LiveBy = { seen: number; last: number; own: ReadonlyMap<string, Uint8Array>; stream?: string };
 
-/** A copy's edit's `rev`, and its `base` and `own`, each an encoded snapshot by document. */
-export type CopyBy = { rev: number; base: ReadonlyMap<string, Uint8Array>; own: ReadonlyMap<string, Uint8Array> };
+/** A copy's edit's `rev`, and its `base` and `own`, each an encoded snapshot by document, and the streams its steps came from. */
+export type CopyBy = { rev: number; base: ReadonlyMap<string, Uint8Array>; own: ReadonlyMap<string, Uint8Array>; streams?: readonly string[] };
 
 /** An edit as the door reads it: the message's fields decoded, and who sent it. */
 export type EditIn = {

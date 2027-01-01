@@ -49,7 +49,7 @@ describe("the socket's one way out", () => {
 
   test("every server message has its class", () => {
     for (const [type, cls] of Object.entries(MESSAGE_CLASSES)) assert.ok(["socket", "subscription", "member"].includes(cls), type);
-    assert.deepEqual(Object.keys(MESSAGE_CLASSES).sort(), ["closed", "mode", "opened", "pong", "reset", "stored", "unstored", "update", "welcome"]);
+    assert.deepEqual(Object.keys(MESSAGE_CLASSES).sort(), ["accepted", "closed", "mode", "opened", "pong", "refused", "reset", "stored", "unstored", "update", "welcome"]);
     assert.deepEqual(
       Object.entries(MESSAGE_CLASSES)
         .filter(([, cls]) => cls === "socket")
@@ -58,6 +58,12 @@ describe("the socket's one way out", () => {
       ["pong", "welcome"],
       "every message about a page goes through the access table",
     );
+  });
+
+  test("the edit's wiring holds no Yjs document or type: it reaches a room's documents through the edit door alone", () => {
+    const wiring = readFileSync(path.join(SERVER, "live", "edits.ts"), "utf8");
+    assert.doesNotMatch(wiring, /from "yjs"/);
+    assert.doesNotMatch(wiring, /\.ydoc\b/);
   });
 
   test("the socket compresses nothing, so no frame's size tells what a reader's own text sits beside", () => {
