@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, indexIn } from "../pages/secrets.ts";
-import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
 
 /*
@@ -92,41 +91,25 @@ export function jsonBytesOf(json: BodyJson): number {
   return Buffer.byteLength(JSON.stringify(json));
 }
 
-/** A document built again from its own JSON: its document, new history, state, its JSON, and the bytes of the state it was built from. */
-export type Compacted = { ydoc: Y.Doc; history: string; state: Uint8Array; json: BodyJson; from: number };
-
 /**
- * A document past its bound by the count, read exactly: built again when
- * that read finds it past too, and its exact count otherwise, as when the
- * bytes its changes emitted overstate what the state grew by. Null for
- * a document that does not convert, which a room never holds: its store
- * would refuse it too. The build's client comes from `draw`, so a reader
- * learns nothing from its number (D-261222-152). The document itself is
- * left as it is.
+ * A document's exact read: its count with its history begun at `build`, and its JSON. Null for a document that does
+ * not convert, which a room never holds: its store would refuse it too.
  */
-export function compaction(ydoc: Y.Doc, count: HistoryRead, draw: () => number): { compacted: Compacted } | { count: HistoryRead } | null {
+export function exactCount(ydoc: Y.Doc, build: number): { count: HistoryRead; json: BodyJson } | null {
   const converted = convertPart({ ydoc, fragment: ydoc.getXmlFragment(BODY_FRAGMENT) }, null);
   if (converted === null) return null;
-  const exact: HistoryRead = { build: count.build, json: jsonBytesOf(converted.json), bytes: Y.encodeStateAsUpdate(ydoc).length };
-  if (!pastBound(ydoc, exact)) return { count: exact };
-  return { compacted: built(converted.json, draw, exact.bytes) };
+  return { count: { build, json: jsonBytesOf(converted.json), bytes: Y.encodeStateAsUpdate(ydoc).length }, json: converted.json };
 }
 
-/** A document built from `json` under a new history, in place of one of `from` bytes. */
-function built(json: BodyJson, draw: () => number, from: number): Compacted {
-  const ydoc = buildDocument(json, draw());
-  return { ydoc, history: randomUUID(), state: Y.encodeStateAsUpdate(ydoc), json, from };
-}
+/** A document built from its JSON under a new history. */
+export type Compacted = { ydoc: Y.Doc; history: string };
 
-/** A document's exact count with its history begun at `build`, or null for one that does not convert. */
-export function exactCount(ydoc: Y.Doc, build: number): HistoryRead | null {
-  const converted = convertPart({ ydoc, fragment: ydoc.getXmlFragment(BODY_FRAGMENT) }, null);
-  return converted === null ? null : historyCount(ydoc, build, converted.json);
-}
-
-/** A document's exact count with its history begun at `build`, read once the document converts, as at a room's load. */
-export function historyCount(ydoc: Y.Doc, build: number, json: BodyJson): HistoryRead {
-  return { build, json: jsonBytesOf(json), bytes: Y.encodeStateAsUpdate(ydoc).length };
+/**
+ * A document built from `json` under a new history and a client from `draw`, so a reader learns nothing from its
+ * number (D-261222-152): a compaction's build, and a load's of a document it cannot take as stored.
+ */
+export function buildAgain(json: BodyJson, draw: () => number): Compacted {
+  return { ydoc: buildDocument(json, draw()), history: randomUUID() };
 }
 
 /**

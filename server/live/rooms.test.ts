@@ -1553,6 +1553,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     const build = t.r.counted(rm, "body")!.build;
     grow(old, 2 * build + 128);
     const json = jsonOf(old);
+    const grown = Y.encodeStateAsUpdate(old).length;
     t.r.accepted(rm, edit(1, ["body"]));
     await until("the store", () => t.told.length >= 2);
     const ask = t.asks[0]!;
@@ -1571,8 +1572,8 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     assert.deepEqual(t.told, [["compacted", [["body", "h1"]]], ["stored", 2, ["body"]]], "the holders hear the new history before the store");
     assert.deepEqual(t.r.counted(rm, "body"), { build: structsOf(c.ydoc), json: 100, bytes: Y.encodeStateAsUpdate(c.ydoc).length });
     assert.deepEqual([...t.r.overBound(rm)], []);
-    assert.deepEqual(t.infos, [["document compacted", { campaignId: CAMPAIGN, pageId: PAGE, doc: "body", from: c.from, to: Y.encodeStateAsUpdate(c.ydoc).length }]]);
-    assert.ok(c.from > Y.encodeStateAsUpdate(c.ydoc).length, "from the grown state's bytes");
+    assert.deepEqual(t.infos, [["document compacted", { campaignId: CAMPAIGN, pageId: PAGE, doc: "body", from: grown, to: Y.encodeStateAsUpdate(c.ydoc).length }]]);
+    assert.ok(grown > Y.encodeStateAsUpdate(c.ydoc).length, "from the grown state's bytes");
     await t.r.stop();
   });
 

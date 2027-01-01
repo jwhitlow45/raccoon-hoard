@@ -6,7 +6,7 @@ import { liveDoc } from "#shared/live/liveDoc.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
-import { byteBound, compactedAnchors, compaction, jsonBytesOf, pastBound, structBound, structsOf, type HistoryRead } from "./compact.ts";
+import { buildAgain, byteBound, compactedAnchors, exactCount, jsonBytesOf, pastBound, structBound, structsOf, type HistoryRead } from "./compact.ts";
 
 /**
  * Compaction's bound and build (docs/design/m5-coediting.md, section 7,
@@ -129,19 +129,19 @@ describe("a compaction", () => {
       drawn.push(2 ** 28 + 77);
       return 2 ** 28 + 77;
     };
-    const out = compaction(ydoc, { build, json: jsonBytesOf(text), bytes: Y.encodeStateAsUpdate(ydoc).length }, draw);
-    assert.ok(out !== null && "compacted" in out);
-    const c = out.compacted;
-    assert.deepEqual(c.json, text);
+    const read = exactCount(ydoc, build);
+    assert.ok(read !== null && pastBound(ydoc, read.count));
+    const c = buildAgain(read.json, draw);
+    const state = Y.encodeStateAsUpdate(c.ydoc);
+    assert.deepEqual(read.json, text);
     assert.deepEqual(jsonOf(c.ydoc), text);
     assert.ok(documentHolds(c.ydoc, text));
     assert.match(c.history, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    assert.deepEqual(c.state, Y.encodeStateAsUpdate(c.ydoc));
-    assert.equal(structsOf(c.ydoc), structCount(c.state));
+    assert.equal(structsOf(c.ydoc), structCount(state));
     assert.ok(structsOf(c.ydoc) < before / 4, `${structsOf(c.ydoc)} structs from ${before}`);
     assert.deepEqual(drawn, [2 ** 28 + 77]);
-    assert.deepEqual([...new Set(Y.decodeUpdate(c.state).structs.map((s) => s.id.client))], [2 ** 28 + 77]);
-    assert.equal(pastBound(c.ydoc, { build: structsOf(c.ydoc), json: jsonBytesOf(c.json), bytes: c.state.length }), false);
+    assert.deepEqual([...new Set(Y.decodeUpdate(state).structs.map((s) => s.id.client))], [2 ** 28 + 77]);
+    assert.equal(pastBound(c.ydoc, { build: structsOf(c.ydoc), json: jsonBytesOf(read.json), bytes: state.length }), false);
     assert.equal(structsOf(ydoc), before, "the old document is left as it was");
     assert.deepEqual(jsonOf(ydoc), text);
     ydoc.destroy();
@@ -154,34 +154,31 @@ describe("a compaction", () => {
     const state = Y.encodeStateAsUpdate(ydoc);
     const exact = jsonBytesOf(jsonOf(ydoc));
     assert.ok(state.length > byteBound(exact) || structsOf(ydoc) > structBound(structsOf(ydoc)), "the typed history passes 4 times its JSON plus 16 KiB");
-    const out = compaction(ydoc, { build: structsOf(ydoc), json: exact, bytes: state.length }, () => 2 ** 28 + 5);
-    assert.ok(out !== null && "compacted" in out);
-    assert.ok(out.compacted.state.length < state.length / 4);
+    const read = exactCount(ydoc, structsOf(ydoc));
+    assert.ok(read !== null && pastBound(ydoc, read.count));
+    const c = buildAgain(read.json, () => 2 ** 28 + 5);
+    assert.ok(Y.encodeStateAsUpdate(c.ydoc).length < state.length / 4);
     ydoc.destroy();
-    out.compacted.ydoc.destroy();
+    c.ydoc.destroy();
   });
 
-  test("builds nothing for a document its count finds past only by the bytes its edits' takes emitted, and gives its exact count", () => {
+  test("reads exactly a document its count finds past only by the bytes its changes emitted, under its bound by that read", () => {
     const json = docOf("Harbor lights", "The tide");
     const ydoc = typedHistory(json, 50, 7);
     const structs = structsOf(ydoc);
     const exact = { build: structs, json: jsonBytesOf(jsonOf(ydoc)), bytes: Y.encodeStateAsUpdate(ydoc).length };
     const counted = { ...exact, json: 10, bytes: byteBound(10) + 1 };
     assert.equal(pastBound(ydoc, counted), true);
-    let draws = 0;
-    const out = compaction(ydoc, counted, () => {
-      draws++;
-      return 2 ** 28;
-    });
-    assert.deepEqual(out, { count: exact });
-    assert.equal(draws, 0, "no build");
+    const read = exactCount(ydoc, counted.build);
+    assert.deepEqual(read?.count, exact);
+    assert.equal(pastBound(ydoc, read!.count), false, "nothing to build");
     ydoc.destroy();
   });
 
-  test("answers null for a document that does not convert, a text at the top level, which a room never holds, and builds nothing", () => {
+  test("reads nothing of a document that does not convert, a text at the top level, which a room never holds", () => {
     const ydoc = liveDoc({ gc: true });
     ydoc.getXmlFragment(BODY_FRAGMENT).insert(0, [new Y.XmlText("loose")]);
-    assert.equal(compaction(ydoc, { build: 0, json: 0, bytes: 1_000_000 }, () => 2 ** 28), null);
+    assert.equal(exactCount(ydoc, 0), null);
     ydoc.destroy();
   });
 });

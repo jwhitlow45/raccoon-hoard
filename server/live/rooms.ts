@@ -1,4 +1,4 @@
-import { randomInt, randomUUID } from "node:crypto";
+import { randomInt } from "node:crypto";
 import type pg from "pg";
 import * as Y from "yjs";
 import { liveDoc } from "#shared/live/liveDoc.ts";
@@ -7,10 +7,10 @@ import { asOneRequest, CheckoutTimeout, CommitOutcomeUnknown } from "../auth/tx.
 import { lockCampaignShared, withScope } from "../campaigns/scope.ts";
 import { PoolBusy } from "../db.ts";
 import { projectDocuments, type StoredDocument } from "../pages/project.ts";
-import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
+import { anchorsIn, BODY_FRAGMENT, documentHolds, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
-import { compactedAnchors, compaction, countHistory, exactCount, jsonBytesOf, pastBound, structsOf, type Compacted, type HistoryCount, type HistoryRead } from "./compact.ts";
+import { buildAgain, compactedAnchors, countHistory, exactCount, jsonBytesOf, pastBound, structsOf, type Compacted, type HistoryCount, type HistoryRead } from "./compact.ts";
 import { APPLY_CPU_MS, ApplyPastClock, boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
 import { handleKinds, type UnstoredHandle } from "./corrections.ts";
 import { SYSTEM, type Executors } from "./executor.ts";
@@ -82,7 +82,7 @@ export type RoomDoc = { ydoc: Y.Doc; history: string; storedSv: Uint8Array; coun
 export function countFor(doc: RoomDoc): HistoryCount | null {
   if (doc.count !== undefined) return doc.count;
   const read = exactCount(doc.ydoc, structsOf(doc.ydoc));
-  return read === null ? null : (doc.count = countHistory(doc.ydoc, read));
+  return read === null ? null : (doc.count = countHistory(doc.ydoc, read.count));
 }
 
 /** A secret's document, with its anchor into the body and its place among the secrets at the anchor's index, as the room holds them. */
@@ -559,7 +559,7 @@ export class Rooms {
       if (count.exactAt !== count.changes) {
         const read = exactCount(roomDoc.ydoc, count.build);
         if (read === null) continue;
-        exactly(count, read);
+        exactly(count, read.count);
       }
       if (pastBound(roomDoc.ydoc, count, 2)) return why;
     }
@@ -1072,10 +1072,10 @@ export class Rooms {
       const roomDoc = docOf(held.room, doc);
       const count = roomDoc === undefined ? null : countFor(roomDoc);
       if (roomDoc === undefined || count === null || !pastBound(roomDoc.ydoc, count)) continue;
-      const read = compaction(roomDoc.ydoc, count, this.#d.draw ?? drawClient);
+      const read = exactCount(roomDoc.ydoc, count.build);
       if (read === null) continue;
-      if ("count" in read) exactly(count, read.count);
-      else built.set(doc, read.compacted);
+      exactly(count, read.count);
+      if (pastBound(roomDoc.ydoc, count)) built.set(doc, buildAgain(read.json, this.#d.draw ?? drawClient));
     }
     if (built.size === 0) return null;
     const body = built.get("body");
@@ -1271,6 +1271,8 @@ export class Rooms {
         const roomDoc = docOf(held.room, doc);
         if (sv === undefined || roomDoc === undefined) continue;
         const c = built?.docs.get(doc);
+        // The count was read exactly as the try built, with no change since, so it gives the bytes the build replaces.
+        const from = c === undefined ? 0 : (countFor(roomDoc)?.bytes ?? 0);
         if (c !== undefined) {
           was.set(doc, { history: roomDoc.history, changes: countFor(roomDoc)?.changes ?? null });
           old.push(roomDoc.ydoc);
@@ -1282,7 +1284,7 @@ export class Rooms {
         }
         roomDoc.storedSv = sv;
         storedCount(roomDoc, tried.counts?.get(doc), c !== undefined);
-        if (c !== undefined) this.#d.log.info?.({ campaignId: held.room.campaign, pageId: held.room.page, doc: doc === "body" ? "body" : "secret", from: c.from, to: tried.counts?.get(doc)?.bytes ?? c.state.length }, "document compacted");
+        if (c !== undefined) this.#d.log.info?.({ campaignId: held.room.campaign, pageId: held.room.page, doc: doc === "body" ? "body" : "secret", from, to: countFor(roomDoc)?.bytes ?? 0 }, "document compacted");
         held.unstored.delete(doc);
         written.set(doc, sv);
       }
@@ -1629,13 +1631,13 @@ function take(doc: string, stored: StoredDocument, draw: () => number, ms: numbe
     ydoc.destroy();
   }
   if (stored.json === null) throw new Unbuildable(doc, new Error("no JSON read"));
-  let ydoc: Y.Doc;
+  let build: Compacted;
   try {
-    ydoc = buildDocument(stored.json, draw());
+    build = buildAgain(stored.json, draw);
   } catch (err) {
     throw new Unbuildable(doc, err);
   }
-  return { ydoc, history: randomUUID(), built: true, structs: structCount(Y.encodeStateAsUpdate(ydoc)), differed, costly };
+  return { ...build, built: true, structs: structCount(Y.encodeStateAsUpdate(build.ydoc)), differed, costly };
 }
 
 function countOf(state: Uint8Array): number | null {
