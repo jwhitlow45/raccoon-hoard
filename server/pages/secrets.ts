@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import * as Y from "yjs";
 import { prosemirrorJSONToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { BODY_MAX_BYTES, BODY_MAX_HANDLES, BODY_MAX_IMAGES, byteLength, DOCUMENT_MAX_BYTES, SECRET_MAX_BYTES, SECRETS_MAX, SECRETS_PER_CAMPAIGN_MAX, type BodyJson, type CheckedSecret } from "#shared/editor/check.ts";
@@ -269,7 +270,10 @@ export type StoredAnchor = { at: number; anchor: Uint8Array };
  * A document built from its JSON as `clientId`, with garbage collection on
  * (docs/design/m5-coediting.md, section 1): a room's under a client drawn
  * at random for that build (Appendix J, D-261222-152), and the anchors'
- * under `BUILD_CLIENT`. Throws for JSON the schema refuses.
+ * under `BUILD_CLIENT`. Throws for JSON the schema refuses. Once built it
+ * takes a fresh client, so the build's drawn client never stays the
+ * room's, and nothing written into the document later stands under the
+ * build's client (EDIT-FABLE-47).
  */
 export function buildDocument(json: BodyJson, clientId: number): Y.Doc {
   const ydoc = liveDoc({ gc: true });
@@ -280,6 +284,9 @@ export function buildDocument(json: BodyJson, clientId: number): Y.Doc {
     ydoc.destroy();
     throw err;
   }
+  let fresh = clientId;
+  while (fresh === clientId) fresh = randomInt(2 ** 28, 2 ** 32);
+  ydoc.clientID = fresh;
   return ydoc;
 }
 

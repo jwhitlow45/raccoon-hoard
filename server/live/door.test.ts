@@ -563,8 +563,10 @@ describe("the words an edit's apply deleted that its sender never saw (D-261225-
       const { ticket, finished } = await through(t, edit({ parts: [bodyPart(second)] }));
       assert.ok(finished.ok, JSON.stringify(finished));
       assert.equal(finished.roomWrote, true, `${order}: the conversion deleted the item the schema refuses`);
-      // B's writer deletes and writes again the words it nests, so the words the conversion takes there are its own,
-      // which the relay, news to its sender, carries to it. A's removal meets B's words alive in the room.
+      // A then B: the nesting tab had the words on its screen and its writer wrote them anew, so the words the conversion
+      // takes are its own, and losing them is its own act as the room sees it. It is told by the relay, news to it since
+      // the room wrote, and has them in a box. `unseen` names what somebody deleted without having seen it
+      // (D-261225-49), which is not the case here. B then A: A's removal meets B's words alive in the room.
       assert.equal(named(body, finished.unseen.get("body")), order === "A then B" ? "" : "two words", order);
       t.door.drop(ticket);
       await t.rooms.stop();
@@ -616,6 +618,159 @@ describe("the words an edit's apply deleted that its sender never saw (D-261225-
     assert.equal(named(body, finished.unseen.get("body")), "X");
     assert.equal(named(secret, finished.unseen.get(B)), "!");
     t.door.drop(ticket);
+    await t.rooms.stop();
+  });
+});
+
+/** An edit through the door's check, finish and take, with `numbers` for its relay. */
+async function taken(t: Awaited<ReturnType<typeof opened>>, e: EditIn, numbers: ReadonlyArray<readonly [number, number]>, input: FinishIn = NONE) {
+  const { ticket, finished } = await through(t, e, input);
+  assert.ok(finished.ok, JSON.stringify(finished));
+  return { finished, taken: await t.door.take(ticket, numbers) };
+}
+
+describe("the door's take of an edit (Appendix L step 8)", () => {
+  test("takes an edit into its room and answers what each document emitted, which brings a tab's copy to the room's state, and keeps no ticket", async () => {
+    const t = await opened();
+    const tab = tabOf(t.room.body.ydoc, 90);
+    t.door.meet(CAMPAIGN, PAGE, 2, 0);
+    const { taken: done } = await taken(t, edit({ parts: [bodyPart(updateOf(t.room.body.ydoc, typing(5, " boat")))] }), [
+      [1, 1],
+      [2, 1],
+    ]);
+    assert.ok(done.ok, JSON.stringify(done));
+    assert.deepEqual(done.emitted.map((e) => e.doc), ["body"]);
+    for (const update of done.emitted[0]!.updates) Y.applyUpdate(tab, update);
+    assert.equal(tab.getXmlFragment(BODY_FRAGMENT).toString(), t.room.body.ydoc.getXmlFragment(BODY_FRAGMENT).toString());
+    assert.match(t.room.body.ydoc.getXmlFragment(BODY_FRAGMENT).toString(), /Ferry boat/);
+    assert.equal(t.door.held, 0);
+    t.door.leave(CAMPAIGN, PAGE, 2);
+    tab.destroy();
+    await t.rooms.stop();
+  });
+
+  test("sets a document's mark, as of the relay's numbers, when the edit's deletions meet what the room deleted already, and marks only for an edit that changes nothing (D-261225-33)", async () => {
+    const t = await opened();
+    const body = t.room.body.ydoc;
+    const cut = (client: number) => updateOf(body, (f) => ((f.get(0) as Y.XmlElement).get(0) as Y.XmlText).delete(0, 1), client);
+    const first = cut(81);
+    const second = cut(82);
+    const third = cut(83);
+    const a = await taken(t, edit({ parts: [bodyPart(first)] }), [[1, 1]]);
+    assert.ok(a.taken.ok);
+    assert.equal(t.door.markOf(CAMPAIGN, PAGE, "body"), null, "a deletion of what stands sets no mark");
+    // The same letter deleted again unseen: no deletion new to the room, which marks as of each subscription's number now.
+    const b = await taken(t, edit({ sub: 2, from: 2, parts: [bodyPart(second)] }), [[1, 1], [2, 0]]);
+    assert.equal(b.finished.ok && b.finished.nothing, true);
+    assert.deepEqual(b.taken, { ok: true, emitted: [], moved: [] });
+    assert.deepEqual(t.door.markOf(CAMPAIGN, PAGE, "body"), { sv: Y.decodeStateVector(Y.encodeStateVector(body)), relay: new Map([[1, 1], [2, 0]]) });
+    // With a letter typed beside it, the edit changes the room and sets the mark as of its relay.
+    const c = await taken(t, edit({ sub: 3, from: 3, parts: [bodyPart(Y.mergeUpdates([third, updateOf(body, typing(4, "!"), 84)]))] }), [[1, 2], [3, 1]]);
+    assert.ok(c.taken.ok);
+    assert.deepEqual(t.door.markOf(CAMPAIGN, PAGE, "body")?.relay, new Map([[1, 2], [3, 1]]));
+    await t.rooms.stop();
+  });
+
+  test("sets no mark for an edit whose tab's drawing deleted a node the schema refuses, on the page with a list (LIVE-SONNET-1, EDIT-OPUS-59)", async () => {
+    // A first item the list keeps, so the edit changes no top-level block and the room takes it with no store first.
+    const start = page(p(words("head")), ul(li(p(words("zero"))), li(p(words("one")), p(words("two words")))));
+    const t = await opened([], false, { body: start });
+    const body = t.room.body.ydoc;
+    const nested = written(body, page(p(words("head")), ul(li(p(words("zero"))), li(p(words("one")), ul(li(p(words("two words"))))))), 12);
+    const a = tabOf(body, 11);
+    Y.applyUpdate(body, nested);
+    const kept: Uint8Array[] = [];
+    a.on("update", (update: Uint8Array, origin: unknown) => {
+      if (origin !== REMOTE) kept.push(update);
+    });
+    const fragment = a.getXmlFragment(BODY_FRAGMENT);
+    const { meta } = initProseMirrorDoc(fragment, editorSchema);
+    updateYFragment(a, fragment, editorSchema.nodeFromJSON(page(p(words("head")), ul(li(p(words("zero"))), li(p(words("two words")))))), meta);
+    const own = Y.encodeSnapshot(Y.createSnapshot(Y.mergeDeleteSets(kept.map((update) => Y.decodeUpdate(update).ds)), new Map()));
+    Y.applyUpdate(a, nested, REMOTE);
+    initProseMirrorDoc(fragment, editorSchema);
+    const update = Y.mergeUpdates(kept);
+    a.destroy();
+    const done = await taken(t, edit({ own: new Map([["body", own]]), parts: [bodyPart(update)] }), [[1, 1]]);
+    assert.ok(done.taken.ok, JSON.stringify(done.taken));
+    assert.equal(t.door.markOf(CAMPAIGN, PAGE, "body"), null);
+    await t.rooms.stop();
+  });
+
+  test("moves a secret to its new anchor with its place from the room's order, and answers it moved (STORE-FABLE-9)", async () => {
+    const t = await opened([], false, { body: page(p(words("Ferry")), p(words("Dock"))) });
+    const anchor = anchorsIn(t.room.body.ydoc, [{ id: B, at: 2 }]).get(B)!;
+    const done = await taken(t, edit({ move: [{ id: B, anchor, order: [B] }] }), [[1, 1]]);
+    assert.ok(done.finished.ok && !done.finished.first, "a move alone is no store first");
+    assert.deepEqual(done.taken, { ok: true, emitted: [], moved: [{ id: B, anchor }] });
+    assert.deepEqual(t.room.secrets.get(B)!.anchor, anchor);
+    assert.equal(t.room.secrets.get(B)!.place, 0);
+    await t.rooms.stop();
+  });
+
+  test("answers invalid for an edit whose collect runs past its clock, the room's documents untouched, and the room gone once it went", async () => {
+    const t = await opened([], false, { body: page(ul(li(p(words("one"))), li(p(words("two"))))) });
+    const before = Y.encodeStateAsUpdate(t.room.body.ydoc);
+    let step = 0;
+    let cpu = 0;
+    let wall = 0;
+    useReadings({ cpu: () => (cpu += step), wall: () => (wall += step) });
+    try {
+      // A list item deleted whole, so the collect joins its deleted structs, each join looking at the clock, with no
+      // top-level block changed, which the room would store first.
+      const { ticket, finished } = await through(t, edit({ parts: [bodyPart(written(t.room.body.ydoc, page(ul(li(p(words("one")))))))] }));
+      assert.ok(finished.ok, JSON.stringify(finished));
+      step = 10_000;
+      assert.deepEqual(await t.door.take(ticket, [[1, 1]]), { ok: false, refused: { why: "invalid" } });
+    } finally {
+      useReadings(null);
+    }
+    assert.deepEqual(Y.encodeStateAsUpdate(t.room.body.ydoc), before);
+    assert.equal(t.door.held, 0);
+    const { ticket } = await through(t, edit({ parts: [bodyPart(written(t.room.body.ydoc, page(ul(li(p(words("one!"))), li(p(words("two")))))))] }));
+    t.rooms.unload(CAMPAIGN, PAGE, "left");
+    assert.deepEqual(await t.door.take(ticket, [[1, 1]]), { ok: false, gone: true });
+    assert.equal(t.door.held, 0);
+    await t.rooms.stop();
+  });
+
+  test("throws for a take before the finish and for an edit the room stores first", async () => {
+    const t = await opened();
+    const checked = await t.door.check(CAMPAIGN, PAGE, edit({ parts: [bodyPart(updateOf(t.room.body.ydoc, typing(0, "a")))] }));
+    assert.ok(checked.ok);
+    await assert.rejects(t.door.take(checked.ticket, []), /taken before its finish/);
+    const fresh = "00000000-0000-4000-8000-0000000000ff";
+    const add = await through(t, edit({ add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [B, fresh], state: stateOf("New") }] }));
+    await assert.rejects(t.door.take(add.ticket, []), /stores first/);
+    t.door.drop(checked.ticket);
+    t.door.drop(add.ticket);
+    await t.rooms.stop();
+  });
+
+  test("builds a document that takes a fresh client once built, and no conversion of a room's document or a scratch writes a text as their own client (EDIT-FABLE-47)", async () => {
+    const built = buildDocument(page(p(words("Ferry")), ul(li(p(words("one")), p(words("two"))))), 2 ** 28 + 5);
+    assert.notEqual(built.clientID, 2 ** 28 + 5);
+    const t = await opened([], false, { body: page(p(words("head")), ul(li(p(words("one")), p(words("two words"))))) });
+    const body = t.room.body.ydoc;
+    Y.applyUpdate(body, written(body, page(p(words("head")), ul(li(p(words("two words"))))), 11));
+    const { ticket } = await through(t, edit({ parts: [bodyPart(written(body, page(p(words("head")), ul(li(p(words("one")), ul(li(p(words("two words"))))))), 12))] }));
+    const textsOf = (ydoc: Y.Doc, client: number) => (ydoc.store.clients.get(client) ?? []).filter((s) => s instanceof Y.Item && s.content instanceof Y.ContentString).length;
+    assert.equal(textsOf(body, body.clientID), 0, "the room's document");
+    assert.equal(textsOf(body, t.room.client), 0, "the room's own client, which a scratch writes as");
+    t.door.drop(ticket);
+    built.destroy();
+    await t.rooms.stop();
+  });
+
+  test("answers plain data alone, which a structured clone keeps whole, so the door's work can move out of the thread", async () => {
+    const t = await opened();
+    const checked = await t.door.check(CAMPAIGN, PAGE, edit({ parts: [bodyPart(updateOf(t.room.body.ydoc, typing(5, " boat")))] }));
+    assert.deepEqual(structuredClone(checked), checked);
+    assert.ok(checked.ok);
+    const finished = await t.door.finish(checked.ticket, NONE);
+    assert.deepEqual(structuredClone(finished), finished);
+    const done = await t.door.take(checked.ticket, [[1, 1]]);
+    assert.deepEqual(structuredClone(done), done);
     await t.rooms.stop();
   });
 });

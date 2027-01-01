@@ -8,10 +8,11 @@ import { BODY_FRAGMENT, indexIn } from "../pages/secrets.ts";
 import { checkPart, checkWhole, convertPart, editCount, measureWhole, weighPart, type EditCount, type Measured, type PartFacts } from "./bounds.ts";
 import { ApplyClock, APPLY_CPU_MS, ApplyPastClock, clocked, lookAtClock } from "./conflicts.ts";
 import { correctJson, handleKinds, writeCorrected, type ChangedPart, type CorrectionPlan, type HandleKinds } from "./corrections.ts";
-import { actionDocs, checkCopy, GuardRecords, readersKept, readMark, tookDocs, type DocMark, type MarkReading } from "./guard.ts";
+import { actionDocs, checkCopy, GuardRecords, markAfter, readersKept, readMark, tookDocs, type DocMark, type MarkReading } from "./guard.ts";
 import { countSnapshot, countUpdate } from "./preflight.ts";
 import { countFor, docOf, type Room, type RoomDoc, type Rooms } from "./rooms.ts";
-import { heldStructs, makeScratch, sameAsRoom, type Scratch } from "./scratch.ts";
+import { collect, heldStructs, makeScratch, sameAsRoom, type Scratch } from "./scratch.ts";
+import { takeEdit } from "./take.ts";
 import { checkAnchor, walkPasses } from "./walk.ts";
 
 /*
@@ -130,6 +131,12 @@ export type Finished =
   | { ok: false; refused: Refusal }
   | { ok: false; gone: true };
 
+/** What `take()` answers: what each document emitted, in order, for the relay, and each secret moved, or a refusal, or the room gone. */
+export type Taken =
+  | { ok: true; emitted: Array<{ doc: string; updates: Uint8Array[] }>; moved: Array<{ id: string; anchor: Uint8Array }> }
+  | { ok: false; refused: Refusal }
+  | { ok: false; gone: true };
+
 /** What a ticket holds between the door's calls: the room it was made on, the edit, and its scratches. */
 type Ticket = {
   room: Room;
@@ -147,7 +154,8 @@ type Ticket = {
   /** The guard's reading of each document's mark, made before the apply (Appendix L step 6). */
   marks: Map<string, MarkReading>;
   action: SecretAction | null;
-  finished: boolean;
+  /** What `finish()` answered of an edit it passed, which `take()` reads, or null before. */
+  finished: { first: boolean; roomWrote: boolean; nothing: boolean } | null;
 };
 
 /** A room's guard, on the door's side with its documents, since `finish()` reads it: the relays' records and each document's mark. */
@@ -213,7 +221,7 @@ export class EditDoor {
     const refused = this.#documents(room, edit);
     if (refused !== null) return { ok: false, refused };
     const removed = [...edit.delete, ...edit.move.map((m) => m.id)].filter((id) => room.deleted.has(id));
-    const ticket: Ticket = { room, edit, clock: new ApplyClock(this.#d.clockMs ?? APPLY_CPU_MS), scratches: new Map(), json: new Map(), count: editCount(), at: new Map(), converted: false, marks: new Map(), action: null, finished: false };
+    const ticket: Ticket = { room, edit, clock: new ApplyClock(this.#d.clockMs ?? APPLY_CPU_MS), scratches: new Map(), json: new Map(), count: editCount(), at: new Map(), converted: false, marks: new Map(), action: null, finished: null };
     const answer = pastClock(ticket, () => this.#made(ticket));
     if (answer !== null) {
       destroy(ticket);
@@ -252,7 +260,7 @@ export class EditDoor {
    */
   async finish(ticket: number, input: FinishIn): Promise<Finished> {
     const t = this.#tickets.get(ticket);
-    if (t === undefined || t.finished) throw new Error("an edit finished twice or never checked");
+    if (t === undefined || t.finished !== null) throw new Error("an edit finished twice or never checked");
     if (this.#d.rooms.get(t.room.campaign, t.room.page) !== t.room) {
       this.drop(ticket);
       return { ok: false, gone: true };
@@ -266,7 +274,7 @@ export class EditDoor {
       throw err;
     }
     if ("refused" in answer) this.drop(ticket);
-    else t.finished = true;
+    else if (answer.ok) t.finished = { first: answer.first, roomWrote: answer.roomWrote, nothing: answer.nothing };
     return answer;
   }
 
@@ -421,6 +429,74 @@ export class EditDoor {
     if (held === undefined) return;
     this.#tickets.delete(ticket);
     destroy(held);
+  }
+
+  /**
+   * Takes an edit `finish()` passed into its room (Appendix L step 8), one the room does not store
+   * first: each scratch collected on the edit's clock, past which the edit answers `invalid`, each document's
+   * difference taken through `takeEdit()`, each `move`'s anchor and place set from the room's own order (STORE-FABLE-9),
+   * the relay's record kept with `numbers`, each writer subscription's number for it, and each document's mark set or
+   * moved as `markAfter()` read it (D-261225-33). An edit that changes nothing only marks, as of `numbers`, each
+   * subscription's last number then. Answers what each document emitted, which the relay sends, so nothing is read from
+   * a document between the take and the relay. The ticket goes either way.
+   */
+  async take(ticket: number, numbers: ReadonlyArray<readonly [sub: number, n: number]>): Promise<Taken> {
+    const t = this.#tickets.get(ticket);
+    if (t === undefined || t.finished === null) throw new Error("an edit taken before its finish");
+    if (t.finished.first) throw new Error("an edit the room stores first is taken through its store");
+    this.#tickets.delete(ticket);
+    try {
+      if (this.#d.rooms.get(t.room.campaign, t.room.page) !== t.room) return { ok: false, gone: true };
+      const made = pastClock(t, () => this.#taken(t, numbers));
+      return "why" in made ? { ok: false, refused: made } : made;
+    } finally {
+      destroy(t);
+    }
+  }
+
+  /** The room meets a subscription in edit mode, whose last relay number is `last`, 0 for a new one (`GuardRecords.meet()`). */
+  meet(campaign: string, page: string, sub: number, last: number): void {
+    const room = this.#d.rooms.get(campaign, page);
+    if (room !== null) this.#guardOf(room).records.meet(sub, last);
+  }
+
+  /** A subscription of the page ended. */
+  leave(campaign: string, page: string, sub: number): void {
+    const room = this.#d.rooms.get(campaign, page);
+    if (room !== null) this.#guards.get(room)?.records.leave(sub);
+  }
+
+  /** A document's mark, for the tests. */
+  markOf(campaign: string, page: string, doc: string): DocMark | null {
+    const room = this.#d.rooms.get(campaign, page);
+    return room === null ? null : (this.#guards.get(room)?.marks.get(doc) ?? null);
+  }
+
+  #taken(t: Ticket, numbers: ReadonlyArray<readonly [number, number]>): Taken {
+    const { room, edit, clock } = t;
+    const guard = this.#guardOf(room);
+    const marking = [...t.marks].filter(([, reading]) => markAfter(reading) !== null).map(([doc]) => doc);
+    const mark = () => {
+      for (const doc of marking) {
+        const held = docOf(room, doc);
+        if (held !== undefined) guard.marks.set(doc, { sv: Y.decodeStateVector(Y.encodeStateVector(held.ydoc)), relay: new Map(numbers) });
+      }
+    };
+    if (t.finished!.nothing) {
+      mark();
+      return { ok: true, emitted: [], moved: [] };
+    }
+    for (const scratch of t.scratches.values()) collect(scratch, clock);
+    const parts = [...t.scratches].map(([doc, scratch]) => ({ doc, room: docOf(room, doc)!.ydoc, scratch, update: edit.parts.find((p) => p.doc === doc)?.update ?? Uint8Array.of(0, 0) }));
+    const emitted = takeEdit(parts);
+    const moved = edit.move.filter((m) => room.secrets.has(m.id) && !sameAnchor(room, m.id, m.anchor));
+    for (const m of moved) room.secrets.get(m.id)!.anchor = m.anchor;
+    if (moved.length > 0) {
+      for (const [id, place] of placesOf(room)) room.secrets.get(id)!.place = place;
+    }
+    guard.records.record({ from: t.finished!.roomWrote ? 0 : edit.from, numbers, changed: parts.map((p) => p.doc), took: tookDocs(t.action) });
+    mark();
+    return { ok: true, emitted, moved: moved.map((m) => ({ id: m.id, anchor: m.anchor })) };
   }
 
   /** Step 1's reading of the page's documents, nothing applied. */
@@ -660,6 +736,21 @@ function blocksChange(room: Y.Doc, scratch: Y.Doc | undefined): boolean {
     if (!fresh && item.deleted && Y.getItem(room.store, item.id) instanceof Y.Item && !(Y.getItem(room.store, item.id) as Y.Item).deleted) return true;
   }
   return false;
+}
+
+/** Each secret's place among those at its anchor's top-level index in the room's body, in the room's order. */
+function placesOf(room: Room): Map<string, number> {
+  const placed = [...room.secrets].map(([id, s], i) => ({ id, at: indexIn(room.body.ydoc, s.anchor) ?? Number.MAX_SAFE_INTEGER, place: s.place, i }));
+  placed.sort((a, b) => a.at - b.at || a.place - b.place || a.i - b.i);
+  const places = new Map<string, number>();
+  let at = -1;
+  let place = 0;
+  for (const x of placed) {
+    place = x.at === at ? place + 1 : 0;
+    at = x.at;
+    places.set(x.id, place);
+  }
+  return places;
 }
 
 /** Whether a `move` names the anchor the room holds for that secret already. */
