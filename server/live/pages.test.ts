@@ -14,8 +14,8 @@ import { Executors, SYSTEM, WaitingInput } from "./executor.ts";
 import { LivePages, type AccessRead, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
 import { anchorsIn, buildDocument, indexIn } from "../pages/secrets.ts";
-import { structsOf } from "./compact.ts";
 import { countFor, Rooms, type Loaded, type Room, type StoreAsk, type StoreOutcome } from "./rooms.ts";
+import { heldStructs } from "./scratch.ts";
 
 /**
  * The access table's own counts, bounds and orders
@@ -867,7 +867,7 @@ describe("a room's unload and its page's subscriptions", () => {
     const typist = new Y.Doc();
     Y.applyUpdate(typist, Y.encodeStateAsUpdate(old));
     const words = (typist.getXmlFragment("prosemirror").get(0) as Y.XmlElement).get(0) as Y.XmlText;
-    for (let i = 0; structsOf(old) <= 2 * build + 128; i++) {
+    for (let i = 0; heldStructs(old) <= 2 * build + 128; i++) {
       typist.clientID = 100 + (i % 2);
       words.insert(i % 3, "a");
       words.delete(i % 3, 1);

@@ -6,7 +6,8 @@ import { liveDoc } from "#shared/live/liveDoc.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
-import { buildAgain, byteBound, compactedAnchors, exactCount, jsonBytesOf, pastBound, structBound, structsOf, type HistoryRead } from "./compact.ts";
+import { buildAgain, byteBound, compactedAnchors, exactCount, jsonBytesOf, pastBound, structBound, type HistoryRead } from "./compact.ts";
+import { heldStructs } from "./scratch.ts";
 
 /**
  * Compaction's bound and build (docs/design/m5-coediting.md, section 7,
@@ -87,7 +88,7 @@ describe("a document's struct count", () => {
           const [a, b] = [docs[rnd(3)]!, docs[rnd(3)]!];
           Y.applyUpdate(a, Y.encodeStateAsUpdate(b, Y.encodeStateVector(a)));
         }
-        for (const x of docs) assert.equal(structsOf(x), structCount(Y.encodeStateAsUpdate(x)), `run ${run}, step ${step}`);
+        for (const x of docs) assert.equal(heldStructs(x), structCount(Y.encodeStateAsUpdate(x)), `run ${run}, step ${step}`);
       }
       for (const d of docs) d.destroy();
     }
@@ -100,11 +101,11 @@ describe("the history bound", () => {
     const ydoc = typedHistory(docOf("Harbor lights", "The tide"), 800, 3);
     // One more letter at a block's start, from a client of its own, adds exactly one struct, so the count can sit right
     // at a bound.
-    for (let client = 5_000; (structsOf(ydoc) - 128) % 2 !== 0; client++) {
+    for (let client = 5_000; (heldStructs(ydoc) - 128) % 2 !== 0; client++) {
       ydoc.clientID = client;
       ((ydoc.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "c");
     }
-    const structs = structsOf(ydoc);
+    const structs = heldStructs(ydoc);
     assert.ok(structs > 200, `${structs} structs`);
     const at = (structs - 128) / 2;
     const count = (build: number, json: number, bytes: number): HistoryRead => ({ build, json, bytes });
@@ -121,7 +122,7 @@ describe("a compaction", () => {
     const json = docOf("Harbor lights over the water", "The tide comes in at dawn", "Nobody saw the boat");
     const build = structCount(Y.encodeStateAsUpdate(buildDocument(json, 7)));
     const ydoc = typedHistory(json, 2_000, 11);
-    const before = structsOf(ydoc);
+    const before = heldStructs(ydoc);
     assert.ok(before > structBound(build), `${before} structs against a bound of ${structBound(build)}`);
     const text = jsonOf(ydoc);
     const drawn: number[] = [];
@@ -137,12 +138,12 @@ describe("a compaction", () => {
     assert.deepEqual(jsonOf(c.ydoc), text);
     assert.ok(documentHolds(c.ydoc, text));
     assert.match(c.history, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    assert.equal(structsOf(c.ydoc), structCount(state));
-    assert.ok(structsOf(c.ydoc) < before / 4, `${structsOf(c.ydoc)} structs from ${before}`);
+    assert.equal(heldStructs(c.ydoc), structCount(state));
+    assert.ok(heldStructs(c.ydoc) < before / 4, `${heldStructs(c.ydoc)} structs from ${before}`);
     assert.deepEqual(drawn, [2 ** 28 + 77]);
     assert.deepEqual([...new Set(Y.decodeUpdate(state).structs.map((s) => s.id.client))], [2 ** 28 + 77]);
-    assert.equal(pastBound(c.ydoc, { build: structsOf(c.ydoc), json: jsonBytesOf(read.json), bytes: state.length }), false);
-    assert.equal(structsOf(ydoc), before, "the old document is left as it was");
+    assert.equal(pastBound(c.ydoc, { build: heldStructs(c.ydoc), json: jsonBytesOf(read.json), bytes: state.length }), false);
+    assert.equal(heldStructs(ydoc), before, "the old document is left as it was");
     assert.deepEqual(jsonOf(ydoc), text);
     ydoc.destroy();
     c.ydoc.destroy();
@@ -153,8 +154,8 @@ describe("a compaction", () => {
     const ydoc = typedHistory(json, 6_000, 5);
     const state = Y.encodeStateAsUpdate(ydoc);
     const exact = jsonBytesOf(jsonOf(ydoc));
-    assert.ok(state.length > byteBound(exact) || structsOf(ydoc) > structBound(structsOf(ydoc)), "the typed history passes 4 times its JSON plus 16 KiB");
-    const read = exactCount(ydoc, structsOf(ydoc));
+    assert.ok(state.length > byteBound(exact) || heldStructs(ydoc) > structBound(heldStructs(ydoc)), "the typed history passes 4 times its JSON plus 16 KiB");
+    const read = exactCount(ydoc, heldStructs(ydoc));
     assert.ok(read !== null && pastBound(ydoc, read.count));
     const c = buildAgain(read.json, () => 2 ** 28 + 5);
     assert.ok(Y.encodeStateAsUpdate(c.ydoc).length < state.length / 4);
@@ -165,7 +166,7 @@ describe("a compaction", () => {
   test("reads exactly a document its count finds past only by the bytes its changes emitted, under its bound by that read", () => {
     const json = docOf("Harbor lights", "The tide");
     const ydoc = typedHistory(json, 50, 7);
-    const structs = structsOf(ydoc);
+    const structs = heldStructs(ydoc);
     const exact = { build: structs, json: jsonBytesOf(jsonOf(ydoc)), bytes: Y.encodeStateAsUpdate(ydoc).length };
     const counted = { ...exact, json: 10, bytes: byteBound(10) + 1 };
     assert.equal(pastBound(ydoc, counted), true);

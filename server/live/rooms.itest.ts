@@ -23,7 +23,7 @@ import { SYSTEM } from "./executor.ts";
 import { liveOf } from "./socket.ts";
 import { drawClient, loadRoom, type RoomDoc, type RoomLog, type StoreFirst } from "./rooms.ts";
 import { boundedApply, ConflictsPastBound } from "./conflicts.ts";
-import { structsOf } from "./compact.ts";
+import { heldStructs } from "./scratch.ts";
 
 /**
  * Rooms that load and serve (docs/design/m5-coediting.md, sections 1, 5.3
@@ -1657,7 +1657,7 @@ test("builds a document past its bound again under a client the rooms drew (D-26
     const other = new Y.Doc();
     Y.applyUpdate(other, Y.encodeStateAsUpdate(room.body.ydoc));
     const words = (other.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
-    for (let i = 0; structsOf(room.body.ydoc) <= 2 * build + 128; i++) {
+    for (let i = 0; heldStructs(room.body.ydoc) <= 2 * build + 128; i++) {
       other.clientID = 100 + (i % 2);
       words.insert(i % 3, "a");
       words.delete(i % 3, 1);

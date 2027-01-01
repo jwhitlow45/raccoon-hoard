@@ -6,10 +6,11 @@ import type { StoredDocument } from "../pages/project.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, indexIn } from "../pages/secrets.ts";
 import { CommitOutcomeUnknown } from "../auth/tx.ts";
 import { PoolBusy } from "../db.ts";
-import { countHistory, jsonBytesOf, pastBound, structsOf } from "./compact.ts";
+import { countHistory, jsonBytesOf, pastBound } from "./compact.ts";
 import { ApplyPastClock } from "./conflicts.ts";
 import { Executors, SYSTEM } from "./executor.ts";
 import { anchorStored, roomState, Rooms, storedState, type Loaded, type Room, type RoomSecret, type RoomTold, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
+import { heldStructs } from "./scratch.ts";
 
 /**
  * The rooms' timers and registry (docs/design/m5-coediting.md, sections
@@ -1454,7 +1455,7 @@ describe("a room's count toward compaction (D-261222-149, D-261222-40)", () => {
     const rm = loaded.room;
     const s1 = rm.secrets.get("s1")!.ydoc;
     assert.deepEqual(r.counted(rm, "body"), { build: 4, json: 50, bytes: 100 });
-    assert.deepEqual(r.counted(rm, "s1"), { build: structsOf(s1), json: jsonBytesOf(BODY), bytes: Y.encodeStateAsUpdate(s1).length });
+    assert.deepEqual(r.counted(rm, "s1"), { build: heldStructs(s1), json: jsonBytesOf(BODY), bytes: Y.encodeStateAsUpdate(s1).length });
     assert.equal(r.counted(rm, "gone"), null);
     assert.deepEqual(pastOf(r, rm), []);
 
@@ -1478,7 +1479,7 @@ describe("a room's count toward compaction (D-261222-149, D-261222-40)", () => {
     other.clientID = 99;
     Y.applyUpdate(other, Y.encodeStateAsUpdate(s1));
     const text = (other.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
-    for (let i = 0; structsOf(s1) <= 2 * build + 128; i++) {
+    for (let i = 0; heldStructs(s1) <= 2 * build + 128; i++) {
       other.clientID = 100 + (i % 2);
       text.insert(i % 3, "a");
       Y.applyUpdate(s1, Y.encodeStateAsUpdate(other, Y.encodeStateVector(s1)));
@@ -1498,7 +1499,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     const other = new Y.Doc();
     Y.applyUpdate(other, Y.encodeStateAsUpdate(ydoc));
     const text = (other.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
-    for (let i = 0; structsOf(ydoc) <= to; i++) {
+    for (let i = 0; heldStructs(ydoc) <= to; i++) {
       other.clientID = 100 + (i % 2);
       text.insert(i % 3, "a");
       text.delete(i % 3, 1);
@@ -1569,7 +1570,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     assert.ok(c !== undefined, "the body went built again");
     assert.notEqual(c.history, "h1");
     assert.equal(jsonOf(c.ydoc), json, "the same text");
-    assert.equal(structsOf(c.ydoc), build, "the history begins as small as the page's first build");
+    assert.equal(heldStructs(c.ydoc), build, "the history begins as small as the page's first build");
     const anchor = ask.compacted!.anchors!.get("s1")!;
     assert.equal(indexIn(c.ydoc, anchor), indexIn(old, oldAnchor), "the secret stands at its index in the body built again");
     assert.deepEqual(t.during[0], { history: "h1", ydoc: old }, "the room held its own document while the store ran");
@@ -1578,7 +1579,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     assert.deepEqual(rm.secrets.get("s1")!.anchor, anchor);
     assert.ok(old.isDestroyed, "the old document is gone");
     assert.deepEqual(t.told, [["compacted", [["body", "h1"]]], ["stored", 2, ["body"]]], "the holders hear the new history before the store");
-    assert.deepEqual(t.r.counted(rm, "body"), { build: structsOf(c.ydoc), json: 100, bytes: Y.encodeStateAsUpdate(c.ydoc).length });
+    assert.deepEqual(t.r.counted(rm, "body"), { build: heldStructs(c.ydoc), json: 100, bytes: Y.encodeStateAsUpdate(c.ydoc).length });
     assert.deepEqual(pastOf(t.r, rm), []);
     assert.deepEqual(t.infos, [["document compacted", { campaignId: CAMPAIGN, pageId: PAGE, doc: "body", from: grown, to: Y.encodeStateAsUpdate(c.ydoc).length }]]);
     assert.ok(grown > Y.encodeStateAsUpdate(c.ydoc).length, "from the grown state's bytes");
@@ -1667,7 +1668,7 @@ describe("an edit to a document past twice its bound while its store is refused 
     const other = new Y.Doc();
     Y.applyUpdate(other, Y.encodeStateAsUpdate(ydoc));
     const text = (other.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
-    for (let i = 0; structsOf(ydoc) <= to; i++) {
+    for (let i = 0; heldStructs(ydoc) <= to; i++) {
       other.clientID = 100 + (i % 2);
       text.insert(i % 3, "a");
       text.delete(i % 3, 1);
@@ -1715,7 +1716,7 @@ describe("an edit to a document past twice its bound while its store is refused 
     assert.equal(r.grownRefused(rm, ["s1"]), null, "a store that threw refuses no edit");
     await r.storeNow(CAMPAIGN, PAGE);
     assert.equal(r.grownRefused(rm, ["body"]), null, "a store stood, which wrote it built again");
-    assert.ok(structsOf(rm.body.ydoc) <= build, "its history small again");
+    assert.ok(heldStructs(rm.body.ydoc) <= build, "its history small again");
     await r.stop();
   });
 

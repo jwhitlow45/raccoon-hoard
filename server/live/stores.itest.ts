@@ -15,9 +15,10 @@ import type { PageDeps } from "../pages/pages.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
-import { buildAgain, compactedAnchors, exactCount, structsOf } from "./compact.ts";
+import { buildAgain, compactedAnchors, exactCount } from "./compact.ts";
 import { Executors, SYSTEM } from "./executor.ts";
 import { drawClient, loadRoom, Rooms, type Compactions, type Room, type RoomLog, type RoomStore, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
+import { heldStructs } from "./scratch.ts";
 import { roomStore, type StoresDeps } from "./stores.ts";
 
 /**
@@ -2024,7 +2025,7 @@ describe("the store of a document past its own bound (D-261222-149, D-261225-53)
     const other = new Y.Doc();
     Y.applyUpdate(other, Y.encodeStateAsUpdate(ydoc));
     const words = (fragmentOf(other).get(0) as Y.XmlElement).get(0) as Y.XmlText;
-    for (let i = 0; structsOf(ydoc) <= to; i++) {
+    for (let i = 0; heldStructs(ydoc) <= to; i++) {
       other.clientID = 100 + (i % 2);
       words.insert(i % 3, "a");
       words.delete(i % 3, 1);
@@ -2162,7 +2163,7 @@ describe("the store of a document past its own bound (D-261222-149, D-261225-53)
       [page, handle, campaign, mira],
     );
     const room = await load(campaign, dm, page);
-    const build = structsOf(room.body.ydoc);
+    const build = heldStructs(room.body.ydoc);
     grow(room.body.ydoc, 2 * build + 128);
     await owner.query("update page_links set label = 'Mira Vell' where id = $1", [handle]);
     const read = exactCount(room.body.ydoc, build);
@@ -2188,7 +2189,7 @@ describe("the store of a document past its own bound (D-261222-149, D-261225-53)
     // The secret's own move, after the second line, then the body's edits, later, past its bound.
     room.secrets.get(secret)!.anchor = anchorsIn(room.body.ydoc, [{ id: secret, at: 2 }]).get(secret)!;
     const movedAt = await now();
-    const build = structsOf(room.body.ydoc);
+    const build = heldStructs(room.body.ydoc);
     grow(room.body.ydoc, 2 * build + 128);
     const bodyAt = await now();
     const read = exactCount(room.body.ydoc, build);
