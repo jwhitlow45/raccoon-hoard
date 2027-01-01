@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import type pg from "pg";
 import WebSocket from "ws";
 import * as Y from "yjs";
-import { livePath } from "#shared/live/limits.ts";
+import { CLIENT_ANSWER_MS, CLIENT_PING_MS, livePath } from "#shared/live/limits.ts";
 import type { ClientMessage } from "#shared/live/messages.ts";
 import { PAGE_SESSION_HEADER, type Page } from "#shared/pages.ts";
 import { PageDocuments, type HeldDoc } from "../../client/live/pageDocuments.ts";
@@ -52,6 +52,12 @@ const { connectLive } = (await import(CONNECTION_MODULE)) as { connectLive: (opt
 const CANARY = "Canary-only-the-DMs-7f3a";
 /** How long a step may take on a loaded machine. */
 const WAIT_MS = 20_000;
+/**
+ * How long a tab may take to come back after the link is cut. The cut's reset does not always reach the client's
+ * socket, as a network that went away sends nothing either, and then only the client's own ping finds the link dead,
+ * up to its interval and its wait for the answer after the cut.
+ */
+const BACK_MS = CLIENT_PING_MS + CLIENT_ANSWER_MS + WAIT_MS;
 
 let db: Awaited<ReturnType<typeof scratchDatabase>>;
 let pool: pg.Pool;
@@ -337,7 +343,7 @@ test("a Player's tab, the real store on the real connection, holds what is store
   // While the tab is away: the shared secret changes, and a block before it goes, moving its index.
   await save(w, page, (content) => content.map((block) => (block.type === "secret" && (block.attrs as { id: string }).id === shared ? { ...block, content: [paragraph(text("The ferry runs late tonight"))] } : block)));
   await save(w, page, (content) => content.filter((_, i) => i !== 1));
-  await until("the tab back after the cut", () => welcomes.length >= 2, WAIT_MS);
+  await until("the tab back after the cut", () => welcomes.length >= 2, BACK_MS);
   await until("the page as stored after the cut", () => holdsWhatIsStored(tab, page, [shared]), WAIT_MS);
   assert.ok(link.writes > 100, "the states crossed the link in many pieces");
 
@@ -347,7 +353,7 @@ test("a Player's tab, the real store on the real connection, holds what is store
   const bodyDoc = tab.page(page)!.body!.doc;
   const bodyBytes = Y.encodeStateAsUpdate(bodyDoc).length;
   link.cut();
-  await until("the tab back after the second cut", () => welcomes.length > opens, WAIT_MS);
+  await until("the tab back after the second cut", () => welcomes.length > opens, BACK_MS);
   const reopened = link.passed;
   await until("the page as stored after the second cut", () => holdsWhatIsStored(tab, page, [shared]), WAIT_MS);
   assert.equal(tab.page(page)!.body!.history, historyBefore, "the same history");
