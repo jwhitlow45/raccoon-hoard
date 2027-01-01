@@ -156,7 +156,7 @@ export type Loaded = { room: Room; changed: Set<string>; rev: number | null; sto
 
 export type RoomLoad = (campaign: string, account: string, page: string) => Promise<Loaded>;
 
-export type RoomLog = { warn(fields: Record<string, unknown>, msg: string): void; error(fields: Record<string, unknown>, msg: string): void };
+export type RoomLog = { info?(fields: Record<string, unknown>, msg: string): void; warn(fields: Record<string, unknown>, msg: string): void; error(fields: Record<string, unknown>, msg: string): void };
 
 /**
  * A store a room asks for (section 5.8): the documents it writes, each
@@ -1294,6 +1294,7 @@ export class Rooms {
         }
         roomDoc.storedSv = sv;
         this.#storedCount(held, doc, tried.counts?.get(doc), c);
+        if (c !== undefined) this.#d.log.info?.({ campaignId: held.room.campaign, pageId: held.room.page, doc: doc === "body" ? "body" : "secret", from: c.from, to: tried.counts?.get(doc)?.bytes ?? c.state.length }, "document compacted");
         held.unstored.delete(doc);
         written.set(doc, sv);
       }

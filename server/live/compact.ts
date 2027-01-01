@@ -73,8 +73,11 @@ export function jsonBytesOf(json: BodyJson): number {
   return Buffer.byteLength(JSON.stringify(json));
 }
 
-/** A document built again from its own JSON: its document, new history, state, the build count its history begins with, and its JSON. */
-export type Compacted = { ydoc: Y.Doc; history: string; state: Uint8Array; build: number; json: BodyJson };
+/**
+ * A document built again from its own JSON: its document, new history, state, the build count its history begins
+ * with, its JSON, and the bytes of the state it was built from.
+ */
+export type Compacted = { ydoc: Y.Doc; history: string; state: Uint8Array; build: number; json: BodyJson; from: number };
 
 /**
  * A document past its bound by the count, read exactly: built again when
@@ -90,14 +93,14 @@ export function compaction(ydoc: Y.Doc, count: HistoryCount, draw: () => number)
   if (converted === null) return null;
   const exact: HistoryCount = { build: count.build, json: jsonBytesOf(converted.json), bytes: Y.encodeStateAsUpdate(ydoc).length };
   if (!pastBound(ydoc, exact)) return { count: exact };
-  return { compacted: built(converted.json, draw) };
+  return { compacted: built(converted.json, draw, exact.bytes) };
 }
 
-/** A document built from `json` under a new history, its build count read from its state. */
-function built(json: BodyJson, draw: () => number): Compacted {
+/** A document built from `json` under a new history, its build count read from its state, in place of one of `from` bytes. */
+function built(json: BodyJson, draw: () => number, from: number): Compacted {
   const ydoc = buildDocument(json, draw());
   const state = Y.encodeStateAsUpdate(ydoc);
-  return { ydoc, history: randomUUID(), state, build: structCount(state), json };
+  return { ydoc, history: randomUUID(), state, build: structCount(state), json, from };
 }
 
 /** A document's exact count with its history begun at `build`, read once the document converts, as at a room's load. */

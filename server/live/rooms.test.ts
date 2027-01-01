@@ -1495,6 +1495,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     const asks: StoreAsk[] = [];
     const told: unknown[] = [];
     const during: Array<{ history: string; ydoc: Y.Doc }> = [];
+    const infos: Array<[string, Record<string, unknown>]> = [];
     let rev = 1;
     const stored = (ask: StoreAsk): StoreOutcome => {
       const docOf = (doc: string) => ask.compacted?.docs.get(doc)?.ydoc ?? (doc === "body" ? ask.room.body.ydoc : ask.room.secrets.get(doc)!.ydoc);
@@ -1507,7 +1508,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
         return { room: { ...rm, body: { ydoc: body, history: "h1", storedSv: Y.encodeStateVector(body) }, secrets: new Map([["s1", { ...rm.secrets.get("s1")!, anchor: anchorsIn(body, [{ id: "s1", at: 1 }]).get("s1")! }]]) }, changed: new Set(), rev: 1 };
       },
       executors: new Executors(),
-      log: { warn: () => undefined, error: () => undefined },
+      log: { info: (fields, msg) => infos.push([msg, fields]), warn: () => undefined, error: () => undefined },
       store: async (ask) => {
         asks.push(ask);
         during.push({ history: ask.room.body.history, ydoc: ask.room.body.ydoc });
@@ -1525,7 +1526,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
       retryMs,
       draw: () => 2 ** 28 + 7,
     });
-    return { r, asks, told, during, stored };
+    return { r, asks, told, during, stored, infos };
   }
 
   const at = (n: number) => `2026-12-31 10:00:0${n}+00`;
@@ -1559,6 +1560,8 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     assert.deepEqual(t.told, [["compacted", [["body", "h1"]]], ["stored", 2, ["body"]]], "the holders hear the new history before the store");
     assert.deepEqual(t.r.counted(rm, "body"), { build: c.build, json: 100, bytes: Y.encodeStateAsUpdate(c.ydoc).length });
     assert.deepEqual([...t.r.overBound(rm)], []);
+    assert.deepEqual(t.infos, [["document compacted", { campaignId: CAMPAIGN, pageId: PAGE, doc: "body", from: c.from, to: Y.encodeStateAsUpdate(c.ydoc).length }]]);
+    assert.ok(c.from > Y.encodeStateAsUpdate(c.ydoc).length, "from the grown state's bytes");
     await t.r.stop();
   });
 
@@ -1584,6 +1587,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     assert.deepEqual(t.during.slice(0, 3), [{ history: "h1", ydoc: old }, { history: "h1", ydoc: old }, { history: "h1", ydoc: old }], "the room kept its own document after each failure");
     assert.equal(rm.body.history, third.history);
     assert.deepEqual(t.told, [["unstored", "body", "page_space"], ["compacted", [["body", "h1"]]], ["stored", 2, ["body"]]]);
+    assert.equal(t.infos.length, 1, "a line for the compaction that stood alone");
     await t.r.stop();
   });
 
