@@ -121,19 +121,18 @@ test("no edit a tab can send makes the door throw, whatever is left out, doubled
       try {
         const room = t.room;
         const sent: EditIn = {
-          n: 1,
           sub: 1,
           from: 1,
-          seen: e.copy === null ? e.seen : null,
-          last: e.last,
-          copy: e.copy === null ? null : { rev: e.copy.rev, base: new Map(e.copy.base.map(([d, b]) => [d, bytesOf(room, b, 81)])), own: new Map(e.copy.own.map(([d, b]) => [d, bytesOf(room, b, 82)])) },
-          own: new Map(e.own.map(([d, b]) => [d, bytesOf(room, b, 83)])),
+          by:
+            e.copy === null
+              ? { live: { seen: e.seen, last: e.last, own: new Map(e.own.map(([d, b]) => [d, bytesOf(room, b, 83)])) } }
+              : { copy: { rev: e.copy.rev, base: new Map(e.copy.base.map(([d, b]) => [d, bytesOf(room, b, 81)])), own: new Map(e.copy.own.map(([d, b]) => [d, bytesOf(room, b, 82)])) } },
           typed: e.typed,
           parts: e.parts.map((p, i) => ({ doc: p.doc, history: p.history, update: bytesOf(room, p.update, 70 + i) })),
           links: e.links,
-          add: e.add.map((a, i) => ({ id: a.id, anchor: anchorOf(room, a.id, a.anchor, a.at), order: [a.id], state: bytesOf(room, a.state, 60 + i) })),
+          add: e.add.map((a, i) => ({ id: a.id, anchor: anchorOf(room, a.id, a.anchor, a.at), state: bytesOf(room, a.state, 60 + i) })),
           delete: e.delete,
-          move: e.move.map((m) => ({ id: m.id, anchor: anchorOf(room, m.id, m.anchor, m.at), order: [m.id] })),
+          move: e.move.map((m) => ({ id: m.id, anchor: anchorOf(room, m.id, m.anchor, m.at) })),
           reads: new Set(e.reads),
         };
         t.door.meet(CAMPAIGN, PAGE, 1, 0);

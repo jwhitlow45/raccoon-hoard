@@ -7,7 +7,7 @@ import { editorSchema } from "#shared/editor/schema.ts";
 import { liveDoc } from "#shared/live/liveDoc.ts";
 import { grow } from "../fixtures/liveStates.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
-import { EditDoor, endingOf, type EditIn, type FinishIn } from "./door.ts";
+import { EditDoor, endingOf, type AddIn, type CopyBy, type EditIn, type FinishIn } from "./door.ts";
 import { checkPart, convertPart } from "./bounds.ts";
 import { ApplyPastClock, useReadings } from "./conflicts.ts";
 import { ScratchMismatch } from "./corrections.ts";
@@ -76,9 +76,25 @@ function updateOf(room: Y.Doc, change: (fragment: Y.XmlFragment) => void, client
 
 const typing = (at: number, words: string) => (fragment: Y.XmlFragment) => ((fragment.get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(at, words);
 
-/** A live edit with nothing but what `more` gives. */
-function edit(more: Partial<EditIn> = {}): EditIn {
-  return { n: 1, sub: 1, from: 1, seen: 0, last: 0, copy: null, own: new Map(), typed: false, parts: [], links: {}, add: [], delete: [], move: [], reads: new Set([B]), ...more };
+/**
+ * What a test says of an edit, as the wire gives it: the tab's number and each secret's order, which the door does not
+ * read, a live edit's `seen`, `last` and `own`, or a copy's `rev`, `base` and `own` with `seen` null.
+ */
+type EditMore = Partial<Omit<EditIn, "by" | "add" | "move">> & {
+  n?: number;
+  seen?: number | null;
+  last?: number;
+  own?: ReadonlyMap<string, Uint8Array>;
+  copy?: CopyBy | null;
+  add?: ReadonlyArray<AddIn & { order?: readonly string[] }>;
+  move?: ReadonlyArray<{ id: string; anchor: Uint8Array; order?: readonly string[] }>;
+};
+
+/** A live edit with nothing but what `more` gives, or a copy's where it gives one. */
+function edit(more: EditMore = {}): EditIn {
+  const { n: _n, seen, last = 0, own = new Map(), copy = null, add = [], move = [], ...rest } = more;
+  const by = copy === null ? { live: { seen: seen ?? 0, last, own } } : { copy };
+  return { sub: 1, from: 1, by, typed: false, parts: [], links: {}, delete: [], reads: new Set([B]), ...rest, add: add.map((a) => ({ id: a.id, anchor: a.anchor, state: a.state })), move: move.map((m) => ({ id: m.id, anchor: m.anchor })) };
 }
 
 /** A new secret's first state holding `words`, with a letter typed and deleted after them where `typo`, as a corrected typo leaves. */

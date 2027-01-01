@@ -49,29 +49,31 @@ import { checkAnchor, walkPasses } from "./walk.ts";
 /** A document's part of an edit, as the wire gives it: the history it was made under and its update. */
 export type PartIn = { doc: string; history: string; update: Uint8Array };
 
-/** A secret an edit adds: its ID, its anchor into the body, the sender's order after it, and its first state. */
-export type AddIn = { id: string; anchor: Uint8Array; order: readonly string[]; state: Uint8Array };
+/**
+ * A secret an edit adds: its ID, its anchor into the body and its first state. Its place comes from the room, never
+ * from the sender's order (STORE-FABLE-9).
+ */
+export type AddIn = { id: string; anchor: Uint8Array; state: Uint8Array };
+
+/** A live edit's `seen` and the last relay number its subscription was sent, with its `own` by document where its delete set holds more than the person deleted (D-261225-49). */
+export type LiveBy = { seen: number; last: number; own: ReadonlyMap<string, Uint8Array> };
+
+/** A copy's edit's `rev`, and its `base` and `own`, each an encoded snapshot by document. */
+export type CopyBy = { rev: number; base: ReadonlyMap<string, Uint8Array>; own: ReadonlyMap<string, Uint8Array> };
 
 /** An edit as the door reads it: the message's fields decoded, and who sent it. */
 export type EditIn = {
-  /** The tab's number for the edit. */
-  n: number;
   /** The sending subscription's key and its tab's room number, which the guard reads. */
   sub: number;
   from: number;
-  /** A live edit's `seen`, null for a copy's edit, and the last relay number its subscription was sent. */
-  seen: number | null;
-  last: number;
-  /** A copy's `rev`, `base` and `own`, each an encoded snapshot by document, null for a live edit. */
-  copy: { rev: number; base: ReadonlyMap<string, Uint8Array>; own: ReadonlyMap<string, Uint8Array> } | null;
-  /** A live edit's `own`, by document, where its delete set holds more than the person deleted (D-261225-49). */
-  own: ReadonlyMap<string, Uint8Array>;
+  /** Whether it is a live edit or a copy's, with what the guard reads of each. */
+  by: { live: LiveBy } | { copy: CopyBy };
   typed: boolean;
   parts: readonly PartIn[];
   links: Readonly<Record<string, string>>;
   add: readonly AddIn[];
   delete: readonly string[];
-  move: ReadonlyArray<{ id: string; anchor: Uint8Array; order: readonly string[] }>;
+  move: ReadonlyArray<{ id: string; anchor: Uint8Array }>;
   /**
    * The secrets the sender's subscription reads, a deleted one among them until its tab heard the removal: every answer
    * naming a secret it does not read is the answer for one the page never held.
@@ -332,7 +334,7 @@ export class EditDoor {
     const nothing = changesNothing(t);
     const guard = this.#guardOf(room);
     const marks = marksOf(t, parts, guard);
-    if (!nothing || edit.copy === null) guarded(t, parts, guard, action, added, input);
+    if (!nothing || copyOf(edit) === null) guarded(t, parts, guard, action, added, input);
     const read = this.#bounds(t);
     this.#grown(t, read);
     const first = action !== null || added.length > 0 || clocked(clock, () => blocksChange(room.body.ydoc, t.docs.get("body")?.scratch.ydoc));
@@ -496,7 +498,7 @@ export class EditDoor {
     const named = [...edit.add.map((a) => a.id), ...edit.delete, ...edit.move.map((m) => m.id)];
     if (new Set(named).size !== named.length || new Set(edit.parts.map((p) => p.doc)).size !== edit.parts.length) refuse({ why: "invalid" });
     // The guard reads a copy's edit by what each part's document held before it and what its person deleted since.
-    const copy = edit.copy;
+    const copy = copyOf(edit);
     if (copy !== null && !edit.parts.every((p) => copy.base.has(p.doc) && copy.own.has(p.doc))) refuse({ why: "invalid" });
     for (const a of edit.add) {
       if (room.deleted.has(a.id)) refuse({ why: "gone", doc: a.id });
@@ -523,7 +525,9 @@ export class EditDoor {
     const count = editCount();
     // The preflight stops at no count here: the workspace it bounds comes with the room's budgets (part D).
     const limit = Number.MAX_SAFE_INTEGER;
-    for (const bytes of [...(edit.copy?.base.values() ?? []), ...(edit.copy?.own.values() ?? []), ...edit.own.values()]) if (!countSnapshot(bytes, limit).ok) refuse({ why: "invalid" });
+    const live = liveOf(edit);
+    const copy = copyOf(edit);
+    for (const bytes of copy === null ? live!.own.values() : [...copy.base.values(), ...copy.own.values()]) if (!countSnapshot(bytes, limit).ok) refuse({ why: "invalid" });
     // Each document's count before any scratch is made, a new secret's first state by itself, each held to the
     // structs and ranges one scratch may take, whose cuts the room's own apply repeats with no clock to stop it. A
     // socket's waiting updates for one document will sum here.
@@ -541,11 +545,11 @@ export class EditDoor {
       const made = makeScratch(Y.encodeStateAsUpdate(held.ydoc), p.update, room.client, { clock, built: held.built === true && countFor(held)?.changes === 0 });
       if (!made.ok) throw new Ended(made.why === "rebuild" ? { rebuild: p.doc } : { refused: made.why === "invalid" ? { why: "invalid" } : { why: "stale", waiting: true } });
       const deletes = Y.decodeSnapshot(deleteSetOf(p.update)).ds;
-      const own = edit.copy?.own.get(p.doc) ?? edit.own.get(p.doc);
-      const copy = edit.copy === null ? null : { base: Y.decodeSnapshot(edit.copy.base.get(p.doc)!), mine: new Set(Y.decodeSnapshot(edit.copy.own.get(p.doc)!).sv.keys()) };
+      const own = copy === null ? live!.own.get(p.doc) : copy.own.get(p.doc);
+      const read = copy === null ? null : { base: Y.decodeSnapshot(copy.base.get(p.doc)!), mine: new Set(Y.decodeSnapshot(copy.own.get(p.doc)!).sv.keys()) };
       // Whether it gains, read before the corrections: a label the room sets writes structs into a part whose edit only
       // deleted, and the secret action's test would read it as the part gaining the blocks another part lost.
-      t.docs.set(p.doc, { doc: p.doc, held, update: p.update, scratch: made.scratch, json: null, deletes, own: own === undefined ? deletes : Y.decodeSnapshot(own).ds, copy, part: true, gains: gainsOver(held.ydoc, made.scratch.ydoc) });
+      t.docs.set(p.doc, { doc: p.doc, held, update: p.update, scratch: made.scratch, json: null, deletes, own: own === undefined ? deletes : Y.decodeSnapshot(own).ds, copy: read, part: true, gains: gainsOver(held.ydoc, made.scratch.ydoc) });
       // The preflight's bound: each incoming struct splits at most three, and each range two (Appendix L step 2).
       const bound = heldStructs(held.ydoc) + 3 * counted.structs + 2 * counted.ranges;
       if (heldStructs(made.scratch.ydoc) > bound) {
@@ -594,7 +598,7 @@ function wordsUnseen(t: Ticket, parts: readonly EditDoc[], since: ReadonlyMap<st
     const words = clocked(t.clock, () => wordsGone(d.held!.ydoc, since.get(d.doc)!, d.own));
     if (words === null) continue;
     unseen.set(d.doc, Y.encodeSnapshot(Y.createSnapshot(words, new Map())));
-    if (t.edit.copy !== null) blocks.set(d.doc, clocked(t.clock, () => linesOf(d.held!.ydoc, readOf(d.held!, d.doc === "body").json, words)));
+    if (copyOf(t.edit) !== null) blocks.set(d.doc, clocked(t.clock, () => linesOf(d.held!.ydoc, readOf(d.held!, d.doc === "body").json, words)));
   }
   return { unseen, blocks };
 }
@@ -631,7 +635,7 @@ function corrections(t: Ticket, input: FinishIn): { removed: { handles: string[]
 
 /** The secret action, on the edit's clock, from all that a live edit deletes, since what its tab drew is no less gone from there (LIVE-SONNET-1, EDIT-OPUS-59), or a copy's `own`. */
 function actionOf(t: Ticket, parts: readonly EditDoc[], added: readonly string[], deleted: readonly string[]): SecretAction | null {
-  const copy = t.edit.copy !== null;
+  const copy = copyOf(t.edit) !== null;
   return clocked(t.clock, () =>
     secretAction(
       [
@@ -651,7 +655,7 @@ function marksOf(t: Ticket, parts: readonly EditDoc[], guard: Guard): Map<string
   const marks = new Map<string, MarkReading>();
   for (const d of parts) {
     const mark = guard.marks.get(d.doc) ?? null;
-    marks.set(d.doc, readMark({ room: d.held!.ydoc, deletions: d.own, sawMark: mark === null || guard.records.saw(edit.sub, edit.from, edit.seen ?? 0, mark.relay.get(edit.sub) ?? 0), update: d.update, base: d.copy?.base ?? null, mark, typed: edit.typed }, t.clock));
+    marks.set(d.doc, readMark({ room: d.held!.ydoc, deletions: d.own, sawMark: mark === null || guard.records.saw(edit.sub, edit.from, liveOf(edit)?.seen ?? 0, mark.relay.get(edit.sub) ?? 0), update: d.update, base: d.copy?.base ?? null, mark, typed: edit.typed }, t.clock));
   }
   return marks;
 }
@@ -660,12 +664,13 @@ function marksOf(t: Ticket, parts: readonly EditDoc[], guard: Guard): Map<string
 function guarded(t: Ticket, parts: readonly EditDoc[], guard: Guard, action: SecretAction | null, added: readonly string[], input: FinishIn): void {
   const { edit } = t;
   if (action !== null && !readersKept(action, [...parts.filter((d) => d.gains).map((d) => d.doc), ...added], (id) => input.readers.get(id) ?? id)) refuse({ why: "stale" });
+  const live = liveOf(edit);
   const answer =
-    edit.copy === null
-      ? guard.records.checkLive({ sub: edit.sub, seen: edit.seen ?? 0, last: edit.last, from: edit.from, docs: parts.map((d) => d.doc), took: tookDocs(action) })
+    live !== null
+      ? guard.records.checkLive({ sub: edit.sub, seen: live.seen, last: live.last, from: edit.from, docs: parts.map((d) => d.doc), took: tookDocs(action) })
       : checkCopy(
           parts.map((d) => ({ doc: d.doc, room: d.held!.ydoc, update: d.update, base: d.copy!.base, own: d.own, mine: d.copy!.mine, secretRev: d.held!.secretRev ?? 0, mark: guard.marks.get(d.doc) ?? null, gains: d.gains, typed: edit.typed })),
-          edit.copy.rev,
+          copyOf(edit)!.rev,
           action === null ? null : actionDocs(action),
           t.clock,
         );
@@ -725,6 +730,16 @@ function stepped<T>(t: Ticket, step: () => T): { value: T } | { ending: Ending }
 function destroy(t: Ticket): void {
   for (const d of t.docs.values()) d.scratch.ydoc.destroy();
   t.docs.clear();
+}
+
+/** A live edit's own fields, null for a copy's edit. */
+function liveOf(edit: EditIn): LiveBy | null {
+  return "live" in edit.by ? edit.by.live : null;
+}
+
+/** A copy's edit's own fields, null for a live edit. */
+function copyOf(edit: EditIn): CopyBy | null {
+  return "copy" in edit.by ? edit.by.copy : null;
 }
 
 /** The ticket's documents that are parts of the edit, in the edit's order. */
