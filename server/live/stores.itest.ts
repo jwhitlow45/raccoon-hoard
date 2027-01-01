@@ -2033,12 +2033,12 @@ describe("the store of a document past its own bound (D-261222-149, D-261225-53)
     other.destroy();
   }
 
-  function roomsOf(told: unknown[]): Rooms {
+  function roomsOf(told: unknown[], pages: PageDeps = pageDeps(freeDisk), retryMs = 5_000): Rooms {
     return new Rooms({
       load: loadRoom(pool, silent),
       executors: new Executors(),
       log: silent,
-      store: roomStore({ pool, pages: pageDeps(freeDisk), editors: () => [], members: () => [] }),
+      store: roomStore({ pool, pages, editors: () => [], members: () => [] }),
       told: {
         stored: (_room, _rev, docs) => told.push(["stored", [...docs.keys()]]),
         unstored: (_room, d, why) => told.push(["unstored", d, why]),
@@ -2048,6 +2048,7 @@ describe("the store of a document past its own bound (D-261222-149, D-261225-53)
       },
       quietMs: 1,
       firstMs: 1,
+      retryMs,
     });
   }
 
@@ -2116,6 +2117,36 @@ describe("the store of a document past its own bound (D-261222-149, D-261225-53)
     again.room.body.ydoc.destroy();
     for (const x of again.room.secrets.values()) x.ydoc.destroy();
     stored.destroy();
+    await rooms.stop();
+  });
+
+  test("stores a document refused for room that grew past its bound at the room's retry, built again first, which takes the page back under its budget (section 5.8)", async () => {
+    const dm = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+    const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Line 0 of the harbor log")), paragraph(text("Line 1 of the harbor log"))) });
+    const told: unknown[] = [];
+    const deps = pageDeps(freeDisk);
+    const rooms = roomsOf(told, deps, 300);
+    const loaded = await rooms.open(campaign, dm, page);
+    assert.ok("room" in loaded);
+    const room = loaded.room;
+    // The load stored its build. The DMs' budget is held at what the campaign's pages count now, so any growth is refused.
+    const { rows } = await owner.query<{ bytes: string }>("select bytes from page_bytes where campaign_id = $1 and owner_id is null", [campaign]);
+    deps.config.PAGE_BYTES_DMS = Number(rows[0]!.bytes);
+    const before = await rowOf(page);
+    const build = rooms.counted(room, "body")!.build;
+    grow(room.body.ydoc, build + 64);
+    rooms.accepted(room, { account: dm, tab: "t1", n: 1, at: await now(), docs: new Map([["body", { urgent: false }]]) });
+    await until("the refusal", () => told.length > 0, 10_000);
+    assert.deepEqual(told, [["unstored", "body", "page_space"]], "a history under its bound, grown past the budget");
+    // While the store waits for the retry, the edits take it past its bound.
+    grow(room.body.ydoc, 2 * build + 128);
+    rooms.accepted(room, { account: dm, tab: "t1", n: 2, at: await now(), docs: new Map([["body", { urgent: false }]]) });
+    await until("the retry's store", () => told.length === 3, 10_000);
+    assert.deepEqual(told, [["unstored", "body", "page_space"], ["compacted", ["body"]], ["stored", ["body"]]]);
+    const row = await rowOf(page);
+    assert.notEqual(row.history, before.history);
+    assert.ok(row.state.length <= before.state.length + 8, `a state as small as the first build: ${row.state.length} against ${before.state.length}`);
     await rooms.stop();
   });
 

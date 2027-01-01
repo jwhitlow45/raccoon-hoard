@@ -548,6 +548,25 @@ export class Rooms {
     return out;
   }
 
+  /**
+   * The reason an edit to `docs` is refused, nothing taken (D-261225-53): one of them whose store was refused for room
+   * is past twice its own bound by the room's count. A store refused changes nothing in the room, so without this a
+   * room whose store is refused for room would hold a history growing without end, which no compaction can shorten
+   * until a store stands. Once room frees, the retry compacts the document before it stores (section 5.8). Null for
+   * any other state, where the edit's check goes on.
+   */
+  grownRefused(room: Room, docs: Iterable<string>): UnstoredWhy | null {
+    const held = this.#rooms.get(key(room.campaign, room.page));
+    if (!held || held.room !== room) return null;
+    for (const doc of docs) {
+      const why = held.unstored.get(doc)?.refused ?? null;
+      const roomDoc = docOf(room, doc);
+      const count = why === null ? null : this.#count(held, doc);
+      if (why !== null && roomDoc !== undefined && count !== null && pastBound(roomDoc.ydoc, count, 2)) return why;
+    }
+    return null;
+  }
+
   /** A document's count toward its compaction bound, for the tests. */
   counted(room: Room, doc: string): HistoryCount | null {
     const held = this.#rooms.get(key(room.campaign, room.page));

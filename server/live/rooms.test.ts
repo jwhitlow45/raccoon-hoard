@@ -1617,3 +1617,62 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     await t.r.stop();
   });
 });
+
+describe("an edit to a document past twice its bound while its store is refused for room (D-261225-53)", () => {
+  /** Structs written into `ydoc` by two other clients taking turns, until it holds more than `to`. */
+  function grow(ydoc: Y.Doc, to: number): void {
+    const other = new Y.Doc();
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(ydoc));
+    const text = (other.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    for (let i = 0; structsOf(ydoc) <= to; i++) {
+      other.clientID = 100 + (i % 2);
+      text.insert(i % 3, "a");
+      text.delete(i % 3, 1);
+      Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(other, Y.encodeStateVector(ydoc)));
+    }
+    other.destroy();
+  }
+
+  test("is refused with the store's reason, and no edit is while the document is past its bound only once, while its store was refused for something else or not at all, or once a store stood", async () => {
+    const outcomes: Array<(ask: StoreAsk) => StoreOutcome> = [
+      () => ({ refused: "storage_full" }),
+      () => {
+        throw new Error("the database went away");
+      },
+    ];
+    let rev = 1;
+    const r = new Rooms({
+      load: async (_c, _a, page): Promise<Loaded> => ({ room: room(page, ["s1"]), changed: new Set(), rev: 1 }),
+      executors: new Executors(),
+      log: { warn: () => undefined, error: () => undefined },
+      store: async (ask) => outcomes.shift()?.(ask) ?? { stored: ++rev, svs: new Map([...ask.docs].map((doc) => [doc, Y.encodeStateVector(ask.compacted?.docs.get(doc)?.ydoc ?? (doc === "body" ? ask.room.body.ydoc : ask.room.secrets.get(doc)!.ydoc))])) },
+      told: { stored: () => undefined, unstored: () => undefined, lost: () => 0, changed: async () => undefined, compacted: () => undefined },
+      quietMs: 5,
+      firstMs: 20,
+      retryMs: 60_000,
+    });
+    const loaded = await r.open(CAMPAIGN, "a1", PAGE);
+    assert.ok("room" in loaded);
+    const rm = loaded.room;
+    const build = r.counted(rm, "body")!.build;
+    const edit = (n: number, doc: string) => ({ account: "a1", tab: "t1", n, at: `2026-12-31 10:00:0${n}+00`, docs: new Map([[doc, { urgent: false }]]) });
+    grow(rm.body.ydoc, 2 * build + 128);
+    assert.equal(r.grownRefused(rm, ["body"]), null, "past its bound with no store refused");
+    r.accepted(rm, edit(1, "body"));
+    await until("the refused store", () => r.refused(CAMPAIGN, PAGE).get("body") === "storage_full");
+    assert.equal(r.grownRefused(rm, ["body"]), null, "past its bound once");
+    grow(rm.body.ydoc, 2 * (2 * build + 128));
+    assert.equal(r.grownRefused(rm, ["s1", "body"]), "storage_full", "past twice, with the store's own reason");
+    assert.equal(r.grownRefused(rm, ["s1"]), null, "a document whose store was not refused");
+    const s1 = rm.secrets.get("s1")!;
+    grow(s1.ydoc, 2 * (2 * r.counted(rm, "s1")!.build + 128));
+    r.accepted(rm, edit(2, "s1"));
+    await until("the secret's failed store", () => outcomes.length === 0);
+    await wait(20);
+    assert.equal(r.grownRefused(rm, ["s1"]), null, "a store that threw refuses no edit");
+    await r.storeNow(CAMPAIGN, PAGE);
+    assert.equal(r.grownRefused(rm, ["body"]), null, "a store stood, which wrote it built again");
+    assert.ok(structsOf(rm.body.ydoc) <= build, "its history small again");
+    await r.stop();
+  });
+});

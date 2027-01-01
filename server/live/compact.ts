@@ -60,9 +60,12 @@ export function byteBound(json: number): number {
   return 4 * json + HISTORY_SLACK_BYTES;
 }
 
-/** Whether the count finds the document past its bound, its structs read exactly and its bytes as counted. */
-export function pastBound(ydoc: Y.Doc, count: HistoryCount): boolean {
-  return structsOf(ydoc) > structBound(count.build) || count.bytes > byteBound(count.json);
+/**
+ * Whether the count finds the document past its bound, or past `times` its bound, its structs read exactly and its
+ * bytes as counted.
+ */
+export function pastBound(ydoc: Y.Doc, count: HistoryCount, times = 1): boolean {
+  return structsOf(ydoc) > times * structBound(count.build) || count.bytes > times * byteBound(count.json);
 }
 
 /** A JSON's bytes as stored, which the byte bound is 4 times of. */
