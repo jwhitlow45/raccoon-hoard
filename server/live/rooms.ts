@@ -60,11 +60,14 @@ import { heldStructs } from "./scratch.ts";
  *
  * Each document's history is counted toward its compaction bound, read at
  * the load, raised by each change of the document and read exactly at each
- * store (D-261222-149, D-261222-40, server/live/compact.ts). A store that finds
- * a document it writes past its bound writes it built again from its own
- * JSON, under a new history, and the room takes that document only once
- * the store commits, so a store refused or failed changes nothing in the
- * room and the next store compacts again (D-261225-53).
+ * store (D-261222-149, D-261222-40, server/live/compact.ts). A timed store,
+ * the retry's, an unload's or a hold's, and the compaction the edit's
+ * wiring asks for after an edit, write a document they find past its bound
+ * built again from its own JSON, under a new history, and the room takes
+ * that document only once the store commits, so a store refused or failed
+ * changes nothing in the room and the next store compacts again
+ * (D-261225-53). A store an edit waits for (`storeFirst()`) builds nothing,
+ * and the wiring's compaction after it covers its documents.
  */
 
 /**
@@ -904,7 +907,8 @@ export class Rooms {
 
   /**
    * What a store that stood leaves in the database, as the room keeps it: each document it wrote under the history the
-   * room holds, since a room's store keeps each history and gives a secret it adds the room's, each secret it wrote
+   * room holds once it took the store's builds, since a store writes each document it did not build under the room's
+   * history and gives a secret it adds the room's, and each build under the build's own, each secret it wrote
    * with the handles its JSON now holds, each stored secret's place as the store wrote or kept it, and no deleted
    * secret. A secret no store has written stays out, its place too. A store that wrote the body wrote each place it
    * names as the room has it, so each of those secrets holds no move no store took. Any other store wrote the moves of

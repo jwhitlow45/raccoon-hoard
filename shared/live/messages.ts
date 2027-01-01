@@ -312,7 +312,8 @@ export type FactsMessage = { t: "facts"; page: string; links?: LinkMap; images?:
 /**
  * A document's history changed, as a build from JSON changes it, and the
  * subscription takes its new state whole. `rebase` is true only for a
- * compaction's (Appendix J).
+ * compaction's, and only where the subscription was sent every change the
+ * old document held (Appendix J, Appendix K).
  */
 export type ResetMessage = { t: "reset"; page: string; doc: string; history: string; state: string; rebase: boolean };
 
