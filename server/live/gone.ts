@@ -2,9 +2,10 @@ import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
-import type { DeleteSet } from "#shared/live/secretAction.ts";
+import type { DeleteSet, IdRange } from "#shared/live/secretAction.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
 import { lookAtClock } from "./conflicts.ts";
+import { asDeleteSet, mergeRanges, RangeIndex, rangesOf, structsIn, subtract } from "./ranges.ts";
 
 /*
  * What an edit's apply deleted in its scratch that its sender did not, read
@@ -18,36 +19,22 @@ import { lookAtClock } from "./conflicts.ts";
  * The words of `room` alive there that `since`, what the scratch deleted after the room's state, names, less `did`,
  * the edit's own deletions: each letter of a text and each mention as one element, never a format, an attribute or
  * a letter the edit itself wrote (D-261225-49). Null when there are none. It runs on the edit's clock, which it looks
- * at for each struct and letter it reads.
+ * at for each range and struct it reads.
  */
 export function wordsGone(room: Y.Doc, since: DeleteSet, did: DeleteSet): DeleteSet | null {
-  const clients = new Map<number, Array<{ clock: number; len: number }>>();
-  for (const [client, deleted] of since.clients) {
-    const structs = room.store.clients.get(client);
-    if (structs === undefined) continue;
-    const state = Y.getState(room.store, client);
-    for (const { clock: from, len } of deleted) {
-      const end = Math.min(from + len, state);
-      if (from >= end) continue;
-      for (let i = Y.findIndexSS(structs, from); i < structs.length && structs[i]!.id.clock < end; i++) {
-        lookAtClock();
-        const s = structs[i]!;
-        if (!(s instanceof Y.Item) || s.deleted) continue;
-        const word = s.content instanceof Y.ContentString || (s.content instanceof Y.ContentType && s.content.type instanceof Y.XmlElement && s.content.type.nodeName === "pageMention");
-        if (!word) continue;
-        for (let clock = Math.max(from, s.id.clock); clock < Math.min(end, s.id.clock + s.length); clock++) {
-          lookAtClock();
-          if (Y.isDeleted(did, Y.createID(client, clock))) continue;
-          const ranges = clients.get(client) ?? [];
-          clients.set(client, ranges);
-          const last = ranges.at(-1);
-          if (last !== undefined && last.clock + last.len === clock) last.len++;
-          else ranges.push({ clock, len: 1 });
-        }
-      }
-    }
+  const found: IdRange[] = [];
+  for (const r of rangesOf(since)) {
+    const end = Math.min(r.clock + r.len, Y.getState(room.store, r.client));
+    if (r.clock >= end) continue;
+    structsIn(room.store, { client: r.client, clock: r.clock, len: end - r.clock }, (s) => {
+      if (!(s instanceof Y.Item) || s.deleted) return;
+      const word = s.content instanceof Y.ContentString || (s.content instanceof Y.ContentType && s.content.type instanceof Y.XmlElement && s.content.type.nodeName === "pageMention");
+      const from = Math.max(r.clock, s.id.clock);
+      if (word) found.push({ client: r.client, clock: from, len: Math.min(end, s.id.clock + s.length) - from });
+    });
   }
-  return clients.size === 0 ? null : Object.assign(Y.createDeleteSet(), { clients: clients as DeleteSet["clients"] });
+  const words = subtract(mergeRanges(found), new RangeIndex(rangesOf(did)));
+  return words.length === 0 ? null : asDeleteSet(words);
 }
 
 /**
@@ -55,31 +42,21 @@ export function wordsGone(room: Y.Doc, since: DeleteSet, did: DeleteSet): Delete
  * marks deleted items the edit did not, so the room wrote into the scratch (EDIT-FABLE-28). That is what the scratch
  * deleted after the room's state (`since`), and each struct the edit brought that landed deleted with no deletion of
  * its own, as a letter typed into a block the room deleted becomes, whose parent is gone. It reads those and the
- * edit's new structs, never the page's history, and looks at the edit's clock for each ID and struct it reads.
+ * edit's new structs, never the page's history, and looks at the edit's clock for each range and struct it reads.
  */
 export function cleanedUp(room: Y.Doc, scratch: Y.Doc, since: DeleteSet, update: DeleteSet): boolean {
-  for (const [client, ranges] of since.clients) {
-    for (const { clock, len } of ranges) {
-      for (let c = clock; c < clock + len; c++) {
-        lookAtClock();
-        if (!Y.isDeleted(update, Y.createID(client, c))) return true;
-      }
-    }
-  }
-  for (const [client, structs] of scratch.store.clients) {
+  const gone: IdRange[] = rangesOf(since);
+  for (const client of scratch.store.clients.keys()) {
     const held = Y.getState(room.store, client);
-    if (held >= Y.getState(scratch.store, client)) continue;
-    for (let i = Y.findIndexSS(structs, held); i < structs.length; i++) {
-      lookAtClock();
-      const s = structs[i]!;
-      if (s instanceof Y.Item && !s.deleted) continue;
-      for (let c = Math.max(held, s.id.clock); c < s.id.clock + s.length; c++) {
-        lookAtClock();
-        if (!Y.isDeleted(update, Y.createID(client, c))) return true;
-      }
-    }
+    const now = Y.getState(scratch.store, client);
+    if (held >= now) continue;
+    structsIn(scratch.store, { client, clock: held, len: now - held }, (s) => {
+      if (s instanceof Y.Item && !s.deleted) return;
+      const from = Math.max(held, s.id.clock);
+      gone.push({ client, clock: from, len: s.id.clock + s.length - from });
+    });
   }
-  return false;
+  return subtract(mergeRanges(gone), new RangeIndex(rangesOf(update))).length > 0;
 }
 
 /**
