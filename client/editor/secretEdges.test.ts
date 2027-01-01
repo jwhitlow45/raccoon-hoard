@@ -5,6 +5,7 @@ import { baseKeymap, splitBlock } from "@tiptap/pm/commands";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@tiptap/pm/model";
 import { GapCursor } from "@tiptap/pm/gapcursor";
 import { undo } from "@tiptap/pm/history";
+import { deleteTable } from "@tiptap/pm/tables";
 import { type Command, EditorState, NodeSelection, type Plugin, type Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { editorExtensions } from "#shared/editor/extensions.ts";
@@ -245,6 +246,44 @@ test("what is typed after all of a secret's list went stays in the secret", () =
   tr.insert(end, editorSchema.nodeFromJSON(p("Moved")));
   on.dispatch(tr.setSelection(TextSelection.create(tr.doc, end + 1, end + 6)).setMeta("uiEvent", "drop"));
   assert.equal(on.state.selection.from, end + 1);
+});
+
+test("the next letter stays in the secret where a block at its end went or a paste ends it, and never takes a picture's place", () => {
+  const list = { type: "bulletList", content: ["Vault", "Coin"].map((text) => ({ type: "listItem", content: [p(text)] })) };
+  const table = { type: "table", content: [{ type: "tableRow", content: [{ type: "tableCell", content: [p("Cell")] }] }] };
+  const empty = { type: "paragraph" };
+  const pastes = (...content: object[]) => (on: On) => on.dispatch(on.state.tr.replaceSelection(new Slice(Fragment.from(content.map((one) => on.state.schema.nodeFromJSON(one))), 0, 0)).setMeta("paste", true).setMeta("uiEvent", "paste"));
+  const picture = (on: On) => on.dispatch(on.state.tr.setSelection(NodeSelection.create(on.state.doc, on.state.doc.child(0).nodeSize + on.state.doc.child(1).nodeSize - 2)));
+  // As TipTap's **Delete** takes the line the cursor is in.
+  const emptyLine = (on: On) => {
+    on.dispatch(on.state.tr.setSelection(TextSelection.create(on.state.doc, on.state.selection.from + 2)));
+    const { $from } = on.state.selection;
+    on.dispatch(on.state.tr.delete($from.before(), $from.after()));
+  };
+  const rows: Array<[what: string, content: object[], from: [string, number], to: [string, number], change: (on: On) => void, left: string[]]> = [
+    ["a list after a line", [p("Key"), list], ["Vault", 0], ["Coin", 4], TAKES["a delete key"]!, ["KeyNew"]],
+    ["a list after a picture", [image, list], ["Vault", 0], ["Coin", 4], TAKES["a delete key"]!, ["image", "New"]],
+    ["a picture after a line", [p("Key"), image], ["Key", 0], ["Key", 0], (on) => (picture(on), TAKES["a delete key"]!(on)), ["KeyNew"]],
+    ["a picture after a picture", [p("Key"), image, image], ["Key", 0], ["Key", 0], (on) => (picture(on), TAKES["a delete key"]!(on)), ["KeyNew", "image"]],
+    ["an empty line, by Delete", [p("Key"), empty], ["Key", 3], ["Key", 3], emptyLine, ["KeyNew"]],
+    ["a table", [p("Key"), table], ["Cell", 1], ["Cell", 1], (on) => on.run(deleteTable), ["KeyNew"]],
+    ["a pasted table", [p("Key")], ["Key", 3], ["Key", 3], pastes(table), ["Key", "Cell", "New"]],
+    ["a pasted picture", [p("Key")], ["Key", 3], ["Key", 3], pastes(image), ["Key", "image", "New"]],
+    ["a pasted divider", [p("Key")], ["Key", 3], ["Key", 3], pastes({ type: "horizontalRule" }), ["Key", "horizontalRule", "New"]],
+  ];
+  for (const [what, content, from, to, change, left] of rows) {
+    const doc = editorSchema.nodeFromJSON({ type: "doc", content: [p("Harbor"), secret(A, ...content), p("Well")] });
+    const on = selecting({ from: placeIn(doc, ...from), to: placeIn(doc, ...to) }, doc);
+    change(on);
+    assert.ok(!on.state.doc.eq(doc), what);
+    const changed = on.state;
+    on.dispatch(on.state.tr.insertText("New"));
+    assert.deepEqual(on.state.doc.children.map((node) => node.textContent), ["Harbor", left.filter((one) => one !== "image" && one !== "horizontalRule").join(""), "Well"], what);
+    assert.deepEqual(on.state.doc.child(1).children.map((node) => node.textContent || node.type.name), left, what);
+    on.state = changed;
+    on.run(undo);
+    assert.equal(on.state.doc.toString(), doc.toString(), `${what}: one Undo takes back the change and the line it brought`);
+  }
 });
 
 test("a whole line of the page goes that is selected up to a secret's first place, and a letter over it doesn't", () => {

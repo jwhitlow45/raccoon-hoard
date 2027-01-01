@@ -58,6 +58,7 @@ class Held {
   said: string[] = [];
   readonly editor: Editor;
   readonly view: EditorView;
+  readonly #pages = new Map<ProseMirrorNode, ProseMirrorNode>();
 
   constructor(ruled: boolean) {
     const say = (line: string | null) => void (line !== null && this.said.push(line));
@@ -91,9 +92,17 @@ class Held {
     (this.editor as unknown as { editorView: EditorView }).editorView = this.view;
   }
 
+  /** A page as this editor holds it. Each editor has a schema of its own, and its commands put nothing into a page of another's. */
+  own(doc: ProseMirrorNode): ProseMirrorNode {
+    const page = this.#pages.get(doc) ?? this.editor.schema.nodeFromJSON(doc.toJSON());
+    this.#pages.set(doc, page);
+    return page;
+  }
+
   /** What becomes of a page where this is selected, or null where something throws, as a button does over a place between two blocks. */
   does(selection: Selection, what: (held: Held) => void): ProseMirrorNode | null {
-    this.state = EditorState.create({ doc: selection.$from.doc, selection, plugins: this.state.plugins });
+    const doc = this.own(selection.$from.doc);
+    this.state = EditorState.create({ doc, selection: selection.getBookmark().resolve(doc), plugins: this.state.plugins });
     this.said = [];
     try {
       what(this);
@@ -115,7 +124,8 @@ class Held {
     if (this.view.someProp("handleTextInput", (handle) => handle(this.view, from, to, letter, typed)) !== true) this.view.dispatch(typed());
   }
 
-  pastes(slice: Slice): void {
+  pastes(open: number, ...content: Json[]): void {
+    const slice = new Slice(Fragment.from(content.map((one) => this.editor.schema.nodeFromJSON(one))), open, open);
     const clipboardData = { files: [], getData: (type: string) => (type === "text/html" ? "x" : "") };
     if (this.view.someProp("handlePaste", (handle) => handle(this.view, { clipboardData } as unknown as ClipboardEvent, slice)) !== true) this.view.dispatch(this.state.tr.replaceSelection(slice).setMeta("paste", true).setMeta("uiEvent", "paste"));
   }
@@ -135,7 +145,6 @@ class Held {
   }
 }
 
-const sliceOf = (open: number, ...content: Json[]) => new Slice(Fragment.from(content.map((one) => editorSchema.nodeFromJSON(one))), open, open);
 const DOES: Record<string, (held: Held) => void> = {
   Backspace: (held) => held.key("Backspace"),
   Delete: (held) => held.key("Delete"),
@@ -145,11 +154,11 @@ const DOES: Record<string, (held: Held) => void> = {
   "Shift+Enter": (held) => held.key("Enter", { shiftKey: true }),
   Tab: (held) => held.key("Tab"),
   "Shift+Tab": (held) => held.key("Tab", { shiftKey: true }),
-  "a pasted word": (held) => held.pastes(sliceOf(1, p("1"))),
-  "two pasted lines": (held) => held.pastes(sliceOf(1, p("1"), p("2"))),
-  "a pasted list": (held) => held.pastes(sliceOf(3, list(item(p("1"))))),
-  "a pasted heading": (held) => held.pastes(sliceOf(0, head("1"))),
-  "a pasted table": (held) => held.pastes(sliceOf(0, table(p("1")))),
+  "a pasted word": (held) => held.pastes(1, p("1")),
+  "two pasted lines": (held) => held.pastes(1, p("1"), p("2")),
+  "a pasted list": (held) => held.pastes(3, list(item(p("1")))),
+  "a pasted heading": (held) => held.pastes(0, head("1")),
+  "a pasted table": (held) => held.pastes(0, table(p("1"))),
   "the divider's button": (held) => void held.editor.commands.setHorizontalRule(),
   "the list's button": (held) => void held.editor.commands.toggleBulletList(),
   "the quote's button": (held) => void held.editor.commands.toggleBlockquote(),
@@ -197,9 +206,16 @@ function selectionsOf(doc: ProseMirrorNode): Selection[] {
 /** A page's blocks without the handles of its links, which a secret's copy has anew. */
 const shape = (doc: ProseMirrorNode) => JSON.stringify(doc.toJSON()).replace(/"link":"[^"]*"/g, '"link":""');
 
+/** Whether a page is another with one empty line more in a secret, which the cursor stands in, as where no text is left in it. */
+function withLine(held: Held, free: ProseMirrorNode): boolean {
+  const { doc, selection, tr } = held.state;
+  const { $from } = selection;
+  return selection.empty && $from.depth === 2 && $from.parent.content.size === 0 && ownerAt(doc, selection.from) !== "page" && shape(tr.delete($from.before(), $from.after()).doc) === shape(free);
+}
+
 test("the rule for a secret's edge stops what would leave a letter on another side or take letters of both, and nothing else", () => {
   const [ruled, bare] = [new Held(true), new Held(false)];
-  const counts = { compared: 0, stopped: 0, cautious: 0 };
+  const counts = { compared: 0, stopped: 0, cautious: 0, lines: 0 };
   for (const [where, doc] of Object.entries(PAGES)) {
     const was = ownersOf(doc);
     for (const selection of selectionsOf(doc)) {
@@ -218,7 +234,11 @@ test("the rule for a secret's edge stops what would leave a letter on another si
           assert.ok(took.size < 2, `${when}: letters of both sides went`);
           continue;
         }
-        assert.ok(held.eq(doc), `${when}: it came out otherwise than without the rule, and not as it was`);
+        if (withLine(ruled, free)) {
+          counts.lines++;
+          continue;
+        }
+        assert.ok(shape(held) === shape(doc), `${when}: it came out otherwise than without the rule, and not as it was`);
         assert.equal(ruled.said.length, 1, `${when}: one line says why`);
         if (moved || took.size > 1) counts.stopped++;
         else {
@@ -230,7 +250,14 @@ test("the rule for a secret's edge stops what would leave a letter on another si
     }
   }
   // The refusals nobody needs are few, and a change of the rule that adds to them is to be looked at.
-  assert.deepEqual(counts, { compared: 15_550, stopped: 1_817, cautious: 288 });
+  assert.deepEqual(counts, { compared: 15_550, stopped: 1_771, cautious: 263, lines: 285 });
+});
+
+test("each editor of the comparison puts a line break and a divider into a line", () => {
+  const doc = PAGES.lines!;
+  for (const ruled of [true, false]) {
+    for (const [what, put] of [["Shift+Enter", "hardBreak"], ["the divider's button", "horizontalRule"]] as const) assert.match(String(new Held(ruled).does(TextSelection.create(doc, 2), DOES[what]!)), new RegExp(put), what);
+  }
 });
 
 /** The secret a place stands in, or the page, by the tops of the page alone. */
@@ -264,7 +291,7 @@ test("a drag within the page leaves every letter that isn't dragged on its side,
         counts.compared++;
         assert.equal(crossed(was, ownersOf(held), dragged).moved, false, `${when}: a letter stands on another side`);
         if (shape(held) === shape(free)) continue;
-        assert.ok(held.eq(doc), `${when}: it came out otherwise than without the rule, and not as it was`);
+        assert.ok(shape(held) === shape(doc), `${when}: it came out otherwise than without the rule, and not as it was`);
         if (crossed(was, ownersOf(free), dragged).moved || ownerAt(doc, selection.from) !== ownerAt(doc, selection.to)) counts.stopped++;
         else counts.cautious++;
       }

@@ -845,6 +845,29 @@ test("a word composed over a whole line of the page up to a secret's first place
   }
 });
 
+test("a letter typed right after a block at a secret's end went stays in the secret", async () => {
+  // The cursor, or the block that is selected, stands behind the secret's first line.
+  const at = DUSK.length + 2 + 1 + MILL.length + 2;
+  for (const phone of SCREENS) {
+    await open(notesId, neverAnswer, phone);
+    for (const [what, block, key] of [["an empty line", { type: "paragraph" }, "Delete"], ["a divider", { type: "horizontalRule" }, "Backspace"]] as const) {
+      await afresh([lineOf(DUSK), secretOf(0, lineOf(MILL), block), lineOf(KEY)]);
+      await page.evaluate(([pos, line]) => {
+        const { commands } = (globalThis as unknown as Dom).document.querySelector(".hoard-editor")!.editor as unknown as { commands: { setTextSelection(at: number): void; setNodeSelection(at: number): void; focus(): void } };
+        if (line) commands.setTextSelection(pos + 1);
+        else commands.setNodeSelection(pos);
+      }, [at, block.type === "paragraph"] as const);
+      await sleep(30);
+      await press(key);
+      await press("X");
+      await waitFor(`${what}${on(phone)}`, async () => (await shows()).words.includes("X"), 3_000);
+      const lines = (await shows()).words.split("\n").filter((line) => line !== "" && line !== "Only you");
+      assert.deepEqual(lines, [DUSK, `${MILL}X`, KEY], `${what}${on(phone)}`);
+      assert.deepEqual(faults, [], what);
+    }
+  }
+});
+
 test("a cut over a whole secret leaves the clipboard as it was, and says that the secret stays", async () => {
   await afresh([lineOf(DUSK), secretOf(0, lineOf(MILL)), lineOf(BELOW)]);
   await selectFrom([DUSK, 3], [BELOW, 4]);

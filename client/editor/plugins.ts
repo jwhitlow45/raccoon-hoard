@@ -18,7 +18,7 @@ import { imagesIn, placeAt, placeAtCursor, type AddingPlace } from "./imageAddin
 import { PastedImages, takeMarkers, type PastedPlace } from "./pastedImages.ts";
 import { joinLinks, typedInLink } from "./linkRange.ts";
 import type { ShownTarget } from "./linkView.ts";
-import { CHECKING, deadMentionsAsText, isAcross, REFUSED_WORDS, refusal, renewLinks } from "./secrets.ts";
+import { CHECKING, deadMentionsAsText, edgeBetween, isAcross, REFUSED_WORDS, refusal, renewLinks } from "./secrets.ts";
 import { typeOver } from "./typeOver.ts";
 
 /*
@@ -439,13 +439,14 @@ export function addPictures(view: ViewLike, images: EditorImages, pictures: read
  * next key would replace it. So the cursor goes to the next line of text
  * after it (D-261212-5, M4B4-FABLE-2). With no line of text after it, an
  * empty line goes after it, with the cursor in it, as an image added on an
- * empty line keeps the line below it (D-261211-25, M4B3-FABLE-16).
+ * empty line keeps the line below it (D-261211-25, M4B3-FABLE-16). A line
+ * past a secret's edge is none: what is typed next stays in the secret.
  */
 function cursorAfterPasted(state: EditorState): Transaction | null {
   const { selection } = state;
   if (!(selection instanceof NodeSelection) || !selection.node.isBlock || !selection.node.isLeaf) return null;
   const next = Selection.findFrom(state.doc.resolve(selection.to), 1, true);
-  if (next !== null) return state.tr.setSelection(next);
+  if (next !== null && !edgeBetween(state.doc, selection.from, next.from)) return state.tr.setSelection(next);
   const paragraph = state.schema.nodes.paragraph!;
   const $to = state.doc.resolve(selection.to);
   const index = $to.index();

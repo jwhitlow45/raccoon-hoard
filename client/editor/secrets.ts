@@ -258,21 +258,42 @@ export class DeletedLinks<T> {
 }
 
 /**
- * The cursor back in a secret where all that was selected in it went.
- * ProseMirror looks for its next place behind what went, and once all of a
- * list at a secret's end went, that is the page's own next line, where the
- * person's next letter would be public. Null where it stands right, and
- * for a drop and an undo, whose selection goes where the text goes.
+ * Puts the cursor back into the secret it stood in, in `tr`, where the
+ * text or the block it was in went, or where a paste ends the secret.
+ * ProseMirror looks for its next place behind that, and at a secret's end
+ * that is the page's own next line, where the person's next letter would
+ * be public. Only a place in text will do, since a picture would be
+ * selected whole and the next letter would replace it. A secret with no
+ * such place gets an empty line, as after a pasted picture. A step that
+ * puts the cursor elsewhere by itself, as **Add a secret** does, is left
+ * alone, and so are a drop and an undo, whose selection goes where the
+ * text goes.
  */
-function cursorBack(transactions: readonly Transaction[], before: EditorState, after: EditorState): Selection | null {
+function keepCursorIn(tr: Transaction, transactions: readonly Transaction[], before: EditorState): void {
   const { from, to, empty } = before.selection;
   const secret = secretAt(before.doc, from);
-  const mapping = new Mapping(transactions.flatMap((tr) => tr.mapping.maps));
-  if (secret === null || empty || !mapping.mapResult(to).deletedBefore) return null;
-  if (!secretsIn(after.doc).includes(secret) || secretAt(after.doc, after.selection.from) === secret) return null;
-  if (transactions.some((tr) => tr.getMeta("uiEvent") === "drop" || isHistoryTransaction(tr))) return null;
-  const place = Selection.near(after.doc.resolve(mapping.map(from, -1)), 1);
-  return secretAt(after.doc, place.from) === secret ? place : null;
+  if (secret === null || transactions.some((one) => one.getMeta("uiEvent") === "drop" || isHistoryTransaction(one))) return;
+  const pasted = transactions.some((one) => one.getMeta("paste") === true);
+  const moves = empty && transactions.some((one) => one.selectionSet);
+  if (!pasted && (moves || !new Mapping(transactions.flatMap((one) => one.mapping.maps)).mapResult(to).deletedBefore)) return;
+  // Where it went, or behind what was pasted.
+  let at = from;
+  for (const one of [...transactions, tr]) {
+    at = one.mapping.map(at, -1);
+    if (one.getMeta("paste") === true) one.mapping.maps.at(-1)?.forEach((_from, _to, _start, end) => (at = end));
+  }
+  let start = -1;
+  tr.doc.forEach((node, pos) => void (node.type.name === "secret" && node.attrs.id === secret && (start = pos + 1)));
+  if (start === -1 || secretAt(tr.doc, tr.selection.from) === secret) return;
+  const end = start + tr.doc.nodeAt(start - 1)!.content.size;
+  const $at = tr.doc.resolve(Math.min(Math.max(at, start), end));
+  for (const way of pasted ? [1] : [1, -1]) {
+    const place = Selection.findFrom($at, way, true);
+    if (place !== null && secretAt(tr.doc, place.from) === secret) return void tr.setSelection(place);
+  }
+  const line = $at.depth > 1 ? $at.after(2) : $at.pos;
+  tr.insert(line, tr.doc.type.schema.nodes.paragraph!.create());
+  tr.setSelection(TextSelection.create(tr.doc, line + 1));
 }
 
 /** What happens beside the rule for secrets. */
@@ -341,9 +362,8 @@ export function secretRulesPlugin(hooks: SecretHooks = {}): Plugin {
         const renewed = renewSharedHandles(tr, hooks.targets);
         if (renewed.length > 0 && !transactions.some((t) => t.getMeta(CHECKING) === true)) hooks.renewed?.(renewed);
       }
-      const back = tr.docChanged ? null : cursorBack(transactions, before, after);
-      if (back !== null) return tr.setSelection(back);
-      return tr.docChanged ? tr : null;
+      keepCursorIn(tr, transactions, before);
+      return tr.docChanged || tr.selectionSet ? tr : null;
     },
   });
 }
