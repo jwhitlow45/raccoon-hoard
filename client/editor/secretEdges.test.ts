@@ -9,7 +9,7 @@ import { editorExtensions } from "#shared/editor/extensions.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { EDITOR_WORDS } from "../lib/editorWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
-import { HoardEditor, TypedInLink } from "./plugins.ts";
+import { HoardEditor, pastePlugin, TypedInLink } from "./plugins.ts";
 import { SecretEdgeKeys } from "./secretEdges.ts";
 import { deleteSecret, makeSecret, SecretRules } from "./secrets.ts";
 
@@ -293,4 +293,25 @@ test("Enter over a secret's edge says why where ProseMirror asks no rule, as on 
   assert.deepEqual(entered(...over, { key: "x" }), left, "a letter goes the way of every step");
   assert.deepEqual(entered(...over, { editable: false }), left);
   assert.deepEqual(entered(at("Vault") + 1, at("Coin") + 2), left);
+});
+
+test("a drag of text over a secret's edge drops nothing and says why, moved or copied, and a copy of a whole secret says nothing", () => {
+  const { acrossEdge } = SECRET_WORDS;
+  const over = { from: at("Mill") + 1, to: at("Vault") + 2 };
+  const on = selecting(over);
+  const { tr } = on.state;
+  on.dispatch(tr.deleteSelection().insert(0, on.state.selection.content().content).setMeta("uiEvent", "drop"));
+  assert.equal(on.state.doc.toString(), page.toString());
+  assert.deepEqual(on.said, [acrossEdge]);
+  const copied = ({ from, to }: Range) => {
+    const said: Array<string | null> = [];
+    const plugin = pastePlugin((words) => said.push(words), editorSchema, null);
+    const view = { state: EditorState.create({ doc: page }), dispatch: () => assert.fail("nothing goes in") } as unknown as EditorView;
+    return [plugin.props.handleDrop!.call(plugin, view, { clientX: 0, clientY: 0 } as DragEvent, page.slice(from, to), false), said];
+  };
+  assert.deepEqual(copied(over), [true, [acrossEdge]]);
+  assert.deepEqual(copied({ from: at("Key") + 1, to: at("Ferry") + 2 }), [true, [acrossEdge]]);
+  assert.deepEqual(copied({ from: at("Coin") + 1, to: at("Key") + 2 }), [true, [acrossEdge]]);
+  assert.deepEqual(copied({ from: at("Harbor") + 1, to: at("Ferry") + 2 }), [true, []], "two whole secrets, and lines cut before and after them");
+  assert.deepEqual(copied(block("Ring", 2)), [true, []]);
 });

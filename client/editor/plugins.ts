@@ -12,6 +12,7 @@ import { EDITOR_WORDS } from "../lib/editorWords.ts";
 import type { ImageSource } from "../lib/imageAdds.ts";
 import { checkImageFile, PickError } from "../lib/imageUpload.ts";
 import { IMAGE_WORDS } from "../lib/imageWords.ts";
+import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { wordEnds } from "./composing.ts";
 import { imagesIn, placeAt, placeAtCursor, type AddingPlace } from "./imageAdding.ts";
 import { PastedImages, takeMarkers, type PastedPlace } from "./pastedImages.ts";
@@ -607,8 +608,12 @@ export function pastePlugin(note: (words: string | null) => void, schema: Schema
       // drag within the page moves its own nodes, images included, as ProseMirror does.
       handleDrop(view, event, slice, moved) {
         // A drag that copies a secret would hold its ID twice, which the editor's rule for secrets refuses
-        // (client/editor/secrets.ts): the drop does nothing, rather than say the paste is too much.
-        if (!moved && holdsSecret(slice)) return true;
+        // (client/editor/secrets.ts): the drop does nothing, rather than say the paste is too much. One of text over a
+        // secret's edge says why, as the drag that moves such text does by that rule.
+        if (!moved && holdsSecret(slice)) {
+          if (startsOrEndsInSecret(slice)) note(SECRET_WORDS.acrossEdge);
+          return true;
+        }
         if (moved) return false;
         // A copy goes in with new handles, so it drops here rather than as ProseMirror's own drop, which keeps them.
         const copy = links === null ? slice : renewDropped(slice, links, schema);
@@ -636,6 +641,11 @@ export function pastePlugin(note: (words: string | null) => void, schema: Schema
       },
     },
   });
+}
+
+/** Whether a slice holds a part of a secret, as one of text over a secret's edge does at its start or its end. */
+function startsOrEndsInSecret({ content, openStart, openEnd }: Slice): boolean {
+  return (openStart > 0 && content.firstChild?.type.name === "secret") || (openEnd > 0 && content.lastChild?.type.name === "secret");
 }
 
 /** Whether a slice holds a secret at its top, as a drag of a selection across one does. */
