@@ -10,7 +10,9 @@ import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
 import { EditDoor, type EditIn, type FinishIn } from "./door.ts";
 import { useReadings } from "./conflicts.ts";
 import { Executors } from "./executor.ts";
+import { countUpdate, SCRATCH_RANGES_MAX, SCRATCH_STRUCTS_MAX } from "./preflight.ts";
 import { Rooms, type Loaded, type Room, type RoomSecret } from "./rooms.ts";
+import { heldStructs } from "./scratch.ts";
 
 /**
  * The edit door's check (docs/design/m5-coediting.md, Appendix L steps 1
@@ -771,6 +773,119 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     assert.deepEqual(structuredClone(finished), finished);
     const done = await t.door.take(checked.ticket, [[1, 1]]);
     assert.deepEqual(structuredClone(done), done);
+    await t.rooms.stop();
+  });
+});
+
+/** An update of no struct and a delete set of `n` ranges of one item each, of a client no room holds, as Yjs writes one. */
+function rangesOnly(n: number): Uint8Array {
+  const out: number[] = [0];
+  const varuint = (value: number) => {
+    let v = value;
+    while (v > 127) {
+      out.push((v & 127) | 128);
+      v = Math.floor(v / 128);
+    }
+    out.push(v);
+  };
+  varuint(1);
+  varuint(123_456);
+  varuint(n);
+  for (let i = 0; i < n; i++) {
+    varuint(2 * i);
+    varuint(1);
+  }
+  return Uint8Array.from(out);
+}
+
+/** An update of one struct of `n` plain values in a root of its own, each counted as a struct, which the walk refuses. */
+function valuesOnly(n: number): Uint8Array {
+  const ydoc = new Y.Doc();
+  ydoc.clientID = 555;
+  ydoc.getArray("x").insert(0, Array.from({ length: n }, () => 1));
+  const update = Y.encodeStateAsUpdate(ydoc);
+  ydoc.destroy();
+  return update;
+}
+
+describe("the structs and ranges one document's updates bring into one scratch", () => {
+  test("answers too_big with history for one struct or one range past its limit, before any scratch is made, and goes on at each limit", async () => {
+    const t = await opened();
+    const part = (update: Uint8Array) => edit({ parts: [bodyPart(update)] });
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, part(rangesOnly(SCRATCH_RANGES_MAX + 1))), { ok: false, refused: { why: "too_big", part: "history" } });
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, part(rangesOnly(SCRATCH_RANGES_MAX))), { ok: false, refused: { why: "stale", waiting: true } }, "at the limit the scratch is made, and waits for the deleted items");
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, part(valuesOnly(SCRATCH_STRUCTS_MAX + 1))), { ok: false, refused: { why: "too_big", part: "history" } });
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, part(valuesOnly(SCRATCH_STRUCTS_MAX))), { ok: false, refused: { why: "invalid" } }, "at the limit the walk meets the root of its own");
+    // A new secret's first state is counted by itself.
+    const fresh = "00000000-0000-4000-8000-0000000000ff";
+    const add = (state: Uint8Array) => edit({ add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [B, fresh], state }] });
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, add(valuesOnly(SCRATCH_STRUCTS_MAX + 1))), { ok: false, refused: { why: "too_big", part: "history" } });
+    assert.equal(t.door.held, 0);
+    await t.rooms.stop();
+  });
+
+  test("passes the densest honest case, every other struct taken out of a document holding as many as the densest one at its bound", async () => {
+    // Compaction's bound over the densest body that passes the check, whose build holds 19,937 structs (Appendix F).
+    const densest = 2 * 19_937 + 128;
+    const t = await opened([], false, { body: page(p(words("ab"))) });
+    const body = t.room.body.ydoc;
+    // Letters typed one at a time at the line's start, each a struct of its own, up to the densest document at its bound.
+    const writer = tabOf(body, 100);
+    const sv = Y.encodeStateVector(writer);
+    const text = (writer.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    const more = densest - heldStructs(body);
+    for (let i = 0; i < more; i++) text.insert(0, "x");
+    Y.applyUpdate(body, Y.encodeStateAsUpdate(writer, sv));
+    writer.destroy();
+    assert.equal(heldStructs(body), densest);
+    const cut = tabOf(body, 101);
+    const before = Y.encodeStateVector(cut);
+    const line = (cut.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    cut.transact(() => {
+      for (let i = Math.floor((line.length - 1) / 2); i >= 0; i--) line.delete(2 * i, 1);
+    });
+    const update = Y.encodeStateAsUpdate(cut, before);
+    cut.destroy();
+    const counted = countUpdate(update, Number.MAX_SAFE_INTEGER);
+    assert.ok(counted.ok && counted.ranges > 20_000 && counted.ranges <= SCRATCH_RANGES_MAX, JSON.stringify(counted));
+    const { ticket, finished } = await through(t, edit({ parts: [bodyPart(update)] }));
+    assert.ok(finished.ok, JSON.stringify(finished));
+    t.door.drop(ticket);
+    await t.rooms.stop();
+  });
+
+  test("passes the longest offline session the note counts, 90,000 letters typed in runs of 40 with one in ten deleted", async () => {
+    const t = await opened([], false, { body: page(...Array.from({ length: 20 }, (_, i) => p(words(`Line ${i} of the page as it stood`)))) });
+    const tab = tabOf(t.room.body.ydoc, 102);
+    const sv = Y.encodeStateVector(tab);
+    const fragment = tab.getXmlFragment(BODY_FRAGMENT);
+    // mulberry32, so the session is the same at each run.
+    let seed = 1;
+    const rnd = (n: number) => {
+      seed = (seed + 0x6d2b79f5) >>> 0;
+      let x = seed;
+      x = Math.imul(x ^ (x >>> 15), x | 1);
+      x ^= x + Math.imul(x ^ (x >>> 7), x | 61);
+      return Math.floor((((x ^ (x >>> 14)) >>> 0) / 2 ** 32) * n);
+    };
+    for (let typed = 0; typed < 90_000; ) {
+      const line = (fragment.get(rnd(fragment.length)) as Y.XmlElement).get(0) as Y.XmlText;
+      let at = rnd(line.length + 1);
+      for (let k = 0; k < 40 && typed < 90_000; k++, typed++) {
+        line.insert(at++, "abcdefghij"[typed % 10]!);
+        if (rnd(10) === 0) {
+          line.delete(at - 1 - rnd(Math.min(at, 5)), 1);
+          at--;
+        }
+      }
+    }
+    const update = Y.encodeStateAsUpdate(tab, sv);
+    tab.destroy();
+    const counted = countUpdate(update, Number.MAX_SAFE_INTEGER);
+    assert.ok(counted.ok && counted.structs < SCRATCH_STRUCTS_MAX && counted.ranges < SCRATCH_RANGES_MAX, JSON.stringify(counted));
+    const { ticket, finished } = await through(t, edit({ parts: [bodyPart(update)] }));
+    assert.ok(finished.ok, JSON.stringify(finished));
+    t.door.drop(ticket);
     await t.rooms.stop();
   });
 });

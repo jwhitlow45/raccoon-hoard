@@ -69,6 +69,12 @@ import { editorSchema } from "#shared/editor/schema.ts";
  * which the copy sends again. A delete set names any number, since its
  * clients cost Yjs nothing of the kind: 48,000 deletions of unknown
  * clients cost 14 ms. A room's state and `opened` never pass here.
+ *
+ * Its caller holds one document's updates in one scratch to 30,000 structs
+ * and 25,000 ranges (`SCRATCH_STRUCTS_MAX`, `SCRATCH_RANGES_MAX`), so the
+ * room's own apply, which nothing may break off, stays near a second at
+ * most. The price: if the struct limit refuses an honest
+ * offline copy one day, its tab keeps the words as text.
  */
 
 /** The format keys the editor's schema has, as the UTF-8 bytes an update holds them in. */
@@ -82,6 +88,24 @@ export const STRUCT_CLIENTS_MAX = 1_000;
 
 /** What a preflight found: the counts, or why it stopped. */
 export type Counted = { ok: true; structs: number; ranges: number } | { ok: false; why: "invalid" | "past" };
+
+/**
+ * The most structs the updates of one document may bring into one scratch, summed over every update that goes into it,
+ * and the most deletion ranges they may name. Past either, the edit answers `too_big` with `history` before any
+ * scratch is made. Each struct put between two items and each range cuts a run, and each cut
+ * splices the client's struct array in the room's own apply, which no clock may break off. Measured in the production
+ * container on one CPU, in the thread's CPU time, worst of 30: 30,000 single letters, each put between two letters of
+ * one built run, cost the room's apply 1.01 seconds (0.73 at the median), and 25,000 ranges over 140,000 letters 0.29.
+ *
+ * The struct limit is half more than the longest offline session the note counts, 90,000 letters typed in runs of 40
+ * with one in ten deleted, which brings about 20,000 structs, names about 8,100 ranges and costs the room's apply 26 ms.
+ * The range limit stands above the densest honest deletion, every other struct taken out of the densest document that
+ * may stand, 40,002 structs, which names 20,001 ranges. A deletion of everything names few, one range for each
+ * client's run. If the struct limit refuses an honest offline copy one day, its tab keeps the words as text, and the
+ * writer pastes them back. An `add`'s first state is a document of its own, counted by itself.
+ */
+export const SCRATCH_STRUCTS_MAX = 30_000;
+export const SCRATCH_RANGES_MAX = 25_000;
 
 // Thrown by the reader and caught at the top, so each read below follows
 // yjs's own order with no check after it.

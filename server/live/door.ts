@@ -9,7 +9,7 @@ import { checkPart, checkWhole, convertPart, editCount, measureWhole, weighPart,
 import { ApplyClock, APPLY_CPU_MS, ApplyPastClock, clocked, lookAtClock } from "./conflicts.ts";
 import { correctJson, handleKinds, writeCorrected, type ChangedPart, type CorrectionPlan, type HandleKinds } from "./corrections.ts";
 import { actionDocs, checkCopy, GuardRecords, markAfter, readersKept, readMark, tookDocs, type DocMark, type MarkReading } from "./guard.ts";
-import { countSnapshot, countUpdate } from "./preflight.ts";
+import { countSnapshot, countUpdate, SCRATCH_RANGES_MAX, SCRATCH_STRUCTS_MAX, type Counted } from "./preflight.ts";
 import { countFor, docOf, type Room, type RoomDoc, type Rooms } from "./rooms.ts";
 import { collect, heldStructs, makeScratch, sameAsRoom, type Scratch } from "./scratch.ts";
 import { takeEdit } from "./take.ts";
@@ -530,10 +530,19 @@ export class EditDoor {
     // The preflight stops at no count here: the workspace it bounds comes with the room's budgets (part D).
     const limit = Number.MAX_SAFE_INTEGER;
     for (const bytes of [...(edit.copy?.base.values() ?? []), ...(edit.copy?.own.values() ?? []), ...edit.own.values()]) if (!countSnapshot(bytes, limit).ok) return { why: "invalid" };
+    // Each document's count before any scratch is made, a new secret's first state by itself, each held to the
+    // structs and ranges one scratch may take, whose cuts the room's own apply repeats with no clock to stop it. A
+    // socket's waiting updates for one document will sum here.
+    const counts = new Map<string, Counted & { ok: true }>();
+    for (const [doc, update] of [...edit.parts.map((p) => [p.doc, p.update] as const), ...edit.add.map((a) => [a.id, a.state] as const)]) {
+      const counted = countUpdate(update, limit);
+      if (!counted.ok) return { why: "invalid" };
+      if (counted.structs > SCRATCH_STRUCTS_MAX || counted.ranges > SCRATCH_RANGES_MAX) return { why: "too_big", part: "history" };
+      counts.set(doc, counted);
+    }
     for (const p of edit.parts) {
       const held = docOf(room, p.doc)!;
-      const counted = countUpdate(p.update, limit);
-      if (!counted.ok) return { why: "invalid" };
+      const counted = counts.get(p.doc)!;
       const made = makeScratch(Y.encodeStateAsUpdate(held.ydoc), p.update, room.client, { clock, built: held.built === true && countFor(held)?.changes === 0 });
       if (!made.ok) return made.why === "rebuild" ? p.doc : made.why === "invalid" ? { why: "invalid" } : { why: "stale", waiting: true };
       t.scratches.set(p.doc, made.scratch);
@@ -545,7 +554,6 @@ export class EditDoor {
       }
     }
     for (const a of edit.add) {
-      if (!countUpdate(a.state, limit).ok) return { why: "invalid" };
       const made = makeScratch(null, a.state, room.client, { clock });
       if (!made.ok) return made.why === "invalid" ? { why: "invalid" } : { why: "stale", waiting: true };
       t.scratches.set(a.id, made.scratch);
