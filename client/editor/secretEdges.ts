@@ -57,6 +57,8 @@ export const SecretEdgeKeys = Extension.create<{ said: (words: string) => void }
           handleDOMEvents: {
             // ProseMirror puts what is cut on the clipboard, in place of what the person has there, before it asks any rule.
             cut: (view, event) => view.editable && isAcross(view.state.doc, view.state.selection) && refuse(event),
+            // On Android ProseMirror lets Enter over several lines do nothing and asks no rule.
+            keypress: (view, event) => event.key === "Enter" && view.editable && isAcross(view.state.doc, view.state.selection) && refuse(event),
             // A phone's keyboard names no key, and the browser does what it asks. At a secret's first place Chrome puts the line
             // on the end of the page's line before the secret. So the editor is told of the key instead.
             beforeinput: (view, event) => {

@@ -280,3 +280,17 @@ test("a cut over a secret's edge leaves the clipboard as it was, and any other i
   assert.deepEqual(cut(at("Mill"), at("Mill")), left, "a cursor");
   assert.deepEqual(cut(at("Mill") + 1, at("Vault") + 2, false), left, "on a page that only reads");
 });
+
+test("Enter over a secret's edge says why where ProseMirror asks no rule, as on Android", () => {
+  const entered = (from: number, to: number, { key = "Enter", editable = true } = {}) => {
+    const { plugin, view, said } = atRules(page, from, to, editable);
+    let prevented = false;
+    return [plugin.props.handleDOMEvents!.keypress!.call(plugin, view, { key, preventDefault: () => (prevented = true) } as unknown as KeyboardEvent), prevented, said];
+  };
+  const over = [at("Mill") + 1, at("Vault") + 2] as const;
+  const left = [false, false, []];
+  assert.deepEqual(entered(...over), [true, true, [SECRET_WORDS.acrossEdge]]);
+  assert.deepEqual(entered(...over, { key: "x" }), left, "a letter goes the way of every step");
+  assert.deepEqual(entered(...over, { editable: false }), left);
+  assert.deepEqual(entered(at("Vault") + 1, at("Coin") + 2), left);
+});
