@@ -29,12 +29,20 @@ function overEdge(doc: ProseMirrorNode, { $from: $at, empty }: Selection, way: -
   return next !== null && secretAt(doc, next.head) !== secretAt(doc, $at.pos);
 }
 
+/** Whether what is selected starts on one side of a secret's edge and ends on the other. */
+const isAcross = (doc: ProseMirrorNode, { from, to }: Selection): boolean => secretAt(doc, from) !== secretAt(doc, to);
+
 export const SecretEdgeKeys = Extension.create<{ said: (words: string) => void }>({
   name: "secretEdgeKeys",
   // After every other rule for a key, as Backspace at a secret's first place may take a list or a quote off its line.
   priority: 1,
   addOptions: () => ({ said: () => undefined }),
   addProseMirrorPlugins() {
+    const refuse = (event: Event): true => {
+      event.preventDefault();
+      this.options.said(SECRET_WORDS.acrossEdge);
+      return true;
+    };
     return [
       new Plugin({
         key: new PluginKey("hoardSecretEdgeKeys"),
@@ -47,6 +55,8 @@ export const SecretEdgeKeys = Extension.create<{ said: (words: string) => void }
             return true;
           },
           handleDOMEvents: {
+            // ProseMirror puts what is cut on the clipboard, in place of what the person has there, before it asks any rule.
+            cut: (view, event) => view.editable && isAcross(view.state.doc, view.state.selection) && refuse(event),
             // A phone's keyboard names no key, and the browser does what it asks. At a secret's first place Chrome puts the line
             // on the end of the page's line before the secret. So the editor is told of the key instead.
             beforeinput: (view, event) => {

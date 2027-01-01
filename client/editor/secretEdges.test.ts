@@ -264,3 +264,19 @@ test("what a phone's keyboard deletes at a secret's first or last place is a key
   }
   assert.deepEqual(input("insertText", first), []);
 });
+
+test("a cut over a secret's edge leaves the clipboard as it was, and any other is ProseMirror's to do", () => {
+  const cut = (from: number, to: number, editable = true) => {
+    const { plugin, view, said } = atRules(page, from, to, editable);
+    let prevented = false;
+    const event = { preventDefault: () => (prevented = true) } as unknown as ClipboardEvent;
+    return [plugin.props.handleDOMEvents!.cut!.call(plugin, view, event), prevented, said];
+  };
+  const left = [false, false, []];
+  assert.deepEqual(cut(at("Mill") + 1, at("Vault") + 2), [true, true, [SECRET_WORDS.acrossEdge]]);
+  assert.deepEqual(cut(at("Coin") + 1, at("Key") + 2), [true, true, [SECRET_WORDS.acrossEdge]]);
+  assert.deepEqual(cut(at("Vault") + 1, at("Coin") + 2), left, "within a secret");
+  assert.deepEqual(cut(at("Harbor") + 1, at("Ferry") + 2), left, "over whole secrets, which stay by a rule of their own");
+  assert.deepEqual(cut(at("Mill"), at("Mill")), left, "a cursor");
+  assert.deepEqual(cut(at("Mill") + 1, at("Vault") + 2, false), left, "on a page that only reads");
+});
