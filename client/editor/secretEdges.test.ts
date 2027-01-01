@@ -232,3 +232,35 @@ test("a Mac's Control+H and Control+D are Backspace and Delete at a secret's edg
   assert.deepEqual(pressed("MacIntel"), [[true, [acrossEdge]], [true, [acrossEdge]], [false, []]]);
   assert.deepEqual(pressed("Win32"), [[false, []], [false, []], [false, []]]);
 });
+
+test("what a phone's keyboard deletes at a secret's first or last place is a key of the editor's", (t) => {
+  const made = class {
+    constructor(type: string, init: object) {
+      Object.assign(this, { type }, init);
+    }
+  };
+  Object.defineProperty(globalThis, "KeyboardEvent", { value: made, configurable: true });
+  t.after(() => void Reflect.deleteProperty(globalThis, "KeyboardEvent"));
+  const input = (inputType: string, pos: number, { cancelable = true, composing = false, editable = true } = {}) => {
+    const { plugin, view } = atRules(page, pos, pos, editable);
+    const keys: string[] = [];
+    Object.assign(view, { composing, someProp: (_name: string, run: (press: unknown) => unknown) => run((_view: unknown, event: KeyboardEvent) => keys.push(`${event.type} ${event.key}`)) });
+    let prevented = false;
+    const taken = plugin.props.handleDOMEvents!.beforeinput!.call(plugin, view, { inputType, cancelable, preventDefault: () => (prevented = true) } as unknown as InputEvent);
+    assert.equal(prevented, taken, "the browser does it where the editor has no key for it");
+    return keys;
+  };
+  const [first, last] = [at("Vault"), at("Coin") + 4];
+  for (const [key, here, there, kinds] of [
+    ["Backspace", first, last, ["deleteContentBackward", "deleteWordBackward", "deleteSoftLineBackward"]],
+    ["Delete", last, first, ["deleteContentForward", "deleteWordForward"]],
+  ] as const) {
+    for (const kind of kinds) {
+      assert.deepEqual(input(kind, here), [`keydown ${key}`], kind);
+      assert.deepEqual(input(kind, there), [], `${kind} at the other end`);
+      for (const pos of [at("Harbor"), at("Ferry") + 1, at("Town") + 1, at("Well") + 4]) assert.deepEqual(input(kind, pos), [], `${kind} in the page's own text`);
+      for (const why of [{ cancelable: false }, { composing: true }, { editable: false }]) assert.deepEqual(input(kind, here, why), [], `${kind}, ${JSON.stringify(why)}`);
+    }
+  }
+  assert.deepEqual(input("insertText", first), []);
+});

@@ -46,6 +46,18 @@ export const SecretEdgeKeys = Extension.create<{ said: (words: string) => void }
             this.options.said(SECRET_WORDS.acrossEdge);
             return true;
           },
+          handleDOMEvents: {
+            // A phone's keyboard names no key, and the browser does what it asks. At a secret's first place Chrome puts the line
+            // on the end of the page's line before the secret. So the editor is told of the key instead.
+            beforeinput: (view, event) => {
+              const key = /^delete\w+Backward$/.test(event.inputType) ? "Backspace" : /^delete\w+Forward$/.test(event.inputType) ? "Delete" : null;
+              if (key === null || !view.editable || view.composing || !event.cancelable || !overEdge(view.state.doc, view.state.selection, key === "Backspace" ? -1 : 1)) return false;
+              const pressed = new KeyboardEvent("keydown", { key, code: key, bubbles: true, cancelable: true });
+              view.someProp("handleKeyDown", (press) => press(view, pressed));
+              event.preventDefault();
+              return true;
+            },
+          },
         },
       }),
     ];
