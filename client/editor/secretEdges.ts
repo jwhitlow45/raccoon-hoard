@@ -2,7 +2,7 @@ import { Extension, isMacOS } from "@tiptap/core";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
-import { isAcross, secretAt } from "./secrets.ts";
+import { edgeBetween, isAcross } from "./secrets.ts";
 
 /*
  * The keys at a secret's edge (docs/design/m4-audiences.md, D-261225-55).
@@ -32,7 +32,7 @@ function takes({ key, ctrlKey }: KeyboardEvent): -1 | 0 | 1 {
 function overEdge(doc: ProseMirrorNode, { $from: $at, empty }: Selection, way: -1 | 1): boolean {
   if (!empty || $at.depth === 0 || $at.parentOffset !== (way < 0 ? 0 : $at.parent.content.size)) return false;
   const next = Selection.findFrom(doc.resolve(way < 0 ? $at.before() : $at.after()), way);
-  return next !== null && secretAt(doc, next.head) !== secretAt(doc, $at.pos);
+  return next !== null && edgeBetween(doc, next.head, $at.pos);
 }
 
 /** What a browser does with what is selected, by the kind of its `beforeinput`. */
