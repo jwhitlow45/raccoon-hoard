@@ -143,10 +143,10 @@ test("a document sent whole under a new history replaces the one held, and a sec
 test("an open again names in have what fits one frame, the body and then the secrets in the page's order, so a page at the cap of secrets opens (ROOMS-OPUS-13)", () => {
   const h = harness();
   h.store.open(PAGE);
-  // Each document written by several clients, so each state vector holds several.
+  // Each document written by many clients, so the state vectors of all of them pass one frame.
   const many = (words: string) => {
     const doc = new Y.Doc();
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 80; i++) {
       const other = new Y.Doc();
       Y.applyUpdate(other, Y.encodeStateAsUpdate(doc));
       other.getText("t").insert(0, `${words} ${i} `);

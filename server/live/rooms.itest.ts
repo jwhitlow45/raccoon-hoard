@@ -661,11 +661,12 @@ describe("an open of a page at the cap of secrets", () => {
     const docs = [["body", first.body as Doc] as const, ...(first.secrets as SecretDoc[]).map((x) => [x.id, x] as const)];
     assert.deepEqual(docs.slice(1).map(([id]) => id), ids);
     dm.send({ t: "close", page });
-    // The tab's vectors name clients of its own beside the room's, as a tab several people wrote in holds them.
+    // The tab's vectors name clients of their own beside the room's, as a tab holds them after many people wrote in
+    // each document, enough that a frame of 64 KiB holds no `have` for every document.
     const held = docs.map(([id, d]) => {
       const tab = decoded(d.state!);
-      for (let c = 1; c <= 5; c++) {
-        tab.clientID = 1_000 + c;
+      for (let c = 1; c <= 100; c++) {
+        tab.clientID = 2_000_000_000 + c;
         tab.getMap("tab").set("k", c);
       }
       const sv = Buffer.from(Y.encodeStateVector(tab)).toString("base64");

@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import * as Y from "yjs";
 import { SECRETS_MAX } from "../editor/check.ts";
 import { MAX_FRAME_BYTES } from "./limits.ts";
-import { ClientMessage, EDIT_BOUNDS, EDIT_SLICE_MAX, EditMessage, EditPieceMessage, openMessage, STATE_VECTOR_MAX, type HeldDoc, type RefusedMessage } from "./messages.ts";
+import { ClientMessage, EDIT_BOUNDS, EDIT_JOINED_MAX, EDIT_SLICE_MAX, EditMessage, EditPieceMessage, openMessage, STATE_VECTOR_MAX, type HeldDoc, type RefusedMessage } from "./messages.ts";
 
 /**
  * The `open` a tab sends fits one frame whatever the page holds (docs/design/m5-coediting.md, section 5.3,
@@ -25,10 +25,10 @@ function vectorOf(clients: number): string {
 const frameBytes = (msg: unknown) => Buffer.byteLength(JSON.stringify(msg));
 
 describe("an open's have", () => {
-  test(`for a page at the cap of ${SECRETS_MAX} secrets, each written by several clients, names the body and then the secrets in page order while the frame fits, and the frame fits`, () => {
+  test(`for a page at the cap of ${SECRETS_MAX} secrets, each written by many clients, names the body and then the secrets in page order while the frame fits, and the frame fits`, () => {
     const page = randomUUID();
-    const held: Array<[string, HeldDoc]> = [["body", { history: randomUUID(), sv: vectorOf(12) }]];
-    for (let i = 0; i < SECRETS_MAX; i++) held.push([randomUUID(), { history: randomUUID(), sv: vectorOf(2 + (i % 6)) }]);
+    const held: Array<[string, HeldDoc]> = [["body", { history: randomUUID(), sv: vectorOf(80) }]];
+    for (let i = 0; i < SECRETS_MAX; i++) held.push([randomUUID(), { history: randomUUID(), sv: vectorOf(60 + (i % 20)) }]);
     // The caller's order puts the body anywhere: the open puts it first.
     const msg = openMessage({ page, o: 7, preview: "party" }, [...held.slice(1), held[0]!]);
     assert.ok(ClientMessage.safeParse(msg).success, "a message the server reads");
@@ -100,14 +100,14 @@ describe("an edit", () => {
     assert.ok(!EditMessage.safeParse({ ...live, parts: [{ doc: "body", history: randomUUID(), update: "not base64!" }] }).success);
   });
 
-  test("its pieces: an index within the count, histories on the first alone, and a slice of at most 768 KiB", () => {
+  test("its pieces: an index within the count, histories on the first alone, a slice within its bound, and no more pieces than 8 MiB takes", () => {
     const piece = { t: "edit", page: randomUUID(), n: 4, m: 1, piece: { i: 0, of: 3 }, histories: { body: randomUUID() }, slice: "{" };
     assert.ok(EditPieceMessage.safeParse(piece).success);
     assert.ok(EditPieceMessage.safeParse({ ...piece, piece: { i: 1, of: 3 }, histories: undefined }).success);
     assert.ok(!EditPieceMessage.safeParse({ ...piece, piece: { i: 1, of: 3 } }).success, "histories past the first");
     assert.ok(!EditPieceMessage.safeParse({ ...piece, histories: undefined }).success, "a first piece without them");
     assert.ok(!EditPieceMessage.safeParse({ ...piece, piece: { i: 3, of: 3 } }).success);
-    assert.ok(!EditPieceMessage.safeParse({ ...piece, piece: { i: 0, of: 12 } }).success, "past 8 MiB in pieces");
+    assert.ok(!EditPieceMessage.safeParse({ ...piece, piece: { i: 0, of: Math.ceil(EDIT_JOINED_MAX / EDIT_SLICE_MAX) + 1 } }).success, "past 8 MiB in pieces");
     assert.ok(!EditPieceMessage.safeParse({ ...piece, slice: "x".repeat(EDIT_SLICE_MAX + 1) }).success);
   });
 
