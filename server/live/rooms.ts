@@ -655,7 +655,7 @@ export class Rooms {
       const written = new Map<string, Uint8Array>();
       for (const doc of docs) {
         const sv = outcome.svs.get(doc);
-        const roomDoc = doc === "body" ? room.body : room.secrets.get(doc);
+        const roomDoc = docOf(room, doc);
         if (sv === undefined || roomDoc === undefined) throw new Error("an edit stored first was not taken into its room");
         roomDoc.storedSv = sv;
         storedCount(roomDoc, outcome.counts?.get(doc));
@@ -908,7 +908,7 @@ export class Rooms {
       }
     }
     for (const doc of docs) {
-      const roomDoc = doc === "body" ? room.body : room.secrets.get(doc);
+      const roomDoc = docOf(room, doc);
       if (roomDoc === undefined) continue;
       stored.histories.set(doc, roomDoc.history);
       // The room's document holds what the store wrote, its corrections and an edit's take included.
@@ -1393,7 +1393,7 @@ function storedCount(roomDoc: RoomDoc, count: StoredCount | undefined, built = f
 }
 
 /** The room's document `doc`, the body or a secret, undefined for a secret the room does not hold. */
-function docOf(room: Room, doc: string): RoomDoc | undefined {
+export function docOf(room: Room, doc: string): RoomDoc | undefined {
   return doc === "body" ? room.body : room.secrets.get(doc);
 }
 

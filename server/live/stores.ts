@@ -15,7 +15,7 @@ import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
 import { jsonBytesOf } from "./compact.ts";
 import { correctJson, handleKinds, planCorrections, writeCorrected, type UnstoredHandle } from "./corrections.ts";
-import type { Room, RoomDoc, RoomHandle, RoomStore, SecretPlaces, StoreAsk, StoredCount, StoreOutcome } from "./rooms.ts";
+import { docOf, type Room, type RoomHandle, type RoomStore, type SecretPlaces, type StoreAsk, type StoredCount, type StoreOutcome } from "./rooms.ts";
 
 /*
  * A room's store (docs/design/m5-coediting.md, sections 2, 5.7 and 5.8):
@@ -301,7 +301,7 @@ async function prepare(
   const { room, first } = ask;
   const scratches = first?.scratches ?? new Map<string, Y.Doc>();
   const built = ask.compacted?.docs ?? new Map();
-  const ydocOf = (doc: string): Y.Doc => scratches.get(doc) ?? built.get(doc)?.ydoc ?? docOf(room, doc).ydoc;
+  const ydocOf = (doc: string): Y.Doc => scratches.get(doc) ?? built.get(doc)?.ydoc ?? docOf(room, doc)!.ydoc;
   const docs = [...ask.docs].filter((doc) => scratches.has(doc) || doc === "body" || room.secrets.has(doc));
   const unstored = new Map<string, RoomHandle>([...room.handles, ...(first?.handles ?? [])]);
   // A handle whose bringer reads its target goes in `renewed` with that target, which no check reads again.
@@ -542,10 +542,6 @@ async function rowsKept(
   const targets = await bodyRowTargets(tx, room.campaign, room.page, [...unwritten.keys()]);
   for (const [handle, u] of unwritten) kept.handles.set(handle, { ...u, target: targets.get(handle) ?? null, renewed: true, account: null });
   return kept;
-}
-
-function docOf(room: Room, doc: string): RoomDoc {
-  return doc === "body" ? room.body : room.secrets.get(doc)!;
 }
 
 /**

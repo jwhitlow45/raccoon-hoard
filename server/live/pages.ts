@@ -11,7 +11,7 @@ import { indexIn } from "../pages/secrets.ts";
 import { deliverPage, type OverloadLog, type SendBuffers, type Subscriber, type SubscriptionMessage } from "./deliver.ts";
 import type { Executors } from "./executor.ts";
 import type { Seat } from "./registry.ts";
-import { countFor, listedAsStored, markOf, roomState, sameAsStored, storedState, type Have, type Loaded, type Room, type RoomDoc, type Rooms, type StoredPage } from "./rooms.ts";
+import { countFor, docOf, listedAsStored, markOf, roomState, sameAsStored, storedState, type Have, type Loaded, type Room, type RoomDoc, type Rooms, type StoredPage } from "./rooms.ts";
 
 /**
  * Pages opened over the socket (docs/design/m5-coediting.md, sections 1,
@@ -299,7 +299,7 @@ export class LivePages {
   #resetLine(load: Extract<Loaded, { room: Room }>, why: "save" | "guard", states: ReadonlyMap<RoomDoc, string>): void {
     let bytes = 0;
     for (const doc of load.changed) {
-      const held = doc === "body" ? load.room.body : load.room.secrets.get(doc);
+      const held = docOf(load.room, doc);
       const state = held === undefined ? undefined : states.get(held);
       if (state !== undefined) bytes += Buffer.byteLength(state, "base64");
     }
@@ -531,9 +531,8 @@ export class LivePages {
     const secrets: LiveSecretDoc[] = given.map((x) => ({ id: x.id, ...(anchored ? { anchor: x.anchor } : {}), ...docState(room, stored, x.id, have[x.id], writer) }));
     const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: secrets.map((x) => x.id), anchors: new Map(), bodyState: anchored, docs: new Map(), sent: new Map(), facts: factsDigest(facts) };
     if (anchored) for (const x of given) sub.anchors.set(x.id, x.anchor);
-    sub.docs.set("body", body.history);
-    for (const x of secrets) sub.docs.set(x.id, x.history);
-    for (const doc of sub.docs.keys()) sent(sub, room, doc);
+    hold(sub, "body", body.history, room === null ? undefined : docOf(room, "body"));
+    for (const x of secrets) hold(sub, x.id, x.history, room === null ? undefined : docOf(room, x.id));
     s.pages.set(page, sub);
     s.mostPages = Math.max(s.mostPages, s.pages.size);
     const opened: OpenedMessage = { t: "opened", page, o, mode: sub.mode, m: ++s.modes, body, secrets, facts };
@@ -745,8 +744,7 @@ export class LivePages {
       // so an anchor reaches only who reads its secret now, and a save keeps an anchor whose place stays, so a save of
       // secrets it cannot read moves none (DOCSTORE-SOL-04).
       const anchored = sub.bodyState;
-      const moved = anchored ? list.filter((x) => sub.secrets.includes(x.id) && sub.anchors.get(x.id) !== x.anchor) : [];
-      for (const x of moved) sub.anchors.set(x.id, x.anchor);
+      const moved = anchored ? movedAnchors(sub, list) : [];
       const anchors = moved.length > 0 ? { anchors: Object.fromEntries(moved.map((x) => [x.id, x.anchor])) } : {};
       if (same(sub.secrets, ids)) {
         // Facts a document's change moved go with the anchors, if any, as a link or an image a save put in, or a name a
@@ -772,8 +770,7 @@ export class LivePages {
         sub.anchors.delete(id);
       }
       for (const x of add) {
-        sub.docs.set(x.id, x.history);
-        sent(sub, room, x.id);
+        hold(sub, x.id, x.history, room === null ? undefined : docOf(room, x.id));
         if (x.anchor !== undefined) sub.anchors.set(x.id, x.anchor);
       }
       sub.facts = factsDigest(facts);
@@ -788,13 +785,16 @@ export class LivePages {
   #resetDocs(s: PageSocket, sub: Subscription, load: Extract<Loaded, { room: Room }>, access: LiveAccess, states: Map<RoomDoc, string>): void {
     for (const doc of load.changed) {
       if (!sub.docs.has(doc) || (doc !== "body" && !access.histories.secrets.has(doc))) continue;
-      const held = doc === "body" ? load.room.body : load.room.secrets.get(doc);
-      if (!held) continue;
-      sub.docs.set(doc, held.history);
-      sent(sub, held, doc);
-      if (doc === "body") sub.bodyState = true;
-      this.#send(s, { t: "reset", page: sub.page, doc, history: held.history, state: wholeState(states, held), rebase: false });
+      const held = docOf(load.room, doc);
+      if (held !== undefined) this.#reset(s, sub, doc, held, states, false);
     }
+  }
+
+  /** Sends the subscription `reset` of the room's document `held`, which it holds from here on as the room holds it. */
+  #reset(s: PageSocket, sub: Subscription, doc: string, held: RoomDoc, states: Map<RoomDoc, string>, rebase: boolean): void {
+    hold(sub, doc, held.history, held);
+    if (doc === "body") sub.bodyState = true;
+    this.#send(s, { t: "reset", page: sub.page, doc, history: held.history, state: wholeState(states, held), rebase });
   }
 
   /**
@@ -812,23 +812,20 @@ export class LivePages {
       if (s.closing || sub === undefined) continue;
       let anchors = false;
       for (const [doc, old] of was) {
-        const held = doc === "body" ? room.body : room.secrets.get(doc);
+        const held = docOf(room, doc);
         if (held === undefined || sub.docs.get(doc) !== old.history) continue;
-        const rebase = old.changes !== null && sub.sent.get(doc) === old.changes;
-        sub.docs.set(doc, held.history);
-        sent(sub, held, doc);
-        if (doc === "body") anchors = sub.bodyState = true;
-        this.#send(s, { t: "reset", page: room.page, doc, history: held.history, state: wholeState(states, held), rebase });
+        this.#reset(s, sub, doc, held, states, old.changes !== null && sub.sent.get(doc) === old.changes);
+        if (doc === "body") anchors = true;
       }
       if (!anchors) continue;
-      const moved: Array<[string, string]> = [];
-      for (const id of sub.secrets) {
-        const secret = room.secrets.get(id);
-        const anchor = secret === undefined ? undefined : Buffer.from(secret.anchor).toString("base64");
-        if (anchor !== undefined && sub.anchors.get(id) !== anchor) moved.push([id, anchor]);
-      }
-      for (const [id, anchor] of moved) sub.anchors.set(id, anchor);
-      if (moved.length > 0) this.#send(s, { t: "update", page: room.page, secrets: { order: sub.secrets, anchors: Object.fromEntries(moved) } });
+      const moved = movedAnchors(
+        sub,
+        sub.secrets.flatMap((id) => {
+          const secret = room.secrets.get(id);
+          return secret === undefined ? [] : [{ id, anchor: Buffer.from(secret.anchor).toString("base64") }];
+        }),
+      );
+      if (moved.length > 0) this.#send(s, { t: "update", page: room.page, secrets: { order: sub.secrets, anchors: Object.fromEntries(moved.map((x) => [x.id, x.anchor])) } });
     }
   }
 
@@ -852,18 +849,28 @@ function writing(sub: Subscription): boolean {
   return sub.mode === "edit" && sub.preview === null;
 }
 
-/** Records the changes of the room document's count for a document the subscription just took from the room, and none otherwise. */
-function sent(sub: Subscription, room: Room | RoomDoc | null, doc: string): void {
-  const held = room === null ? undefined : "ydoc" in room ? room : doc === "body" ? room.body : room.secrets.get(doc);
-  const changes = held === undefined || sub.docs.get(doc) !== held.history ? null : (countFor(held)?.changes ?? null);
+/**
+ * The subscription holds `doc` under `history`, taken from the room's document `held` where it came from the room,
+ * whose count's changes it is brought up to, and from what is stored otherwise, which gives it no count.
+ */
+function hold(sub: Subscription, doc: string, history: string | null, held: RoomDoc | undefined): void {
+  sub.docs.set(doc, history);
+  const changes = held === undefined ? null : (countFor(held)?.changes ?? null);
   if (changes === null) sub.sent.delete(doc);
   else sub.sent.set(doc, changes);
 }
 
+/** Each secret of `list` the subscription reads whose anchor is not the one it holds, which it holds from here on. */
+function movedAnchors(sub: Subscription, list: readonly { id: string; anchor: string }[]): Array<{ id: string; anchor: string }> {
+  const moved = list.filter((x) => sub.secrets.includes(x.id) && sub.anchors.get(x.id) !== x.anchor);
+  for (const x of moved) sub.anchors.set(x.id, x.anchor);
+  return moved;
+}
+
 /** Whether the subscription holds the room's document `doc` under the history the room holds it as. */
 function holdsAsRoom(sub: Subscription, room: Room, doc: string): boolean {
-  const history = doc === "body" ? room.body.history : room.secrets.get(doc)?.history;
-  return history !== undefined && history !== null && sub.docs.get(doc) === history;
+  const history = docOf(room, doc)?.history;
+  return history !== undefined && sub.docs.get(doc) === history;
 }
 
 /**
@@ -949,7 +956,7 @@ function same(a: readonly string[], b: readonly string[]): boolean {
  * for until a load sends `reset` for it.
  */
 function docState(room: Room | null, stored: StoredDocuments | null, doc: string, have: Have | undefined, writer: boolean): LiveDocState {
-  const held = room === null ? undefined : doc === "body" ? room.body : room.secrets.get(doc);
+  const held = room === null ? undefined : docOf(room, doc);
   if (held) return roomState(held, have, writer);
   const read = stored === null ? undefined : doc === "body" ? stored.body : stored.secrets.get(doc);
   return storedState(read ?? { state: null, history: null, structs: null, json: null }, have);
