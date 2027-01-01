@@ -5,7 +5,7 @@ import { editorSchema } from "#shared/editor/schema.ts";
 import type { RefusedMessage } from "#shared/live/messages.ts";
 import { secretAction, type DeleteSet, type SecretAction } from "#shared/live/secretAction.ts";
 import { BODY_FRAGMENT, indexIn } from "../pages/secrets.ts";
-import { checkPart, checkWhole, convertPart, editCount, measureWhole, weighPart, type BoundsRefusal, type EditCount, type PartFacts } from "./bounds.ts";
+import { checkPart, checkWhole, convertPart, editCount, measureWhole, weighPart, type BoundsRefusal, type PartFacts } from "./bounds.ts";
 import type { HistoryCount } from "./compact.ts";
 import { ApplyClock, APPLY_CPU_MS, ApplyPastClock, clocked, lookAtClock } from "./conflicts.ts";
 import { correctJson, handleKinds, ScratchMismatch, writeCorrected, type ChangedPart, type CorrectionPlan, type HandleKinds } from "./corrections.ts";
@@ -161,25 +161,29 @@ type EditDoc = {
   gains: boolean;
 };
 
-/** What a ticket holds between the door's calls: the room it was made on, the edit, and its documents. */
+/** What a ticket holds between the door's calls: what `check()` leaves, and what `finish()` adds to an edit it passed. */
 type Ticket = {
   room: Room;
   edit: EditIn;
   clock: ApplyClock;
   /** Each document of the edit, its parts in the edit's order, then the secrets it adds, then any renewal's. */
   docs: Map<string, EditDoc>;
-  count: EditCount;
-  /** The top-level index each anchor of an `add` and a `move` resolves to in the scratch's body. */
-  at: Map<string, number>;
   /** Whether the conversion wrote into a scratch. */
   converted: boolean;
-  /** The guard's reading of each document's mark, made before the apply (Appendix L step 6). */
-  marks: Map<string, MarkReading>;
+  /** What `finish()` read of an edit it passed, which `take()` acts on, null before. */
+  passed: Passed | null;
+};
+
+/** What `finish()` read of an edit it passed. */
+type Passed = {
+  first: boolean;
+  nothing: boolean;
+  roomWrote: boolean;
   action: SecretAction | null;
-  /** Each part's canonical JSON and facts as the bounds read them, which the room's document holds once it is taken. */
-  measured: Map<string, { json: BodyJson; facts: PartFacts }>;
-  /** What `finish()` answered of an edit it passed, which `take()` reads, or null before. */
-  finished: { first: boolean; roomWrote: boolean; nothing: boolean } | null;
+  /** The guard's reading of each part's mark, made before the apply (Appendix L step 6). */
+  marks: Map<string, MarkReading>;
+  /** Each document's canonical JSON and facts as the bounds read them, which its room document holds once taken. */
+  read: Map<string, { json: BodyJson; facts: PartFacts }>;
 };
 
 /** A room's guard, on the door's side with its documents, since `finish()` reads it: the relays' records and each document's mark. */
@@ -246,10 +250,10 @@ export class EditDoor {
     // A secret deleted twice in one edit is deleted once, as a tab that recorded its deletion twice sends it.
     const edit: EditIn = { ...sent, delete: [...new Set(sent.delete)] };
     const removed = [...edit.delete, ...edit.move.map((m) => m.id)].filter((id) => room.deleted.has(id));
-    const ticket: Ticket = { room, edit, clock: new ApplyClock(this.#d.clockMs ?? APPLY_CPU_MS), docs: new Map(), count: editCount(), at: new Map(), converted: false, marks: new Map(), action: null, measured: new Map(), finished: null };
+    const ticket: Ticket = { room, edit, clock: new ApplyClock(this.#d.clockMs ?? APPLY_CPU_MS), docs: new Map(), converted: false, passed: null };
     const made = stepped(ticket, () => {
       this.#documents(room, edit);
-      this.#made(ticket);
+      return this.#made(ticket);
     });
     if ("ending" in made) {
       destroy(ticket);
@@ -257,7 +261,7 @@ export class EditDoor {
     }
     const id = ++this.#next;
     this.#tickets.set(id, ticket);
-    const order = ["body", ...pageOrder(ticket)];
+    const order = ["body", ...pageOrder(ticket, made.value)];
     const changed = order.flatMap((doc) => {
       const d = ticket.docs.get(doc);
       return d === undefined ? [] : [{ doc, json: d.json! }];
@@ -279,19 +283,25 @@ export class EditDoor {
    *   edit's `own` for its document where it names one and its delete set otherwise, or a copy's `own`, by ID alone.
    *   A copy's sender also gets the lines they stood in, the innermost line around each and never the list, quote or
    *   table around it (BROWSER-FABLE-4).
+   * - The room's own writes so far: the conversion's, and a cleanup's of a text's marks that deleted items the edit
+   *   did not (EDIT-FABLE-28).
    * - The corrections the wiring planned, written into each scratch, a part the edit leaves that a renewal lands in
    *   through a scratch of its own.
+   * - The secret action, from what each part deleted and whether it gained before any correction wrote into it.
+   * - Each part's mark, read before the apply.
    * - The guard: a whole-block move between secrets whose readers differ answers `stale`, a live edit meets the relays'
-   *   records and a copy's edit `checkCopy()`, and each document's mark is read, all before the apply.
+   *   records and a copy's edit `checkCopy()`. A copy's edit that changes nothing skips it, and a live one still asks
+   *   its question, since a cut of words an unseen action took changes nothing.
    * - The bounds: each corrected part, then the whole page, against what the room's documents measured before.
    * - A document of the edit whose store was refused for room and that is past twice its bound answers that refusal
    *   (D-261225-53).
+   * - Whether the room stores it first.
    *
    * A refusal here drops the ticket. A ticket that passed waits for `take()`.
    */
   async finish(ticket: number, input: FinishIn): Promise<Finished> {
     const t = this.#tickets.get(ticket);
-    if (t === undefined || t.finished !== null) throw new Error("an edit finished twice or never checked");
+    if (t === undefined || t.passed !== null) throw new Error("an edit finished twice or never checked");
     if (this.#d.rooms.get(t.room.campaign, t.room.page) !== t.room) {
       this.drop(ticket);
       return { ok: false, gone: true };
@@ -305,117 +315,66 @@ export class EditDoor {
       throw err;
     }
     if ("refused" in answer) this.drop(ticket);
-    else if (answer.ok) t.finished = { first: answer.first, roomWrote: answer.roomWrote, nothing: answer.nothing };
     return answer;
   }
 
   #finished(t: Ticket, input: FinishIn): Finished {
     const { room, edit, clock } = t;
-    const copy = edit.copy !== null;
     const parts = partsOf(t);
-    // What each part's scratch deleted after the room's state, read before the corrections, whose joins delete and
-    // write words anew.
+    // What each part's scratch deleted after the room's state, read before the corrections write into it.
     const since = new Map(parts.map((d) => [d.doc, deletedSince(d.scratch)] as const));
-    const unseen = new Map<string, Uint8Array>();
-    const blocks = new Map<string, unknown[]>();
-    for (const d of parts) {
-      const words = clocked(clock, () => wordsGone(d.held!.ydoc, since.get(d.doc)!, d.own));
-      if (words === null) continue;
-      unseen.set(d.doc, Y.encodeSnapshot(Y.createSnapshot(words, new Map())));
-      if (copy) blocks.set(d.doc, clocked(clock, () => linesOf(d.held!, d.doc === "body", words)));
-    }
-    // The room's own writes: the conversion's, a cleanup's of a text's marks that deleted items the edit did not
-    // (EDIT-FABLE-28), and each correction.
+    const { unseen, blocks } = wordsUnseen(t, parts, since);
     let roomWrote = t.converted || clocked(clock, () => parts.some((d) => cleanedUp(d.held!.ydoc, d.scratch.ydoc, since.get(d.doc)!, d.deletes)));
-    const removed = { handles: new Set<string>(), images: new Set<string>() };
-    for (const [doc, plan] of input.plans) {
-      let d = t.docs.get(doc);
-      if (d === undefined) {
-        // A renewal lands in a part the edit left unchanged: a scratch of that part takes the correction.
-        const held = docOf(room, doc);
-        if (held === undefined) continue;
-        const update = Uint8Array.of(0, 0);
-        const made = makeScratch(Y.encodeStateAsUpdate(held.ydoc), update, room.client, { clock, built: held.built === true && countFor(held)?.changes === 0 });
-        if (!made.ok) refuse({ why: "stale", waiting: true });
-        const none = Y.createDeleteSet();
-        t.docs.set(doc, (d = { doc, held, update, scratch: made.scratch, json: null, deletes: none, own: none, copy: null, part: false, gains: false }));
-        const converted = convertPart(made.scratch, clock);
-        if (converted === null) refuse({ why: "invalid" });
-        d.json = converted.json;
-      }
-      const corrected = correctJson(d.json!, plan, clock);
-      for (const h of corrected.removed.handles) removed.handles.add(h);
-      for (const i of corrected.removed.images) removed.images.add(i);
-      if (!corrected.changed) continue;
-      if (writeCorrected(d.scratch, d.json!, corrected, clock) > 0) roomWrote = true;
-      d.json = corrected.json;
-    }
+    const corrected = corrections(t, input);
+    roomWrote ||= corrected.wrote;
     const added = edit.add.map((a) => a.id);
     const deleted = edit.delete.filter((id) => room.secrets.has(id));
-    // On the edit's clock, which it looks at for each block and range it reads. All that a live edit deletes: what its
-    // tab drew is no less gone from there (LIVE-SONNET-1, EDIT-OPUS-59).
-    const action = clocked(clock, () =>
-      secretAction(
-        [
-          ...parts.map((d) => ({ doc: d.doc, fragment: d.scratch.fragment, deletions: copy ? d.own : d.deletes, gains: d.gains })),
-          ...added.map((id) => ({ doc: id, fragment: t.docs.get(id)!.scratch.fragment, deletions: Y.createDeleteSet(), gains: true })),
-        ],
-        added,
-        deleted,
-        lookAtClock,
-      ),
-    );
-    t.action = action;
+    const action = actionOf(t, parts, added, deleted);
     const nothing = added.length === 0 && deleted.length === 0 && [...t.docs.values()].every((d) => sameAsRoom(d.held!.ydoc, d.scratch)) && edit.move.every((m) => room.deleted.has(m.id) || sameAnchor(room, m.id, m.anchor));
     const guard = this.#guardOf(room);
-    for (const d of parts) {
-      const mark = guard.marks.get(d.doc) ?? null;
-      t.marks.set(d.doc, readMark({ room: d.held!.ydoc, deletions: d.own, sawMark: mark === null || guard.records.saw(edit.sub, edit.from, edit.seen ?? 0, mark.relay.get(edit.sub) ?? 0), update: d.update, base: d.copy?.base ?? null, mark, typed: edit.typed }, clock));
-    }
-    if (!nothing || !copy) {
-      if (action !== null && !readersKept(action, [...parts.filter((d) => d.gains).map((d) => d.doc), ...added], (id) => input.readers.get(id) ?? id)) refuse({ why: "stale" });
-      const answer = copy
-        ? checkCopy(
-            parts.map((d) => ({ doc: d.doc, room: d.held!.ydoc, update: d.update, base: d.copy!.base, own: d.own, mine: d.copy!.mine, secretRev: d.held!.secretRev ?? 0, mark: guard.marks.get(d.doc) ?? null, gains: d.gains, typed: edit.typed })),
-            edit.copy!.rev,
-            action === null ? null : actionDocs(action),
-            clock,
-          )
-        : guard.records.checkLive({ sub: edit.sub, seen: edit.seen ?? 0, last: edit.last, from: edit.from, docs: parts.map((d) => d.doc), took: tookDocs(action) });
-      if (answer !== "pass") refuse(answer === "waiting" ? { why: "stale", waiting: true } : { why: "stale" });
-    }
-    const bounds = this.#bounds(t);
-    // Each document the edit writes into, a secret it adds or deletes left out: the room's reach, read once for each
-    // change of its document, and the edit's result weighed after the corrections and before `collect()` (D-261225-58).
-    const written = [...t.docs.values()].filter((d) => d.held !== null && !edit.delete.includes(d.doc));
-    const grown = this.#d.rooms.grownRefused(
-      room,
-      written.map((d) => ({ doc: d.doc, reach: readOf(d.held!, d.doc === "body").facts.reach, edit: { reach: bounds.get(d.doc)!.reach, structs: heldStructs(d.scratch.ydoc) } })),
-    );
-    if (grown !== null) refuse({ why: grown });
+    const marks = marksOf(t, parts, guard);
+    if (!nothing || edit.copy === null) guarded(t, parts, guard, action, added, input);
+    const read = this.#bounds(t);
+    this.#grown(t, read);
     const first = action !== null || added.length > 0 || clocked(clock, () => blocksChange(room.body.ydoc, t.docs.get("body")?.scratch.ydoc));
+    t.passed = { first, nothing, roomWrote, action, marks, read };
     return {
       ok: true,
       first,
       action: action === null ? null : { takes: [...action.takes.keys()], deletes: [...action.deletes] },
       unseen,
       blocks,
-      removed: { handles: [...removed.handles], images: [...removed.images] },
+      removed: corrected.removed,
       roomWrote,
       nothing,
     };
   }
 
-  /** The bounds (Appendix L step 7): each part the edit changes, then the whole page, against what the room measured before. Answers each part's facts. */
-  #bounds(t: Ticket): Map<string, PartFacts> {
+  /**
+   * Each document the edit writes into, a secret it adds or deletes left out, whose store was refused for room and that is
+   * past twice its bound, answers that refusal: the room's reach, read once for each change of its document, and the
+   * edit's result weighed after the corrections and before `collect()` (D-261225-58).
+   */
+  #grown(t: Ticket, read: ReadonlyMap<string, { facts: PartFacts }>): void {
+    const written = [...t.docs.values()].filter((d) => d.held !== null && !t.edit.delete.includes(d.doc));
+    const grown = this.#d.rooms.grownRefused(
+      t.room,
+      written.map((d) => ({ doc: d.doc, reach: readOf(d.held!, d.doc === "body").facts.reach, edit: { reach: read.get(d.doc)!.facts.reach, structs: heldStructs(d.scratch.ydoc) } })),
+    );
+    if (grown !== null) refuse({ why: grown });
+  }
+
+  /** The bounds (Appendix L step 7): each document the edit changes, then the whole page, against what the room measured before. Answers each one's canonical JSON and facts. */
+  #bounds(t: Ticket): Map<string, { json: BodyJson; facts: PartFacts }> {
     const { room, edit, clock } = t;
+    const read = new Map<string, { json: BodyJson; facts: PartFacts }>();
     const facts = new Map<string, PartFacts>();
     for (const { doc, held, json } of t.docs.values()) {
       const before = held === null ? null : readOf(held, doc === "body").facts;
       const checked = checkPart(json!, doc === "body", before, clock);
       if (!checked.ok) refuse(refusalOf(checked));
       facts.set(doc, checked.facts);
-      t.measured.set(doc, { json: checked.json, facts: checked.facts });
+      read.set(doc, { json: checked.json, facts: checked.facts });
     }
     const kept = [...room.secrets.keys()].filter((id) => !edit.delete.includes(id));
     const secrets = [...kept, ...edit.add.map((a) => a.id)].map((id) => facts.get(id) ?? readOf(room.secrets.get(id)!, false).facts);
@@ -423,7 +382,7 @@ export class EditDoor {
     const before = measureWhole(readOf(room.body, true).facts, [...room.secrets.values()].map((s) => readOf(s, false).facts));
     const whole = checkWhole(body, secrets, before, clock);
     if (!whole.ok) refuse(refusalOf(whole));
-    return facts;
+    return read;
   }
 
   /** The room's guard, made with its first edit: a room's load starts with no records and no marks. */
@@ -452,8 +411,8 @@ export class EditDoor {
    */
   async take(ticket: number, numbers: ReadonlyArray<readonly [sub: number, n: number]>): Promise<Taken> {
     const t = this.#tickets.get(ticket);
-    if (t === undefined || t.finished === null) throw new Error("an edit taken before its finish");
-    if (t.finished.first) throw new Error("an edit the room stores first is taken through its store");
+    if (t === undefined || t.passed === null) throw new Error("an edit taken before its finish");
+    if (t.passed.first) throw new Error("an edit the room stores first is taken through its store");
     this.#tickets.delete(ticket);
     try {
       if (this.#d.rooms.get(t.room.campaign, t.room.page) !== t.room) return { ok: false, gone: true };
@@ -498,14 +457,15 @@ export class EditDoor {
   #taken(t: Ticket, numbers: ReadonlyArray<readonly [number, number]>): Taken {
     const { room, edit, clock } = t;
     const guard = this.#guardOf(room);
-    const marking = [...t.marks].filter(([, reading]) => markAfter(reading) !== null).map(([doc]) => doc);
+    const passed = t.passed!;
+    const marking = [...passed.marks].filter(([, reading]) => markAfter(reading) !== null).map(([doc]) => doc);
     const mark = () => {
       for (const doc of marking) {
         const held = docOf(room, doc);
         if (held !== undefined) guard.marks.set(doc, { sv: Y.decodeStateVector(Y.encodeStateVector(held.ydoc)), relay: new Map(numbers) });
       }
     };
-    if (t.finished!.nothing) {
+    if (passed.nothing) {
       mark();
       return { ok: true, emitted: [], moved: [] };
     }
@@ -514,7 +474,7 @@ export class EditDoor {
     const emitted = takeEdit(parts);
     // Each document now holds what its scratch held, so the JSON and facts the bounds read are its own, under its
     // count's changes after the take: the next edit converts none of the page again.
-    for (const [doc, { json, facts }] of t.measured) {
+    for (const [doc, { json, facts }] of passed.read) {
       const held = docOf(room, doc);
       if (held === undefined) continue;
       const count = countFor(held);
@@ -525,7 +485,7 @@ export class EditDoor {
     if (moved.length > 0) {
       for (const [id, place] of placesOf(room)) room.secrets.get(id)!.place = place;
     }
-    guard.records.record({ from: t.finished!.roomWrote ? 0 : edit.from, numbers, changed: parts.map((p) => p.doc), took: tookDocs(t.action) });
+    guard.records.record({ from: passed.roomWrote ? 0 : edit.from, numbers, changed: parts.map((p) => p.doc), took: tookDocs(passed.action) });
     mark();
     return { ok: true, emitted, moved: moved.map((m) => ({ id: m.id, anchor: m.anchor })) };
   }
@@ -557,9 +517,11 @@ export class EditDoor {
     for (const id of [...edit.delete, ...edit.move.map((m) => m.id)]) if (unread(id) || (!room.secrets.has(id) && !room.deleted.has(id))) refuse({ why: "gone", doc: id });
   }
 
-  /** Steps 2 to 5 of the check, into the ticket's scratches. */
-  #made(t: Ticket): void {
+  /** Steps 2 to 5 of the check, into the ticket's documents. Answers the top-level index each anchor of an `add` and a `move` resolves to in the scratch's body. */
+  #made(t: Ticket): Map<string, number> {
     const { room, edit, clock } = t;
+    const at = new Map<string, number>();
+    const count = editCount();
     // The preflight stops at no count here: the workspace it bounds comes with the room's budgets (part D).
     const limit = Number.MAX_SAFE_INTEGER;
     for (const bytes of [...(edit.copy?.base.values() ?? []), ...(edit.copy?.own.values() ?? []), ...edit.own.values()]) if (!countSnapshot(bytes, limit).ok) refuse({ why: "invalid" });
@@ -603,7 +565,7 @@ export class EditDoor {
       const checked = checkAnchor(body, anchored.anchor, clock);
       if (checked === null) refuse({ why: "invalid" });
       if (checked === "ahead") refuse({ why: "stale", waiting: true });
-      t.at.set(anchored.id, checked.at);
+      at.set(anchored.id, checked.at);
     }
     for (const a of edit.add) {
       const why = this.#d.rooms.anchorRefused(room, a.anchor);
@@ -617,11 +579,98 @@ export class EditDoor {
       if (converted === null) refuse({ why: "invalid" });
       // Against what the room measured for the part, so an edit that cuts a part already past its bound passes
       // (Appendix L step 5). A secret the edit adds has none.
-      const weighed = weighPart(converted.json, d.doc === "body", d.held === null ? null : readOf(d.held, d.doc === "body").facts, t.count, clock);
+      const weighed = weighPart(converted.json, d.doc === "body", d.held === null ? null : readOf(d.held, d.doc === "body").facts, count, clock);
       if (weighed !== null) refuse(refusalOf(weighed));
       d.json = converted.json;
     }
+    return at;
   }
+}
+
+/** D-261225-49's read, for each part: the words the apply deleted that its sender never saw, and for a copy's edit the lines they stood in. */
+function wordsUnseen(t: Ticket, parts: readonly EditDoc[], since: ReadonlyMap<string, DeleteSet>): { unseen: Map<string, Uint8Array>; blocks: Map<string, unknown[]> } {
+  const unseen = new Map<string, Uint8Array>();
+  const blocks = new Map<string, unknown[]>();
+  for (const d of parts) {
+    const words = clocked(t.clock, () => wordsGone(d.held!.ydoc, since.get(d.doc)!, d.own));
+    if (words === null) continue;
+    unseen.set(d.doc, Y.encodeSnapshot(Y.createSnapshot(words, new Map())));
+    if (t.edit.copy !== null) blocks.set(d.doc, clocked(t.clock, () => linesOf(d.held!, d.doc === "body", words)));
+  }
+  return { unseen, blocks };
+}
+
+/** Writes the corrections the wiring planned into the scratches, a renewal in a part the edit left through a scratch of its own, and answers what they removed and whether they wrote. */
+function corrections(t: Ticket, input: FinishIn): { removed: { handles: string[]; images: string[] }; wrote: boolean } {
+  const { room, clock } = t;
+  const handles = new Set<string>();
+  const images = new Set<string>();
+  let wrote = false;
+  for (const [doc, plan] of input.plans) {
+    let d = t.docs.get(doc);
+    if (d === undefined) {
+      const held = docOf(room, doc);
+      if (held === undefined) continue;
+      const update = Uint8Array.of(0, 0);
+      const made = makeScratch(Y.encodeStateAsUpdate(held.ydoc), update, room.client, { clock, built: held.built === true && countFor(held)?.changes === 0 });
+      if (!made.ok) refuse({ why: "stale", waiting: true });
+      const none = Y.createDeleteSet();
+      t.docs.set(doc, (d = { doc, held, update, scratch: made.scratch, json: null, deletes: none, own: none, copy: null, part: false, gains: false }));
+      const converted = convertPart(made.scratch, clock);
+      if (converted === null) refuse({ why: "invalid" });
+      d.json = converted.json;
+    }
+    const corrected = correctJson(d.json!, plan, clock);
+    for (const h of corrected.removed.handles) handles.add(h);
+    for (const i of corrected.removed.images) images.add(i);
+    if (!corrected.changed) continue;
+    if (writeCorrected(d.scratch, d.json!, corrected, clock) > 0) wrote = true;
+    d.json = corrected.json;
+  }
+  return { removed: { handles: [...handles], images: [...images] }, wrote };
+}
+
+/** The secret action, on the edit's clock, from all that a live edit deletes, since what its tab drew is no less gone from there (LIVE-SONNET-1, EDIT-OPUS-59), or a copy's `own`. */
+function actionOf(t: Ticket, parts: readonly EditDoc[], added: readonly string[], deleted: readonly string[]): SecretAction | null {
+  const copy = t.edit.copy !== null;
+  return clocked(t.clock, () =>
+    secretAction(
+      [
+        ...parts.map((d) => ({ doc: d.doc, fragment: d.scratch.fragment, deletions: copy ? d.own : d.deletes, gains: d.gains })),
+        ...added.map((id) => ({ doc: id, fragment: t.docs.get(id)!.scratch.fragment, deletions: Y.createDeleteSet(), gains: true })),
+      ],
+      added,
+      deleted,
+      lookAtClock,
+    ),
+  );
+}
+
+/** Each part's mark, read before the apply (Appendix L step 6). */
+function marksOf(t: Ticket, parts: readonly EditDoc[], guard: Guard): Map<string, MarkReading> {
+  const { edit } = t;
+  const marks = new Map<string, MarkReading>();
+  for (const d of parts) {
+    const mark = guard.marks.get(d.doc) ?? null;
+    marks.set(d.doc, readMark({ room: d.held!.ydoc, deletions: d.own, sawMark: mark === null || guard.records.saw(edit.sub, edit.from, edit.seen ?? 0, mark.relay.get(edit.sub) ?? 0), update: d.update, base: d.copy?.base ?? null, mark, typed: edit.typed }, t.clock));
+  }
+  return marks;
+}
+
+/** The merge-loss guard (Appendix L step 6): a whole-block move between secrets whose readers differ, a live edit's question to the relays' records, and a copy's edit's `checkCopy()`. */
+function guarded(t: Ticket, parts: readonly EditDoc[], guard: Guard, action: SecretAction | null, added: readonly string[], input: FinishIn): void {
+  const { edit } = t;
+  if (action !== null && !readersKept(action, [...parts.filter((d) => d.gains).map((d) => d.doc), ...added], (id) => input.readers.get(id) ?? id)) refuse({ why: "stale" });
+  const answer =
+    edit.copy === null
+      ? guard.records.checkLive({ sub: edit.sub, seen: edit.seen ?? 0, last: edit.last, from: edit.from, docs: parts.map((d) => d.doc), took: tookDocs(action) })
+      : checkCopy(
+          parts.map((d) => ({ doc: d.doc, room: d.held!.ydoc, update: d.update, base: d.copy!.base, own: d.own, mine: d.copy!.mine, secretRev: d.held!.secretRev ?? 0, mark: guard.marks.get(d.doc) ?? null, gains: d.gains, typed: edit.typed })),
+          edit.copy.rev,
+          action === null ? null : actionDocs(action),
+          t.clock,
+        );
+  if (answer !== "pass") refuse(answer === "waiting" ? { why: "stale", waiting: true } : { why: "stale" });
 }
 
 /** What ends the door's work on an edit before its answer: the refusal the edit answers, or a room document to build again. */
@@ -689,12 +738,12 @@ function partsOf(t: Ticket): EditDoc[] {
  * scratch's body, a moved or added one at its new index, then by the room's places, an added secret after those it
  * stands beside, as a store places it.
  */
-function pageOrder(t: Ticket): string[] {
+function pageOrder(t: Ticket, at: ReadonlyMap<string, number>): string[] {
   const body = t.docs.get("body")?.scratch.ydoc ?? t.room.body.ydoc;
   const kept = [...t.room.secrets].filter(([id]) => !t.edit.delete.includes(id));
   const placed = [
-    ...kept.map(([id, s], i) => ({ id, at: t.at.get(id) ?? indexIn(body, s.anchor) ?? Number.MAX_SAFE_INTEGER, place: s.place, i })),
-    ...t.edit.add.map((a, i) => ({ id: a.id, at: t.at.get(a.id)!, place: Number.MAX_SAFE_INTEGER, i: kept.length + i })),
+    ...kept.map(([id, s], i) => ({ id, at: at.get(id) ?? indexIn(body, s.anchor) ?? Number.MAX_SAFE_INTEGER, place: s.place, i })),
+    ...t.edit.add.map((a, i) => ({ id: a.id, at: at.get(a.id)!, place: Number.MAX_SAFE_INTEGER, i: kept.length + i })),
   ];
   return placed.sort((a, b) => a.at - b.at || a.place - b.place || a.i - b.i).map((x) => x.id);
 }
