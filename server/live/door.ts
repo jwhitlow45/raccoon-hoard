@@ -181,7 +181,9 @@ export class EditDoor {
   /**
    * The edit check up to the corrections (Appendix L steps 1 and 3 to 5, and step 2's preflight), in this order:
    *
-   * - Each `add`, right after the mode check and before anything else: one naming a deleted secret answers `gone` with
+   * - The lists: two parts of one document, two adds or two moves of one secret, or one secret in two of `add`,
+   *   `delete` and `move` answer `invalid`. A secret `delete` names twice is deleted once.
+   * - Each `add`, right after the mode check and the lists, before anything else: one naming a deleted secret answers `gone` with
    *   its ID, and one naming a secret the page holds answers `stale` of the waiting kind, or `gone` where the sender
    *   does not read that secret (EDIT-OPUS-56, EDIT-FABLE-79, EDIT-FABLE-81). Nothing of such an edit applies.
    * - Each part: of a secret the edit adds, `invalid`, since that secret comes with its first state alone; of a
@@ -199,9 +201,11 @@ export class EditDoor {
    *   (M5-ANCHOR-UNSTORED).
    * - The conversion and count of each part (`weighPart()`).
    */
-  async check(campaign: string, page: string, edit: EditIn): Promise<Checked> {
+  async check(campaign: string, page: string, sent: EditIn): Promise<Checked> {
     const room = this.#d.rooms.get(campaign, page);
     if (room === null) return { ok: false, gone: true };
+    // A secret deleted twice in one edit is deleted once, as a tab that recorded its deletion twice sends it.
+    const edit: EditIn = { ...sent, delete: [...new Set(sent.delete)] };
     const refused = this.#documents(room, edit);
     if (refused !== null) return { ok: false, refused };
     const removed = [...edit.delete, ...edit.move.map((m) => m.id)].filter((id) => room.deleted.has(id));
@@ -417,6 +421,10 @@ export class EditDoor {
 
   /** Step 1's reading of the page's documents, nothing applied. */
   #documents(room: Room, edit: EditIn): Refusal | null {
+    // Two parts of one document, two adds or two moves of one secret, or one secret in two of the lists say two things
+    // of one document, which no honest tab sends.
+    const named = [...edit.add.map((a) => a.id), ...edit.delete, ...edit.move.map((m) => m.id)];
+    if (new Set(named).size !== named.length || new Set(edit.parts.map((p) => p.doc)).size !== edit.parts.length) return { why: "invalid" };
     for (const a of edit.add) {
       if (room.deleted.has(a.id)) return { why: "gone", doc: a.id };
       if (room.secrets.has(a.id)) return edit.reads.has(a.id) ? { why: "stale", waiting: true } : { why: "gone", doc: a.id };

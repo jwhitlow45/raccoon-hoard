@@ -135,11 +135,38 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ parts: [{ doc: A, history: "h-a", update: secret }] })), { ok: false, refused: { why: "stale" } });
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ parts: [{ doc: B, history: "h-other", update: secret }] })), { ok: false, refused: { why: "stale" } });
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ delete: [never] })), { ok: false, refused: { why: "gone", doc: never } });
-    const gone = await t.door.check(CAMPAIGN, PAGE, edit({ delete: [A], move: [{ id: A, anchor, order: [A, B] }] }));
-    assert.ok(gone.ok, JSON.stringify(gone));
-    assert.deepEqual(gone.removed, [A, A], "a delete or move of a deleted secret is left out, its removal sent");
-    assert.equal(gone.nothing, true);
-    t.door.drop(gone.ticket);
+    for (const named of [{ delete: [A] }, { move: [{ id: A, anchor, order: [A, B] }] }]) {
+      const gone = await t.door.check(CAMPAIGN, PAGE, edit(named));
+      assert.ok(gone.ok, JSON.stringify(gone));
+      assert.deepEqual(gone.removed, [A], "a delete or move of a deleted secret is left out, its removal sent");
+      assert.equal(gone.nothing, true);
+      t.door.drop(gone.ticket);
+    }
+    await t.rooms.stop();
+  });
+
+  test("answers invalid for an edit that names one document twice, in `add`, in `move`, in two of the lists or in two parts, and reads a secret `delete` names twice as deleted once", async () => {
+    const t = await opened();
+    const fresh = "00000000-0000-4000-8000-0000000000ff";
+    const anchor = anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!;
+    const add = { id: fresh, anchor, order: [B, fresh], state: stateOf("New") };
+    const move = { id: B, anchor, order: [B] };
+    const typed = bodyPart(updateOf(t.room.body.ydoc, typing(0, "a")));
+    for (const [what, twice] of [
+      ["two adds of one secret", { add: [add, add] }],
+      ["two moves of one secret", { move: [move, move] }],
+      ["a secret added and deleted", { add: [add], delete: [fresh] }],
+      ["a secret added and moved", { add: [add], move: [{ ...move, id: fresh }] }],
+      ["a secret deleted and moved", { delete: [B], move: [move] }],
+      ["two parts of one document", { parts: [typed, bodyPart(updateOf(t.room.body.ydoc, typing(0, "b"), 78))] }],
+    ] as const) {
+      assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit(twice)), { ok: false, refused: { why: "invalid" } }, what);
+    }
+    assert.equal(t.door.held, 0);
+    const once = await through(t, edit({ delete: [B, B] }));
+    assert.ok(once.finished.ok, JSON.stringify(once.finished));
+    assert.deepEqual(once.finished.action, { takes: [], deletes: [B] }, "deleted once");
+    t.door.drop(once.ticket);
     await t.rooms.stop();
   });
 
