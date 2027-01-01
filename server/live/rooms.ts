@@ -71,10 +71,12 @@ import { heldStructs } from "./scratch.ts";
  */
 
 /**
- * A room's document: its decoded state, its history, the state vector of what is stored, and its history's count
- * toward its compaction bound, which a load gives and `countFor()` reads from the document where none was given.
+ * A room's document: its decoded state, its history, the state vector of what is stored, its history's count toward
+ * its compaction bound, which a load gives and `countFor()` reads from the document where none was given, and whether
+ * the room built it from its JSON, at the load or a compaction, which a scratch applies with no clock while the count
+ * has taken no change since (D-261225-38).
  */
-export type RoomDoc = { ydoc: Y.Doc; history: string; storedSv: Uint8Array; count?: HistoryCount };
+export type RoomDoc = { ydoc: Y.Doc; history: string; storedSv: Uint8Array; count?: HistoryCount; built?: boolean };
 
 /**
  * A room document's count (server/live/compact.ts), read from the document where it has none yet: a secret an edit
@@ -1320,6 +1322,7 @@ export class Rooms {
           old.push(roomDoc.ydoc);
           roomDoc.ydoc = c.ydoc;
           roomDoc.history = c.history;
+          roomDoc.built = true;
           // The build's own count, kept with it from here on. A store that gives no count, as a test's, leaves it to be
           // read from the build when next looked at.
           delete roomDoc.count;
@@ -1774,7 +1777,7 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
         if (wrote) await tx.query("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1 and id = $2", [campaign, page]);
         const gone = await tx.query<{ id: string }>("select d.id::text as id from page_deleted_secrets d where d.campaign_id = $1 and d.page_id = $2", [campaign, page]);
         const deleted = new Set(gone.rows.map((r) => r.id).filter((id) => !stored.secrets.has(id)));
-        const takenDoc = (doc: string, t: Taken): RoomDoc => ({ ydoc: t.ydoc, history: t.history, storedSv: Y.encodeStateVector(t.ydoc), count: countHistory(t.ydoc, counts.get(doc)!) });
+        const takenDoc = (doc: string, t: Taken): RoomDoc => ({ ydoc: t.ydoc, history: t.history, storedSv: Y.encodeStateVector(t.ydoc), count: countHistory(t.ydoc, counts.get(doc)!), built: t.built });
         const secretOf = (id: string, t: Taken): RoomSecret => {
           const s = stored.secrets.get(id)!;
           return { ...takenDoc(id, t), anchor: built.get(id) ?? new Uint8Array(s.anchor), place: s.place };
