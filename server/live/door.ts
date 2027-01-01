@@ -155,6 +155,8 @@ type Ticket = {
   /** The guard's reading of each document's mark, made before the apply (Appendix L step 6). */
   marks: Map<string, MarkReading>;
   action: SecretAction | null;
+  /** Each part's canonical JSON and facts as the bounds read them, which the room's document holds once it is taken. */
+  measured: Map<string, { json: BodyJson; facts: PartFacts }>;
   /** What `finish()` answered of an edit it passed, which `take()` reads, or null before. */
   finished: { first: boolean; roomWrote: boolean; nothing: boolean } | null;
 };
@@ -222,7 +224,7 @@ export class EditDoor {
     const refused = this.#documents(room, edit);
     if (refused !== null) return { ok: false, refused };
     const removed = [...edit.delete, ...edit.move.map((m) => m.id)].filter((id) => room.deleted.has(id));
-    const ticket: Ticket = { room, edit, clock: new ApplyClock(this.#d.clockMs ?? APPLY_CPU_MS), scratches: new Map(), json: new Map(), count: editCount(), at: new Map(), converted: false, marks: new Map(), action: null, finished: null };
+    const ticket: Ticket = { room, edit, clock: new ApplyClock(this.#d.clockMs ?? APPLY_CPU_MS), scratches: new Map(), json: new Map(), count: editCount(), at: new Map(), converted: false, marks: new Map(), action: null, measured: new Map(), finished: null };
     const answer = pastClock(ticket, () => this.#made(ticket));
     if (answer !== null) {
       destroy(ticket);
@@ -407,6 +409,7 @@ export class EditDoor {
       const checked = checkPart(json, doc === "body", before, clock);
       if (!checked.ok) return checked.why === "too_big" ? { why: "too_big", part: checked.part } : { why: checked.why };
       facts.set(doc, checked.facts);
+      t.measured.set(doc, { json: checked.json, facts: checked.facts });
     }
     const kept = [...room.secrets.keys()].filter((id) => !edit.delete.includes(id));
     const secrets = [...kept, ...edit.add.map((a) => a.id)].map((id) => facts.get(id) ?? factsOf(room.secrets.get(id)!, false).facts);
@@ -467,6 +470,18 @@ export class EditDoor {
     if (room !== null) this.#guards.get(room)?.records.leave(sub);
   }
 
+  /**
+   * The JSON the door keeps for a room document as it stands, for the tests, or null where it keeps none. It converts
+   * nothing itself, so a test reads what the next edit would read.
+   */
+  measuredOf(campaign: string, page: string, doc: string): BodyJson | null {
+    const room = this.#d.rooms.get(campaign, page);
+    const held = room === null ? undefined : docOf(room, doc);
+    if (held === undefined) return null;
+    const kept = FACTS.get(held);
+    return kept !== undefined && kept.changes === (countFor(held)?.changes ?? -1) ? kept.json : null;
+  }
+
   /** A document's mark, for the tests. */
   markOf(campaign: string, page: string, doc: string): DocMark | null {
     const room = this.#d.rooms.get(campaign, page);
@@ -490,6 +505,12 @@ export class EditDoor {
     for (const scratch of t.scratches.values()) collect(scratch, clock);
     const parts = [...t.scratches].map(([doc, scratch]) => ({ doc, room: docOf(room, doc)!.ydoc, scratch, update: edit.parts.find((p) => p.doc === doc)?.update ?? Uint8Array.of(0, 0) }));
     const emitted = takeEdit(parts);
+    // Each document now holds what its scratch held, so the JSON and facts the bounds read are its own, under its
+    // count's changes after the take: the next edit converts none of the page again.
+    for (const [doc, { json, facts }] of t.measured) {
+      const held = docOf(room, doc);
+      if (held !== undefined) FACTS.set(held, { changes: countFor(held)?.changes ?? -1, json, facts, measured: { bytes: facts.bytes, reach: facts.reach } });
+    }
     const moved = edit.move.filter((m) => room.secrets.has(m.id) && !sameAnchor(room, m.id, m.anchor));
     for (const m of moved) room.secrets.get(m.id)!.anchor = m.anchor;
     if (moved.length > 0) {

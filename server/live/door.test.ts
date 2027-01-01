@@ -8,6 +8,7 @@ import { liveDoc } from "#shared/live/liveDoc.ts";
 import { grow } from "../fixtures/liveStates.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
 import { EditDoor, type EditIn, type FinishIn } from "./door.ts";
+import { checkPart, convertPart } from "./bounds.ts";
 import { useReadings } from "./conflicts.ts";
 import { Executors } from "./executor.ts";
 import { countUpdate, SCRATCH_RANGES_MAX, SCRATCH_STRUCTS_MAX } from "./preflight.ts";
@@ -761,6 +762,28 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     assert.equal(textsOf(body, t.room.client), 0, "the room's own client, which a scratch writes as");
     t.door.drop(ticket);
     built.destroy();
+    await t.rooms.stop();
+  });
+
+  test("keeps a taken edit's JSON as its room document's, the same a conversion of that document gives, a correction's and a mark's among them", async () => {
+    const H1 = "00000000-0000-4000-8000-0000000000c1";
+    const t = await opened([], false, { body: page(p(words("Ferry to "), mention(H1, "Harbor")), p(words("Dock"))) });
+    const body = t.room.body.ydoc;
+    const canonical = () => {
+      const checked = checkPart(convertPart({ ydoc: body, fragment: body.getXmlFragment(BODY_FRAGMENT) }, null)!.json, true, { bytes: Number.MAX_SAFE_INTEGER, reach: Number.MAX_SAFE_INTEGER }, null);
+      assert.ok(checked.ok);
+      return checked.json;
+    };
+    const steps: Array<[string, () => Uint8Array, FinishIn]> = [
+      ["a letter typed", () => updateOf(body, typing(0, "A ")), NONE],
+      ["a label corrected", () => updateOf(body, typing(1, "b")), { plans: new Map([["body", { labels: new Map([[H1, "Harbor master"]]) }]]), readers: new Map() }],
+      ["a word made bold", () => written(body, page(p(words("Ab Ferry to ", ["bold"]), mention(H1, "Harbor master")), p(words("Dock")))), NONE],
+    ];
+    for (const [i, [what, update, input]] of steps.entries()) {
+      const done = await taken(t, edit({ n: i + 1, parts: [bodyPart(update())] }), [[1, i + 1]], input);
+      assert.ok(done.taken.ok, what);
+      assert.deepEqual(t.door.measuredOf(CAMPAIGN, PAGE, "body"), canonical(), what);
+    }
     await t.rooms.stop();
   });
 
