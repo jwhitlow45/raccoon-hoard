@@ -532,20 +532,23 @@ export class Rooms {
    * for room would hold a history growing without end, which no compaction can shorten until a store stands. Once room
    * frees, the retry compacts the document before it stores (section 5.8). An edit that cuts the text is the writer's
    * own way out, and it passes. Null for any other state, where the edit's check goes on. The count's JSON bytes move
-   * only at a read, so a paste that grew the JSON would read as a history past its bound: the document is read exactly
-   * before an edit is refused, once for each state of it, so a tab that keeps sending costs no conversion each time.
+   * only at a read, so a paste that grew the JSON would read as a history past its bound: the room's document is read
+   * exactly before an edit is refused, once for each state of it, so a tab that keeps sending costs no conversion of
+   * the room's document each time.
    *
-   * Each of `docs` is a document the edit writes into, once it is checked and corrected, with the room's document and
-   * the edit's result weighed. A secret that is only moved, or one the edit deletes, is not asked.
+   * Each of `docs` is a document the edit writes into, once it is checked and corrected, with the reach of the room's
+   * document measured after the room's last change and the edit's result weighed after the corrections and before
+   * `collect()`. The room counts its own document's structs. A secret that is only moved, or one the edit deletes, is
+   * not asked.
    */
-  grownRefused(room: Room, docs: Iterable<{ doc: string; room: Weighed; edit: Weighed }>): UnstoredWhy | null {
+  grownRefused(room: Room, docs: Iterable<{ doc: string; reach: number; edit: Weighed }>): UnstoredWhy | null {
     const held = this.#rooms.get(key(room.campaign, room.page));
     if (!held || held.room !== room) return null;
-    for (const { doc, room: before, edit } of docs) {
+    for (const { doc, reach, edit } of docs) {
       const why = held.unstored.get(doc)?.refused ?? null;
       const roomDoc = docOf(room, doc);
       const count = why === null || roomDoc === undefined ? null : countFor(roomDoc);
-      if (why === null || roomDoc === undefined || count === null || shrinks(before, edit) || !pastBound(roomDoc.ydoc, count, 2)) continue;
+      if (why === null || roomDoc === undefined || count === null || shrinks({ reach, structs: heldStructs(roomDoc.ydoc) }, edit) || !pastBound(roomDoc.ydoc, count, 2)) continue;
       if (count.exactAt !== count.changes) {
         const read = exactCount(roomDoc.ydoc, count.build);
         if (read === null) continue;

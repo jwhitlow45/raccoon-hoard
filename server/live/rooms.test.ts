@@ -1812,7 +1812,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
 
 describe("an edit to a document past twice its bound while its store is refused for room (D-261225-53)", () => {
   /** Documents an edit writes into that it leaves no smaller. */
-  const uncut = (...docs: string[]) => docs.map((doc) => ({ doc, room: { reach: 100, structs: 10 }, edit: { reach: 100, structs: 10 } }));
+  const uncut = (...docs: string[]) => docs.map((doc) => ({ doc, reach: 100, edit: { reach: 100, structs: 10 } }));
 
   test("is refused with the store's reason, and no edit is while the document is past its bound only once, while its store was refused for something else or not at all, or once a store stood", async () => {
     const outcomes: Array<(ask: StoreAsk) => StoreOutcome> = [
@@ -1926,11 +1926,15 @@ describe("an edit to a document past twice its bound while its store is refused 
     return update;
   };
 
-  /** The body as an edit of `update` writes into it, the room's and the edit's result weighed, as the door asks. */
+  /**
+   * The body as an edit of `update` writes into it, as the door asks: the room's reach and the edit's result weighed,
+   * with the room's own weight beside them for the tests.
+   */
   const written = (room: Y.Doc, update: Uint8Array) => {
     const made = makeScratch(Y.encodeStateAsUpdate(room), update, 2 ** 30);
     assert.ok(made.ok);
-    const asked = { doc: "body", room: weigh(room), edit: weigh(made.scratch.ydoc) };
+    const before = weigh(room);
+    const asked = { doc: "body", reach: before.reach, room: before, edit: weigh(made.scratch.ydoc) };
     made.scratch.ydoc.destroy();
     return asked;
   };

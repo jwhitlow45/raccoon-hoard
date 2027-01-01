@@ -356,14 +356,14 @@ export class EditDoor {
     }
     const bounds = this.#bounds(t);
     if (!(bounds instanceof Map)) return { ok: false, refused: bounds };
-    // Each document the edit writes into, the room's and the edit's result weighed, a secret it adds or deletes left
-    // out (D-261225-58).
+    // Each document the edit writes into, a secret it adds or deletes left out: the room's reach, read once for each
+    // change of its document, and the edit's result weighed after the corrections and before `collect()` (D-261225-58).
     const written = [...t.scratches.keys()].filter((doc) => !added.includes(doc) && !edit.delete.includes(doc));
     const grown = this.#d.rooms.grownRefused(
       room,
       written.map((doc) => {
         const held = docOf(room, doc)!;
-        return { doc, room: { reach: factsOf(held, doc === "body").facts.reach, structs: heldStructs(held.ydoc) }, edit: { reach: bounds.get(doc)!.reach, structs: heldStructs(t.scratches.get(doc)!.ydoc) } };
+        return { doc, reach: factsOf(held, doc === "body").facts.reach, edit: { reach: bounds.get(doc)!.reach, structs: heldStructs(t.scratches.get(doc)!.ydoc) } };
       }),
     );
     if (grown !== null) return { ok: false, refused: { why: grown } };

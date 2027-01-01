@@ -383,6 +383,34 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
     await t.rooms.stop();
   });
 
+  test("weighs an edit's result after its corrections, so a letter cut in an edit that corrects many stale labels stays refused past twice the bound, while a word or a line cut passes (LHS-OPUS-11, HIST-FABLE-8)", async () => {
+    const handles = Array.from({ length: 12 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
+    const line = [words("Ferry"), ...handles.flatMap((h) => [words(" "), mention(h, "Old")])];
+    const t = await opened([], true, { body: page(p(words("Head")), p(...line)) });
+    t.rooms.accepted(t.room, { account: "a1", tab: "t1", n: 1, at: "2026-12-31 10:00:00+00", docs: new Map([["body", { urgent: true }]]) });
+    const end = Date.now() + 1_000;
+    while (t.rooms.refused(CAMPAIGN, PAGE).get("body") !== "page_space") {
+      if (Date.now() > end) throw new Error("no refused store");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    grow(t.room.body.ydoc, 2 * (2 * t.rooms.counted(t.room, "body")!.build + 128));
+    // The server's label of each handle, which a rename changed since the mentions were written: each correction
+    // writes a mention anew, a struct each, and a label moves no reach.
+    const input: FinishIn = { plans: new Map([["body", { labels: new Map(handles.map((h) => [h, "New name"])) }]]), readers: new Map() };
+    const letter = await t.door.check(CAMPAIGN, PAGE, edit({ parts: [bodyPart(written(t.room.body.ydoc, page(p(words("Hed")), p(...line))))] }));
+    assert.ok(letter.ok);
+    assert.deepEqual(await t.door.finish(letter.ticket, input), { ok: false, refused: { why: "page_space" } });
+    for (const [what, next] of [
+      ["a word", page(p(words("Head")), p(...line.slice(1)))],
+      ["a line", page(p(...line))],
+    ] as const) {
+      const cut = await through(t, edit({ parts: [bodyPart(written(t.room.body.ydoc, next))] }), input);
+      assert.ok(cut.finished.ok, `${what}: ${JSON.stringify(cut.finished)}`);
+      t.door.drop(cut.ticket);
+    }
+    await t.rooms.stop();
+  });
+
   test("answers invalid for an edit past its clock, in its check or its finish, and keeps no ticket", async () => {
     const t = await opened([], false, { clockMs: 0 });
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ parts: [bodyPart(updateOf(t.room.body.ydoc, typing(0, "a")))] })), { ok: false, refused: { why: "invalid" } });

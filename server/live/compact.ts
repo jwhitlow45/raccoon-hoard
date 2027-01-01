@@ -98,7 +98,10 @@ export const SHRINK_SLACK_STRUCTS = 2 * Object.keys(editorSchema.marks).length;
  * whose formatting or links change often can add more than it cuts, since y-prosemirror's `updateYFragment()` writes
  * the line's marks anew with each change: a join of a line of 25 runs, bold and italic in turn, a letter deleted in a
  * line of about 20 links, and a letter deleted where two runs of other marks meet with the same letter are refused,
- * and deleting their words passes. The writer by offset (`writeBlocks()`, D-261225-50) writes only what changed.
+ * and deleting their words passes. The writer by offset (`writeBlocks()`, D-261225-50) writes only what changed. The
+ * result is weighed after the room's corrections and before `collect()`, so a small cut in an edit whose corrections
+ * write many stale labels anew, a struct each, is refused too, and a word or a line cut beside them passes. Weighed
+ * before the corrections, a rename would buy a struct for each mention with one byte cut (LHS-OPUS-11, HIST-FABLE-8).
  */
 export function shrinks(room: Weighed, edit: Weighed): boolean {
   const cut = room.reach - edit.reach;
