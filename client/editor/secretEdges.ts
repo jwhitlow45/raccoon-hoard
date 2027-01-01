@@ -1,0 +1,53 @@
+import { Extension, isMacOS } from "@tiptap/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
+import { SECRET_WORDS } from "../lib/secretWords.ts";
+import { secretAt } from "./secrets.ts";
+
+/*
+ * The keys at a secret's edge (docs/design/m4-audiences.md, D-261225-55).
+ * The rule for secrets refuses each step that takes text away over an edge
+ * (client/editor/secrets.ts). Here stands what no rule is asked of, so the
+ * page says why nothing happened there too.
+ */
+
+/**
+ * Which way a key takes the letter beside the cursor, -1 for back and 1
+ * for forward, or 0 for any other key. **Control+H** and **Control+D** are
+ * a Mac's own.
+ */
+function takes({ key, ctrlKey }: KeyboardEvent): -1 | 0 | 1 {
+  const mac = ctrlKey && isMacOS();
+  if (key === "Backspace" || (mac && key === "h")) return -1;
+  return key === "Delete" || (mac && key === "d") ? 1 : 0;
+}
+
+/** Whether the next text or picture back or forward from a cursor stands past a secret's edge, with nothing else between. */
+function overEdge(doc: ProseMirrorNode, { $from: $at, empty }: Selection, way: -1 | 1): boolean {
+  if (!empty || $at.parentOffset !== (way < 0 ? 0 : $at.parent.content.size)) return false;
+  const next = Selection.findFrom(doc.resolve(way < 0 ? $at.before() : $at.after()), way);
+  return next !== null && secretAt(doc, next.head) !== secretAt(doc, $at.pos);
+}
+
+export const SecretEdgeKeys = Extension.create<{ said: (words: string) => void }>({
+  name: "secretEdgeKeys",
+  // After every other rule for a key, as Backspace at a secret's first place may take a list or a quote off its line.
+  priority: 1,
+  addOptions: () => ({ said: () => undefined }),
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: new PluginKey("hoardSecretEdgeKeys"),
+        props: {
+          // Where no other rule has a use for the key.
+          handleKeyDown: (view, event) => {
+            const way = takes(event);
+            if (way === 0 || !view.editable || !overEdge(view.state.doc, view.state.selection, way)) return false;
+            this.options.said(SECRET_WORDS.acrossEdge);
+            return true;
+          },
+        },
+      }),
+    ];
+  },
+});

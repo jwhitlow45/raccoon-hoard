@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Editor } from "@tiptap/core";
 import { baseKeymap, splitBlock } from "@tiptap/pm/commands";
-import { Fragment, Slice } from "@tiptap/pm/model";
+import { Fragment, type Node as ProseMirrorNode, Slice } from "@tiptap/pm/model";
 import { type Command, EditorState, type Plugin, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { editorExtensions } from "#shared/editor/extensions.ts";
@@ -10,6 +10,7 @@ import { editorSchema } from "#shared/editor/schema.ts";
 import { EDITOR_WORDS } from "../lib/editorWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { HoardEditor, TypedInLink } from "./plugins.ts";
+import { SecretEdgeKeys } from "./secretEdges.ts";
 import { deleteSecret, makeSecret, SecretRules } from "./secrets.ts";
 
 /*
@@ -174,4 +175,60 @@ test("over a whole secret the editor still says that a secret stays", () => {
     assert.equal(on.state.doc.toString(), page.toString(), what);
     assert.deepEqual(on.said, [EDITOR_WORDS.secretStays], what);
   }
+});
+
+/** The plugin of the keys at a secret's edge, and a page in it, with the cursor at a place or what is selected. */
+function atRules(doc: ProseMirrorNode, from: number, to = from, editable = true) {
+  const said: string[] = [];
+  const { plugins } = new Editor({ element: null, content: page.toJSON() as object, extensions: [...editorExtensions, SecretEdgeKeys.configure({ said: (line) => said.push(line) })] }).extensionManager;
+  const plugin = named(plugins, "hoardSecretEdgeKeys");
+  const view = { state: EditorState.create({ doc, selection: TextSelection.create(doc, from, to) }), editable } as unknown as EditorView;
+  /** Whether the rules took a key from the browser, and what they said. */
+  const press = (key: string, more: object = {}) => [plugin.props.handleKeyDown!.call(plugin, view, { key, ctrlKey: false, ...more } as KeyboardEvent), said.splice(0)];
+  return { plugin, view, said, press };
+}
+
+test("Backspace at a secret's first place and Delete at its last do nothing, and a line says why", () => {
+  const { acrossEdge } = SECRET_WORDS;
+  const [taken, left] = [[true, [acrossEdge]], [false, []]];
+  const first = at("Vault");
+  const last = at("Coin") + 4;
+  const rows: Array<[string, number, unknown, unknown]> = [
+    ["a secret's first place", first, taken, left],
+    ["a secret's last place", last, left, taken],
+    ["a letter into a secret", first + 1, left, left],
+    ["the end of its first line", first + 5, left, left],
+    ["the start of its last line", at("Coin"), left, left],
+    ["a secret's own line after a picture", at("Key"), left, left],
+    ["the only line of a secret, at its start", at("Ring"), taken, left],
+    ["the only line of a secret, at its end", at("Ring") + 4, left, taken],
+    ["the page's start", at("Harbor"), left, left],
+    ["the page's end", at("Well") + 4, left, left],
+    // The editor selects the whole secret there, which comes first.
+    ["a line before a secret", at("Town") + 4, left, taken],
+    ["a line after a secret", at("Well"), taken, left],
+  ];
+  for (const [where, pos, back, forward] of rows) {
+    const { press } = atRules(page, pos);
+    assert.deepEqual(press("Backspace"), back, `Backspace at ${where}`);
+    assert.deepEqual(press("Delete"), forward, `Delete at ${where}`);
+    assert.deepEqual(press("Enter"), left, `Enter at ${where}`);
+  }
+  // With nothing of the page past the edge there is nothing these keys would take.
+  const alone = editorSchema.nodeFromJSON({ type: "doc", content: [secret(A, p("Vault"))] });
+  assert.deepEqual(atRules(alone, 2).press("Backspace"), left);
+  assert.deepEqual(atRules(alone, 7).press("Delete"), left);
+  // Something selected is the rule for secrets' to keep, and a page that only reads has no keys.
+  assert.deepEqual(atRules(page, first, first + 2).press("Backspace"), left);
+  assert.deepEqual(atRules(page, first, first, false).press("Backspace"), left);
+});
+
+test("a Mac's Control+H and Control+D are Backspace and Delete at a secret's edge too, and other systems' are not", (t) => {
+  const { acrossEdge } = SECRET_WORDS;
+  const pressed = (platform: string) => {
+    t.mock.getter(globalThis, "navigator", () => ({ platform, userAgent: "" }));
+    return [atRules(page, at("Vault")).press("h", { ctrlKey: true }), atRules(page, at("Coin") + 4).press("d", { ctrlKey: true }), atRules(page, at("Vault")).press("h")];
+  };
+  assert.deepEqual(pressed("MacIntel"), [[true, [acrossEdge]], [true, [acrossEdge]], [false, []]]);
+  assert.deepEqual(pressed("Win32"), [[false, []], [false, []], [false, []]]);
 });

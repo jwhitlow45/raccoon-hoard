@@ -70,6 +70,7 @@ import { HoardEditor, TypedInLink } from "./plugins.ts";
 import { PageSession, type SessionView } from "./session.ts";
 import { SlashMenu, SlashStore } from "./slash.ts";
 import { SlashMenuView } from "./SlashMenuView.tsx";
+import { SecretEdgeKeys } from "./secretEdges.ts";
 import { SecretFacts } from "./secretFacts.ts";
 import { useClickBelow } from "./useClickBelow.ts";
 import { usePageText } from "./usePageText.ts";
@@ -1498,6 +1499,7 @@ function EditorSurface({
             for (const { old, handle, pageId } of renewed) if (pageId !== null) view.made(handle, pageId, view.resolve(old));
           },
         }),
+        SecretEdgeKeys.configure({ said: (words) => setSaid(words) }),
         ImageAdding,
         HoardEditor.configure({ onNote: (words: string | null) => setSaid(words), images: kit.editorImages, links: links.view }),
         SlashMenu.configure({
