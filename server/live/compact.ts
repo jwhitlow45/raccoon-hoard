@@ -3,6 +3,7 @@ import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, indexIn } from "../pages/secrets.ts";
 import { convertPart } from "./bounds.ts";
+import { heldStructs } from "./scratch.ts";
 
 /*
  * Compaction's bound and build (docs/design/m5-coediting.md, section 7,
@@ -56,17 +57,6 @@ export function countHistory(ydoc: Y.Doc, at: HistoryRead): HistoryCount {
   return count;
 }
 
-/**
- * A document's struct count, read from its struct store: as many as
- * `structCount()` reads from its encoded state, since the encoding writes
- * each struct the store holds once, with no encode. A room's document never
- * holds pending structs, which the encoding would add.
- */
-export function structsOf(ydoc: Y.Doc): number {
-  let n = 0;
-  for (const structs of ydoc.store.clients.values()) n += structs.length;
-  return n;
-}
 
 /** The most structs a history begun with `build` may hold. */
 export function structBound(build: number): number {
@@ -83,7 +73,7 @@ export function byteBound(json: number): number {
  * bytes as counted.
  */
 export function pastBound(ydoc: Y.Doc, count: HistoryRead, times = 1): boolean {
-  return structsOf(ydoc) > times * structBound(count.build) || count.bytes > times * byteBound(count.json);
+  return heldStructs(ydoc) > times * structBound(count.build) || count.bytes > times * byteBound(count.json);
 }
 
 /** A JSON's bytes as stored, which the byte bound is 4 times of. */

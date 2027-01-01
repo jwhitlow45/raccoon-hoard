@@ -270,8 +270,8 @@ export async function currentDms(pool: pg.Pool, campaign: string, readers: reado
   return [];
 }
 
-/** A document the store writes, corrected, with its state and count. */
-type Part = { doc: string; json: BodyJson; state: Uint8Array; structs: number };
+/** A document the store writes, corrected, with its JSON's bytes, its state and its struct count. */
+type Part = { doc: string; json: BodyJson; jsonBytes: number; state: Uint8Array; structs: number };
 
 /**
  * The save and the room's write for `storeRoomPage()`, under the page's
@@ -402,7 +402,7 @@ async function prepare(
     .map((p) => {
       const place = places.get(p.doc);
       if (place === undefined) throw new Error("a secret the store writes has no place in the page it leaves");
-      return { id: p.doc, at: place.at, place: place.place, body: p.json, bytes: Buffer.byteLength(JSON.stringify(p.json)) };
+      return { id: p.doc, at: place.at, place: place.place, body: p.json, bytes: p.jsonBytes };
     });
   const newLinks: Record<string, string> = {};
   const renewed = new Map<string, { target: string | null; label: string | null }>();
@@ -445,7 +445,7 @@ async function prepare(
     room: write,
     svs: new Map([...parts].map(([doc]) => [doc, Y.encodeStateVector(ydocOf(doc))])),
     // A state that begins a history begins it with its own struct count.
-    counts: new Map([...parts].map(([doc, p]) => [doc, { json: jsonBytesOf(p.json), bytes: p.state.length, ...(histories.get(doc) === null ? {} : { build: p.structs }) }])),
+    counts: new Map([...parts].map(([doc, p]) => [doc, { json: p.jsonBytes, bytes: p.state.length, ...(histories.get(doc) === null ? {} : { build: p.structs }) }])),
     handles,
     kept: kept.handles,
   };
@@ -591,7 +591,8 @@ async function correct(
       if (updates.length > 0 && !from.apart.has(c.doc)) deps.corrected?.(room, c.doc, updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates));
     }
     const state = Y.encodeStateAsUpdate(c.ydoc);
-    parts.set(c.doc, { doc: c.doc, json: fixed?.json ?? c.json, state, structs: structCount(state) });
+    const json = fixed?.json ?? c.json;
+    parts.set(c.doc, { doc: c.doc, json, jsonBytes: jsonBytesOf(json), state, structs: structCount(state) });
   }
   return parts;
 }

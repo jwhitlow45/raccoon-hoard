@@ -10,10 +10,11 @@ import { projectDocuments, type StoredDocument } from "../pages/project.ts";
 import { anchorsIn, BODY_FRAGMENT, documentHolds, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
-import { buildAgain, compactedAnchors, countHistory, exactCount, jsonBytesOf, pastBound, structsOf, type Compacted, type HistoryCount, type HistoryRead } from "./compact.ts";
+import { buildAgain, compactedAnchors, countHistory, exactCount, jsonBytesOf, pastBound, type Compacted, type HistoryCount, type HistoryRead } from "./compact.ts";
 import { APPLY_CPU_MS, ApplyPastClock, boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
 import { handleKinds, type UnstoredHandle } from "./corrections.ts";
 import { SYSTEM, type Executors } from "./executor.ts";
+import { heldStructs } from "./scratch.ts";
 
 /**
  * Rooms (docs/design/m5-coediting.md, sections 1, 5.3 and 5.8, Appendix
@@ -81,7 +82,7 @@ export type RoomDoc = { ydoc: Y.Doc; history: string; storedSv: Uint8Array; coun
  */
 export function countFor(doc: RoomDoc): HistoryCount | null {
   if (doc.count !== undefined) return doc.count;
-  const read = exactCount(doc.ydoc, structsOf(doc.ydoc));
+  const read = exactCount(doc.ydoc, heldStructs(doc.ydoc));
   return read === null ? null : (doc.count = countHistory(doc.ydoc, read.count));
 }
 
@@ -1383,7 +1384,7 @@ function exactly(count: HistoryCount, read: Pick<HistoryRead, "json" | "bytes">)
 function storedCount(roomDoc: RoomDoc, count: StoredCount | undefined, built = false): void {
   if (count === undefined) return;
   if (built) {
-    roomDoc.count = countHistory(roomDoc.ydoc, { build: count.build ?? structsOf(roomDoc.ydoc), json: count.json, bytes: count.bytes });
+    roomDoc.count = countHistory(roomDoc.ydoc, { build: count.build ?? heldStructs(roomDoc.ydoc), json: count.json, bytes: count.bytes });
     return;
   }
   const held = countFor(roomDoc);

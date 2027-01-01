@@ -93,7 +93,12 @@ export function makeScratch(state: Uint8Array | null, update: Uint8Array, client
   return { ok: true, scratch: { ydoc, fragment } };
 }
 
-/** The structs a document's store holds, the number the preflight's bound holds a scratch to. */
+/**
+ * The structs a document's store holds, the number the preflight's bound holds a scratch to and a history's
+ * compaction bound counts: as many as `structCount()` reads from its encoded state, since the encoding writes each
+ * struct the store holds once, with no encode. A room's document never holds pending structs, which the encoding would
+ * add.
+ */
 export function heldStructs(ydoc: Y.Doc): number {
   let n = 0;
   for (const structs of ydoc.store.clients.values()) n += structs.length;
