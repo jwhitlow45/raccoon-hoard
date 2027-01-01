@@ -104,7 +104,7 @@ function placesOf(view: EditorView, range: StaticRange | undefined): { from: num
  * the two differ, as while ProseMirror holds a move of the selection back,
  * the key is the browser's to act on.
  */
-function shownSelected(view: EditorView, range: StaticRange | undefined): boolean {
+export function shownSelected(view: EditorView, range: StaticRange | undefined): boolean {
   const places = placesOf(view, range);
   if (places === null) return false;
   const { doc, selection } = view.state;
@@ -117,7 +117,7 @@ function shownSelected(view: EditorView, range: StaticRange | undefined): boolea
 }
 
 /** What the browser shows as selected now. */
-function browserRange(view: EditorView): StaticRange | undefined {
+export function browserRange(view: EditorView): StaticRange | undefined {
   const selection = view.dom.ownerDocument.getSelection();
   return selection !== null && selection.rangeCount > 0 ? selection.getRangeAt(0) : undefined;
 }

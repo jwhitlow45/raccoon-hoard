@@ -791,6 +791,74 @@ test("Backspace at a secret's first place and Delete at its last do nothing and 
   }
 });
 
+test("an edit wholly inside a secret goes on, and a whole line of the page goes that is selected up to a secret's first place, by any key", async () => {
+  const content = [lineOf(BELOW), lineOf(DUSK), secretOf(0, lineOf(MILL), lineOf(GATE)), lineOf(KEY)];
+  const words = async () => (await shows()).words.split("\n").filter((line) => line !== "" && line !== "Only you");
+  const keys: Record<string, () => Promise<unknown>> = { Backspace: () => press("Backspace"), Delete: () => press("Delete"), "the browser's own menu": () => byBrowser("deleteBackward"), "a phone's Backspace": () => byBrowser("deleteBackward", 229) };
+  for (const phone of SCREENS) {
+    await open(notesId, neverAnswer, phone);
+    for (const [way, take] of Object.entries(keys)) {
+      for (const [what, from, to, left] of [
+        ["a secret's first line", [MILL, 0], [GATE, 0], [BELOW, DUSK, GATE, KEY]],
+        ["the page's line before it", [DUSK, 0], [MILL, 0], [BELOW, MILL, GATE, KEY]],
+      ] as const) {
+        const when = `${way} over ${what}${on(phone)}`;
+        await afresh(content);
+        await selectFrom(from, to);
+        await take();
+        await waitFor(when, async () => JSON.stringify(await words()) === JSON.stringify(left), 3_000);
+        assert.ok((await shows()).doc.includes(`"id":"${SECRETS[0]}"`), when);
+        assert.equal(await across().count(), 0, when);
+        assert.deepEqual(faults, [], when);
+      }
+    }
+    // Enter comes out the same from a phone's keyboard as from any other.
+    const entered: string[] = [];
+    for (const enter of [() => page.keyboard.press("Enter"), () => byBrowser("insertNewline", 229)]) {
+      await afresh(content);
+      await selectFrom([DUSK, 0], [MILL, 0]);
+      await enter();
+      await waitFor(`Enter${on(phone)}`, async () => !(await words()).includes(DUSK), 3_000);
+      assert.deepEqual(await words(), [BELOW, MILL, GATE, KEY], `Enter${on(phone)}`);
+      entered.push((await shows()).doc);
+    }
+    assert.equal(entered[1], entered[0], `Enter${on(phone)}`);
+  }
+});
+
+test("a cut over a whole secret leaves the clipboard as it was, and says that the secret stays", async () => {
+  await afresh([lineOf(DUSK), secretOf(0, lineOf(MILL)), lineOf(BELOW)]);
+  await selectFrom([DUSK, 3], [BELOW, 4]);
+  const before = await shows();
+  assert.equal(await clipboard("cut", "held"), "held");
+  await page.getByText("A secret stays until you choose Delete secret, the bin on its first line.", { exact: true }).waitFor();
+  assert.deepEqual(await shows(), before);
+});
+
+test("where the cursor went elsewhere from a selection over a secret's edge, and ProseMirror has not read it or holds it back, a deletion and a letter are the browser's", async () => {
+  for (const held of [false, true]) {
+    for (const [inputType, data] of [["deleteContentBackward", null], ["insertText", "x"]] as const) {
+      const when = `${inputType}${held ? ", held back" : ", not read yet"}`;
+      await afresh([lineOf(DUSK), secretOf(0, lineOf(MILL)), lineOf(BELOW)]);
+      await selectFrom([DUSK, 8], [MILL, 6]);
+      const stopped = await page.evaluate(([type, letter, back, below]) => {
+        const dom = globalThis as unknown as Dom & { InputEvent: new (type: string, init: object) => { defaultPrevented: boolean }; getSelection(): { collapse(node: unknown, at: number): void } };
+        const root = dom.document.querySelector(".hoard-editor")!;
+        if (back) (root.editor.view as unknown as { domObserver: { suppressSelectionUpdates(): void } }).domObserver.suppressSelectionUpdates();
+        const line = Array.from(root.querySelectorAll("p")).find((p) => p.childNodes[0]?.data === below)!;
+        dom.getSelection().collapse(line.childNodes[0], 4);
+        const event = new dom.InputEvent("beforeinput", { inputType: type, data: letter, bubbles: true, cancelable: true });
+        (root as unknown as Target).dispatchEvent(event);
+        return event.defaultPrevented;
+      }, [inputType, data, held, BELOW] as const);
+      assert.equal(stopped, false, when);
+      await sleep(60);
+      assert.equal(await across().count(), 0, when);
+      assert.deepEqual(faults, [], when);
+    }
+  }
+});
+
 test("over all of a text with a secret in it a composed word changes nothing, what somebody else writes meanwhile goes in, and so does the next letter at the cursor", async () => {
   const secret = { type: "secret", attrs: { id: randomUUID() }, content: [paragraphOf(letters("Under the mill"))] };
   const named = paragraphOf([...letters("At dusk "), name(handles.mira)]);
