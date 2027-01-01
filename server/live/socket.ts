@@ -260,6 +260,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     executors,
     log: app.log,
     ...roomTimers,
+    ...(draw === undefined ? {} : { draw }),
     // A store runs as a writer of the page, each checked again under the campaign's lock: an author of its edits, an
     // account with the page open in edit mode, its loader, and for a DM page's last store a DM among the members with a
     // socket on the campaign (section 2, D-261222-19).

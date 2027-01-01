@@ -23,6 +23,7 @@ import { SYSTEM } from "./executor.ts";
 import { liveOf } from "./socket.ts";
 import { drawClient, loadRoom, type RoomLog, type StoreFirst } from "./rooms.ts";
 import { boundedApply, ConflictsPastBound } from "./conflicts.ts";
+import { structsOf } from "./compact.ts";
 
 /**
  * Rooms that load and serve (docs/design/m5-coediting.md, sections 1, 5.3
@@ -1639,4 +1640,34 @@ describe("a room's stores, as the app wires them", () => {
     assert.equal(liveOf(app).rooms.get(w.campaign, page), room, "and no recheck");
     assert.deepEqual(secretsOpened(opened).map(([id]) => id), [first, moved]);
   });
+});
+
+test("builds a document past its bound again under a client the rooms drew (D-261222-152)", async () => {
+  const w = await world();
+  const page = await insertPage(owner, { campaign: w.campaign, audience: "party", body: doc(paragraph(text("Harbor lights")), paragraph(text("Second"))) });
+  const dm = await connect(w, w.dm);
+  await answer(dm, dm.open(page));
+  const live = liveOf(app);
+  const room = live.rooms.get(w.campaign, page)!;
+  const build = live.rooms.counted(room, "body")!.build;
+  const { rows } = await owner.query<{ at: string }>("select clock_timestamp()::text as at");
+  // Two other clients taking turns, as edits leave the body, past its bound.
+  const ran = await live.executors.run(w.campaign, SYSTEM, 0, async () => {
+    const other = new Y.Doc();
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(room.body.ydoc));
+    const words = (other.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    for (let i = 0; structsOf(room.body.ydoc) <= 2 * build + 128; i++) {
+      other.clientID = 100 + (i % 2);
+      words.insert(i % 3, "a");
+      words.delete(i % 3, 1);
+      Y.applyUpdate(room.body.ydoc, Y.encodeStateAsUpdate(other, Y.encodeStateVector(room.body.ydoc)));
+    }
+    other.destroy();
+    return live.rooms.accepted(room, { account: w.dm.account, tab: dm.tab!, n: 1, at: rows[0]!.at, docs: new Map([["body", { urgent: false }]]) });
+  });
+  assert.deepEqual(ran, { value: true });
+  const reset = await dm.next("reset", 15_000);
+  assert.equal(reset.history, room.body.history);
+  assert.ok(clientsOf(reset).every((n) => drawn.has(n)), "under a client the rooms drew");
+  await settled(dm);
 });
