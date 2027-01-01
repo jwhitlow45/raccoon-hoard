@@ -4,8 +4,11 @@ import { Fragment, Slice, type Node as ProseMirrorNode, type Schema } from "@tip
 import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { Mapping, ReplaceAroundStep } from "@tiptap/pm/transform";
 import { SECRETS_MAX } from "#shared/editor/check.ts";
+import { EDITOR_WORDS } from "../lib/editorWords.ts";
+import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { isEmptyLine } from "./content.ts";
 import { renewSharedHandles, type HandleTargets, type Renewed } from "./sharedHandles.ts";
+import { ofRefusedWord } from "./typeOver.ts";
 
 /*
  * Secrets in a DM's editor (docs/design/m4-audiences.md, section 5.9,
@@ -22,6 +25,11 @@ import { renewSharedHandles, type HandleTargets, type Renewed } from "./sharedHa
  * copies a secret, since the server keeps one secret for each ID. A step
  * that leaves one link handle in two secrets goes, and the later secrets'
  * copies take handles of their own (client/editor/sharedHandles.ts).
+ *
+ * Nor does a step happen that takes text away over a secret's edge, as a
+ * deletion from a line before a secret into one in it (D-261225-55). What
+ * is left of both lines would be one line, so words of the secret would
+ * stand in the page's own text, or the page's in the secret.
  *
  * None of these steps goes into the undo history. An undo of **Add a
  * secret** or **Make secret** would take a secret away, and an undo of
@@ -82,13 +90,29 @@ export function keepsSecrets(tr: Transaction): boolean {
   return secretsIn(tr.before).every((id) => held.has(id) || deletes.has(id));
 }
 
+/** The secret a place stands in, or null in the page's own text. */
+export function secretAt(doc: ProseMirrorNode, pos: number): string | null {
+  const $pos = doc.resolve(pos);
+  return $pos.depth > 0 && $pos.node(1).type.name === "secret" ? String($pos.node(1).attrs.id) : null;
+}
+
+/** Whether a step takes something away over a secret's edge: what goes starts on one side of it and ends on the other. */
+export function crossesEdge(tr: Transaction): boolean {
+  return tr.steps.some((step, i) => {
+    let crosses = false;
+    step.getMap().forEach((from, to) => (crosses ||= secretAt(tr.docs[i]!, from) !== secretAt(tr.docs[i]!, to)));
+    return crosses;
+  });
+}
+
 /**
- * Whether a step may happen: one that keeps the document's secrets, or an
- * undo or a redo that holds no ID twice, whose secrets taken away come
- * back in the same dispatch (`keepUndoneSecrets()`).
+ * Whether a step may happen: one that keeps the document's secrets and
+ * takes nothing away over an edge of theirs, or an undo or a redo that
+ * holds no ID twice, whose secrets taken away come back in the same
+ * dispatch (`keepUndoneSecrets()`).
  */
 export function mayStep(tr: Transaction): boolean {
-  if (keepsSecrets(tr)) return true;
+  if (keepsSecrets(tr) && !crossesEdge(tr)) return true;
   if (!isHistoryTransaction(tr)) return false;
   const ids = secretsIn(tr.doc);
   return new Set(ids).size === ids.length;
@@ -206,8 +230,8 @@ export class DeletedLinks<T> {
 
 /** What happens beside the rule for secrets. */
 export type SecretHooks = {
-  /** A step that would take a secret away did not happen, as typing over a selection that holds one. */
-  refused?: () => void;
+  /** A step did not happen, as typing over a selection that holds a secret, for the reason `words` says. */
+  refused?: (words: string) => void;
   /** An undo or a redo brought back secrets **Delete secret** took, under new IDs with new link handles (`renewReturnedSecrets()`). */
   returned?: (back: Returned) => void;
   /** A new random ID, for a secret brought back and its handles. */
@@ -238,13 +262,20 @@ export function takesSecret(tr: Transaction): boolean {
   return secretsIn(tr.before).some((id) => !held.has(id));
 }
 
+/** What the page says of a step the rule for secrets refuses, or null where it says nothing, as of one that would hold a secret twice. */
+export function refusedWords(tr: Transaction): string | null {
+  if (crossesEdge(tr)) return SECRET_WORDS.acrossEdge;
+  return takesSecret(tr) ? EDITOR_WORDS.secretStays : null;
+}
+
 /**
  * The editor's rule for secrets, as a plugin: a step that would take one
- * away, but **Delete secret** or an undo that puts it back, or hold one
- * twice, does not happen. One that would take one away, as typing over a
- * selection that holds a secret, calls `refused`, so the page says how a
- * secret goes, as it says why a paste went in whole or not at all, but
- * for a step applied only to be checked (`CHECKING`). An undo
+ * away, but **Delete secret** or an undo that puts it back, take text away
+ * over the edge of one, or hold one twice, does not happen. Of the first
+ * two, as typing over a selection that holds a secret or ends in one, the
+ * page says why (`refusedWords()`), as it says why a paste went in whole
+ * or not at all, but for a step applied only to be checked (`CHECKING`)
+ * and the letters of a word refused as it began. An undo
  * or a redo that brings back a secret **Delete secret** took brings it
  * back as a new one (`renewReturnedSecrets()`) and calls `returned`. A
  * step that leaves one handle in two secrets, as **Make secret** on each
@@ -258,9 +289,10 @@ export function secretRulesPlugin(hooks: SecretHooks = {}): Plugin {
   const fresh = hooks.fresh ?? (() => crypto.randomUUID());
   return new Plugin({
     key: new PluginKey("hoardSecrets"),
-    filterTransaction: (tr) => {
+    filterTransaction: (tr, state) => {
       if (mayStep(tr)) return true;
-      if (takesSecret(tr) && tr.getMeta(CHECKING) !== true) hooks.refused?.();
+      const words = tr.getMeta(CHECKING) === true || ofRefusedWord(tr, state) ? null : refusedWords(tr);
+      if (words !== null) hooks.refused?.(words);
       return false;
     },
     appendTransaction: (transactions, before, after) => {
@@ -278,7 +310,7 @@ export function secretRulesPlugin(hooks: SecretHooks = {}): Plugin {
 }
 
 /** The editor's rule for secrets (`secretRulesPlugin()`), with what the page says and does beside it. */
-export const SecretRules = Extension.create<{ refused: () => void; returned: (back: Returned) => void; known: (handle: string, secret: string) => boolean; stored: StoredText; targets: HandleTargets | undefined; renewed: (renewed: Renewed[]) => void }>({
+export const SecretRules = Extension.create<{ refused: (words: string) => void; returned: (back: Returned) => void; known: (handle: string, secret: string) => boolean; stored: StoredText; targets: HandleTargets | undefined; renewed: (renewed: Renewed[]) => void }>({
   name: "hoardSecretRules",
   addOptions() {
     return { refused: () => undefined, returned: () => undefined, known: () => true, stored: asHeld, targets: undefined, renewed: () => undefined };
@@ -287,7 +319,7 @@ export const SecretRules = Extension.create<{ refused: () => void; returned: (ba
     const targets = this.options.targets;
     return [
       secretRulesPlugin({
-        refused: () => this.options.refused(),
+        refused: (words) => this.options.refused(words),
         returned: (back) => this.options.returned(back),
         known: (handle, secret) => this.options.known(handle, secret),
         stored: (handle, text) => this.options.stored(handle, text),

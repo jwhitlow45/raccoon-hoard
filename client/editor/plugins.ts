@@ -17,7 +17,7 @@ import { imagesIn, placeAt, placeAtCursor, type AddingPlace } from "./imageAddin
 import { PastedImages, takeMarkers, type PastedPlace } from "./pastedImages.ts";
 import { joinLinks, typedInLink } from "./linkRange.ts";
 import type { ShownTarget } from "./linkView.ts";
-import { CHECKING, deadMentionsAsText, renewLinks, takesSecret } from "./secrets.ts";
+import { CHECKING, deadMentionsAsText, refusedWords, renewLinks } from "./secrets.ts";
 import { typeOver } from "./typeOver.ts";
 
 /*
@@ -287,13 +287,14 @@ function fits(view: ViewLike, tr: Transaction, adding: number, pending: number):
 
 /**
  * Why a paste that does not fit is refused, in the line the page shows: a
- * paste over a selection that holds a secret would take it away, which
- * the rule for secrets refuses, and says so as typing over one does
- * (client/editor/secrets.ts), rather than calling the paste too much
- * (B2-FABLE-11).
+ * paste over a selection that holds a secret would take it away, and one
+ * over a selection that starts or ends in one would take text from both
+ * sides of its edge, which the rule for secrets refuses, and says so as
+ * typing over one does (client/editor/secrets.ts), rather than calling the
+ * paste too much (B2-FABLE-11).
  */
 function pasteRefused(tr: Transaction): string {
-  return takesSecret(tr) ? EDITOR_WORDS.secretStays : EDITOR_WORDS.tooMuch;
+  return refusedWords(tr) ?? EDITOR_WORDS.tooMuch;
 }
 
 /** The image files of a paste or a drop, SVG included, which the check before sending refuses with words. */

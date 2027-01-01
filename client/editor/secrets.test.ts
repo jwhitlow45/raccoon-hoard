@@ -121,6 +121,21 @@ test("an undo that would hold a secret's ID twice does not happen, and a step th
   assert.equal(s.applyTransaction(twice).transactions.length, 0, "an undo's step holding the ID twice is refused");
 });
 
+test("an undo goes on over a secret's edge, where no other step takes text away", () => {
+  let s = EditorState.create({ doc: doc(p("start")), plugins: [history(), secretRulesPlugin()] });
+  const apply = (tr: import("@tiptap/pm/state").Transaction) => (s = s.apply(tr));
+  apply(s.tr.replace(4, 4, new Slice(Fragment.from(["ne", "two"].map((t) => editorSchema.nodeFromJSON(p(t)))), 1, 1)));
+  for (const [i, id] of [S1, S2].entries()) {
+    apply(s.tr.setSelection(TextSelection.create(s.doc, inside(s.doc, i))));
+    apply(makeSecret(s, id)!);
+  }
+  assert.deepEqual(s.doc.children.map((n) => n.textContent), ["stane", "twort"]);
+  assert.equal(s.applyTransaction(s.tr.delete(inside(s.doc, 0) + 3, inside(s.doc, 1) + 3)).transactions.length, 0);
+  assert.equal(undo(s, apply), true);
+  assert.equal(undoDepth(s), 0, "or the next Ctrl+Z would meet the same step for good");
+  assert.deepEqual(s.doc.children.map((n) => `${String(n.attrs.id)} ${n.textContent}`), [`${S1} start`, `${S2} twort`]);
+});
+
 test("a step the rule refuses for taking a secret away says so once, as typing over a selection that holds one or Ctrl+A then Delete, while Delete secret, an undo and a step holding an ID twice say nothing", () => {
   let refused = 0;
   const s = EditorState.create({ doc: doc(p("a"), secret(S1, p("hidden")), p("b")), plugins: [history(), secretRulesPlugin({ refused: () => refused++ })] });

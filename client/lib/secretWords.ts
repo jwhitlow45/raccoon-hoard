@@ -28,6 +28,8 @@ export const SECRET_WORDS = {
   partySees: "The party sees this",
   sharedWithYou: "Shared with you",
   tooMany,
+  /** A change that would take text away from both sides of a secret's edge (D-261225-55). */
+  acrossEdge: "Nothing changed. Text inside a secret and text outside it can't be deleted, replaced or joined in one step.",
   formerDm: "You're not a DM here any more, so your unsaved changes to this page were deleted from this device.",
   /** A save kept stored secrets the editor did not show, which it shows again (M4C2-SEC-06). */
   keptBack: (count: number) =>

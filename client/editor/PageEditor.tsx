@@ -1486,7 +1486,7 @@ function EditorSurface({
         DeletedSecret,
         NameShownMark,
         SecretRules.configure({
-          refused: () => setSaid(EDITOR_WORDS.secretStays),
+          refused: (words) => setSaid(words),
           returned: (back) => secretSteps.returned(back),
           known: (handle, secret) => secretSteps.known(handle, secret),
           stored: (handle, text) => linksRef.current.view.storedText(handle, text),

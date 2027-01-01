@@ -1,5 +1,5 @@
 import { Mark, type Node as ProseMirrorNode, type ResolvedPos } from "@tiptap/pm/model";
-import { AllSelection, Plugin, PluginKey, Selection, type SelectionBookmark, TextSelection } from "@tiptap/pm/state";
+import { AllSelection, type EditorState, Plugin, PluginKey, Selection, type SelectionBookmark, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { MAKES_PLACE } from "./composing.ts";
 import { APART, linkAround, linkOver } from "./linkRange.ts";
@@ -195,6 +195,12 @@ type Refused = { word: number; over: SelectionBookmark };
 
 const REFUSED = new PluginKey<Refused | null>("hoardTypeOver");
 
+/** Whether a step is a letter of a word that was refused as it began, when the page said why. */
+export function ofRefusedWord(tr: Transaction, state: EditorState): boolean {
+  const refused = REFUSED.getState(state) ?? null;
+  return refused !== null && tr.getMeta("composition") === refused.word;
+}
+
 export function typeOver(): Plugin {
   return new Plugin<Refused | null>({
     key: REFUSED,
@@ -210,8 +216,7 @@ export function typeOver(): Plugin {
     // over less of it. A cursor alone is where the writer went meanwhile with no key and no click, as by the space bar of a
     // phone's keyboard. What anybody else writes goes in.
     filterTransaction(tr, state) {
-      const refused = REFUSED.getState(state) ?? null;
-      return refused === null || tr.getMeta("composition") !== refused.word || (!tr.docChanged && tr.selection.empty);
+      return !ofRefusedWord(tr, state) || (!tr.docChanged && tr.selection.empty);
     },
     props: {
       handleDOMEvents: {
