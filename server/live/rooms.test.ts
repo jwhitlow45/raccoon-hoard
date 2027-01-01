@@ -13,7 +13,7 @@ import { checkPart, convertPart } from "./bounds.ts";
 import { countHistory, jsonBytesOf, pastBound, SHRINK_SLACK_STRUCTS, type Weighed } from "./compact.ts";
 import { ApplyPastClock } from "./conflicts.ts";
 import { Executors, SYSTEM } from "./executor.ts";
-import { anchorStored, roomState, Rooms, storedState, type Loaded, type Room, type RoomSecret, type RoomTold, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
+import { anchorStored, countFor, roomState, Rooms, storedState, type Loaded, type Room, type RoomSecret, type RoomTold, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
 import { heldStructs, makeScratch } from "./scratch.ts";
 
 /**
@@ -1508,6 +1508,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     const told: unknown[] = [];
     const during: Array<{ history: string; ydoc: Y.Doc }> = [];
     const infos: Array<[string, Record<string, unknown>]> = [];
+    const errors: Array<[string, Record<string, unknown>]> = [];
     let rev = 1;
     const stored = (ask: StoreAsk): StoreOutcome => {
       const docOf = (doc: string) => ask.compacted?.docs.get(doc)?.ydoc ?? (doc === "body" ? ask.room.body.ydoc : ask.room.secrets.get(doc)!.ydoc);
@@ -1520,7 +1521,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
         return { room: { ...rm, body: { ydoc: body, history: "h1", storedSv: Y.encodeStateVector(body) }, secrets: new Map([["s1", { ...rm.secrets.get("s1")!, anchor: anchorsIn(body, [{ id: "s1", at: 1 }]).get("s1")! }]]) }, changed: new Set(), rev: 1 };
       },
       executors: new Executors(),
-      log: { info: (fields, msg) => infos.push([msg, fields]), warn: () => undefined, error: () => undefined },
+      log: { info: (fields, msg) => infos.push([msg, fields]), warn: () => undefined, error: (fields, msg) => errors.push([msg, fields]) },
       store: async (ask) => {
         asks.push(ask);
         during.push({ history: ask.room.body.history, ydoc: ask.room.body.ydoc });
@@ -1540,7 +1541,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
       ...(opts.idleMs === undefined ? {} : { idleMs: opts.idleMs }),
       draw: () => 2 ** 28 + 7,
     });
-    return { r, asks, told, during, stored, infos };
+    return { r, asks, told, during, stored, infos, errors };
   }
 
   const at = (n: number) => `2026-12-31 10:00:0${n}+00`;
@@ -1606,21 +1607,56 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     await t.r.stop();
   });
 
-  test("counts a throw while building as a failed try, so a save's store goes on and the document waits for the room's retry", async () => {
+  test("logs a build that throws once and stores its document as it stands, a build that stood beside it taken, and tries that document no more until its room loads again (LHS-OPUS-5, LHS-OPUS-9, HIST-FABLE-3)", async () => {
     const t = compacting([]);
     const loaded = await t.r.open(CAMPAIGN, "a1", PAGE);
     assert.ok("room" in loaded);
     const rm = loaded.room;
     grow(rm.body.ydoc, 2 * t.r.counted(rm, "body")!.build + 128);
+    const s1 = rm.secrets.get("s1")!;
+    grow(s1.ydoc, 2 * t.r.counted(rm, "s1")!.build + 128);
     // A secret no store holds whose anchor names a block of another document: only damaged data leaves one, and the
     // body's build cannot place it.
     const stray = buildDocument(TWO, 45);
     rm.secrets.set("s2", { ydoc: buildDocument(TWO, 44), history: "h-s2", storedSv: new Uint8Array([0]), anchor: anchorsIn(stray, [{ id: "s2", at: 1 }]).get("s2")!, place: 0 });
-    t.r.accepted(rm, edit(1, ["body"]));
+    const body = rm.body.ydoc;
+    t.r.accepted(rm, edit(1, ["body", "s1"]));
     await assert.doesNotReject(t.r.storeNow(CAMPAIGN, PAGE), "the save's store goes on");
-    assert.deepEqual(t.asks, [], "no store was asked");
-    assert.ok(t.r.unstoredOf(rm).has("body"), "the body waits for the retry");
+    assert.equal(t.asks.length, 1);
+    assert.deepEqual([...t.asks[0]!.docs].sort(), ["body", "s1"]);
+    assert.deepEqual([...t.asks[0]!.compacted!.docs.keys()], ["s1"], "the secret's build goes, the body as it stands");
+    assert.equal(rm.body.ydoc, body);
+    assert.equal(s1.history, t.asks[0]!.compacted!.docs.get("s1")!.history, "the room takes the build that stood");
+    assert.deepEqual(t.r.unstoredOf(rm), new Set(), "nothing waits for the retry");
+    assert.deepEqual(t.errors.map(([msg, fields]) => [msg, fields.doc]), [["document build failed", "body"]]);
+    // Each later edit's store and compaction leaves the body unbuilt, and writes no line.
+    for (let n = 2; n <= 5; n++) {
+      t.r.accepted(rm, edit(n, ["body"]));
+      assert.equal(await t.r.compact(rm, edit(n, ["body"])), true);
+      await until("the edit's store", () => t.r.unstoredOf(rm).size === 0);
+    }
+    assert.equal(t.asks.length, 5, "one store for each edit, none for its compaction");
+    assert.ok(t.asks.slice(1).every((ask) => ask.compacted === undefined));
+    assert.equal(t.errors.length, 1, "logged once");
+    t.r.unload(CAMPAIGN, PAGE, "idle");
+    const again = await t.r.open(CAMPAIGN, "a1", PAGE);
+    assert.ok("room" in again);
+    assert.equal(countFor(again.room.body)!.buildThrew, undefined, "a load's count carries no mark");
     stray.destroy();
+    await t.r.stop();
+  });
+
+  test("asks no store for an edit's compaction of a document with nothing unstored that its exact read finds under its bound (HIST-FABLE-7)", async () => {
+    const t = compacting([]);
+    const loaded = await t.r.open(CAMPAIGN, "a1", PAGE);
+    assert.ok("room" in loaded);
+    const rm = loaded.room;
+    // The count as the bytes its changes emitted leave it, past the byte bound, where the state is not.
+    countFor(rm.body)!.bytes = 1_000_000;
+    assert.equal(await t.r.compact(rm, edit(1, ["body"])), true);
+    assert.deepEqual(t.asks, [], "no store, so no revision and no correction");
+    assert.deepEqual(t.told, []);
+    assert.ok(t.r.counted(rm, "body")!.bytes < 1_000_000, "the count takes the exact read");
     await t.r.stop();
   });
 

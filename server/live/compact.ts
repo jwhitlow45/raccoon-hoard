@@ -39,9 +39,11 @@ export type HistoryRead = { build: number; json: number; bytes: number };
  * read it last took, exact at a load or a store, its state's bytes raised
  * since by what each change emitted, the changes it took since the count
  * began, and how many it had taken when its JSON's bytes were last read
- * exactly, which a change since makes stale.
+ * exactly, which a change since makes stale. `buildThrew` marks a document
+ * whose build threw, which no compaction tries again until its room loads
+ * again, so none builds, logs or stores at each edit (LHS-OPUS-9).
  */
-export type HistoryCount = HistoryRead & { changes: number; exactAt: number };
+export type HistoryCount = HistoryRead & { changes: number; exactAt: number; buildThrew?: true };
 
 /**
  * A count of `ydoc`'s history from the exact read `at`, raised by every

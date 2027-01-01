@@ -828,7 +828,7 @@ export class Rooms {
     const past = (doc: string): boolean => {
       const roomDoc = docOf(room, doc);
       const count = roomDoc === undefined ? null : countFor(roomDoc);
-      return roomDoc !== undefined && count !== null && pastBound(roomDoc.ydoc, count);
+      return roomDoc !== undefined && count !== null && count.buildThrew !== true && pastBound(roomDoc.ydoc, count);
     };
     const due = new Set([...edit.docs.keys()].filter((doc) => held.unstored.get(doc)?.retries !== true && past(doc)));
     if (due.size > 0) await this.#store(held, due, false, edit.at);
@@ -1042,6 +1042,7 @@ export class Rooms {
       dropBuilds(held.room, tried.built);
       return;
     }
+    if ("none" in tried) return;
     if (docs.size > 1 && ofContent(tried)) {
       const groups = this.#groupsOf(held, docs);
       if (groups.length > 1) {
@@ -1059,25 +1060,50 @@ export class Rooms {
    * and the store. With the body, each secret's anchor is built into it at the index it had, one resolving nowhere at
    * its stored index. A count the exact read finds under the bound takes that read, as when its changes emitted more
    * bytes than the state grew by. Null when nothing is built.
+   *
+   * A build that throws, which only damaged data or a fault of the server's causes, is logged at error, its count marked
+   * (`HistoryCount.buildThrew`), and the store writes that document as it stands, since a build that throws at every
+   * try would otherwise keep it from ever storing (LHS-OPUS-5, HIST-FABLE-3). Any other throw here destroys what it
+   * built first.
    */
   #compactions(held: Held, docs: ReadonlySet<string>): Compactions | null {
     const built = new Map<string, Compacted>();
-    for (const doc of docs) {
-      const roomDoc = docOf(held.room, doc);
-      const count = roomDoc === undefined ? null : countFor(roomDoc);
-      if (roomDoc === undefined || count === null || !pastBound(roomDoc.ydoc, count)) continue;
-      const read = exactCount(roomDoc.ydoc, count.build);
-      if (read === null) continue;
-      exactly(count, read.count);
-      if (pastBound(roomDoc.ydoc, count)) built.set(doc, buildAgain(read.json, this.#d.draw ?? drawClient));
+    try {
+      for (const doc of docs) {
+        const roomDoc = docOf(held.room, doc);
+        const count = roomDoc === undefined ? null : countFor(roomDoc);
+        if (roomDoc === undefined || count === null || count.buildThrew === true || !pastBound(roomDoc.ydoc, count)) continue;
+        const read = exactCount(roomDoc.ydoc, count.build);
+        if (read === null) continue;
+        exactly(count, read.count);
+        if (!pastBound(roomDoc.ydoc, count)) continue;
+        try {
+          built.set(doc, buildAgain(read.json, this.#d.draw ?? drawClient));
+        } catch (err) {
+          this.#buildThrew(held, doc, count, err);
+        }
+      }
+      const body = built.get("body");
+      let anchors: Map<string, Uint8Array> | null = null;
+      if (body !== undefined) {
+        try {
+          anchors = compactedAnchors(held.room.body.ydoc, body.ydoc, new Map([...held.room.secrets].map(([id, x]) => [id, x.anchor])), new Map([...held.stored.secrets].map(([id, p]) => [id, p.at])));
+        } catch (err) {
+          built.delete("body");
+          body.ydoc.destroy();
+          this.#buildThrew(held, "body", countFor(held.room.body)!, err);
+        }
+      }
+      return built.size === 0 ? null : { docs: built, anchors };
+    } catch (err) {
+      for (const c of built.values()) c.ydoc.destroy();
+      throw err;
     }
-    if (built.size === 0) return null;
-    const body = built.get("body");
-    const anchors =
-      body === undefined
-        ? null
-        : compactedAnchors(held.room.body.ydoc, body.ydoc, new Map([...held.room.secrets].map(([id, x]) => [id, x.anchor])), new Map([...held.stored.secrets].map(([id, p]) => [id, p.at])));
-    return { docs: built, anchors };
+  }
+
+  #buildThrew(held: Held, doc: string, count: HistoryCount, err: unknown): void {
+    count.buildThrew = true;
+    this.#d.log.error({ err, campaignId: held.room.campaign, pageId: held.room.page, doc: doc === "body" ? "body" : "secret" }, "document build failed");
   }
 
   /**
@@ -1137,25 +1163,29 @@ export class Rooms {
   }
 
   /**
-   * One try of the room's store for `docs`, with each one's last change time and their authors, newest first, and each
+   * One try of the room's store for `due`, with each one's last change time and their authors, newest first, and each
    * of them past its own bound built again (`#compactions()`), or its throw. A stored try carries its builds, which the
    * room takes, and any other drops them, so a store refused or failed changes nothing in the room and the next try
-   * builds again. A throw while building is the try's own, as the store's would be. A document with no change no store
-   * took, which only an edit's compaction stores, takes that edit's time `at`.
+   * builds again. A document with no change no store took, which only an edit's compaction stores, takes that edit's
+   * time `at`, and goes only with its build: one the exact read found under its bound, or whose build threw, is left
+   * out, and a try with nothing left asks no store (HIST-FABLE-7), whose store would raise the revision and write its
+   * corrections for nothing.
    */
-  async #try(held: Held, docs: ReadonlySet<string>, at: string | null = null): Promise<Tried> {
-    const times = new Map<string, string>();
-    const authors = new Map<string, number>();
-    for (const doc of docs) {
-      const u = held.unstored.get(doc);
-      const time = u?.changedAt ?? at;
-      if (time === null) throw new Error("a room's store has a document with no change time");
-      times.set(doc, time);
-      for (const [account, seq] of u?.authors ?? []) authors.set(account, Math.max(authors.get(account) ?? 0, seq));
-    }
+  async #try(held: Held, due: ReadonlySet<string>, at: string | null = null): Promise<Tried> {
     let built: Compactions | null = null;
     try {
-      built = this.#compactions(held, docs);
+      built = this.#compactions(held, due);
+      const docs = at === null ? due : new Set([...due].filter((doc) => held.unstored.has(doc) || built?.docs.has(doc) === true));
+      if (docs.size === 0) return { none: true };
+      const times = new Map<string, string>();
+      const authors = new Map<string, number>();
+      for (const doc of docs) {
+        const u = held.unstored.get(doc);
+        const time = u?.changedAt ?? at;
+        if (time === null) throw new Error("a room's store has a document with no change time");
+        times.set(doc, time);
+        for (const [account, seq] of u?.authors ?? []) authors.set(account, Math.max(authors.get(account) ?? 0, seq));
+      }
       const changes = new Map([...held.unstored].map(([doc, u]) => [doc, u.changedAt]));
       const outcome = await this.#d.store!({ room: held.room, rev: held.rev, docs, times, changes, moves: movesOf(held), authors: [...authors].sort((a, b) => b[1] - a[1]).map(([account]) => account), ...(built === null ? {} : { compacted: built }) });
       if ("stored" in outcome && built !== null) return { ...outcome, built };
@@ -1216,6 +1246,7 @@ export class Rooms {
         dropBuilds(held.room, tried.built);
         return;
       }
+      if ("none" in tried) continue;
       if ("stored" in tried) {
         await this.#settle(held, group, tried, retry, unloading);
         continue;
@@ -1253,7 +1284,7 @@ export class Rooms {
    * every history, so it fails as any throw does, and so does an unload's store, whose room goes right after and
    * closes each holder of what it held unstored, which is every document it built.
    */
-  async #settle(held: Held, docs: ReadonlySet<string>, tried: Tried, retry: boolean, unloading = false): Promise<void> {
+  async #settle(held: Held, docs: ReadonlySet<string>, tried: Exclude<Tried, { none: true }>, retry: boolean, unloading = false): Promise<void> {
     if ("threw" in tried) {
       this.#d.log.error({ err: tried.threw, campaignId: held.room.campaign, pageId: held.room.page }, "room store failed");
       if (tried.threw instanceof CommitOutcomeUnknown && tried.compacted.size > 0 && !unloading) {
@@ -1442,10 +1473,10 @@ function isUnstoredWhy(why: string): why is UnstoredWhy {
 }
 
 /**
- * A try of the room's store: its outcome, or what it threw with the documents it had built, and the builds of a
- * stored try, which the room takes.
+ * A try of the room's store: its outcome, or what it threw with the documents it had built, or `none` for an edit's
+ * compaction left with nothing to store, and the builds of a stored try, which the room takes.
  */
-type Tried = (StoreOutcome | { threw: unknown; compacted: ReadonlySet<string> }) & { built?: Compactions };
+type Tried = (StoreOutcome | { threw: unknown; compacted: ReadonlySet<string> } | { none: true }) & { built?: Compactions };
 
 /** Destroys each build the room did not take. */
 function dropBuilds(room: Room, built: Compactions | null | undefined): void {
