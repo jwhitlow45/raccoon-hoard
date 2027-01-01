@@ -161,7 +161,8 @@ export const EditSecrets = z.strictObject({
  * them (EDIT-OPUS-50), each an encoded Yjs snapshot, the
  * second's state vector naming each client those changes wrote, the only
  * clients whose structs the guard counts as the copy's own (EDIT-OPUS-32).
- * Its parts hold only what the room lacks. `typed`, on either, says no change in it
+ * Each part of a copy's edit has its `base` and its `own`, or the edit
+ * door answers it `invalid`. Its parts hold only what the room lacks. `typed`, on either, says no change in it
  * came from a paste, a drop, undo, redo, **Keep my version** or device
  * text without the flag, and each put at most one word into Yjs, a run
  * with no white space of at most 40 letters, or 10 in a script written

@@ -191,6 +191,27 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
     await t.rooms.stop();
   });
 
+  test("answers invalid for a copy's edit without `base` or `own` for one of its parts, before any scratch, where its finish threw", async () => {
+    const t = await opened();
+    const body = t.room.body.ydoc;
+    const snap = Y.encodeSnapshot(Y.snapshot(body));
+    const part = { doc: "body", history: "h-body", update: updateOf(body, typing(0, "Harbor ")) };
+    const secret = { doc: B, history: "h-b", update: updateOf(t.room.secrets.get(B)!.ydoc, typing(0, "x")) };
+    const copy = (base: [string, Uint8Array][], own: [string, Uint8Array][]) => edit({ seen: null, copy: { rev: 1, base: new Map(base), own: new Map(own) }, parts: [part, secret] });
+    for (const [name, sent] of [
+      ["no own for the secret", copy([["body", snap], [B, snap]], [["body", snap]])],
+      ["no base for the secret", copy([["body", snap]], [["body", snap], [B, snap]])],
+      ["both crossed to a document it has no part of", copy([["body", snap], [A, snap]], [["body", snap], [A, snap]])],
+    ] as const) {
+      assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, sent), { ok: false, refused: { why: "invalid" } }, name);
+    }
+    assert.equal(t.door.held, 0);
+    const whole = await t.door.check(CAMPAIGN, PAGE, copy([["body", snap], [B, snap]], [["body", snap], [B, snap]]));
+    assert.ok(whole.ok, "with both for each part it goes on");
+    t.door.drop(whole.ticket);
+    await t.rooms.stop();
+  });
+
   test("answers the room gone, and keeps no ticket", async () => {
     const t = await opened();
     t.rooms.unload(CAMPAIGN, PAGE, "left");

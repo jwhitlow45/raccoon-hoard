@@ -195,8 +195,9 @@ export class EditDoor {
   /**
    * The edit check up to the corrections (Appendix L steps 1 and 3 to 5, and step 2's preflight), in this order:
    *
-   * - The lists: two parts of one document, two adds or two moves of one secret, or one secret in two of `add`,
-   *   `delete` and `move` answer `invalid`. A secret `delete` names twice is deleted once.
+   * - The lists: two parts of one document, two adds or two moves of one secret, one secret in two of `add`,
+   *   `delete` and `move`, or a copy's edit without `base` and `own` for each of its parts answer `invalid`. A secret
+   *   `delete` names twice is deleted once.
    * - Each `add`, right after the mode check and the lists, before anything else: one naming a deleted secret answers `gone` with
    *   its ID, and one naming a secret the page holds answers `stale` of the waiting kind, or `gone` where the sender
    *   does not read that secret (EDIT-OPUS-56, EDIT-FABLE-79, EDIT-FABLE-81). Nothing of such an edit applies.
@@ -527,6 +528,9 @@ export class EditDoor {
     // of one document, which no honest tab sends.
     const named = [...edit.add.map((a) => a.id), ...edit.delete, ...edit.move.map((m) => m.id)];
     if (new Set(named).size !== named.length || new Set(edit.parts.map((p) => p.doc)).size !== edit.parts.length) return { why: "invalid" };
+    // The guard reads a copy's edit by what each part's document held before it and what its person deleted since.
+    const copy = edit.copy;
+    if (copy !== null && !edit.parts.every((p) => copy.base.has(p.doc) && copy.own.has(p.doc))) return { why: "invalid" };
     for (const a of edit.add) {
       if (room.deleted.has(a.id)) return { why: "gone", doc: a.id };
       if (room.secrets.has(a.id)) return edit.reads.has(a.id) ? { why: "stale", waiting: true } : { why: "gone", doc: a.id };
