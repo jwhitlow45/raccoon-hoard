@@ -417,7 +417,11 @@ function hex(bytes: Uint8Array): string {
  * whose order it swapped (STORE-OPUS-17).
  */
 export type RoomSecrets = {
-  states: ReadonlyMap<string, { state: Uint8Array; structs: number }>;
+  /**
+   * Each written document's state and struct count, and for one built again from its JSON (compaction) the new
+   * history it takes, with that build's struct count as its build count (D-261222-149, D-261222-40).
+   */
+  states: ReadonlyMap<string, { state: Uint8Array; structs: number; build?: { history: string; structs: number } }>;
   times: ReadonlyMap<string, string>;
   histories: ReadonlyMap<string, string>;
   secretTimes: ReadonlyMap<string, { own: string | null; body: string | null; moved: string | null }>;
@@ -434,7 +438,8 @@ export type RoomSecrets = {
  * it takes are settled (`deleteSecrets()`).
  *
  * A room's store (`room`) writes each secret's state where the room gives
- * one and keeps every history, and a time that moves goes to the latest of
+ * one and keeps every history, but a new one with its build count for a
+ * secret built again, and a time that moves goes to the latest of
  * the row's and those `room.secretTimes` gives it, staying where it gives
  * none, so no store's time reaches a reader and none moves back past a
  * write between (docs/design/m5-coediting.md, section 5.8).
@@ -461,8 +466,9 @@ export async function writeSecrets(tx: Queryable, campaignId: string, pageId: st
       `update page_secrets s
           set body = coalesce(v.b::jsonb, s.body), anchor = decode(v.a, 'hex'), at = v.at, place = v.place,
               ydoc = coalesce(v.y, s.ydoc), ydoc_structs = coalesce(v.n, s.ydoc_structs),
+              ydoc_id = coalesce(v.h, s.ydoc_id), ydoc_build_structs = coalesce(v.bn, s.ydoc_build_structs),
               updated_at = case when (v.b is not null and s.body is distinct from v.b::jsonb) or s.at <> v.at then greatest(s.updated_at, v.o::timestamptz, v.t::timestamptz) else s.updated_at end
-         from unnest($3::uuid[], $4::text[], $5::text[], $6::int[], $7::int[], $8::bytea[], $9::int[], $10::text[], $11::text[]) as v (id, b, a, at, place, y, n, o, t)
+         from unnest($3::uuid[], $4::text[], $5::text[], $6::int[], $7::int[], $8::bytea[], $9::int[], $10::text[], $11::text[], $12::uuid[], $13::int[]) as v (id, b, a, at, place, y, n, o, t, h, bn)
         where s.campaign_id = $1 and s.page_id = $2 and s.id = v.id`,
       [
         campaignId,
@@ -479,6 +485,8 @@ export async function writeSecrets(tx: Queryable, campaignId: string, pageId: st
         stays.map((s) => room.states.get(s.id)?.structs ?? null),
         stays.map((s) => room.secretTimes.get(s.id)?.own ?? null),
         stays.map((s) => room.secretTimes.get(s.id)?.body ?? null),
+        stays.map((s) => room.states.get(s.id)?.build?.history ?? null),
+        stays.map((s) => room.states.get(s.id)?.build?.structs ?? null),
       ],
     );
     if (rowCount !== stays.length) throw new Error("a page's secrets changed while its store held the page");

@@ -13,8 +13,9 @@ import { bodyRowTargets, projectDocuments } from "../pages/project.ts";
 import { BODY_FRAGMENT, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
+import { jsonBytesOf } from "./compact.ts";
 import { correctJson, handleKinds, planCorrections, writeCorrected, type UnstoredHandle } from "./corrections.ts";
-import type { Room, RoomDoc, RoomHandle, RoomStore, SecretPlaces, StoreAsk, StoreOutcome } from "./rooms.ts";
+import type { Room, RoomDoc, RoomHandle, RoomStore, SecretPlaces, StoreAsk, StoredCount, StoreOutcome } from "./rooms.ts";
 
 /*
  * A room's store (docs/design/m5-coediting.md, sections 2, 5.7 and 5.8):
@@ -58,6 +59,13 @@ import type { Room, RoomDoc, RoomHandle, RoomStore, SecretPlaces, StoreAsk, Stor
  * each document it took blocks from. Its corrections go into the
  * scratches, which the room's take relays, so none reaches a reader
  * before the room holds it, and none at all when the store is refused.
+ *
+ * A store of documents built again from their JSON (`ask.compacted`,
+ * section 7) writes each in place of the room's, under its new history and
+ * build count, with the body's anchors built into it. Its corrections go
+ * into the builds, which the room's reset brings to their readers once the
+ * store commits, and a store refused leaves the room's documents as they
+ * were.
  */
 
 export type StoresDeps = {
@@ -120,6 +128,7 @@ async function tryAs(deps: StoresDeps, ask: StoreAsk, account: string): Promise<
   try {
     for (let again = 0; ; again++) {
       let svs = new Map<string, Uint8Array>();
+      let counts = new Map<string, StoredCount>();
       let written = new Set<string>();
       let places: SecretPlaces = new Map();
       let kept = new Map<string, RoomHandle>();
@@ -131,6 +140,7 @@ async function tryAs(deps: StoresDeps, ask: StoreAsk, account: string): Promise<
             storeRoomPage(tx, deps.pages, { account, campaign }, page, async (held) => {
               const prepared = await prepare(tx, deps, ask, held.ownerId, dead, vouched);
               svs = prepared.svs;
+              counts = prepared.counts;
               written = prepared.handles;
               places = prepared.room.places;
               kept = prepared.kept;
@@ -140,7 +150,7 @@ async function tryAs(deps: StoresDeps, ask: StoreAsk, account: string): Promise<
         );
         for (const handle of written) ask.room.handles.delete(handle);
         for (const [handle, h] of kept) ask.room.handles.set(handle, h);
-        return { stored: rev, svs, places };
+        return { stored: rev, svs, places, counts };
       } catch (err) {
         const named = refusedLinks(err, ask, dead);
         if (named !== null && again < DEAD_LINK_TRIES) {
@@ -273,15 +283,25 @@ type Part = { doc: string; json: BodyJson; state: Uint8Array; structs: number };
  * store that leaves the body as stored and for one such a store writes
  * with no move, among which each secret it places anew stands as
  * `restack()` puts it, the times each such secret's change takes, and the
- * unstored handles. Also each written
- * document's state vector, the handles the written documents hold,
+ * unstored handles. A document built again (`ask.compacted`) goes in
+ * place of the room's, under its new history and build count, with the
+ * body's anchors built into it. Also each written document's state vector
+ * and exact count, the handles the written documents hold,
  * which their rows now take, and the handles of deleted secrets that the
  * room keeps unstored (`rowsKept()`).
  */
-async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: string | null, dead: ReadonlySet<string>, vouched: ReadonlyMap<string, string>): Promise<{ save: BodySave; room: RoomWrite; svs: Map<string, Uint8Array>; handles: Set<string>; kept: Map<string, RoomHandle> }> {
+async function prepare(
+  tx: Queryable,
+  deps: StoresDeps,
+  ask: StoreAsk,
+  ownerId: string | null,
+  dead: ReadonlySet<string>,
+  vouched: ReadonlyMap<string, string>,
+): Promise<{ save: BodySave; room: RoomWrite; svs: Map<string, Uint8Array>; counts: Map<string, StoredCount>; handles: Set<string>; kept: Map<string, RoomHandle> }> {
   const { room, first } = ask;
   const scratches = first?.scratches ?? new Map<string, Y.Doc>();
-  const ydocOf = (doc: string): Y.Doc => scratches.get(doc) ?? docOf(room, doc).ydoc;
+  const built = ask.compacted?.docs ?? new Map();
+  const ydocOf = (doc: string): Y.Doc => scratches.get(doc) ?? built.get(doc)?.ydoc ?? docOf(room, doc).ydoc;
   const docs = [...ask.docs].filter((doc) => scratches.has(doc) || doc === "body" || room.secrets.has(doc));
   const unstored = new Map<string, RoomHandle>([...room.handles, ...(first?.handles ?? [])]);
   // A handle whose bringer reads its target goes in `renewed` with that target, which no check reads again.
@@ -294,7 +314,8 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
     const h = unstored.get(handle);
     if (h !== undefined) unstored.set(handle, { ...h, target: null, renewed: true });
   }
-  const parts = await correct(tx, deps, room, ownerId, docs, { ydocOf, scratches, handles: unstored });
+  // A document in place of the room's takes its corrections to its readers with the edit's take or the compaction's reset.
+  const parts = await correct(tx, deps, room, ownerId, docs, { ydocOf, apart: new Set([...scratches.keys(), ...built.keys()]), handles: unstored });
   const body = parts.get("body");
   // The stored body's state, read once where the store needs it.
   let storedBody: { json: BodyJson; ydoc: Y.Doc } | undefined;
@@ -315,7 +336,7 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
   );
   const asStored = new Map(storedRows.map((r) => [r.id, { anchor: new Uint8Array(r.anchor), at: r.at, place: r.place }]));
   const times = new Map([...ask.times].filter(([doc]) => parts.has(doc)));
-  const placed = first?.places ?? new Map([...room.secrets].map(([id, s]) => [id, { anchor: s.anchor, place: s.place }]));
+  const placed = first?.places ?? new Map([...room.secrets].map(([id, s]) => [id, { anchor: ask.compacted?.anchors?.get(id) ?? s.anchor, place: s.place }]));
   const places = new Map<string, { anchor: Uint8Array; at: number; place: number }>();
   const secretTimes = new Map<string, { own: string | null; body: string | null; moved: string | null }>();
   let bodyJson: BodyJson;
@@ -399,12 +420,17 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
   const at = newest.rows[0]?.at;
   if (at === null || at === undefined) throw new Error("a room's store has no change time");
   const write: RoomWrite = {
-    states: new Map([...parts].map(([doc, p]) => [doc, { state: p.state, structs: p.structs }])),
+    states: new Map(
+      [...parts].map(([doc, p]) => {
+        const c = built.get(doc);
+        return [doc, { state: p.state, structs: p.structs, ...(c === undefined ? {} : { build: { history: c.history, structs: c.build } }) }];
+      }),
+    ),
     times,
     // A secret no store holds yet takes the history the room gave it, and a stored one keeps its own, which the
     // secrets' write never reads. An edit stored first names the histories of the secrets it adds, which win, and a
     // secret an earlier edit added that no store has written takes the room's (STORE-FABLE-1).
-    histories: new Map([...secrets.filter((s) => room.secrets.has(s.id)).map((s) => [s.id, docOf(room, s.id).history] as const), ...(first?.histories ?? [])]),
+    histories: new Map([...secrets.filter((s) => room.secrets.has(s.id)).map((s) => [s.id, built.get(s.id)?.history ?? docOf(room, s.id).history] as const), ...(first?.histories ?? [])]),
     at,
     places,
     took: first?.took ?? new Set(),
@@ -419,6 +445,10 @@ async function prepare(tx: Queryable, deps: StoresDeps, ask: StoreAsk, ownerId: 
     save: { baseRev: ask.rev, saveId: randomUUID(), body: bodyJson, secrets, newLinks, deleted },
     room: write,
     svs: new Map([...parts].map(([doc]) => [doc, Y.encodeStateVector(ydocOf(doc))])),
+    // A secret stored for the first time begins its history with the state stored, which the secrets' write counts.
+    counts: new Map(
+      [...parts].map(([doc, p]) => [doc, { json: jsonBytesOf(p.json), bytes: p.state.length, ...(doc !== "body" && !asStored.has(doc) && built.get(doc) === undefined ? { build: p.structs } : {}) }]),
+    ),
     handles,
     kept: kept.handles,
   };
@@ -539,7 +569,7 @@ async function correct(
   room: Room,
   ownerId: string | null,
   docs: readonly string[],
-  from: { ydocOf: (doc: string) => Y.Doc; scratches: ReadonlyMap<string, Y.Doc>; handles: ReadonlyMap<string, RoomHandle> },
+  from: { ydocOf: (doc: string) => Y.Doc; apart: ReadonlySet<string>; handles: ReadonlyMap<string, RoomHandle> },
 ): Promise<Map<string, Part>> {
   const converted = docs.map((doc) => {
     const ydoc = from.ydocOf(doc);
@@ -565,7 +595,7 @@ async function correct(
       } finally {
         c.ydoc.off("update", take);
       }
-      if (updates.length > 0 && !from.scratches.has(c.doc)) deps.corrected?.(room, c.doc, updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates));
+      if (updates.length > 0 && !from.apart.has(c.doc)) deps.corrected?.(room, c.doc, updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates));
     }
     const state = Y.encodeStateAsUpdate(c.ydoc);
     parts.set(c.doc, { doc: c.doc, json: fixed?.json ?? c.json, state, structs: structCount(state) });

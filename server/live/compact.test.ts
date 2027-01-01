@@ -188,7 +188,7 @@ describe("a compaction", () => {
 });
 
 describe("a body's compaction", () => {
-  test("places each secret's anchor at the index its old anchor resolves to, one on a deleted block at the live block before it, and throws for one that resolves nowhere", () => {
+  test("places each secret's anchor at the index its old anchor resolves to, one on a deleted block at the live block before it, one that resolves nowhere at its stored index, and throws for one with none", () => {
     const old = buildDocument(docOf("one", "two", "three", "four"), 2 ** 28 + 1);
     const anchors = anchorsIn(old, [
       { id: "s0", at: 0 },
@@ -206,6 +206,9 @@ describe("a body's compaction", () => {
     for (const [id, a] of moved) if (want.get(id) !== 0) assert.equal(Y.decodeRelativePosition(a).item?.client, 2 ** 28 + 2, "into the new body");
     const elsewhere = buildDocument(docOf("other"), 9);
     assert.throws(() => compactedAnchors(old, built, anchorsIn(elsewhere, [{ id: "x", at: 1 }])), /resolves nowhere/);
+    // Damaged stored data alone leaves such an anchor, and it stands where the page stored it, as a load's build puts it.
+    const damaged = compactedAnchors(old, built, anchorsIn(elsewhere, [{ id: "x", at: 1 }]), new Map([["x", 2]]));
+    assert.equal(indexIn(built, damaged.get("x")!), 2);
     for (const d of [old, built, elsewhere]) d.destroy();
   });
 });

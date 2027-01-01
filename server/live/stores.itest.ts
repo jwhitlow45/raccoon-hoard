@@ -13,9 +13,11 @@ import { until } from "../fixtures/live.ts";
 import { insertAccount, insertImage, insertPage, insertSecret, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import type { PageDeps } from "../pages/pages.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
+import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
+import { compaction, structsOf } from "./compact.ts";
 import { Executors, SYSTEM } from "./executor.ts";
-import { drawClient, loadRoom, Rooms, type Room, type RoomLog, type RoomStore, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
+import { drawClient, loadRoom, Rooms, type Compactions, type Room, type RoomLog, type RoomStore, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
 import { roomStore, type StoresDeps } from "./stores.ts";
 
 /**
@@ -87,13 +89,14 @@ type Corrected = Array<{ doc: string; update: Uint8Array }>;
 /**
  * The store's answer to `docs` of the room, run as `authors` first, with what its corrections wrote. Each document's
  * last change is now unless `times` gives it, `changes` gives the last change of each document the room holds
- * unstored outside the store, and `moves` each secret's last move no store wrote.
+ * unstored outside the store, `moves` each secret's last move no store wrote, and `compacted` the documents it writes
+ * built again.
  */
 async function store(
   room: Room,
   docs: readonly string[],
   authors: readonly string[],
-  more: Partial<Pick<StoresDeps, "editors" | "members" | "pool">> & { disk?: FreeDisk; times?: ReadonlyMap<string, string>; changes?: ReadonlyMap<string, string>; moves?: ReadonlyMap<string, string> } = {},
+  more: Partial<Pick<StoresDeps, "editors" | "members" | "pool">> & { disk?: FreeDisk; times?: ReadonlyMap<string, string>; changes?: ReadonlyMap<string, string>; moves?: ReadonlyMap<string, string>; compacted?: Compactions } = {},
 ): Promise<{ outcome: StoreOutcome; corrected: Corrected }> {
   const corrected: Corrected = [];
   const run = roomStore({
@@ -105,7 +108,7 @@ async function store(
   });
   const at = await now();
   const times = new Map(docs.map((d) => [d, more.times?.get(d) ?? at]));
-  const ask: StoreAsk = { room, rev: (await storedBody(room.page)).body_rev, docs: new Set(docs), times, changes: new Map([...(more.changes ?? []), ...times]), moves: more.moves ?? new Map(), authors };
+  const ask: StoreAsk = { room, rev: (await storedBody(room.page)).body_rev, docs: new Set(docs), times, changes: new Map([...(more.changes ?? []), ...times]), moves: more.moves ?? new Map(), authors, ...(more.compacted ? { compacted: more.compacted } : {}) };
   return { outcome: await run(ask), corrected };
 }
 
@@ -2009,5 +2012,167 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
     async function placeExists(id: string): Promise<boolean> {
       return (await owner.query("select 1 from page_secrets where id = $1", [id])).rowCount === 1;
     }
+  });
+});
+
+describe("the store of a document past its own bound (D-261222-149, D-261225-53)", () => {
+  const silent: RoomLog = { warn: () => undefined, error: () => undefined };
+
+  /** Structs written into `ydoc` by two other clients taking turns, as edits leave it, until it holds more than `to`. */
+  function grow(ydoc: Y.Doc, to: number): void {
+    const other = new Y.Doc();
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(ydoc));
+    const words = (fragmentOf(other).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    for (let i = 0; structsOf(ydoc) <= to; i++) {
+      other.clientID = 100 + (i % 2);
+      words.insert(i % 3, "a");
+      words.delete(i % 3, 1);
+      Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(other, Y.encodeStateVector(ydoc)));
+    }
+    other.destroy();
+  }
+
+  function roomsOf(told: unknown[]): Rooms {
+    return new Rooms({
+      load: loadRoom(pool, silent),
+      executors: new Executors(),
+      log: silent,
+      store: roomStore({ pool, pages: pageDeps(freeDisk), editors: () => [], members: () => [] }),
+      told: {
+        stored: (_room, _rev, docs) => told.push(["stored", [...docs.keys()]]),
+        unstored: (_room, d, why) => told.push(["unstored", d, why]),
+        lost: () => 0,
+        changed: async () => undefined,
+        compacted: (_room, was) => told.push(["compacted", [...was.keys()]]),
+      },
+      quietMs: 1,
+      firstMs: 1,
+    });
+  }
+
+  async function rowOf(page: string) {
+    const { rows } = await owner.query<{ body: BodyJson; state: Buffer; history: string; structs: number; built: number }>(
+      "select body, body_ydoc as state, ydoc_id::text as history, ydoc_structs as structs, ydoc_build_structs as built from pages where id = $1",
+      [page],
+    );
+    return rows[0]!;
+  }
+
+  async function secretOf(id: string) {
+    const { rows } = await owner.query<{ body: BodyJson; state: Buffer; history: string; structs: number; built: number; anchor: Buffer; at: number }>(
+      "select body, ydoc as state, ydoc_id::text as history, ydoc_structs as structs, ydoc_build_structs as built, anchor, at from page_secrets where id = $1",
+      [id],
+    );
+    return rows[0]!;
+  }
+
+  const docFrom = (state: Uint8Array) => {
+    const ydoc = new Y.Doc();
+    Y.applyUpdate(ydoc, state);
+    return ydoc;
+  };
+
+  test("writes the body built again from its own JSON under a new history and its build count, each secret's anchor built into it at its index, and a load takes it as stored", async () => {
+    const dm = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+    const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Line 0 of the harbor log")), paragraph(text("Line 1 of the harbor log"))) });
+    const secret = await insertSecret(owner, { campaign, page, at: 1, body: doc(paragraph(text("The ferry runs late"))) });
+    const told: unknown[] = [];
+    const rooms = roomsOf(told);
+    const loaded = await rooms.open(campaign, dm, page);
+    assert.ok("room" in loaded);
+    const room = loaded.room;
+    const before = await rowOf(page);
+    const build = rooms.counted(room, "body")!.build;
+    grow(room.body.ydoc, 2 * build + 128);
+    // A line more, so the build's count differs from the first build's.
+    const line = new Y.XmlElement("paragraph");
+    line.insert(0, [new Y.XmlText("Line 2 of the harbor log")]);
+    fragmentOf(room.body.ydoc).insert(2, [line]);
+    const json = jsonOf(room.body.ydoc);
+    rooms.accepted(room, { account: dm, tab: "t1", n: 1, at: await now(), docs: new Map([["body", { urgent: false }]]) });
+    await until("the store", () => told.some((x) => (x as unknown[])[0] === "stored"), 10_000);
+    assert.deepEqual(told, [["compacted", ["body"]], ["stored", ["body"]]]);
+    const row = await rowOf(page);
+    assert.notEqual(row.history, before.history, "a new history");
+    assert.equal(row.history, room.body.history);
+    assert.deepEqual(row.body, json, "the text the room held");
+    assert.ok(row.built > before.built, `a build of the longer text: ${row.built} against ${before.built}`);
+    assert.equal(row.structs, structCount(row.state));
+    assert.equal(row.structs, row.built, "a history as small as a first build, its count the build's own");
+    const stored = docFrom(row.state);
+    assert.deepEqual(jsonOf(stored), row.body);
+    const s = await secretOf(secret);
+    assert.equal(s.at, 1);
+    assert.equal(indexIn(stored, new Uint8Array(s.anchor)), 1, "the secret's anchor stands at its index in the body built again");
+    assert.deepEqual(new Uint8Array(s.anchor), room.secrets.get(secret)!.anchor);
+    assert.deepEqual(rooms.counted(room, "body"), { build: row.built, json: Buffer.byteLength(JSON.stringify(row.body)), bytes: row.state.length }, "the count exact from the store");
+    assert.equal(rooms.stored(campaign, page)!.histories.get("body"), row.history, "a recheck compares with the new history");
+    const again = await loadRoom(pool, silent)(campaign, dm, page);
+    assert.ok("room" in again);
+    assert.deepEqual([...again.changed], [], "a load builds nothing");
+    assert.equal(again.room.body.history, row.history);
+    again.room.body.ydoc.destroy();
+    for (const x of again.room.secrets.values()) x.ydoc.destroy();
+    stored.destroy();
+    await rooms.stop();
+  });
+
+  test("corrects the document built again and not the room's, and hands none of its corrections to `corrected`, since the reset brings them (section 5.7)", async () => {
+    const dm = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+    const mira = await insertPage(owner, { campaign, title: "Mira" });
+    const handle = randomUUID();
+    const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Ask "), mention(handle, "Mira"))) });
+    await owner.query(
+      `insert into page_links (source_page_id, id, campaign_id, source_part, target_page_id, sentence, sentence_at, sentence_len, label)
+       values ($1, $2, $3, 'body', $4, '', 0, 0, 'Mira')`,
+      [page, handle, campaign, mira],
+    );
+    const room = await load(campaign, dm, page);
+    const build = structsOf(room.body.ydoc);
+    grow(room.body.ydoc, 2 * build + 128);
+    await owner.query("update page_links set label = 'Mira Vell' where id = $1", [handle]);
+    const read = compaction(room.body.ydoc, { build, json: 100, bytes: 0 }, drawClient);
+    assert.ok(read !== null && "compacted" in read);
+    const built = read.compacted;
+    const { outcome, corrected } = await store(room, ["body"], [dm], { compacted: { docs: new Map([["body", built]]), anchors: new Map() } });
+    assert.ok("stored" in outcome, JSON.stringify(outcome));
+    assert.deepEqual(corrected, [], "nothing relayed against a history no holder has yet");
+    assert.deepEqual(jsonOf(built.ydoc), doc(paragraph(text("Ask "), mention(handle, "Mira Vell"))), "the build holds the label");
+    assert.deepEqual(jsonOf(room.body.ydoc), doc(paragraph(text("Ask "), mention(handle, "Mira"))), "the room's own document is as it was");
+    const row = await rowOf(page);
+    assert.equal(row.history, built.history);
+    assert.deepEqual(row.body, jsonOf(built.ydoc));
+    assert.deepEqual(outcome.svs.get("body"), Y.encodeStateVector(built.ydoc));
+  });
+
+  test("writes a secret built again under its new history and build count, its anchor and the body as they were", async () => {
+    const dm = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+    const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+    const secret = await insertSecret(owner, { campaign, page, at: 1, body: doc(paragraph(text("The ferry runs late"))) });
+    const told: unknown[] = [];
+    const rooms = roomsOf(told);
+    const loaded = await rooms.open(campaign, dm, page);
+    assert.ok("room" in loaded);
+    const room = loaded.room;
+    const [body, before] = [await rowOf(page), await secretOf(secret)];
+    const build = rooms.counted(room, secret)!.build;
+    grow(room.secrets.get(secret)!.ydoc, 2 * build + 128);
+    rooms.accepted(room, { account: dm, tab: "t1", n: 1, at: await now(), docs: new Map([[secret, { urgent: false }]]) });
+    await until("the store", () => told.some((x) => (x as unknown[])[0] === "stored"), 10_000);
+    assert.deepEqual(told, [["compacted", [secret]], ["stored", [secret]]]);
+    const s = await secretOf(secret);
+    assert.notEqual(s.history, before.history);
+    assert.equal(s.history, room.secrets.get(secret)!.history);
+    assert.deepEqual(s.body, before.body);
+    assert.equal(s.built, build);
+    assert.equal(s.structs, build);
+    assert.deepEqual(new Uint8Array(s.anchor), new Uint8Array(before.anchor), "its anchor as it was");
+    const after = await rowOf(page);
+    assert.equal(after.history, body.history, "the body as it was");
+    assert.deepEqual(after.state, body.state);
+    await rooms.stop();
   });
 });

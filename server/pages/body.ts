@@ -241,7 +241,8 @@ export async function storeRoomPage(tx: Queryable, deps: PageDeps, actor: Actor,
  * check names it `storePage()` (docs/design/m5-coediting.md, section 5.8).
  *
  * A room's store (`room`) takes its anchors and places from the room,
- * writes each document's state with its count and keeps every history,
+ * writes each document's state with its count and keeps every history but
+ * that of a document built again, which takes its new one,
  * writes only the parts whose JSON or state changed, moves a document's
  * time to the later of its own and its last accepted change's, never the
  * store's, keeps each deleted secret's ID with the store's revision, and
@@ -297,7 +298,8 @@ export async function storePage(tx: Queryable, deps: PageDeps, campaignId: strin
   // counts and takes a new history in the statement that writes its JSON, so no load takes a state older than its JSON
   // and a tab holding the old text hears that it changed (ROOMS-ASTRA-01), and one it leaves equal keeps them, so no reader of the body hears of a save that changed a secret alone (docs/design/m5-coediting.md,
   // section 1, D-261225-6).
-  // A room's store writes the body's state where it gives one, keeps its history and takes its last change's time.
+  // A room's store writes the body's state where it gives one, keeps its history but for a body built again, which
+  // takes its new one with its build count, and takes its last change's time.
   const bodyState = room?.states.get("body");
   const saved = await tx.query<{ body_rev: number; text_bytes: number }>(
     room === null
@@ -310,12 +312,13 @@ export async function storePage(tx: Queryable, deps: PageDeps, campaignId: strin
           returning body_rev, text_bytes`
       : `update pages set body = $3::jsonb, body_rev = body_rev + 1, body_save = $4,
                           body_ydoc = coalesce($7::bytea, body_ydoc), ydoc_structs = coalesce($8::int, ydoc_structs),
+                          ydoc_id = coalesce($9::uuid, ydoc_id), ydoc_build_structs = coalesce($10::int, ydoc_build_structs),
                           updated_at = case when body = $3::jsonb then updated_at else greatest(updated_at, $6::timestamptz) end
           where campaign_id = $1 and id = $2 and body_rev = $5 and trashed_at is null
           returning body_rev, text_bytes`,
     room === null
       ? [campaignId, pageId, doc, save.saveId, save.baseRev, at]
-      : [campaignId, pageId, doc, save.saveId, save.baseRev, room.times.get("body") ?? room.at, bodyState === undefined ? null : Buffer.from(bodyState.state), bodyState?.structs ?? null],
+      : [campaignId, pageId, doc, save.saveId, save.baseRev, room.times.get("body") ?? room.at, bodyState === undefined ? null : Buffer.from(bodyState.state), bodyState?.structs ?? null, bodyState?.build?.history ?? null, bodyState?.build?.structs ?? null],
   );
   const row = saved.rows[0];
   if (saved.rowCount !== 1 || !row) return whyNotSaved(tx, campaignId, pageId, save);

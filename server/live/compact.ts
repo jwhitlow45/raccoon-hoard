@@ -107,14 +107,16 @@ export function historyCount(ydoc: Y.Doc, build: number, json: BodyJson): Histor
  * resolves to in the body it was built from, as a load's build places
  * them (Appendix J). An anchor on a deleted block resolves to that block's
  * index and lands on the live block before it, where it reads the same.
- * Throws for an anchor that resolves nowhere in the old body, which a
- * room's body never holds, since every anchor it holds was placed in it.
+ * One that resolves nowhere in the old body, which only damaged stored
+ * data leaves, takes its index in `stored`, as a load's build takes a
+ * secret's stored index. Throws for one with none there either, which a
+ * room never holds, since every anchor it placed resolves in its body.
  */
-export function compactedAnchors(from: Y.Doc, to: Y.Doc, anchors: ReadonlyMap<string, Uint8Array>): Map<string, Uint8Array> {
+export function compactedAnchors(from: Y.Doc, to: Y.Doc, anchors: ReadonlyMap<string, Uint8Array>, stored: ReadonlyMap<string, number> = new Map()): Map<string, Uint8Array> {
   const placed: Array<{ id: string; at: number }> = [];
   for (const [id, anchor] of anchors) {
-    const at = indexIn(from, anchor);
-    if (at === null) throw new Error("a secret's anchor resolves nowhere in the body it compacts from");
+    const at = indexIn(from, anchor) ?? stored.get(id);
+    if (at === undefined) throw new Error("a secret's anchor resolves nowhere in the body it compacts from");
     placed.push({ id, at });
   }
   return anchorsIn(to, placed);
