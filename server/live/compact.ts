@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
+import { editorSchema } from "#shared/editor/schema.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, indexIn } from "../pages/secrets.ts";
 import { convertPart } from "./bounds.ts";
 import { heldStructs } from "./scratch.ts";
@@ -73,6 +74,33 @@ export function byteBound(json: number): number {
  */
 export function pastBound(ydoc: Y.Doc, count: HistoryRead, times = 1): boolean {
   return heldStructs(ydoc) > times * structBound(count.build) || count.bytes > times * byteBound(count.json);
+}
+
+/** A document's reach (`PartFacts.reach`, D-261225-28) and its struct count, as an edit's result is weighed against the room's. */
+export type Weighed = { reach: number; structs: number };
+
+/**
+ * The structs an edit that makes a document's text smaller may add beyond two for each byte of reach it cuts: two for
+ * each kind of mark the editor's schema has. A build writes a mark's end and start again between runs that share it,
+ * and Yjs cleans that gap at the next deletion beside it, where the tab's writer writes a mark's start again, so a
+ * letter deleted there adds up to a mark's start and end for each kind beyond its splits.
+ */
+export const SHRINK_SLACK_STRUCTS = 2 * Object.keys(editorSchema.marks).length;
+
+/**
+ * Whether an edit's result makes a document's text smaller enough to pass while the document is past twice its bound
+ * and its store is refused for room (D-261225-58): its reach falls, and it adds no more structs than twice the reach it
+ * cuts and `SHRINK_SLACK_STRUCTS`. Reach, never the raw JSON's bytes, since a correction that lengthens a label raises
+ * the bytes of a cut that takes a letter, and a label never moves the reach. Every edit that passes cuts at least one
+ * byte, so all such edits together add at most `2 + SHRINK_SLACK_STRUCTS` times the text's reach. An edit of a line
+ * whose formatting or links change often can add more than it cuts, since y-prosemirror's `updateYFragment()` writes
+ * the line's marks anew with each change: a join of a line of 25 runs, bold and italic in turn, a letter deleted in a
+ * line of about 20 links, and a letter deleted where two runs of other marks meet with the same letter are refused,
+ * and deleting their words passes. The writer by offset (`writeBlocks()`, D-261225-50) writes only what changed.
+ */
+export function shrinks(room: Weighed, edit: Weighed): boolean {
+  const cut = room.reach - edit.reach;
+  return cut > 0 && edit.structs - room.structs <= 2 * cut + SHRINK_SLACK_STRUCTS;
 }
 
 /** A JSON's bytes as stored, which the byte bound is 4 times of. */

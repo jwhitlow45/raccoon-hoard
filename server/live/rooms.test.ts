@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { initProseMirrorDoc, updateYFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
+import { editorSchema } from "#shared/editor/schema.ts";
 import type { StoredDocument } from "../pages/project.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, indexIn } from "../pages/secrets.ts";
 import { CommitOutcomeUnknown } from "../auth/tx.ts";
 import { PoolBusy } from "../db.ts";
 import { grow } from "../fixtures/liveStates.ts";
-import { countHistory, jsonBytesOf, pastBound } from "./compact.ts";
+import { checkPart, convertPart } from "./bounds.ts";
+import { countHistory, jsonBytesOf, pastBound, SHRINK_SLACK_STRUCTS, type Weighed } from "./compact.ts";
 import { ApplyPastClock } from "./conflicts.ts";
 import { Executors, SYSTEM } from "./executor.ts";
 import { anchorStored, roomState, Rooms, storedState, type Loaded, type Room, type RoomSecret, type RoomTold, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
-import { heldStructs } from "./scratch.ts";
+import { heldStructs, makeScratch } from "./scratch.ts";
 
 /**
  * The rooms' timers and registry (docs/design/m5-coediting.md, sections
@@ -1708,6 +1711,8 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
 });
 
 describe("an edit to a document past twice its bound while its store is refused for room (D-261225-53)", () => {
+  /** Documents an edit writes into that it leaves no smaller. */
+  const uncut = (...docs: string[]) => docs.map((doc) => ({ doc, room: { reach: 100, structs: 10 }, edit: { reach: 100, structs: 10 } }));
 
   test("is refused with the store's reason, and no edit is while the document is past its bound only once, while its store was refused for something else or not at all, or once a store stood", async () => {
     const outcomes: Array<(ask: StoreAsk) => StoreOutcome> = [
@@ -1733,21 +1738,21 @@ describe("an edit to a document past twice its bound while its store is refused 
     const build = r.counted(rm, "body")!.build;
     const edit = (n: number, doc: string) => ({ account: "a1", tab: "t1", n, at: `2026-12-31 10:00:0${n}+00`, docs: new Map([[doc, { urgent: false }]]) });
     grow(rm.body.ydoc, 2 * build + 128);
-    assert.equal(r.grownRefused(rm, ["body"]), null, "past its bound with no store refused");
+    assert.equal(r.grownRefused(rm, uncut("body")), null, "past its bound with no store refused");
     r.accepted(rm, edit(1, "body"));
     await until("the refused store", () => r.refused(CAMPAIGN, PAGE).get("body") === "storage_full");
-    assert.equal(r.grownRefused(rm, ["body"]), null, "past its bound once");
+    assert.equal(r.grownRefused(rm, uncut("body")), null, "past its bound once");
     grow(rm.body.ydoc, 2 * (2 * build + 128));
-    assert.equal(r.grownRefused(rm, ["s1", "body"]), "storage_full", "past twice, with the store's own reason");
-    assert.equal(r.grownRefused(rm, ["s1"]), null, "a document whose store was not refused");
+    assert.equal(r.grownRefused(rm, uncut("s1", "body")), "storage_full", "past twice, with the store's own reason");
+    assert.equal(r.grownRefused(rm, uncut("s1")), null, "a document whose store was not refused");
     const s1 = rm.secrets.get("s1")!;
     grow(s1.ydoc, 2 * (2 * r.counted(rm, "s1")!.build + 128));
     r.accepted(rm, edit(2, "s1"));
     await until("the secret's failed store", () => outcomes.length === 0);
     await wait(20);
-    assert.equal(r.grownRefused(rm, ["s1"]), null, "a store that threw refuses no edit");
+    assert.equal(r.grownRefused(rm, uncut("s1")), null, "a store that threw refuses no edit");
     await r.storeNow(CAMPAIGN, PAGE);
-    assert.equal(r.grownRefused(rm, ["body"]), null, "a store stood, which wrote it built again");
+    assert.equal(r.grownRefused(rm, uncut("body")), null, "a store stood, which wrote it built again");
     assert.ok(heldStructs(rm.body.ydoc) <= build, "its history small again");
     await r.stop();
   });
@@ -1783,14 +1788,184 @@ describe("an edit to a document past twice its bound while its store is refused 
     ((fragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "x".repeat(60_000));
     r.accepted(rm, { account: "a1", tab: "t1", n: 2, at: "2026-12-31 10:00:02+00", docs: new Map([["body", { urgent: false }]]) });
     reads = 0;
-    assert.equal(r.grownRefused(rm, ["body"]), null, "a long text under its bound by an exact read");
+    assert.equal(r.grownRefused(rm, uncut("body")), null, "a long text under its bound by an exact read");
     assert.equal(reads, 1);
     assert.equal(r.counted(rm, "body")!.json, jsonBytesOf(JSON.parse(JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: `${"x".repeat(60_000)}Harbor lights` }] }] }))), "the count now exact");
     grow(ydoc, 2 * (2 * build + 128));
     reads = 0;
-    assert.equal(r.grownRefused(rm, ["body"]), "page_space", "past twice by an exact read");
-    assert.equal(r.grownRefused(rm, ["body"]), "page_space");
+    assert.equal(r.grownRefused(rm, uncut("body")), "page_space", "past twice by an exact read");
+    assert.equal(r.grownRefused(rm, uncut("body")), "page_space");
     assert.equal(reads, 1, "one read for one state");
+    await r.stop();
+  });
+
+  type J = Record<string, unknown>;
+  const text = (words: string, marks: string[] = []): J => ({ type: "text", text: words, ...(marks.length > 0 ? { marks: marks.map((type) => ({ type })) } : {}) });
+  const line = (...content: J[]): J => ({ type: "paragraph", content });
+  const page = (...content: J[]): BodyJson => ({ type: "doc", content }) as BodyJson;
+  const UNBOUNDED = { bytes: Number.MAX_SAFE_INTEGER, reach: Number.MAX_SAFE_INTEGER };
+
+  /** A document's reach as the edit's check measures it, and its structs. */
+  const weigh = (ydoc: Y.Doc): Weighed => {
+    const checked = checkPart(convertPart({ ydoc, fragment: ydoc.getXmlFragment(BODY_FRAGMENT) }, null)!.json, true, UNBOUNDED, null);
+    assert.ok(checked.ok);
+    return { reach: checked.facts.reach, structs: heldStructs(ydoc) };
+  };
+
+  /** What the tab's writer sends to turn the room's body into `next` (y-prosemirror's `updateYFragment()`). */
+  const writerOf = (room: Y.Doc, next: BodyJson, client: number): Uint8Array => {
+    const tab = new Y.Doc();
+    tab.clientID = client;
+    Y.applyUpdate(tab, Y.encodeStateAsUpdate(room));
+    const fragment = tab.getXmlFragment(BODY_FRAGMENT);
+    const { meta } = initProseMirrorDoc(fragment, editorSchema);
+    const sv = Y.encodeStateVector(tab);
+    updateYFragment(tab, fragment, editorSchema.nodeFromJSON(next), meta);
+    const update = Y.encodeStateAsUpdate(tab, sv);
+    tab.destroy();
+    return update;
+  };
+
+  /** The body as an edit of `update` writes into it, the room's and the edit's result weighed, as the door asks. */
+  const written = (room: Y.Doc, update: Uint8Array) => {
+    const made = makeScratch(Y.encodeStateAsUpdate(room), update, 2 ** 30);
+    assert.ok(made.ok);
+    const asked = { doc: "body", room: weigh(room), edit: weigh(made.scratch.ydoc) };
+    made.scratch.ydoc.destroy();
+    return asked;
+  };
+
+  /** A room whose body holds `json`, its store refused for room, and the body past twice its bound. */
+  async function refusedRoom(json: BodyJson, secrets: readonly string[] = []) {
+    const r = new Rooms({
+      load: async (_c, _a, p): Promise<Loaded> => {
+        const rm = room(p, secrets);
+        const body = buildDocument(json, 42);
+        return { room: { ...rm, body: { ydoc: body, history: "h1", storedSv: Y.encodeStateVector(body) } }, changed: new Set(), rev: 1 };
+      },
+      executors: new Executors(),
+      log: { warn: () => undefined, error: () => undefined },
+      store: async () => ({ refused: "page_space" }),
+      told: { stored: () => undefined, unstored: () => undefined, lost: () => 0, changed: async () => undefined, compacted: () => undefined, loaded: () => undefined },
+      quietMs: 5,
+      firstMs: 20,
+      retryMs: 60_000,
+    });
+    const loaded = await r.open(CAMPAIGN, "a1", PAGE);
+    assert.ok("room" in loaded);
+    const rm = loaded.room;
+    for (const doc of ["body", ...secrets]) {
+      r.accepted(rm, { account: "a1", tab: "t1", n: 1, at: "2026-12-31 10:00:01+00", docs: new Map([[doc, { urgent: false }]]) });
+      await until("the refused store", () => r.refused(CAMPAIGN, PAGE).get(doc) === "page_space");
+    }
+    grow(rm.body.ydoc, 2 * (2 * r.counted(rm, "body")!.build + 128));
+    return { r, rm };
+  }
+
+  const HARBOR = [line(text("The harbor lights went dark at nine")), line(text("A second "), text("line", ["bold"]), text(" of the log"))];
+  const PASTE = Array.from({ length: 40 }, (_, i) => `Pasted line ${i} of a long text that fills the page`);
+
+  test("passes an edit that makes the text smaller, each through the tab's writer: a letter, a word and a range deleted, a line joined to the one above, formatting cleared, and a long paste deleted at once or letter by letter (D-261225-58)", async () => {
+    const { r, rm } = await refusedRoom(page(...HARBOR));
+    const body = rm.body.ydoc;
+    // The long paste that left the short page with no room, taken as the room takes an edit.
+    Y.applyUpdate(body, writerOf(body, page(...HARBOR, ...PASTE.map((words) => line(text(words)))), 70));
+    const refused = (next: BodyJson, client = 71) => r.grownRefused(rm, [written(body, writerOf(body, next, client))]);
+    const pasted = PASTE.map((words) => line(text(words)));
+    assert.equal(refused(page(line(text("The harbor lights went dark at nine!")), HARBOR[1]!, ...pasted)), "page_space", "a letter typed is refused");
+    assert.equal(refused(page(line(text("The harbr lights went dark at nine")), HARBOR[1]!, ...pasted)), null, "a letter deleted inside a word");
+    assert.equal(refused(page(line(text("The lights went dark at nine")), HARBOR[1]!, ...pasted)), null, "a word");
+    assert.equal(refused(page(line(text("The harbor "), text("line", ["bold"]), text(" of the log")), ...pasted)), null, "a range across two lines");
+    assert.equal(refused(page(line(text("The harbor lights went dark at nineA second "), text("line", ["bold"]), text(" of the log")), ...pasted)), null, "a line joined to the one above");
+    assert.equal(refused(page(HARBOR[0]!, line(text("A second line of the log")), ...pasted)), null, "formatting cleared");
+    assert.equal(refused(page(...HARBOR)), null, "the paste deleted in one edit");
+    // Letter by letter from the end of the paste, each taken before the next.
+    let lines = [...PASTE];
+    for (let k = 0; k < 60; k++) {
+      const last = lines.at(-1)!;
+      lines = last.length > 1 ? [...lines.slice(0, -1), last.slice(0, -1)] : lines.slice(0, -1);
+      const update = writerOf(body, page(...HARBOR, ...lines.map((words) => line(text(words)))), 100 + k);
+      assert.equal(r.grownRefused(rm, [written(body, update)]), null, `letter ${k}`);
+      Y.applyUpdate(body, update);
+    }
+    await r.stop();
+  });
+
+  test("refuses an edit that adds more structs than twice the reach it cuts and the marks' allowance: one byte cut beside 8,000 structs, a join of a line whose formatting changes 30 times, whose words deleted pass, and an edit of two documents where one does not shrink, while a letter deleted beside a build's gap between marks passes", async () => {
+    const runs = Array.from({ length: 30 }, (_, i) => text(`w${i} `, [i % 2 === 0 ? "bold" : "italic"]));
+    // A build writes bold's end and start again between these runs, a gap Yjs cleans at the next deletion beside it.
+    const gap = line(text(" ", ["bold"]), text(" a ", ["bold", "italic"]));
+    const { r, rm } = await refusedRoom(page(line(text("Head")), line(...runs), gap), ["s1"]);
+    const body = rm.body.ydoc;
+    const letter = written(body, writerOf(body, page(line(text("Head")), line(...runs), line(text(" ", ["bold"]), text("  ", ["bold", "italic"]))), 70));
+    assert.equal(letter.room.reach - letter.edit.reach, 1);
+    assert.ok(letter.edit.structs - letter.room.structs > 2, "the letter adds more than its splits");
+    assert.equal(r.grownRefused(rm, [letter]), null, "and passes");
+    // A changed client's edit: thousands of structs written and deleted again, and one letter cut.
+    const tab = new Y.Doc();
+    Y.applyUpdate(tab, Y.encodeStateAsUpdate(body));
+    grow(tab, heldStructs(tab) + 8_000);
+    ((tab.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).delete(3, 1);
+    const cheap = written(body, Y.encodeStateAsUpdate(tab, Y.encodeStateVector(body)));
+    tab.destroy();
+    assert.equal(cheap.room.reach - cheap.edit.reach, 1);
+    assert.ok(cheap.edit.structs - cheap.room.structs >= 8_000);
+    assert.equal(r.grownRefused(rm, [cheap]), "page_space");
+    // Backspace at the start of the second line: the tab's writer writes the moved line anew, a mark's start and end at
+    // each change, about 3 structs for each of the 30 runs against the 33 bytes of the line's wrapping.
+    const join = written(body, writerOf(body, page(line(text("Head"), ...runs), gap), 71));
+    assert.ok(join.edit.structs - join.room.structs > 2 * (join.room.reach - join.edit.reach) + SHRINK_SLACK_STRUCTS);
+    assert.equal(r.grownRefused(rm, [join]), "page_space", "such a join is refused, a limit named in section 5.8");
+    const words = written(body, writerOf(body, page(line(text("Head")), gap), 72));
+    assert.equal(r.grownRefused(rm, [words]), null, "the same words deleted pass");
+    grow(rm.secrets.get("s1")!.ydoc, 2 * (2 * r.counted(rm, "s1")!.build + 128));
+    assert.equal(r.grownRefused(rm, [words, ...uncut("s1")]), "page_space", "an edit passes only where each document it writes into past twice its bound shrinks");
+    await r.stop();
+  });
+
+  test("refuses a letter deleted in a line whose links change at each run, since y-prosemirror's writer writes the line's marks anew, the limit section 5.8 names, and passes its word deleted", async () => {
+    const link = (href: string) => ({ type: "link", attrs: { href } });
+    const runsWith = (last: string): J[] => [
+      { type: "text", text: "a", marks: [{ type: "italic" }] },
+      { type: "text", text: "ee", marks: [{ type: "bold" }, { type: "italic" }, link("https://example.org/a")] },
+      { type: "text", text: "iii", marks: [link("https://example.com/")] },
+      { type: "text", text: "m", marks: [{ type: "bold" }, { type: "italic" }, link("https://example.com/")] },
+      ...(last === "" ? [] : [{ type: "text", text: last, marks: [{ type: "bold" }, { type: "pageLink", attrs: { link: "00000000-0000-4000-8000-000000000001" } }] }]),
+    ];
+    const { r, rm } = await refusedRoom(page(line(text("Head")), line(...runsWith("qqqr"))));
+    const body = rm.body.ydoc;
+    const asked = (last: string, client: number) => written(body, writerOf(body, page(line(text("Head")), line(...runsWith(last))), client));
+    const letter = asked("qqr", 70);
+    assert.equal(letter.room.reach - letter.edit.reach, 1);
+    assert.ok(letter.edit.structs - letter.room.structs > 2 + SHRINK_SLACK_STRUCTS, "the line's marks written anew");
+    assert.equal(r.grownRefused(rm, [letter]), "page_space");
+    assert.equal(r.grownRefused(rm, [asked("", 71)]), null, "the word deleted passes");
+    await r.stop();
+  });
+
+  test("refuses a letter deleted where two runs of other marks meet with the same letter, the limit section 5.8 names, and passes the next press and the word", async () => {
+    const link1 = { type: "pageLink", attrs: { link: "00000000-0000-4000-8000-000000000001" } };
+    const link2 = { type: "pageLink", attrs: { link: "00000000-0000-4000-8000-000000000002" } };
+    const marked = (words: string, marks: unknown[]): J => ({ type: "text", text: words, marks });
+    const runsWith = (last: string): J[] => [
+      marked("aa", [{ type: "italic" }]),
+      marked(" aa a ", [{ type: "italic" }, link1]),
+      marked("  a aa ", [link1]),
+      marked("  ", [link2]),
+      ...(last === "" ? [] : [marked(last, [{ type: "bold" }, { type: "italic" }, link1])]),
+      marked(" ", [{ type: "link", attrs: { href: "https://example.com/" } }]),
+    ];
+    const { r, rm } = await refusedRoom(page(line(text("Head")), line(...runsWith(" a  a "))));
+    const body = rm.body.ydoc;
+    const asked = (last: string, client: number) => written(body, writerOf(body, page(line(text("Head")), line(...runsWith(last))), client));
+    // The last space of the bold run: the writer's diff of plain strings deletes the link's space, which looks the same,
+    // so the space left takes the link, and the line's marks are written again.
+    const space = asked(" a  a", 70);
+    assert.equal(space.room.reach - space.edit.reach, 1);
+    assert.ok(space.edit.structs - space.room.structs > 2 + SHRINK_SLACK_STRUCTS);
+    assert.equal(r.grownRefused(rm, [space]), "page_space");
+    assert.equal(r.grownRefused(rm, [asked(" a  ", 71)]), null, "the next press, the letter before it with it");
+    assert.equal(r.grownRefused(rm, [asked("", 72)]), null, "the word");
     await r.stop();
   });
 });

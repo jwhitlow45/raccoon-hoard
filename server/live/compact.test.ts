@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { Transform } from "@tiptap/pm/transform";
+import fc from "fast-check";
+import { initProseMirrorDoc, updateYFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
+import { editorSchema } from "#shared/editor/schema.ts";
+import { holds } from "#core/testing/property.ts";
 import { liveDoc } from "#shared/live/liveDoc.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
-import { convertPart } from "./bounds.ts";
-import { buildAgain, byteBound, compactedAnchors, exactCount, jsonBytesOf, pastBound, structBound, type HistoryRead } from "./compact.ts";
-import { heldStructs } from "./scratch.ts";
+import { checkPart, convertPart } from "./bounds.ts";
+import { buildAgain, byteBound, compactedAnchors, exactCount, jsonBytesOf, pastBound, SHRINK_SLACK_STRUCTS, shrinks, structBound, type HistoryRead, type Weighed } from "./compact.ts";
+import { heldStructs, makeScratch } from "./scratch.ts";
 
 /**
  * Compaction's bound and build (docs/design/m5-coediting.md, section 7,
@@ -114,6 +120,94 @@ describe("the history bound", () => {
     assert.equal(pastBound(ydoc, count(structs, 1_000, byteBound(1_000))), false, "at 4 times the JSON plus 16 KiB");
     assert.equal(pastBound(ydoc, count(structs, 1_000, byteBound(1_000) + 1)), true, "one byte past");
     ydoc.destroy();
+  });
+});
+
+describe("an edit that makes a document's text smaller (D-261225-58)", () => {
+  const UNBOUNDED = { bytes: Number.MAX_SAFE_INTEGER, reach: Number.MAX_SAFE_INTEGER };
+  const weigh = (ydoc: Y.Doc): Weighed => {
+    const checked = checkPart(convertPart({ ydoc, fragment: ydoc.getXmlFragment(BODY_FRAGMENT) }, null)!.json, true, UNBOUNDED, null);
+    assert.ok(checked.ok);
+    return { reach: checked.facts.reach, structs: heldStructs(ydoc) };
+  };
+  /** What the tab's writer sends to turn `room` into what `change` makes of it, as the editor's transaction would. */
+  const writerOf = (room: Y.Doc, change: (doc: ProseMirrorNode) => ProseMirrorNode, client: number): Uint8Array => {
+    const tab = new Y.Doc();
+    tab.clientID = client;
+    Y.applyUpdate(tab, Y.encodeStateAsUpdate(room));
+    const fragment = tab.getXmlFragment(BODY_FRAGMENT);
+    const { doc, meta } = initProseMirrorDoc(fragment, editorSchema);
+    const sv = Y.encodeStateVector(tab);
+    updateYFragment(tab, fragment, change(doc), meta);
+    const update = Y.encodeStateAsUpdate(tab, sv);
+    tab.destroy();
+    return update;
+  };
+
+  test("is one whose reach falls and that adds at most twice the reach it cuts in structs and two for each kind of mark the schema has", () => {
+    assert.equal(SHRINK_SLACK_STRUCTS, 2 * Object.keys(editorSchema.marks).length);
+    assert.equal(shrinks({ reach: 100, structs: 50 }, { reach: 99, structs: 52 + SHRINK_SLACK_STRUCTS }), true, "a letter beside a gap between marks");
+    assert.equal(shrinks({ reach: 100, structs: 50 }, { reach: 99, structs: 53 + SHRINK_SLACK_STRUCTS }), false);
+    assert.equal(shrinks({ reach: 100, structs: 50 }, { reach: 100, structs: 40 }), false, "nothing cut");
+    assert.equal(shrinks({ reach: 100, structs: 50 }, { reach: 60, structs: 20 }), true, "fewer structs");
+  });
+
+  test("takes every deletion inside one block, or of whole blocks, through y-prosemirror's writer, over pages a build wrote and pages with typed history, of bold and italic", () => {
+    // Bold and italic alone: y-prosemirror's `updateYFragment()` writes a line's marks anew with each change, and with
+    // links and page links among them a line whose marks change often can add more than it cuts, the limit section 5.8
+    // names, which fixed tests in rooms.test.ts hold. The writer by offset (`writeBlocks()`), which real tabs send,
+    // writes only what changed, and the property takes every mark through it once it lands.
+    const run = fc.record({ words: fc.stringMatching(/^[a-z ]{1,8}$/), bold: fc.boolean(), italic: fc.boolean() }).map((r) => ({ words: r.words, marks: [...(r.bold ? [{ type: "bold" }] : []), ...(r.italic ? [{ type: "italic" }] : [])] }));
+    const block = fc.record({ heading: fc.boolean(), runs: fc.array(run, { minLength: 1, maxLength: 6 }) });
+    const typed = fc.array(fc.record({ at: fc.nat(), words: fc.stringMatching(/^[a-z]{1,5}$/) }), { maxLength: 4 });
+    const cut = fc.record({ whole: fc.boolean(), a: fc.nat(), b: fc.nat(), c: fc.nat() });
+    holds(
+      fc.property(fc.array(block, { minLength: 2, maxLength: 5 }), typed, cut, (blocks, typing, del) => {
+        const json = {
+          type: "doc",
+          content: blocks.map((b) => ({ type: b.heading ? "heading" : "paragraph", ...(b.heading ? { attrs: { level: 2 } } : {}), content: b.runs.map((r) => ({ type: "text", text: r.words, ...(r.marks.length > 0 ? { marks: r.marks } : {}) })) })),
+        } as BodyJson;
+        const room = buildDocument(json, 2 ** 28 + 1);
+        // Words typed first by other tabs, so the deletion meets split runs of several clients.
+        const inBlock = (doc: ProseMirrorNode, index: number): number => {
+          let start = 1;
+          for (let i = 0; i < index; i++) start += doc.child(i).nodeSize;
+          return start;
+        };
+        for (const [i, t] of typing.entries()) {
+          const type = (doc: ProseMirrorNode) => {
+            const index = t.at % doc.childCount;
+            return new Transform(doc).insert(inBlock(doc, index) + ((t.at >> 3) % (doc.child(index).content.size + 1)), editorSchema.text(t.words)).doc;
+          };
+          Y.applyUpdate(room, writerOf(room, type, 300 + i));
+        }
+        const cutOf = (doc: ProseMirrorNode): ProseMirrorNode => {
+          if (del.whole) {
+            // Whole blocks, at least one kept, as the schema needs.
+            const first = del.a % (doc.childCount - 1);
+            const last = first + (del.b % (doc.childCount - 1 - first));
+            let from = 0;
+            for (let i = 0; i < first; i++) from += doc.child(i).nodeSize;
+            let to = from;
+            for (let i = first; i <= last; i++) to += doc.child(i).nodeSize;
+            return new Transform(doc).delete(from, to).doc;
+          }
+          const index = del.a % doc.childCount;
+          const start = inBlock(doc, index);
+          const size = doc.child(index).content.size;
+          const from = del.b % size;
+          const to = from + 1 + (del.c % (size - from));
+          return new Transform(doc).delete(start + from, start + to).doc;
+        };
+        const made = makeScratch(Y.encodeStateAsUpdate(room), writerOf(room, cutOf, 400), 2 ** 30);
+        assert.ok(made.ok);
+        const w = { room: weigh(room), edit: weigh(made.scratch.ydoc) };
+        made.scratch.ydoc.destroy();
+        room.destroy();
+        assert.ok(shrinks(w.room, w.edit), JSON.stringify(w));
+      }),
+      1_000,
+    );
   });
 });
 
