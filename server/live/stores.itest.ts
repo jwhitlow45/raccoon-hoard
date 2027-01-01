@@ -2022,7 +2022,6 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
 describe("the store of a document past its own bound (D-261222-149, D-261225-53)", () => {
   const silent: RoomLog = { warn: () => undefined, error: () => undefined };
 
-
   function roomsOf(told: unknown[], pages: PageDeps = pageDeps(freeDisk), retryMs = 5_000): Rooms {
     return new Rooms({
       load: loadRoom(pool, silent),

@@ -1043,7 +1043,7 @@ export class Rooms {
     if (docs.size === 0) return;
     const tried = await this.#try(held, docs, at);
     if (this.#rooms.get(key(held.room.campaign, held.room.page)) !== held) {
-      dropBuilds(held.room, tried.built);
+      dropBuilds(tried.built);
       return;
     }
     if ("none" in tried) return;
@@ -1193,10 +1193,10 @@ export class Rooms {
       const changes = new Map([...held.unstored].map(([doc, u]) => [doc, u.changedAt]));
       const outcome = await this.#d.store!({ room: held.room, rev: held.rev, docs, times, changes, moves: movesOf(held), authors: [...authors].sort((a, b) => b[1] - a[1]).map(([account]) => account), ...(built === null ? {} : { compacted: built }) });
       if ("stored" in outcome && built !== null) return { ...outcome, built };
-      dropBuilds(held.room, built);
+      dropBuilds(built);
       return outcome;
     } catch (err) {
-      dropBuilds(held.room, built);
+      dropBuilds(built);
       return { threw: err, compacted: new Set(built?.docs.keys() ?? []) };
     }
   }
@@ -1247,7 +1247,7 @@ export class Rooms {
       if (group.size === 0) continue;
       const tried = await this.#try(held, group, at);
       if (this.#rooms.get(key(held.room.campaign, held.room.page)) !== held) {
-        dropBuilds(held.room, tried.built);
+        dropBuilds(tried.built);
         return;
       }
       if ("none" in tried) continue;
@@ -1482,9 +1482,9 @@ function isUnstoredWhy(why: string): why is UnstoredWhy {
  */
 type Tried = (StoreOutcome | { threw: unknown; compacted: ReadonlySet<string> } | { none: true }) & { built?: Compactions };
 
-/** Destroys each build the room did not take. */
-function dropBuilds(room: Room, built: Compactions | null | undefined): void {
-  for (const [doc, c] of built?.docs ?? []) if (docOf(room, doc)?.ydoc !== c.ydoc) c.ydoc.destroy();
+/** Destroys the builds of a try the room did not take. */
+function dropBuilds(built: Compactions | null | undefined): void {
+  for (const c of built?.docs.values() ?? []) c.ydoc.destroy();
 }
 
 /** Node's and pg's codes for a connection that broke or never came. */
@@ -1774,12 +1774,12 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
         if (wrote) await tx.query("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1 and id = $2", [campaign, page]);
         const gone = await tx.query<{ id: string }>("select d.id::text as id from page_deleted_secrets d where d.campaign_id = $1 and d.page_id = $2", [campaign, page]);
         const deleted = new Set(gone.rows.map((r) => r.id).filter((id) => !stored.secrets.has(id)));
-        const docOf = (doc: string, t: Taken): RoomDoc => ({ ydoc: t.ydoc, history: t.history, storedSv: Y.encodeStateVector(t.ydoc), count: countHistory(t.ydoc, counts.get(doc)!) });
+        const takenDoc = (doc: string, t: Taken): RoomDoc => ({ ydoc: t.ydoc, history: t.history, storedSv: Y.encodeStateVector(t.ydoc), count: countHistory(t.ydoc, counts.get(doc)!) });
         const secretOf = (id: string, t: Taken): RoomSecret => {
           const s = stored.secrets.get(id)!;
-          return { ...docOf(id, t), anchor: built.get(id) ?? new Uint8Array(s.anchor), place: s.place };
+          return { ...takenDoc(id, t), anchor: built.get(id) ?? new Uint8Array(s.anchor), place: s.place };
         };
-        const room: Room = { campaign, page, loader: account, client: draw(), owner: stored.ownerId, body: docOf("body", body), secrets: new Map(taken.slice(1).map(([id, t]) => [id, secretOf(id, t)])), handles: new Map(), deleted };
+        const room: Room = { campaign, page, loader: account, client: draw(), owner: stored.ownerId, body: takenDoc("body", body), secrets: new Map(taken.slice(1).map(([id, t]) => [id, secretOf(id, t)])), handles: new Map(), deleted };
         const onDisk: StoredPage = {
           histories: new Map(taken.map(([doc, t]) => [doc, t.history])),
           secrets: new Map([...stored.secrets].map(([id, s]) => [id, { anchor: built.get(id) ?? new Uint8Array(s.anchor), at: s.at, place: s.place }])),

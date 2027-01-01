@@ -13,7 +13,7 @@ import { bodyRowTargets, projectDocuments } from "../pages/project.ts";
 import { BODY_FRAGMENT, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
-import { jsonBytesOf } from "./compact.ts";
+import { jsonBytesOf, type Compacted } from "./compact.ts";
 import { correctJson, handleKinds, planCorrections, writeCorrected, type UnstoredHandle } from "./corrections.ts";
 import { docOf, type Room, type RoomHandle, type RoomStore, type SecretPlaces, type StoreAsk, type StoredCount, type StoreOutcome } from "./rooms.ts";
 
@@ -300,7 +300,7 @@ async function prepare(
 ): Promise<{ save: BodySave; room: RoomWrite; svs: Map<string, Uint8Array>; counts: Map<string, StoredCount>; handles: Set<string>; kept: Map<string, RoomHandle> }> {
   const { room, first } = ask;
   const scratches = first?.scratches ?? new Map<string, Y.Doc>();
-  const built = ask.compacted?.docs ?? new Map();
+  const built = ask.compacted?.docs ?? new Map<string, Compacted>();
   const ydocOf = (doc: string): Y.Doc => scratches.get(doc) ?? built.get(doc)?.ydoc ?? docOf(room, doc)!.ydoc;
   const docs = [...ask.docs].filter((doc) => scratches.has(doc) || doc === "body" || room.secrets.has(doc));
   const unstored = new Map<string, RoomHandle>([...room.handles, ...(first?.handles ?? [])]);

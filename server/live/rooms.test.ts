@@ -1499,7 +1499,6 @@ describe("a room's count toward compaction (D-261222-149, D-261222-40)", () => {
 describe("a room's store of a document past its own bound (D-261222-149, D-261225-53)", () => {
   const TWO: BodyJson = { type: "doc", content: [0, 1].map((i) => ({ type: "paragraph", content: [{ type: "text", text: `Line ${i} of the harbor log` }] })) };
 
-
   const jsonOf = (ydoc: Y.Doc) => ydoc.getXmlFragment(BODY_FRAGMENT).toJSON();
 
   /** Rooms over a store that answers each ask with the next of `outcomes`, a null one or none left storing. */
