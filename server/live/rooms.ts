@@ -1683,17 +1683,14 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
         let wrote = false;
         for (const [doc, t] of taken) {
           const s = doc === "body" ? stored.body : stored.secrets.get(doc)!;
-          if (!t.built) {
-            // A taken history keeps the build count stored beside it, so a reload never raises its bound (D-261222-40).
-            // Only a state the counting step has not reached lacks one, and it takes its count, as that step gives it.
-            const json = s.json === null ? s.state!.length : jsonBytesOf(s.json);
-            counts.set(doc, { build: s.build ?? t.structs, json, bytes: s.state!.length });
-            continue;
-          }
+          // The load reads every document with its JSON, which no stored row leaves null. A taken history keeps the build
+          // count stored beside it, so a reload never raises its bound (D-261222-40). Only a state the counting step has
+          // not reached lacks one, and it takes its count, as that step gives it.
+          const state = t.built ? Buffer.from(Y.encodeStateAsUpdate(t.ydoc)) : s.state!;
+          counts.set(doc, { build: t.built ? t.structs : (s.build ?? t.structs), json: jsonBytesOf(s.json!), bytes: state.length });
+          if (!t.built) continue;
           changed.add(doc);
           wrote = true;
-          const state = Buffer.from(Y.encodeStateAsUpdate(t.ydoc));
-          counts.set(doc, { build: t.structs, json: jsonBytesOf(s.json!), bytes: state.length });
           const done =
             doc === "body"
               ? await tx.query("update pages set body_ydoc = $3, ydoc_id = $4, ydoc_structs = $5, ydoc_build_structs = $5 where campaign_id = $1 and id = $2", [campaign, page, state, t.history, t.structs])

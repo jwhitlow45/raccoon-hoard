@@ -449,7 +449,7 @@ export async function projectLive(q: Queryable, campaignId: string, pageIds: rea
  * A document's stored state with its history and struct counts, `build` the count its history began with, the base of
  * its compaction bound (D-261222-40), and for a room's load its JSON.
  */
-export type StoredDocument = { state: Buffer | null; history: string | null; structs: number | null; json: BodyJson | null; build?: number | null };
+export type StoredDocument = { state: Buffer | null; history: string | null; structs: number | null; json: BodyJson | null; build: number | null };
 
 /** A page's stored documents: its revision, its body, and each secret read, by ID, with its `at`, its place among those at its `at` and its anchor, in page order. */
 export type StoredDocuments = { rev: number; ownerId: string | null; body: StoredDocument; secrets: Map<string, StoredDocument & { at: number; place: number; anchor: Buffer }> };

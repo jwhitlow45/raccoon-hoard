@@ -959,7 +959,7 @@ function docState(room: Room | null, stored: StoredDocuments | null, doc: string
   const held = room === null ? undefined : docOf(room, doc);
   if (held) return roomState(held, have, writer);
   const read = stored === null ? undefined : doc === "body" ? stored.body : stored.secrets.get(doc);
-  return storedState(read ?? { state: null, history: null, structs: null, json: null }, have);
+  return storedState(read ?? { state: null, history: null, structs: null, json: null, build: null }, have);
 }
 
 
