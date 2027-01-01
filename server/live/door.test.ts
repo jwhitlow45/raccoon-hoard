@@ -131,12 +131,12 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ add: [{ id: fresh, anchor, order: [fresh, B], state: stateOf("New") }], parts: [{ doc: fresh, history: "h", update: secret }] })), { ok: false, refused: { why: "invalid" } });
     const never = "00000000-0000-4000-8000-0000000000ee";
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ parts: [{ doc: never, history: "h", update: secret }] })), { ok: false, refused: { why: "gone", doc: never } });
-    // A part of the deleted A, stored.
-    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ parts: [{ doc: A, history: "h-a", update: secret }] })), { ok: false, refused: { why: "stale" } });
+    // A part of the deleted A, stored, from a tab that read it.
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ parts: [{ doc: A, history: "h-a", update: secret }], reads: new Set([A, B]) })), { ok: false, refused: { why: "stale" } });
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ parts: [{ doc: B, history: "h-other", update: secret }] })), { ok: false, refused: { why: "stale" } });
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ delete: [never] })), { ok: false, refused: { why: "gone", doc: never } });
     for (const named of [{ delete: [A] }, { move: [{ id: A, anchor, order: [A, B] }] }]) {
-      const gone = await t.door.check(CAMPAIGN, PAGE, edit(named));
+      const gone = await t.door.check(CAMPAIGN, PAGE, edit({ ...named, reads: new Set([A, B]) }));
       assert.ok(gone.ok, JSON.stringify(gone));
       assert.deepEqual(gone.removed, [A], "a delete or move of a deleted secret is left out, its removal sent");
       assert.equal(gone.nothing, true);
@@ -167,6 +167,24 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
     assert.ok(once.finished.ok, JSON.stringify(once.finished));
     assert.deepEqual(once.finished.action, { takes: [], deletes: [B] }, "deleted once");
     t.door.drop(once.ticket);
+    await t.rooms.stop();
+  });
+
+  test("answers a part, a delete or a move of a secret its sender does not read, held or deleted, as of one the page never held, so no answer tells a writer that another's secret exists", async () => {
+    const t = await opened([A]);
+    const never = "00000000-0000-4000-8000-0000000000ee";
+    const secret = updateOf(t.room.secrets.get(B)!.ydoc, typing(0, "x"));
+    const anchor = t.room.secrets.get(B)!.anchor;
+    const answers = (id: string) =>
+      Promise.all([
+        t.door.check(CAMPAIGN, PAGE, edit({ parts: [{ doc: id, history: "h", update: secret }], reads: new Set() })),
+        t.door.check(CAMPAIGN, PAGE, edit({ delete: [id], reads: new Set() })),
+        t.door.check(CAMPAIGN, PAGE, edit({ move: [{ id, anchor, order: [id] }], reads: new Set() })),
+      ]);
+    const unknown = await answers(never);
+    assert.deepEqual(unknown, [never, never, never].map((doc) => ({ ok: false, refused: { why: "gone", doc } })));
+    for (const id of [B, A]) assert.deepEqual(await answers(id), [id, id, id].map((doc) => ({ ok: false, refused: { why: "gone", doc } })), id === B ? "a secret the page holds" : "a deleted one");
+    assert.equal(t.door.held, 0, "and nothing of it applied");
     await t.rooms.stop();
   });
 

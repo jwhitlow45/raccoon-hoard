@@ -71,7 +71,10 @@ export type EditIn = {
   add: readonly AddIn[];
   delete: readonly string[];
   move: ReadonlyArray<{ id: string; anchor: Uint8Array; order: readonly string[] }>;
-  /** The secrets the sender's subscription reads, which decide the answer to an `add` of an ID the page holds. */
+  /**
+   * The secrets the sender's subscription reads, a deleted one among them until its tab heard the removal: every answer
+   * naming a secret it does not read is the answer for one the page never held.
+   */
   reads: ReadonlySet<string>;
 };
 
@@ -187,8 +190,9 @@ export class EditDoor {
    *   its ID, and one naming a secret the page holds answers `stale` of the waiting kind, or `gone` where the sender
    *   does not read that secret (EDIT-OPUS-56, EDIT-FABLE-79, EDIT-FABLE-81). Nothing of such an edit applies.
    * - Each part: of a secret the edit adds, `invalid`, since that secret comes with its first state alone; of a
-   *   document never on the page, `gone` with its ID; of a deleted secret, `stale`; under another history, `stale`.
-   *   A `delete` or `move` of a deleted secret is left out and its removal sent.
+   *   document never on the page or of a secret the sender does not read, `gone` with its ID; of a deleted secret,
+   *   `stale`; under another history, `stale`. A `delete` or `move` of a secret the sender does not read or the page
+   *   never held answers `gone` with its ID, and one of a deleted secret is left out and its removal sent.
    * - The preflight of each update, each added secret's state and each snapshot, `invalid` for bytes no honest tab
    *   sends.
    * - Each scratch, the room's state and then the update, or a new secret's first state alone: an update that does
@@ -430,13 +434,17 @@ export class EditDoor {
       if (room.secrets.has(a.id)) return edit.reads.has(a.id) ? { why: "stale", waiting: true } : { why: "gone", doc: a.id };
     }
     const adding = new Set(edit.add.map((a) => a.id));
+    // A secret its sender does not read answers as one the page never held, deleted or not, so no answer tells a
+    // writer of a secret they may not read, as a new secret is its author's alone until they share it.
+    const unread = (id: string) => id !== "body" && !edit.reads.has(id);
     for (const p of edit.parts) {
       if (adding.has(p.doc)) return { why: "invalid" };
+      if (unread(p.doc)) return { why: "gone", doc: p.doc };
       const held = docOf(room, p.doc);
       if (held === undefined) return room.deleted.has(p.doc) ? { why: "stale" } : { why: "gone", doc: p.doc };
       if (held.history !== p.history) return { why: "stale" };
     }
-    for (const id of [...edit.delete, ...edit.move.map((m) => m.id)]) if (!room.secrets.has(id) && !room.deleted.has(id)) return { why: "gone", doc: id };
+    for (const id of [...edit.delete, ...edit.move.map((m) => m.id)]) if (unread(id) || (!room.secrets.has(id) && !room.deleted.has(id))) return { why: "gone", doc: id };
     return null;
   }
 
