@@ -18,7 +18,7 @@ import { imagesIn, placeAt, placeAtCursor, type AddingPlace } from "./imageAddin
 import { PastedImages, takeMarkers, type PastedPlace } from "./pastedImages.ts";
 import { joinLinks, typedInLink } from "./linkRange.ts";
 import type { ShownTarget } from "./linkView.ts";
-import { CHECKING, deadMentionsAsText, isAcross, refusedWords, renewLinks } from "./secrets.ts";
+import { CHECKING, deadMentionsAsText, isAcross, REFUSED_WORDS, refusal, renewLinks } from "./secrets.ts";
 import { typeOver } from "./typeOver.ts";
 
 /*
@@ -295,7 +295,8 @@ function fits(view: ViewLike, tr: Transaction, adding: number, pending: number):
  * paste too much (B2-FABLE-11).
  */
 function pasteRefused(tr: Transaction): string {
-  return refusedWords(tr) ?? EDITOR_WORDS.tooMuch;
+  const why = refusal(tr);
+  return (why === null ? null : REFUSED_WORDS[why]) ?? EDITOR_WORDS.tooMuch;
 }
 
 /** The image files of a paste or a drop, SVG included, which the check before sending refuses with words. */

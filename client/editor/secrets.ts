@@ -76,20 +76,6 @@ export function secretsIn(doc: ProseMirrorNode): string[] {
   return ids;
 }
 
-/**
- * Whether a step keeps the document's secrets: every ID it held is still
- * there, unless the step is **Delete secret** naming it, and no ID shows
- * twice.
- */
-export function keepsSecrets(tr: Transaction): boolean {
-  if (!tr.docChanged) return true;
-  const after = secretsIn(tr.doc);
-  const held = new Set(after);
-  if (held.size !== after.length) return false;
-  const deletes = new Set<string>((tr.getMeta(DELETES_SECRET) as string[] | undefined) ?? []);
-  return secretsIn(tr.before).every((id) => held.has(id) || deletes.has(id));
-}
-
 /** The secret a place stands in, or null in the page's own text. */
 function secretAt(doc: ProseMirrorNode, pos: number): string | null {
   const $pos = doc.resolve(pos);
@@ -103,7 +89,7 @@ export const edgeBetween = (doc: ProseMirrorNode, one: number, other: number): b
 export const isAcross = (doc: ProseMirrorNode, { from, to }: Selection): boolean => edgeBetween(doc, from, to);
 
 /** Whether a step takes something away over a secret's edge: what goes starts on one side of it and ends on the other. */
-export function crossesEdge(tr: Transaction): boolean {
+function crossesEdge(tr: Transaction): boolean {
   return tr.steps.some((step, i) => {
     let crosses = false;
     step.getMap().forEach((from, to) => (crosses ||= edgeBetween(tr.docs[i]!, from, to)));
@@ -112,16 +98,29 @@ export function crossesEdge(tr: Transaction): boolean {
 }
 
 /**
- * Whether a step may happen: one that keeps the document's secrets and
- * takes nothing away over an edge of theirs, or an undo or a redo that
- * holds no ID twice, whose secrets taken away come back in the same
- * dispatch (`keepUndoneSecrets()`).
+ * What the page says of a step that doesn't happen: one that takes text
+ * away over a secret's edge, one that takes a secret away, and one that
+ * holds an ID twice, which no paste or drop makes, so it says nothing.
  */
-export function mayStep(tr: Transaction): boolean {
-  if (keepsSecrets(tr) && !crossesEdge(tr)) return true;
-  if (!isHistoryTransaction(tr)) return false;
+export const REFUSED_WORDS = { edge: SECRET_WORDS.acrossEdge, gone: EDITOR_WORDS.secretStays, twice: null } as const;
+
+/**
+ * Why a step does not happen, or null for one that does. **Delete secret**
+ * takes the secret it names, and an undo or a redo goes over an edge and
+ * takes a secret away, which comes back in the same dispatch
+ * (`keepUndoneSecrets()`), but for one that holds an ID twice.
+ */
+export function refusal(tr: Transaction): keyof typeof REFUSED_WORDS | null {
+  if (!tr.docChanged) return null;
   const ids = secretsIn(tr.doc);
-  return new Set(ids).size === ids.length;
+  const held = new Set(ids);
+  const twice = held.size !== ids.length;
+  if (!isHistoryTransaction(tr) || twice) {
+    if (crossesEdge(tr)) return "edge";
+    const deletes = new Set<string>((tr.getMeta(DELETES_SECRET) as string[] | undefined) ?? []);
+    if (secretsIn(tr.before).some((id) => !held.has(id) && !deletes.has(id))) return "gone";
+  }
+  return twice ? "twice" : null;
 }
 
 /** `pos` when it is a top-level boundary, else the boundary after the top-level block it is inside, where a secret may stand. */
@@ -262,24 +261,12 @@ export type SecretHooks = {
   renewed?: (renewed: Renewed[]) => void;
 };
 
-/** Whether a step takes a secret away, rather than only holding one twice: one the rule refuses unless it is **Delete secret** or an undo that puts it back. */
-export function takesSecret(tr: Transaction): boolean {
-  const held = new Set(secretsIn(tr.doc));
-  return secretsIn(tr.before).some((id) => !held.has(id));
-}
-
-/** What the page says of a step the rule for secrets refuses, or null where it says nothing, as of one that would hold a secret twice. */
-export function refusedWords(tr: Transaction): string | null {
-  if (crossesEdge(tr)) return SECRET_WORDS.acrossEdge;
-  return takesSecret(tr) ? EDITOR_WORDS.secretStays : null;
-}
-
 /**
  * The editor's rule for secrets, as a plugin: a step that would take one
  * away, but **Delete secret** or an undo that puts it back, take text away
  * over the edge of one, or hold one twice, does not happen. Of the first
  * two, as typing over a selection that holds a secret or ends in one, the
- * page says why (`refusedWords()`), as it says why a paste went in whole
+ * page says why (`REFUSED_WORDS`), as it says why a paste went in whole
  * or not at all, but for a step applied only to be checked (`CHECKING`)
  * and the letters of a word refused as it began. An undo
  * or a redo that brings back a secret **Delete secret** took brings it
@@ -296,9 +283,10 @@ export function secretRulesPlugin(hooks: SecretHooks = {}): Plugin {
   return new Plugin({
     key: new PluginKey("hoardSecrets"),
     filterTransaction: (tr, state) => {
-      if (mayStep(tr)) return true;
-      const words = tr.getMeta(CHECKING) === true || ofRefusedWord(tr, state) ? null : refusedWords(tr);
-      if (words !== null) hooks.refused?.(words);
+      const why = refusal(tr);
+      if (why === null) return true;
+      const words = REFUSED_WORDS[why];
+      if (words !== null && tr.getMeta(CHECKING) !== true && !ofRefusedWord(tr, state)) hooks.refused?.(words);
       return false;
     },
     appendTransaction: (transactions, before, after) => {
