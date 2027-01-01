@@ -396,11 +396,6 @@ type Held = {
   waiting: Set<string>;
   /** What the database held of the page when the room last loaded or stored. */
   stored: StoredPage;
-  /**
-   * Each document's last accepted change time, kept after its store too, which a store that only compacts it takes,
-   * since it writes no change of its own.
-   */
-  lastAt: Map<string, string>;
 };
 
 /**
@@ -468,7 +463,7 @@ export class Rooms {
       return { refused: "busy" };
     }
     // Another load cannot have landed meanwhile: both run on the campaign's executor, one task at a time.
-    const fresh: Held = { room: loaded.room, left: null, idle: setTimeout(() => undefined, 0), rev: loaded.rev ?? 0, unstored: new Map(), marks: new Map(), retry: 0, retryTimer: null, retryAt: 0, waiting: new Set(), stored: loaded.stored ?? storedOf(loaded.room), lastAt: new Map() };
+    const fresh: Held = { room: loaded.room, left: null, idle: setTimeout(() => undefined, 0), rev: loaded.rev ?? 0, unstored: new Map(), marks: new Map(), retry: 0, retryTimer: null, retryAt: 0, waiting: new Set(), stored: loaded.stored ?? storedOf(loaded.room) };
     clearTimeout(fresh.idle);
     fresh.idle = this.#idleTimer(fresh);
     this.#rooms.set(key(campaign, page), fresh);
@@ -505,7 +500,6 @@ export class Rooms {
       if (!u) held.unstored.set(doc, (u = { first: now, last: now, changedAt: edit.at, movedAt: null, authors: new Map(), refused: null, retries: false, tries: 0, timer: null }));
       u.last = now;
       u.changedAt = edit.at;
-      held.lastAt.set(doc, edit.at);
       if (moved === true) u.movedAt = edit.at;
       u.authors.set(edit.account, seq);
       if (u.retries || this.#stopped) continue;
@@ -519,24 +513,6 @@ export class Rooms {
       u.timer = timer;
     }
     return true;
-  }
-
-  /**
-   * Each document of the room past its own history bound by its count,
-   * its structs read from the document and its bytes counted at each
-   * change (D-261222-149, D-261222-40): what compaction reads exactly
-   * before it builds anything, since the bytes a change emitted can
-   * overstate what its state grew by.
-   */
-  overBound(room: Room): Set<string> {
-    const out = new Set<string>();
-    const held = this.#rooms.get(key(room.campaign, room.page));
-    if (!held || held.room !== room) return out;
-    for (const [doc, roomDoc] of [["body", room.body] as const, ...room.secrets]) {
-      const count = countFor(roomDoc);
-      if (count !== null && pastBound(roomDoc.ydoc, count)) out.add(doc);
-    }
-    return out;
   }
 
   /**
@@ -682,7 +658,6 @@ export class Rooms {
         const roomDoc = doc === "body" ? room.body : room.secrets.get(doc);
         if (sv === undefined || roomDoc === undefined) throw new Error("an edit stored first was not taken into its room");
         roomDoc.storedSv = sv;
-        held.lastAt.set(doc, first.edit.docs.has(doc) || first.scratches.has(doc) ? first.edit.at : (held.unstored.get(doc)?.changedAt ?? first.edit.at));
         storedCount(roomDoc, outcome.counts?.get(doc));
         this.#forget(held, doc);
         written.set(doc, sv);
@@ -827,19 +802,24 @@ export class Rooms {
   }
 
   /**
-   * Compacts each document of the room past its own bound (section 7, D-261222-149), in the caller's task on the
-   * campaign's executor, as the edit's wiring asks in the task of an edit it took, accepted or stored first, so the
-   * compaction runs on the turn of the account whose edit passed the bound. The documents go in one store, those with
-   * changes no store took with them and the others as they are, each built again from its own JSON, and the room takes
-   * what the store committed (`#store()`). A document whose store waits for the room's retry is left to the retry,
-   * which compacts it before it stores, so a refused store is not tried at every edit (section 5.8). One no edit
-   * changed since the room loaded has no change time for a store and waits for its first edit.
+   * Compacts each document `edit` changed that its count finds past its own bound (section 7, D-261222-149), in the
+   * caller's task on the campaign's executor, as the edit's wiring asks in the task of an edit it took, accepted or
+   * stored first, so the compaction runs on the turn of the account whose edit passed the bound. The documents go in
+   * one store, those with changes no store took with them and the others as they are, with the edit's time, each built
+   * again from its own JSON, and the room takes what the store committed (`#store()`). A document whose store waits for
+   * the room's retry is left to the retry, which compacts it before it stores, so a refused store is not tried at every
+   * edit (section 5.8). One still past its bound after a store that failed is tried at its own next edit.
    */
-  async compact(room: Room): Promise<void> {
+  async compact(room: Room, edit: Accepted): Promise<void> {
     const held = this.#rooms.get(key(room.campaign, room.page));
     if (!held || held.room !== room || this.#d.store === undefined) return;
-    const due = new Set([...this.overBound(room)].filter((doc) => held.unstored.get(doc)?.retries !== true && (held.unstored.has(doc) || held.lastAt.has(doc))));
-    if (due.size > 0) await this.#store(held, due);
+    const past = (doc: string): boolean => {
+      const roomDoc = docOf(room, doc);
+      const count = roomDoc === undefined ? null : countFor(roomDoc);
+      return roomDoc !== undefined && count !== null && pastBound(roomDoc.ydoc, count);
+    };
+    const due = new Set([...edit.docs.keys()].filter((doc) => held.unstored.get(doc)?.retries !== true && past(doc)));
+    if (due.size > 0) await this.#store(held, due, false, edit.at);
   }
 
   /**
@@ -1034,7 +1014,7 @@ export class Rooms {
    * holds tries them one at a time (`#storeApart()`). Each try builds
    * again each document it writes past its own bound (`#try()`).
    */
-  async #store(held: Held, due: ReadonlySet<string>, retry = false): Promise<void> {
+  async #store(held: Held, due: ReadonlySet<string>, retry = false, at: string | null = null): Promise<void> {
     if (this.#d.store === undefined) return;
     for (const doc of due) {
       const u = held.unstored.get(doc);
@@ -1043,7 +1023,7 @@ export class Rooms {
     }
     const docs = this.#unblocked(held, due);
     if (docs.size === 0) return;
-    const tried = await this.#try(held, docs);
+    const tried = await this.#try(held, docs, at);
     if (this.#rooms.get(key(held.room.campaign, held.room.page)) !== held) {
       dropBuilds(held.room, tried.built);
       return;
@@ -1052,7 +1032,7 @@ export class Rooms {
       const groups = this.#groupsOf(held, docs);
       if (groups.length > 1) {
         this.#d.log.error({ ...("threw" in tried ? { err: tried.threw } : { why: "secret_limit" }), campaignId: held.room.campaign, pageId: held.room.page }, "room store failed");
-        await this.#storeApart(held, groups, retry);
+        await this.#storeApart(held, groups, retry, at);
         return;
       }
     }
@@ -1147,16 +1127,16 @@ export class Rooms {
    * of them past its own bound built again (`#compactions()`), or its throw. A stored try carries its builds, which the
    * room takes, and any other drops them, so a store refused or failed changes nothing in the room and the next try
    * builds again. A throw while building is the try's own, as the store's would be. A document with no change no store
-   * took, which only a compaction stores, takes its last change's time.
+   * took, which only an edit's compaction stores, takes that edit's time `at`.
    */
-  async #try(held: Held, docs: ReadonlySet<string>): Promise<Tried> {
+  async #try(held: Held, docs: ReadonlySet<string>, at: string | null = null): Promise<Tried> {
     const times = new Map<string, string>();
     const authors = new Map<string, number>();
     for (const doc of docs) {
       const u = held.unstored.get(doc);
-      const at = u?.changedAt ?? held.lastAt.get(doc);
-      if (at === undefined) throw new Error("a room's store has a document with no change time");
-      times.set(doc, at);
+      const time = u?.changedAt ?? at;
+      if (time === null) throw new Error("a room's store has a document with no change time");
+      times.set(doc, time);
       for (const [account, seq] of u?.authors ?? []) authors.set(account, Math.max(authors.get(account) ?? 0, seq));
     }
     let built: Compactions | null = null;
@@ -1206,7 +1186,7 @@ export class Rooms {
    * at once, since trying the rest would only meet it again. A group that fails alone for an unknown reason is logged
    * and tells its writers only at the unload.
    */
-  async #storeApart(held: Held, groups: ReadonlyArray<ReadonlySet<string>>, retry: boolean): Promise<void> {
+  async #storeApart(held: Held, groups: ReadonlyArray<ReadonlySet<string>>, retry: boolean, at: string | null): Promise<void> {
     const refusals: Array<[ReadonlySet<string>, UnstoredWhy]> = [];
     let left = false;
     let bodyLeft = false;
@@ -1217,7 +1197,7 @@ export class Rooms {
       // body's failure sets, frees them.
       if (bodyLeft) this.#holdBack(held, group);
       if (group.size === 0) continue;
-      const tried = await this.#try(held, group);
+      const tried = await this.#try(held, group, at);
       if (this.#rooms.get(key(held.room.campaign, held.room.page)) !== held) {
         dropBuilds(held.room, tried.built);
         return;

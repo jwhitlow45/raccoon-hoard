@@ -6,7 +6,7 @@ import type { StoredDocument } from "../pages/project.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, indexIn } from "../pages/secrets.ts";
 import { CommitOutcomeUnknown } from "../auth/tx.ts";
 import { PoolBusy } from "../db.ts";
-import { countHistory, jsonBytesOf, structsOf } from "./compact.ts";
+import { countHistory, jsonBytesOf, pastBound, structsOf } from "./compact.ts";
 import { ApplyPastClock } from "./conflicts.ts";
 import { Executors, SYSTEM } from "./executor.ts";
 import { anchorStored, roomState, Rooms, storedState, type Loaded, type Room, type RoomSecret, type RoomTold, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
@@ -47,6 +47,14 @@ function rooms(opts: { leftMs?: number; idleMs?: number } = {}) {
 }
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The documents of a room its counts find past their bounds, the body first, as a store finds them. */
+function pastOf(r: Rooms, rm: Room): string[] {
+  return ["body", ...rm.secrets.keys()].filter((doc) => {
+    const count = r.counted(rm, doc);
+    return count !== null && pastBound(doc === "body" ? rm.body.ydoc : rm.secrets.get(doc)!.ydoc, count);
+  });
+}
 
 async function until(what: string, ok: () => boolean, ms = 1_000): Promise<void> {
   const end = Date.now() + ms;
@@ -1448,7 +1456,7 @@ describe("a room's count toward compaction (D-261222-149, D-261222-40)", () => {
     assert.deepEqual(r.counted(rm, "body"), { build: 4, json: 50, bytes: 100 });
     assert.deepEqual(r.counted(rm, "s1"), { build: structsOf(s1), json: jsonBytesOf(BODY), bytes: Y.encodeStateAsUpdate(s1).length });
     assert.equal(r.counted(rm, "gone"), null);
-    assert.deepEqual([...r.overBound(rm)], []);
+    assert.deepEqual(pastOf(r, rm), []);
 
     // Each change of the body emits an update, whose bytes the count adds, as an edit's take writes into the room.
     const emitted: number[] = [];
@@ -1459,10 +1467,10 @@ describe("a room's count toward compaction (D-261222-149, D-261222-40)", () => {
     assert.ok(r.accepted(rm, edit(1)));
     assert.equal(r.counted(rm, "body")!.bytes, 100 + emitted.reduce((a, b) => a + b, 0));
     assert.ok(r.counted(rm, "body")!.bytes <= 16_584);
-    assert.deepEqual([...r.overBound(rm)], [], "at 4 times its JSON plus 16 KiB, 16,584 bytes, it is not past");
+    assert.deepEqual(pastOf(r, rm), [], "at 4 times its JSON plus 16 KiB, 16,584 bytes, it is not past");
     words.insert(0, "x".repeat(1_000));
     r.accepted(rm, edit(2));
-    assert.deepEqual([...r.overBound(rm)], ["body"]);
+    assert.deepEqual(pastOf(r, rm), ["body"]);
 
     // Structs another client wrote into a secret's document, which no edit's bytes counted, are read from the document.
     const build = r.counted(rm, "s1")!.build;
@@ -1475,7 +1483,7 @@ describe("a room's count toward compaction (D-261222-149, D-261222-40)", () => {
       text.insert(i % 3, "a");
       Y.applyUpdate(s1, Y.encodeStateAsUpdate(other, Y.encodeStateVector(s1)));
     }
-    assert.deepEqual([...r.overBound(rm)].sort(), ["body", "s1"]);
+    assert.deepEqual(pastOf(r, rm).sort(), ["body", "s1"]);
     assert.equal(r.counted(rm, "s1")!.build, build, "a history's build count never moves with its edits");
     other.destroy();
     await r.stop();
@@ -1571,7 +1579,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     assert.ok(old.isDestroyed, "the old document is gone");
     assert.deepEqual(t.told, [["compacted", [["body", "h1"]]], ["stored", 2, ["body"]]], "the holders hear the new history before the store");
     assert.deepEqual(t.r.counted(rm, "body"), { build: structsOf(c.ydoc), json: 100, bytes: Y.encodeStateAsUpdate(c.ydoc).length });
-    assert.deepEqual([...t.r.overBound(rm)], []);
+    assert.deepEqual(pastOf(t.r, rm), []);
     assert.deepEqual(t.infos, [["document compacted", { campaignId: CAMPAIGN, pageId: PAGE, doc: "body", from: grown, to: Y.encodeStateAsUpdate(c.ydoc).length }]]);
     assert.ok(grown > Y.encodeStateAsUpdate(c.ydoc).length, "from the grown state's bytes");
     await t.r.stop();
@@ -1621,7 +1629,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     await t.r.stop();
   });
 
-  test("compacts in the task that asks, a document with changes no store took and one stored as it is, with its last change's time, and leaves one whose store waits for the retry to the retry", async () => {
+  test("compacts in the task that asks, a document with changes no store took and one stored as it is, with the edit's time, and leaves one whose store waits for the retry to the retry", async () => {
     const t = compacting([null, null, () => ({ refused: "page_space" })]);
     const loaded = await t.r.open(CAMPAIGN, "a1", PAGE);
     assert.ok("room" in loaded);
@@ -1631,19 +1639,20 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     assert.equal(t.asks[0]!.compacted, undefined, "under its bound, nothing is built");
     // Structs no edit counted, as a store's own corrections leave, put the stored body past its bound.
     grow(rm.body.ydoc, 2 * t.r.counted(rm, "body")!.build + 128);
-    await t.r.compact(rm);
+    await t.r.compact(rm, edit(1, ["body"]));
     assert.equal(t.asks.length, 2);
     assert.deepEqual([...t.asks[1]!.docs], ["body"]);
-    assert.equal(t.asks[1]!.times.get("body"), at(1), "a store that only compacts takes the last change's time");
+    assert.equal(t.asks[1]!.times.get("body"), at(1), "a store that only compacts takes the edit's time");
     assert.ok(t.asks[1]!.compacted?.docs.has("body"));
     assert.equal(rm.body.history, t.asks[1]!.compacted!.docs.get("body")!.history);
 
     const s1 = rm.secrets.get("s1")!;
     grow(s1.ydoc, 2 * t.r.counted(rm, "s1")!.build + 128);
-    t.r.accepted(rm, { ...edit(2, ["s1"]), docs: new Map([["s1", { urgent: true }]]) });
+    const typed = { ...edit(2, ["s1"]), docs: new Map([["s1", { urgent: true }]]) };
+    t.r.accepted(rm, typed);
     await until("the secret's refused store", () => t.told.some((x) => (x as unknown[])[0] === "unstored"));
     assert.ok(t.asks[2]!.compacted?.docs.has("s1"), "its own store built it again");
-    await t.r.compact(rm);
+    await t.r.compact(rm, typed);
     assert.equal(t.asks.length, 3, "an edit's compaction leaves a store that waits for the retry to the retry");
     await until("the retry", () => t.asks.length === 4, 2_000);
     assert.ok(t.asks[3]!.compacted?.docs.has("s1"), "the retry builds it again before it stores");
