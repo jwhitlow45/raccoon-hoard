@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import type { DeleteSet } from "#shared/live/secretAction.ts";
 import { liveDoc } from "#shared/live/liveDoc.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
 import { APPLY_CPU_MS, type ApplyClock, ApplyPastClock, boundedApply, CONFLICT_STEPS, clocked, ConflictsPastBound } from "./conflicts.ts";
@@ -73,6 +74,13 @@ export function makeScratch(state: Uint8Array | null, update: Uint8Array, client
     }
   }
   const roomHeld = Y.getState(ydoc.store, clientId);
+  // What each transaction deletes from here on, the update's apply, the cleanups after it, the conversion and the
+  // corrections, which is all the scratch holds deleted and the room's state did not.
+  const since: DeleteSet[] = [];
+  SINCE.set(ydoc, since);
+  ydoc.on("afterTransaction", (tr: Y.Transaction) => {
+    if (tr.deleteSet.clients.size > 0) since.push(tr.deleteSet);
+  });
   try {
     boundedApply(ydoc, update, CONFLICT_STEPS, opts.clock ?? ms);
   } catch {
@@ -91,6 +99,17 @@ export function makeScratch(state: Uint8Array | null, update: Uint8Array, client
   // room's state does once the room has corrected anything (LIVE-ASTRA-05).
   ydoc.clientID = clientId;
   return { ok: true, scratch: { ydoc, fragment } };
+}
+
+/** Each scratch's delete sets of the transactions after its room's state applied, in order. */
+const SINCE = new WeakMap<Y.Doc, DeleteSet[]>();
+
+/**
+ * What a scratch deleted after its room's state applied, all of its delete set the room's document does not hold:
+ * read from the transactions that deleted it, so its cost follows the edit and never the page's history.
+ */
+export function deletedSince(scratch: Scratch): DeleteSet {
+  return Y.mergeDeleteSets(SINCE.get(scratch.ydoc) ?? []);
 }
 
 /**

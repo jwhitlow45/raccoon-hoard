@@ -11,7 +11,8 @@ import { correctJson, handleKinds, writeCorrected, type ChangedPart, type Correc
 import { actionDocs, checkCopy, GuardRecords, markAfter, readersKept, readMark, tookDocs, type DocMark, type MarkReading } from "./guard.ts";
 import { countSnapshot, countUpdate, SCRATCH_RANGES_MAX, SCRATCH_STRUCTS_MAX, type Counted } from "./preflight.ts";
 import { countFor, docOf, type Room, type RoomDoc, type Rooms } from "./rooms.ts";
-import { collect, heldStructs, makeScratch, sameAsRoom, type Scratch } from "./scratch.ts";
+import { wordsGone } from "./gone.ts";
+import { collect, deletedSince, heldStructs, makeScratch, sameAsRoom, type Scratch } from "./scratch.ts";
 import { takeEdit } from "./take.ts";
 import { checkAnchor, walkPasses } from "./walk.ts";
 
@@ -292,7 +293,7 @@ export class EditDoor {
     const blocks = new Map<string, unknown[]>();
     for (const p of edit.parts) {
       const held = docOf(room, p.doc)!;
-      const words = clocked(clock, () => wordsGone(held.ydoc, t.scratches.get(p.doc)!.ydoc, did.get(p.doc)!));
+      const words = clocked(clock, () => wordsGone(held.ydoc, deletedSince(t.scratches.get(p.doc)!), did.get(p.doc)!));
       if (words === null) continue;
       unseen.set(p.doc, Y.encodeSnapshot(Y.createSnapshot(words, new Map())));
       if (copy) blocks.set(p.doc, clocked(clock, () => linesOf(held.ydoc, words)));
@@ -643,35 +644,6 @@ function factsOf(doc: RoomDoc, body: boolean): { json: BodyJson; facts: PartFact
   const read = { changes, json: checked.json, facts: checked.facts, measured: { bytes: checked.facts.bytes, reach: checked.facts.reach } };
   FACTS.set(doc, read);
   return read;
-}
-
-/**
- * The words of `room` alive there that `after` holds deleted, less `did`, the edit's own deletions: each letter of a
- * text and each mention as one element, never a format, an attribute or a letter the edit itself wrote (D-261225-49).
- * Null when there are none. It runs on the edit's clock, which it looks at for each struct and letter of the room's
- * document.
- */
-function wordsGone(room: Y.Doc, after: Y.Doc, did: DeleteSet): DeleteSet | null {
-  const clients = new Map<number, Array<{ clock: number; len: number }>>();
-  const gone = Y.createDeleteSetFromStructStore(after.store);
-  for (const [client, structs] of room.store.clients) {
-    for (const s of structs) {
-      lookAtClock();
-      if (!(s instanceof Y.Item) || s.deleted) continue;
-      const word = s.content instanceof Y.ContentString || (s.content instanceof Y.ContentType && s.content.type instanceof Y.XmlElement && s.content.type.nodeName === "pageMention");
-      for (let clock = s.id.clock; word && clock < s.id.clock + s.length; clock++) {
-        lookAtClock();
-        const id = Y.createID(client, clock);
-        if (!Y.isDeleted(gone, id) || Y.isDeleted(did, id)) continue;
-        const ranges = clients.get(client) ?? [];
-        clients.set(client, ranges);
-        const last = ranges.at(-1);
-        if (last !== undefined && last.clock + last.len === clock) last.len++;
-        else ranges.push({ clock, len: 1 });
-      }
-    }
-  }
-  return clients.size === 0 ? null : Object.assign(Y.createDeleteSet(), { clients: clients as DeleteSet["clients"] });
 }
 
 /**
