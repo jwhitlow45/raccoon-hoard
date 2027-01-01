@@ -653,6 +653,14 @@ const shows = () =>
     return { doc: JSON.stringify(root.editor.getJSON()), html: root.innerHTML, words: root.innerText.replace(/\n+/g, "\n") };
   });
 
+/** What is selected, as the editor holds it and as the browser shows it. */
+const selected = () =>
+  page.evaluate(() => {
+    const dom = globalThis as unknown as Dom & { getSelection(): { toString(): string } };
+    const { from, to } = (dom.document.querySelector(".hoard-editor")!.editor.state as unknown as { selection: { from: number; to: number } }).selection;
+    return { from, to, shown: dom.getSelection().toString() };
+  });
+
 /** Selects from a place in one text of the page to one in another, each given by the text and how many of its letters stand before the place. */
 async function selectFrom(from: readonly [string, number], to: readonly [string, number]): Promise<void> {
   await page.evaluate((ends) => {
@@ -722,7 +730,7 @@ test("nothing a person does takes text away over a secret's edge, and a line say
     "a phone's Enter": () => byBrowser("insertNewline", 229),
     "a paste": () => clipboard("paste", "Pasted"),
     "a cut": () => clipboard("cut", "held"),
-    dictation: () => page.evaluate(() => void (globalThis as unknown as { document: { execCommand(name: string, ui: boolean, text: string): boolean } }).document.execCommand("insertText", false, "Dusk")),
+    "words at once": () => page.keyboard.insertText("Dusk"),
     "a composed word": () => (WEBKIT ? composeByHand(KANA) : compose(KANA)),
   };
   for (const phone of SCREENS) {
@@ -738,12 +746,12 @@ test("nothing a person does takes text away over a secret's edge, and a line say
         const what = `${way}, ${where}${on(phone)}`;
         await afresh(content);
         await selectFrom(from, to);
-        const before = await shows();
+        const before = { ...(await shows()), ...(await selected()) };
         const held = await take();
         if (way === "a cut") assert.equal(held, "held", `${what}: the clipboard keeps what it had`);
         await waitFor(`the line, ${what}`, async () => (await across().count()) === 1, 3_000);
         await sleep(60);
-        assert.deepEqual(await shows(), before, what);
+        assert.deepEqual({ ...(await shows()), ...(await selected()) }, before, what);
         assert.deepEqual(faults, [], what);
       }
     }

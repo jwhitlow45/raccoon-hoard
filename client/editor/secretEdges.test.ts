@@ -281,6 +281,24 @@ test("a cut over a secret's edge leaves the clipboard as it was, and any other i
   assert.deepEqual(cut(at("Mill") + 1, at("Vault") + 2, false), left, "on a page that only reads");
 });
 
+test("what a browser does by itself over a secret's edge is refused before it does it, so what is selected stays selected", () => {
+  const input = (inputType: string, from: number, to: number, { cancelable = true, composing = false, editable = true } = {}) => {
+    const { plugin, view, said } = atRules(page, from, to, editable);
+    Object.assign(view, { composing });
+    let prevented = false;
+    return [plugin.props.handleDOMEvents!.beforeinput!.call(plugin, view, { inputType, cancelable, preventDefault: () => (prevented = true) } as unknown as InputEvent), prevented, said];
+  };
+  const left = [false, false, []];
+  const over = [at("Mill") + 1, at("Vault") + 2] as const;
+  for (const kind of ["deleteContentBackward", "deleteContentForward", "deleteContent", "deleteByCut", "insertText", "insertParagraph", "insertLineBreak"]) {
+    assert.deepEqual(input(kind, ...over), [true, true, [SECRET_WORDS.acrossEdge]], kind);
+    assert.deepEqual(input(kind, at("Vault") + 1, at("Coin") + 2), left, `${kind}, within a secret`);
+    for (const why of [{ cancelable: false }, { composing: true }, { editable: false }]) assert.deepEqual(input(kind, ...over, why), left, `${kind}, ${JSON.stringify(why)}`);
+  }
+  // None of these takes what is selected away.
+  for (const kind of ["formatBold", "historyUndo", "insertFromDrop", "insertReplacementText"]) assert.deepEqual(input(kind, ...over), left, kind);
+});
+
 test("Enter over a secret's edge says why where ProseMirror asks no rule, as on Android", () => {
   const entered = (from: number, to: number, { key = "Enter", editable = true } = {}) => {
     const { plugin, view, said } = atRules(page, from, to, editable);
