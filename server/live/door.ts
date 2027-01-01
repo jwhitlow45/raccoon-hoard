@@ -11,7 +11,7 @@ import { correctJson, handleKinds, writeCorrected, type ChangedPart, type Correc
 import { actionDocs, checkCopy, GuardRecords, markAfter, readersKept, readMark, tookDocs, type DocMark, type MarkReading } from "./guard.ts";
 import { countSnapshot, countUpdate, SCRATCH_RANGES_MAX, SCRATCH_STRUCTS_MAX, type Counted } from "./preflight.ts";
 import { countFor, docOf, type Room, type RoomDoc, type Rooms } from "./rooms.ts";
-import { wordsGone } from "./gone.ts";
+import { cleanedUp, wordsGone } from "./gone.ts";
 import { collect, deletedSince, heldStructs, makeScratch, sameAsRoom, type Scratch } from "./scratch.ts";
 import { takeEdit } from "./take.ts";
 import { checkAnchor, walkPasses } from "./walk.ts";
@@ -300,7 +300,7 @@ export class EditDoor {
     }
     // The room's own writes: the conversion's, a cleanup's of a text's marks that deleted items the edit did not
     // (EDIT-FABLE-28), and each correction.
-    let roomWrote = t.converted || clocked(clock, () => edit.parts.some((p) => cleanedUp(docOf(room, p.doc)!.ydoc, t.scratches.get(p.doc)!.ydoc, Y.decodeUpdate(p.update).ds)));
+    let roomWrote = t.converted || clocked(clock, () => edit.parts.some((p) => cleanedUp(docOf(room, p.doc)!.ydoc, t.scratches.get(p.doc)!.ydoc, deletedSince(t.scratches.get(p.doc)!), Y.decodeUpdate(p.update).ds)));
     const removed = { handles: new Set<string>(), images: new Set<string>() };
     for (const [doc, plan] of input.plans) {
       let scratch = t.scratches.get(doc);
@@ -684,24 +684,6 @@ function linesOf(room: Y.Doc, words: DeleteSet): unknown[] {
 function gainsOver(room: Y.Doc, scratch: Y.Doc): boolean {
   const held = Y.decodeStateVector(Y.encodeStateVector(room));
   for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(scratch))) if (clock > (held.get(client) ?? 0)) return true;
-  return false;
-}
-
-/**
- * Whether the scratch holds a deletion that neither the room's document nor the edit's update holds: the cleanup of
- * a text's marks deleted items the edit did not, so the room wrote into the scratch (EDIT-FABLE-28).
- */
-function cleanedUp(room: Y.Doc, scratch: Y.Doc, update: DeleteSet): boolean {
-  const before = Y.createDeleteSetFromStructStore(room.store);
-  for (const [client, ranges] of Y.createDeleteSetFromStructStore(scratch.store).clients) {
-    for (const { clock, len } of ranges) {
-      for (let c = clock; c < clock + len; c++) {
-        lookAtClock();
-        const id = Y.createID(client, c);
-        if (!Y.isDeleted(before, id) && !Y.isDeleted(update, id)) return true;
-      }
-    }
-  }
   return false;
 }
 

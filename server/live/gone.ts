@@ -45,3 +45,35 @@ export function wordsGone(room: Y.Doc, since: DeleteSet, did: DeleteSet): Delete
   }
   return clients.size === 0 ? null : Object.assign(Y.createDeleteSet(), { clients: clients as DeleteSet["clients"] });
 }
+
+/**
+ * Whether the scratch holds deleted anything the room's document and the edit's update do not: the cleanup of a text's
+ * marks deleted items the edit did not, so the room wrote into the scratch (EDIT-FABLE-28). That is what the scratch
+ * deleted after the room's state (`since`), and each struct the edit brought that landed deleted with no deletion of
+ * its own, as a letter typed into a block the room deleted becomes, whose parent is gone. It reads those and the
+ * edit's new structs, never the page's history, and looks at the edit's clock for each ID and struct it reads.
+ */
+export function cleanedUp(room: Y.Doc, scratch: Y.Doc, since: DeleteSet, update: DeleteSet): boolean {
+  for (const [client, ranges] of since.clients) {
+    for (const { clock, len } of ranges) {
+      for (let c = clock; c < clock + len; c++) {
+        lookAtClock();
+        if (!Y.isDeleted(update, Y.createID(client, c))) return true;
+      }
+    }
+  }
+  for (const [client, structs] of scratch.store.clients) {
+    const held = Y.getState(room.store, client);
+    if (held >= Y.getState(scratch.store, client)) continue;
+    for (let i = Y.findIndexSS(structs, held); i < structs.length; i++) {
+      lookAtClock();
+      const s = structs[i]!;
+      if (s instanceof Y.Item && !s.deleted) continue;
+      for (let c = Math.max(held, s.id.clock); c < s.id.clock + s.length; c++) {
+        lookAtClock();
+        if (!Y.isDeleted(update, Y.createID(client, c))) return true;
+      }
+    }
+  }
+  return false;
+}

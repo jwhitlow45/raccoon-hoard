@@ -7,14 +7,14 @@ import type { DeleteSet } from "#shared/live/secretAction.ts";
 import { holds } from "#core/testing/property.ts";
 import { BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
 import { convertPart } from "./bounds.ts";
-import { wordsGone } from "./gone.ts";
+import { cleanedUp, wordsGone } from "./gone.ts";
 import { deletedSince, makeScratch } from "./scratch.ts";
 
 /**
- * The words an edit's apply deleted, read from what the scratch deleted after the room's state
- * (`deletedSince()`), against the reading over every struct of the room and the scratch's whole delete set it
- * replaced, over random pages with a history, edits made from an older state than the room's, and the conversion's
- * own deletions (docs/design/m5-coediting.md, section 7, Pacing).
+ * The words an edit's apply deleted and the cleanup of a text's marks, read from what the scratch deleted after the
+ * room's state (`deletedSince()`), against the readings over every struct of the room and the scratch's whole delete
+ * set they replaced, over random pages with a history, edits made from an older state than the room's, and the
+ * conversion's own deletions (docs/design/m5-coediting.md, section 7, Pacing).
  */
 
 /** The reading it replaced: every live word of the room that the scratch's whole delete set holds, less `did`. */
@@ -37,6 +37,20 @@ function wordsGoneByWalk(room: Y.Doc, after: Y.Doc, did: DeleteSet): DeleteSet |
     }
   }
   return clients.size === 0 ? null : Object.assign(Y.createDeleteSet(), { clients: clients as DeleteSet["clients"] });
+}
+
+/** The reading it replaced: a deletion of the scratch's whole delete set that neither the room's nor the update's holds. */
+function cleanedUpByWalk(room: Y.Doc, scratch: Y.Doc, update: DeleteSet): boolean {
+  const before = Y.createDeleteSetFromStructStore(room.store);
+  for (const [client, ranges] of Y.createDeleteSetFromStructStore(scratch.store).clients) {
+    for (const { clock, len } of ranges) {
+      for (let c = clock; c < clock + len; c++) {
+        const id = Y.createID(client, c);
+        if (!Y.isDeleted(before, id) && !Y.isDeleted(update, id)) return true;
+      }
+    }
+  }
+  return false;
 }
 
 /** A delete set as bytes, which name the same IDs whatever the order its clients were made in. */
@@ -74,7 +88,7 @@ function updateOf(from: Uint8Array, ops: readonly Op[], client: number): Uint8Ar
   return update;
 }
 
-test("reads the same words gone from what the scratch deleted since the room's state as from every struct of both", () => {
+test("reads the same words gone, and the same cleanup, from what the scratch deleted since the room's state as from every struct of both", () => {
   const page = fc.array(fc.stringMatching(/^[a-z ]{1,12}$/), { minLength: 2, maxLength: 6 });
   holds(
     fc.property(page, fc.array(op, { maxLength: 6 }), fc.array(op, { maxLength: 6 }), fc.array(op, { minLength: 1, maxLength: 6 }), fc.boolean(), (lines, history, unseen, edit, whole) => {
@@ -92,6 +106,7 @@ test("reads the same words gone from what the scratch deleted since the room's s
       const ds = Y.decodeUpdate(update).ds;
       const did = whole ? ds : Object.assign(Y.createDeleteSet(), { clients: new Map([...ds.clients].slice(0, 1)) });
       assert.equal(bytesOf(wordsGone(room, deletedSince(made.scratch), did)), bytesOf(wordsGoneByWalk(room, made.scratch.ydoc, did)));
+      assert.equal(cleanedUp(room, made.scratch.ydoc, deletedSince(made.scratch), ds), cleanedUpByWalk(room, made.scratch.ydoc, ds));
       made.scratch.ydoc.destroy();
       room.destroy();
     }),
