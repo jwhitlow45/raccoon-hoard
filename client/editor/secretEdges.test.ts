@@ -459,6 +459,12 @@ test("a drag of text over a secret's edge drops nothing and says why, moved or c
   on.dispatch(tr.deleteSelection().insert(0, on.state.selection.content().content).setMeta("uiEvent", "drop"));
   assert.equal(on.state.doc.toString(), page.toString());
   assert.deepEqual(on.said, [acrossEdge]);
+  // Between two blocks ProseMirror puts the secret around the words once more, which no page holds.
+  const between = selecting({ from: at("Vault") + 1, to: at("Vault") + 3 });
+  const taken = between.state.selection.content();
+  const gone = between.state.tr.deleteSelection();
+  between.dispatch(gone.replaceRange(gone.mapping.map(at("Ferry", 1)), gone.mapping.map(at("Ferry", 1)), taken).setMeta("uiEvent", "drop"));
+  assert.deepEqual([between.state.doc.toString(), between.said], [page.toString(), []]);
   /** The copying drag of what is selected, which takes the secrets around it along, and what the page says as it is dropped. */
   const copied = (selection: Selection) => {
     const said: Array<string | null> = [];

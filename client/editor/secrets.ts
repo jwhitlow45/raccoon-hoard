@@ -122,7 +122,9 @@ function crossesEdge(tr: Transaction): boolean {
 /**
  * What the page says of a step that doesn't happen: one that takes text
  * away over a secret's edge, one that takes a secret away, and one that
- * holds an ID twice, which no paste or drop makes, so it says nothing.
+ * holds an ID twice, of which it says nothing. A drag of words out of a
+ * secret to a place between two blocks is one, since ProseMirror puts the
+ * secret around them once more.
  */
 export const REFUSED_WORDS = { edge: SECRET_WORDS.acrossEdge, gone: EDITOR_WORDS.secretStays, twice: null } as const;
 

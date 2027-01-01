@@ -166,7 +166,7 @@ test("a step the rule refuses for taking a secret away says so once, as typing o
   assert.equal(refused, 2, "Ctrl+A then Delete");
   s.applyTransaction(deleteSecret(s, S1)!.tr);
   s.applyTransaction(s.tr.insert(0, s.doc.child(1)));
-  assert.equal(refused, 2, "Delete secret, and a step that holds an ID twice, which no paste or drop makes");
+  assert.equal(refused, 2, "Delete secret, and a step that holds an ID twice");
   assert.equal(EDITOR_WORDS.secretStays.includes("Delete secret"), true, "the words name Delete secret");
 });
 
