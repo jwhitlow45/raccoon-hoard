@@ -911,6 +911,33 @@ describe("a room's unload and its page's subscriptions", () => {
     }
     await t.rooms.stop();
   });
+
+  test("sends a compacted secret's reset to the subscriptions reading it alone, so a Player holding the body alone hears nothing of it (LHS-OPUS-4)", async () => {
+    const t = unloading({
+      access: () => writes(H1),
+      store: (ask) => ({ stored: 2, svs: new Map([...ask.docs].map((doc) => [doc, Y.encodeStateVector(ask.compacted?.docs.get(doc)?.ydoc ?? (doc === "body" ? ask.room.body.ydoc : ask.room.secrets.get(doc)!.ydoc))])) }),
+    });
+    const room = await t.loaded();
+    const s1 = room.secrets.get("s1")!;
+    s1.ydoc.destroy();
+    s1.ydoc = buildDocument({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "The vault's key" }] }] }, 43);
+    const dm = t.holder("dm", { body: "h1", s1: "h-s1" }, "edit", "t1");
+    const player = t.holder("p", { body: "h1" });
+    grow(s1.ydoc, 2 * t.rooms.counted(room, "s1")!.build + 128);
+    t.edit(room, ["s1"]);
+    for (let i = 0; i < 200 && !dm.ws.sent.some((m) => m.t === "stored"); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.notEqual(s1.history, "h-s1", "built again");
+    assert.deepEqual(
+      dm.ws.sent.map((m) => [m.t, m.doc ?? null]),
+      [
+        ["reset", "s1"],
+        ["stored", null],
+      ],
+    );
+    assert.deepEqual(player.ws.sent, [], "the Player hears nothing of the secret");
+    assert.equal(player.pages.get("p1")!.docs.has("s1"), false);
+    await t.rooms.stop();
+  });
 });
 
 /**

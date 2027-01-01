@@ -1646,6 +1646,71 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     await t.r.stop();
   });
 
+  test("tries a store of several builds that failed for what it held one group at a time, each try building again, and the room takes each build that stood and none that did not (HIST-FABLE-5)", async () => {
+    const asks: StoreAsk[] = [];
+    const errors: string[] = [];
+    let rev = 1;
+    const outcomes: Array<((ask: StoreAsk) => StoreOutcome) | null> = [
+      () => {
+        throw new Error("a fault of what it holds");
+      },
+      null,
+      () => {
+        throw new Error("s1 cannot store");
+      },
+      null,
+    ];
+    const r = new Rooms({
+      load: async (_c, _a, page): Promise<Loaded> => {
+        const rm = room(page, ["s1", "s2"], { s1: TWO, s2: TWO });
+        const body = buildDocument(TWO, 42);
+        const secrets = new Map([...rm.secrets].map(([id, x]) => [id, { ...x, anchor: anchorsIn(body, [{ id, at: 1 }]).get(id)! }] as const));
+        return { room: { ...rm, body: { ydoc: body, history: "h1", storedSv: Y.encodeStateVector(body) }, secrets }, changed: new Set(), rev: 1 };
+      },
+      executors: new Executors(),
+      log: { warn: () => undefined, error: (_fields, msg) => errors.push(msg) },
+      store: async (ask) => {
+        asks.push(ask);
+        const outcome = outcomes.shift();
+        if (outcome) return outcome(ask);
+        const ydocOf = (doc: string) => ask.compacted?.docs.get(doc)?.ydoc ?? (doc === "body" ? ask.room.body.ydoc : ask.room.secrets.get(doc)!.ydoc);
+        return { stored: ++rev, svs: new Map([...ask.docs].map((doc) => [doc, Y.encodeStateVector(ydocOf(doc))])) };
+      },
+      quietMs: 60_000,
+      firstMs: 60_000,
+      retryMs: 60_000,
+      draw: () => 2 ** 28 + 7,
+    });
+    const loaded = await r.open(CAMPAIGN, "a1", PAGE);
+    assert.ok("room" in loaded);
+    const rm = loaded.room;
+    for (const doc of ["body", "s1", "s2"]) grow(doc === "body" ? rm.body.ydoc : rm.secrets.get(doc)!.ydoc, 2 * r.counted(rm, doc)!.build + 128);
+    const old = { body: rm.body.ydoc, s1: rm.secrets.get("s1")!.ydoc, s2: rm.secrets.get("s2")!.ydoc };
+    const at = indexIn(old.body, rm.secrets.get("s1")!.anchor);
+    r.accepted(rm, edit(1, ["body", "s1", "s2"]));
+    await r.storeNow(CAMPAIGN, PAGE);
+    assert.deepEqual(
+      asks.map((ask) => [[...ask.docs].sort(), [...(ask.compacted?.docs.keys() ?? [])].sort()]),
+      [
+        [["body", "s1", "s2"], ["body", "s1", "s2"]],
+        [["body"], ["body"]],
+        [["s1"], ["s1"]],
+        [["s2"], ["s2"]],
+      ],
+      "the whole store, then the body, s1 and s2 apart, each building again",
+    );
+    assert.ok([...asks[0]!.compacted!.docs.values()].every((c) => c.ydoc.isDestroyed), "the first try's builds are dropped");
+    assert.ok(asks[2]!.compacted!.docs.get("s1")!.ydoc.isDestroyed, "and s1's that did not stand");
+    assert.equal(rm.body.ydoc, asks[1]!.compacted!.docs.get("body")!.ydoc);
+    assert.equal(rm.secrets.get("s1")!.ydoc, old.s1, "s1 kept as it was");
+    assert.equal(rm.secrets.get("s2")!.ydoc, asks[3]!.compacted!.docs.get("s2")!.ydoc);
+    assert.ok(old.body.isDestroyed && old.s2.isDestroyed && !old.s1.isDestroyed);
+    assert.deepEqual(r.unstoredOf(rm), new Set(["s1"]));
+    assert.equal(indexIn(rm.body.ydoc, rm.secrets.get("s1")!.anchor), at, "s1's anchor stands at its index in the body built again");
+    assert.deepEqual(errors, ["room store failed", "live store failed alone"]);
+    await r.stop();
+  });
+
   test("asks no store for an edit's compaction of a document with nothing unstored that its exact read finds under its bound (HIST-FABLE-7)", async () => {
     const t = compacting([]);
     const loaded = await t.r.open(CAMPAIGN, "a1", PAGE);
