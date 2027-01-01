@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { checkDocument } from "#shared/editor/check.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { EditorState, NodeSelection, Plugin, TextSelection } from "@tiptap/pm/state";
+import { EditorState, NodeSelection, TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { LinkMap } from "#shared/pages.ts";
 import { EDITOR_WORDS } from "../lib/editorWords.ts";
@@ -12,7 +12,7 @@ import { pastePlugin, withinBounds } from "./plugins.ts";
 import { SecretFacts } from "./secretFacts.ts";
 import { history, isHistoryTransaction, redo, redoDepth, undo, undoDepth } from "@tiptap/pm/history";
 import { Fragment } from "@tiptap/pm/model";
-import { addSecret, afterCursor, DeletedLinks, DELETES_SECRET, deleteSecret, keepsSecrets, linkHandles, makeSecret, makeSecretOff, renewLinks, renewReturnedSecrets, restoreSecret, roomForSecret, secretRulesPlugin, secretsIn, showKept, touchedBlocks, type Returned } from "./secrets.ts";
+import { addSecret, afterCursor, DeletedLinks, DELETES_SECRET, deleteSecret, linkHandles, makeSecret, makeSecretOff, renewLinks, renewReturnedSecrets, restoreSecret, roomForSecret, secretRulesPlugin, secretsIn, showKept, touchedBlocks, type Returned } from "./secrets.ts";
 import type { Transaction } from "@tiptap/pm/state";
 
 /*
@@ -35,10 +35,13 @@ const list = (...items: string[]) => ({ type: "bulletList", content: items.map((
 const secret = (id: string, ...content: unknown[]) => ({ type: "secret", attrs: { id }, content });
 const doc = (...content: unknown[]) => editorSchema.nodeFromJSON({ type: "doc", content });
 
-/** An editor state with the rule that keeps secrets, as the editor's plugin is. */
+/** An editor state with the rule for secrets. */
 function state(node: ProseMirrorNode): EditorState {
-  return EditorState.create({ doc: node, plugins: [new Plugin({ filterTransaction: (tr) => keepsSecrets(tr) })] });
+  return EditorState.create({ doc: node, plugins: [secretRulesPlugin()] });
 }
+
+/** Whether the rule lets a step happen. */
+const happens = (s: EditorState, tr: Transaction): boolean => s.applyTransaction(tr).transactions.length > 0;
 
 /** The position just inside the text of the top-level block at `index`, past `depth` opening tokens. */
 function inside(node: ProseMirrorNode, index: number, depth = 1): number {
@@ -50,14 +53,13 @@ function inside(node: ProseMirrorNode, index: number, depth = 1): number {
 test("a step that removes a secret does not happen, but Delete secret's, which names it", () => {
   const s = state(doc(p("a"), secret(S1, p("hidden")), p("b")));
   const typedOver = s.tr.replaceWith(0, s.doc.content.size, editorSchema.nodes.paragraph!.create());
-  assert.equal(keepsSecrets(typedOver), false);
-  assert.equal(s.applyTransaction(typedOver).transactions.length, 0, "the plugin refuses it");
+  assert.equal(happens(s, typedOver), false);
   const deleted = deleteSecret(s, S1)!;
   assert.deepEqual(deleted.tr.getMeta(DELETES_SECRET), [S1]);
-  assert.equal(keepsSecrets(deleted.tr), true);
+  assert.equal(happens(s, deleted.tr), true);
   assert.deepEqual(secretsIn(s.applyTransaction(deleted.tr).state.doc), []);
   // A step naming another secret removes none it does not name.
-  assert.equal(keepsSecrets(typedOver.setMeta(DELETES_SECRET, [S2])), false);
+  assert.equal(happens(s, typedOver.setMeta(DELETES_SECRET, [S2])), false);
 });
 
 test("Ctrl+Z never sticks: after a paste whose middle block was made a secret, each undo does something, the paste's undo keeping the secret, the typed edit before it undone next, and then nothing is left", () => {
@@ -155,9 +157,9 @@ test("a secret moved within the page keeps its ID, and one held twice does not h
   const node = s.doc.child(0);
   const moved = s.tr.delete(0, node.nodeSize);
   moved.insert(moved.doc.content.size, node);
-  assert.equal(keepsSecrets(moved), true);
+  assert.equal(happens(s, moved), true);
   const twice = s.tr.insert(s.doc.content.size, node);
-  assert.equal(keepsSecrets(twice), false);
+  assert.equal(happens(s, twice), false);
 });
 
 test("Add a secret puts an empty one at the end with the cursor in it, /secret after the cursor's top-level block, and neither goes into the history", () => {
