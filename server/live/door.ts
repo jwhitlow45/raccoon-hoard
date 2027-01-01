@@ -602,7 +602,10 @@ export class EditDoor {
       const converted = convertPart(scratch, clock);
       scratch.ydoc.off("update", wrote);
       if (converted === null) return { why: "invalid" };
-      const weighed = weighPart(converted.json, doc === "body", null, t.count, clock);
+      // Against what the room measured for the part, so an edit that cuts a part already past its bound passes
+      // (Appendix L step 5). A secret the edit adds has none.
+      const held = docOf(room, doc);
+      const weighed = weighPart(converted.json, doc === "body", held === undefined ? null : factsOf(held, doc === "body").measured, t.count, clock);
       if (weighed !== null) return weighed.why === "too_big" ? { why: "too_big", part: weighed.part } : { why: weighed.why };
       t.json.set(doc, converted.json);
     }

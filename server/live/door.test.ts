@@ -277,6 +277,17 @@ describe("the door's scratches, walk, anchors and count (Appendix L steps 2 to 5
     await t.rooms.stop();
   });
 
+  test("counts a part against what the room measured for it, so a cut of a secret that long labels left past twice its bound passes (Appendix L step 5)", async () => {
+    const H = "00000000-0000-4000-8000-0000000000c1";
+    // 600 lines each naming one page under a label of 200 letters, about 160 KB, as labels a rename lengthened leave it.
+    const t = await opened([], false, { b: page(...Array.from({ length: 600 }, () => p(mention(H, "L".repeat(200)), words("ab")))) });
+    const cut = updateOf(t.room.secrets.get(B)!.ydoc, (f) => f.delete(3, 1));
+    const made = await through(t, edit({ parts: [{ doc: B, history: "h-b", update: cut }] }));
+    assert.ok(made.finished.ok, JSON.stringify(made.finished));
+    t.door.drop(made.ticket);
+    await t.rooms.stop();
+  });
+
   test("keeps the scratches under a ticket, with the JSON of each part the edit changes in page order and the handle kinds of the rest, until it is dropped", async () => {
     const t = await opened();
     const fresh = "00000000-0000-4000-8000-0000000000ff";
