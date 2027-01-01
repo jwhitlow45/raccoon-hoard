@@ -1500,7 +1500,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
   const jsonOf = (ydoc: Y.Doc) => ydoc.getXmlFragment(BODY_FRAGMENT).toJSON();
 
   /** Rooms over a store that answers each ask with the next of `outcomes`, a null one or none left storing. */
-  function compacting(outcomes: Array<((ask: StoreAsk) => StoreOutcome) | null>, retryMs = 40) {
+  function compacting(outcomes: Array<((ask: StoreAsk) => StoreOutcome) | null>, opts: { retryMs?: number; idleMs?: number; quietMs?: number } = {}) {
     const asks: StoreAsk[] = [];
     const told: unknown[] = [];
     const during: Array<{ history: string; ydoc: Y.Doc }> = [];
@@ -1526,14 +1526,15 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
       told: {
         stored: (_room, at, docs) => told.push(["stored", at, [...docs.keys()]]),
         unstored: (_room, doc, why) => told.push(["unstored", doc, why]),
-        lost: () => 0,
-        changed: async () => undefined,
+        lost: (_room, docs) => (told.push(["lost", [...docs]]), 0),
+        changed: async (_room, docs) => void told.push(["changed", [...docs]]),
         compacted: (_room, was) => told.push(["compacted", [...was].map(([doc, w]) => [doc, w.history])]),
         loaded: () => undefined,
       },
-      quietMs: 10,
-      firstMs: 50,
-      retryMs,
+      quietMs: opts.quietMs ?? 10,
+      firstMs: 5 * (opts.quietMs ?? 10),
+      retryMs: opts.retryMs ?? 40,
+      ...(opts.idleMs === undefined ? {} : { idleMs: opts.idleMs }),
       draw: () => 2 ** 28 + 7,
     });
     return { r, asks, told, during, stored, infos };
@@ -1650,6 +1651,60 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     assert.equal(s1.history, t.asks[3]!.compacted!.docs.get("s1")!.history);
     await t.r.stop();
   });
+
+  /** A store whose COMMIT lost its answer: it may have stood or not, and nobody can tell which. */
+  const lostAnswer = (): StoreOutcome => {
+    throw new CommitOutcomeUnknown(new Error("the connection closed"));
+  };
+
+  test("drops the room when a try that built loses its COMMIT's answer, telling the holders of every unstored document and of every one built, so no edit is taken on a history that may be gone (LHS-OPUS-2, HIST-FABLE-2)", async () => {
+    const t = compacting([lostAnswer, lostAnswer]);
+    const rm = (await t.r.open(CAMPAIGN, "a1", PAGE)) as { room: Room };
+    grow(rm.room.body.ydoc, 2 * t.r.counted(rm.room, "body")!.build + 128);
+    t.r.accepted(rm.room, edit(1, ["body"]));
+    await until("the room's drop", () => t.r.get(CAMPAIGN, PAGE) === null);
+    assert.deepEqual(t.told, [["changed", ["body"]]], "its holders are told, and the page loads again in that task");
+    assert.ok(t.asks[0]!.compacted?.docs.get("body")?.ydoc.isDestroyed, "the build goes");
+    assert.equal(t.r.accepted(rm.room, edit(2, ["body"])), false, "the room takes no edit after");
+
+    // The body has nothing unstored and is past its bound, s1 holds a change no store took: the compaction's lost
+    // answer tells the holders of both.
+    t.told.length = 0;
+    const again = (await t.r.open(CAMPAIGN, "a1", PAGE)) as { room: Room };
+    grow(again.room.body.ydoc, 2 * t.r.counted(again.room, "body")!.build + 128);
+    t.r.accepted(again.room, edit(3, ["s1"]));
+    assert.equal(await t.r.compact(again.room, edit(3, ["body"])), false, "the compaction answers that the room went");
+    assert.deepEqual(t.asks[1]!.compacted && [...t.asks[1]!.compacted.docs.keys()], ["body"]);
+    assert.deepEqual(t.told, [["changed", ["s1", "body"]]]);
+    assert.equal(t.r.get(CAMPAIGN, PAGE), null);
+    await t.r.stop();
+  });
+
+  test("fails as any throw when a try without builds loses its COMMIT's answer, the room kept and the retry storing it", async () => {
+    const t = compacting([lostAnswer]);
+    const rm = (await t.r.open(CAMPAIGN, "a1", PAGE)) as { room: Room };
+    t.r.accepted(rm.room, edit(1, ["body"]));
+    await until("the retry's store", () => t.told.some((x) => (x as unknown[])[0] === "stored"), 2_000);
+    assert.equal(t.asks[0]!.compacted, undefined);
+    assert.equal(t.r.get(CAMPAIGN, PAGE), rm.room, "the room stays");
+    assert.deepEqual(t.told, [["stored", 2, ["body"]]]);
+    assert.equal(await t.r.compact(rm.room, edit(1, ["body"])), true, "a room that stands says so");
+    await t.r.stop();
+  });
+
+  for (const why of ["idle", "shutdown"] as const) {
+    test(`keeps an unload's path when its store built and lost its COMMIT's answer: at a${why === "idle" ? "n idle" : " shutdown"} unload the room goes, each holder of what it held unstored is told lost, and nothing loads again`, async () => {
+      const t = compacting([lostAnswer], { quietMs: 10_000, ...(why === "idle" ? { idleMs: 30 } : {}) });
+      const rm = (await t.r.open(CAMPAIGN, "a1", PAGE)) as { room: Room };
+      grow(rm.room.body.ydoc, 2 * t.r.counted(rm.room, "body")!.build + 128);
+      t.r.accepted(rm.room, edit(1, ["body"]));
+      if (why === "shutdown") await t.r.stop();
+      await until("the unload", () => t.r.get(CAMPAIGN, PAGE) === null);
+      assert.ok(t.asks[0]!.compacted?.docs.has("body"), "the unload's store built the body");
+      assert.deepEqual(t.told, [["lost", ["body"]]], "told lost, never changed");
+      await t.r.stop();
+    });
+  }
 });
 
 describe("an edit to a document past twice its bound while its store is refused for room (D-261225-53)", () => {

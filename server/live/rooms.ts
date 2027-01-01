@@ -789,9 +789,10 @@ export class Rooms {
    * before the save writes (section 6, rule 3). A save that changes a
    * document's JSON then unloads a room with nothing unstored, so it costs
    * no writer a word. A room with nothing unstored stores nothing, and the
-   * save meets the revision it knew. A store that finds another revision
-   * loads the room again first, as on a timer. A store refused or one that
-   * threw keeps its changes for the room's retry, and the save goes on, so
+   * save meets the revision it knew. A store that finds another revision,
+   * or that built and lost its COMMIT's answer, loads the room again first,
+   * as on a timer. A store refused or any other that threw keeps its changes
+   * for the room's retry, and the save goes on, so
    * a save that changes a document's JSON then unloads the room, whose
    * holders of what it held unstored close `busy`. A room with something
    * to store asks `unless` first and stores nothing when it answers true,
@@ -812,11 +813,14 @@ export class Rooms {
    * one store, those with changes no store took with them and the others as they are, with the edit's time, each built
    * again from its own JSON, and the room takes what the store committed (`#store()`). A document whose store waits for
    * the room's retry is left to the retry, which compacts it before it stores, so a refused store is not tried at every
-   * edit (section 5.8). One still past its bound after a store that failed is tried at its own next edit.
+   * edit (section 5.8). One still past its bound after a store that failed is tried at its own next edit. Answers
+   * whether the room still stands, since its store can drop it: one that found another revision, and one that built
+   * and lost its COMMIT's answer, load the page again in this task.
    */
-  async compact(room: Room, edit: Accepted): Promise<void> {
+  async compact(room: Room, edit: Accepted): Promise<boolean> {
     const held = this.#rooms.get(key(room.campaign, room.page));
-    if (!held || held.room !== room || this.#d.store === undefined) return;
+    if (!held || held.room !== room) return false;
+    if (this.#d.store === undefined) return true;
     const past = (doc: string): boolean => {
       const roomDoc = docOf(room, doc);
       const count = roomDoc === undefined ? null : countFor(roomDoc);
@@ -824,6 +828,7 @@ export class Rooms {
     };
     const due = new Set([...edit.docs.keys()].filter((doc) => held.unstored.get(doc)?.retries !== true && past(doc)));
     if (due.size > 0) await this.#store(held, due, false, edit.at);
+    return this.#rooms.get(key(room.campaign, room.page)) === held;
   }
 
   /**
@@ -981,7 +986,7 @@ export class Rooms {
     try {
       await this.#d.executors.run(campaign, SYSTEM, 0, async () => {
         if (this.#rooms.get(key(campaign, page)) !== held || !due()) return;
-        if (held.unstored.size > 0 && this.#d.store !== undefined) await this.#store(held, new Set(held.unstored.keys()));
+        if (held.unstored.size > 0 && this.#d.store !== undefined) await this.#store(held, new Set(held.unstored.keys()), false, null, true);
         if (this.#rooms.get(key(campaign, page)) === held) this.#lose(held, why);
       });
     } catch (err) {
@@ -1017,8 +1022,9 @@ export class Rooms {
    * doubles the wait. A store of several groups that fails for what it
    * holds tries them one at a time (`#storeApart()`). Each try builds
    * again each document it writes past its own bound (`#try()`).
+   * `unloading` marks an unload's own store, whose room goes right after.
    */
-  async #store(held: Held, due: ReadonlySet<string>, retry = false, at: string | null = null): Promise<void> {
+  async #store(held: Held, due: ReadonlySet<string>, retry = false, at: string | null = null, unloading = false): Promise<void> {
     if (this.#d.store === undefined) return;
     for (const doc of due) {
       const u = held.unstored.get(doc);
@@ -1036,11 +1042,11 @@ export class Rooms {
       const groups = this.#groupsOf(held, docs);
       if (groups.length > 1) {
         this.#d.log.error({ ...("threw" in tried ? { err: tried.threw } : { why: "secret_limit" }), campaignId: held.room.campaign, pageId: held.room.page }, "room store failed");
-        await this.#storeApart(held, groups, retry, at);
+        await this.#storeApart(held, groups, retry, at, unloading);
         return;
       }
     }
-    await this.#settle(held, docs, tried, retry);
+    await this.#settle(held, docs, tried, retry, unloading);
   }
 
   /**
@@ -1153,7 +1159,7 @@ export class Rooms {
       return outcome;
     } catch (err) {
       dropBuilds(held.room, built);
-      return { threw: err };
+      return { threw: err, compacted: new Set(built?.docs.keys() ?? []) };
     }
   }
 
@@ -1190,7 +1196,7 @@ export class Rooms {
    * at once, since trying the rest would only meet it again. A group that fails alone for an unknown reason is logged
    * and tells its writers only at the unload.
    */
-  async #storeApart(held: Held, groups: ReadonlyArray<ReadonlySet<string>>, retry: boolean, at: string | null): Promise<void> {
+  async #storeApart(held: Held, groups: ReadonlyArray<ReadonlySet<string>>, retry: boolean, at: string | null, unloading: boolean): Promise<void> {
     const refusals: Array<[ReadonlySet<string>, UnstoredWhy]> = [];
     let left = false;
     let bodyLeft = false;
@@ -1207,7 +1213,7 @@ export class Rooms {
         return;
       }
       if ("stored" in tried) {
-        await this.#settle(held, group, tried, retry);
+        await this.#settle(held, group, tried, retry, unloading);
         continue;
       }
       if (("refused" in tried && isUnstoredWhy(tried.refused)) || ofContent(tried)) {
@@ -1224,7 +1230,7 @@ export class Rooms {
       }
       this.#failed(held, groups.slice(i + 1).flatMap((g) => [...g]));
       for (const [docs, why] of refusals) this.#refused(held, docs, why);
-      await this.#settle(held, group, tried, retry);
+      await this.#settle(held, group, tried, retry, unloading);
       return;
     }
     for (const [docs, why] of refusals) this.#refused(held, docs, why);
@@ -1235,10 +1241,23 @@ export class Rooms {
    * What one try's outcome leaves in the room, for `docs`, the documents it asked to write. A store that stood with
    * builds leaves the room holding them under their new histories, the body's anchors with it, and tells their holders
    * before its `stored`, so each hears the new history first.
+   *
+   * A try that built and lost its COMMIT's answer may have stood, leaving the database under histories the room no
+   * longer holds, so no edit may be taken on the room's: the room drops, and the page loads again in this task, as an
+   * edit stored first does (LHS-OPUS-2, HIST-FABLE-2). The holders of every unstored document and of every built one,
+   * one with nothing unstored too, are told, since theirs may be a history that is gone. A try without builds keeps
+   * every history, so it fails as any throw does, and so does an unload's store, whose room goes right after and
+   * closes each holder of what it held unstored, which is every document it built.
    */
-  async #settle(held: Held, docs: ReadonlySet<string>, tried: Tried, retry: boolean): Promise<void> {
+  async #settle(held: Held, docs: ReadonlySet<string>, tried: Tried, retry: boolean, unloading = false): Promise<void> {
     if ("threw" in tried) {
       this.#d.log.error({ err: tried.threw, campaignId: held.room.campaign, pageId: held.room.page }, "room store failed");
+      if (tried.threw instanceof CommitOutcomeUnknown && tried.compacted.size > 0 && !unloading) {
+        const lost = new Set([...held.unstored.keys(), ...tried.compacted]);
+        this.#drop(held);
+        await this.#d.told?.changed(held.room, lost);
+        return;
+      }
       this.#failed(held, docs);
       this.#retry(held, retry);
       return;
@@ -1418,8 +1437,11 @@ function isUnstoredWhy(why: string): why is UnstoredWhy {
   return why === "page_space" || why === "storage_full";
 }
 
-/** A try of the room's store: its outcome, or what it threw, and the builds of a stored try, which the room takes. */
-type Tried = (StoreOutcome | { threw: unknown }) & { built?: Compactions };
+/**
+ * A try of the room's store: its outcome, or what it threw with the documents it had built, and the builds of a
+ * stored try, which the room takes.
+ */
+type Tried = (StoreOutcome | { threw: unknown; compacted: ReadonlySet<string> }) & { built?: Compactions };
 
 /** Destroys each build the room did not take. */
 function dropBuilds(room: Room, built: Compactions | null | undefined): void {

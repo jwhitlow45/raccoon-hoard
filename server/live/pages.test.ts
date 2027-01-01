@@ -921,11 +921,13 @@ describe("a room's unload and its page's subscriptions", () => {
 describe("a subscription's count across its room's loads", () => {
   /**
    * A page whose every load takes the body as stored, under the history stored, with a store that writes the body or
-   * its build. Each account of `readers` reads the page, and each of `stateless` reads it with no state stored.
+   * its build. Each account of `readers` reads the page, and each of `stateless` reads it with no state stored. With
+   * `lose`, the first store loses its COMMIT's answer, after the commit stood or before.
    */
-  function reloading(opts: { readers?: Set<string>; stateless?: Set<string> } = {}) {
+  function reloading(opts: { readers?: Set<string>; stateless?: Set<string>; lose?: "stood" | "not" } = {}) {
     const first = buildDocument({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Harbor" }] }] }, 2 ** 28 + 7);
     const disk = { state: Y.encodeStateAsUpdate(first), history: "h1", rev: 1, build: heldStructs(first) };
+    let lose = opts.lose;
     first.destroy();
     const executors = new Executors();
     const sockets: Array<ReturnType<typeof socket>> = [];
@@ -941,10 +943,15 @@ describe("a subscription's count across its room's loads", () => {
       store: async (ask) => {
         const built = ask.compacted?.docs.get("body");
         const ydoc = built?.ydoc ?? ask.room.body.ydoc;
+        const lost = lose;
+        lose = undefined;
+        if (lost === "not") throw new CommitOutcomeUnknown(new Error("the connection closed"));
         disk.state = Y.encodeStateAsUpdate(ydoc);
         if (built) disk.history = built.history;
         disk.build = heldStructs(ydoc);
-        return { stored: ++disk.rev, svs: new Map([["body", Y.encodeStateVector(ydoc)]]) };
+        disk.rev++;
+        if (lost === "stood") throw new CommitOutcomeUnknown(new Error("the connection closed"));
+        return { stored: disk.rev, svs: new Map([["body", Y.encodeStateVector(ydoc)]]) };
       },
       told: {
         stored: (room, rev, docs, marks) => pages!.stored(room, rev, docs, marks),
@@ -1022,11 +1029,10 @@ describe("a subscription's count across its room's loads", () => {
       const before = count.changes;
       grow(room.body.ydoc, 2 * count.build + 128);
       relayed(to, count, before);
-      await rooms.compact(room, { account: "a1", tab: "t-a1", n: ++n, at: "2026-12-31 10:00:00+00", docs: new Map([["body", { urgent: false }]]) });
-      assert.notEqual(room.body.history, "h1", "built again");
+      return rooms.compact(room, { account: "a1", tab: "t-a1", n: ++n, at: "2026-12-31 10:00:00+00", docs: new Map([["body", { urgent: false }]]) });
     };
     const rebases = (s: ReturnType<typeof socket>) => s.ws.sent.filter((m) => m.t === "reset").map((m) => m.rebase);
-    return { rooms, pages, sockets, open, entry, edit, unload, compact, rebases };
+    return { rooms, pages, sockets, disk, until, open, entry, edit, unload, compact, rebases };
   }
 
   test("a load under the same history moves each subscription that was current to its new count and leaves one that was behind, so after one reload a tab sent every change rebases and one sent none does not", async () => {
@@ -1090,6 +1096,23 @@ describe("a subscription's count across its room's loads", () => {
     assert.deepEqual(t.rebases(w), [true]);
     await t.rooms.stop();
   });
+
+  for (const stood of [true, false]) {
+    test(`a compaction whose COMMIT ${stood ? "stood" : "did not stand"} and lost its answer ends each holder of the body busy, and the page loads again from what is stored (LHS-OPUS-2, HIST-FABLE-2)`, async () => {
+      const t = reloading({ readers: new Set(["r1"]), lose: stood ? "stood" : "not" });
+      const w = await t.open("w1");
+      const r = await t.open("r1");
+      const room = t.rooms.get(CAMPAIGN, "p1")!;
+      assert.equal(await t.compact([w, r]), false, "the room went");
+      for (const s of [w, r]) assert.deepEqual(s.ws.sent.at(-1), { t: "closed", page: "p1", o: 1, why: "busy", retry: BUSY_RETRY_S });
+      await t.until(() => t.rooms.get(CAMPAIGN, "p1") !== null);
+      const again = t.rooms.get(CAMPAIGN, "p1")!;
+      assert.notEqual(again, room);
+      assert.equal(t.disk.history === "h1", !stood, stood ? "the commit stood with the build's history" : "nothing was written");
+      assert.equal(again.body.history, t.disk.history, "the room holds what is stored");
+      await t.rooms.stop();
+    });
+  }
 
   test("a subscription handed a document with no state holds no count, and a load gives it none", async () => {
     const t = reloading({ stateless: new Set(["r1"]) });
