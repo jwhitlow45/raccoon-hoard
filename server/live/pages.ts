@@ -11,7 +11,7 @@ import { indexIn } from "../pages/secrets.ts";
 import { deliverPage, type OverloadLog, type SendBuffers, type Subscriber, type SubscriptionMessage } from "./deliver.ts";
 import type { Executors } from "./executor.ts";
 import type { Seat } from "./registry.ts";
-import { listedAsStored, markOf, roomState, sameAsStored, storedState, type Have, type Loaded, type Room, type RoomDoc, type Rooms, type StoredPage } from "./rooms.ts";
+import { changesOf, listedAsStored, markOf, roomState, sameAsStored, storedState, type Have, type Loaded, type Room, type RoomDoc, type Rooms, type StoredPage } from "./rooms.ts";
 
 /**
  * Pages opened over the socket (docs/design/m5-coediting.md, sections 1,
@@ -51,6 +51,13 @@ import { listedAsStored, markOf, roomState, sameAsStored, storedState, type Have
  * one a subscription holds, as a write of its JSON outside a store leaves,
  * ends that subscription with `busy`, so its tab opens the page again and
  * takes the document as it now is.
+ *
+ * A store that compacts a document (section 7, D-261222-149) sends each
+ * subscription holding its old history `reset` with the document built
+ * again, after the commit, and the new anchors of a body built again to each
+ * reader of the secrets. Its `rebase` is true only for a subscription that
+ * was sent every change the old document holds, so no tab writes its
+ * unsent changes over a change it never applied.
  */
 
 /** One open page of a socket. */
@@ -77,6 +84,14 @@ export type Subscription = {
   bodyState: boolean;
   /** The history of each document it holds, `body` or a secret's ID, which names its JSON with a state or without, null for one with none yet. */
   docs: Map<string, string | null>;
+  /**
+   * For each document it took from the room, the room document's count of changes (`changesOf()`) it was last brought
+   * up to: by its `opened`, the `update` that gave it the document, or a `reset`, and from the edit's wiring on by each
+   * relay it was sent. A compaction's `reset` rebases only where this is the old document's count. One that took a
+   * document from what is stored, as a reader before the room loaded, has none and takes no rebase, which a reader never
+   * needs.
+   */
+  sent: Map<string, number>;
   /** A digest of the facts last sent, so a document's change that changes them sends them, and one that does not sends nothing. */
   facts: string;
 };
@@ -514,10 +529,11 @@ export class LivePages {
     const anchored = body.state !== null;
     const given = secretsOf(room, this.#d.rooms.stored(s.campaign, page), this.#d.rooms.unwritten(s.campaign, page), access);
     const secrets: LiveSecretDoc[] = given.map((x) => ({ id: x.id, ...(anchored ? { anchor: x.anchor } : {}), ...docState(room, stored, x.id, have[x.id], writer) }));
-    const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: secrets.map((x) => x.id), anchors: new Map(), bodyState: anchored, docs: new Map(), facts: factsDigest(facts) };
+    const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: secrets.map((x) => x.id), anchors: new Map(), bodyState: anchored, docs: new Map(), sent: new Map(), facts: factsDigest(facts) };
     if (anchored) for (const x of given) sub.anchors.set(x.id, x.anchor);
     sub.docs.set("body", body.history);
     for (const x of secrets) sub.docs.set(x.id, x.history);
+    for (const doc of sub.docs.keys()) sent(sub, room, doc);
     s.pages.set(page, sub);
     s.mostPages = Math.max(s.mostPages, s.pages.size);
     const opened: OpenedMessage = { t: "opened", page, o, mode: sub.mode, m: ++s.modes, body, secrets, facts };
@@ -752,10 +768,12 @@ export class LivePages {
       sub.secrets = ids;
       for (const id of remove) {
         sub.docs.delete(id);
+        sub.sent.delete(id);
         sub.anchors.delete(id);
       }
       for (const x of add) {
         sub.docs.set(x.id, x.history);
+        sent(sub, room, x.id);
         if (x.anchor !== undefined) sub.anchors.set(x.id, x.anchor);
       }
       sub.facts = factsDigest(facts);
@@ -773,8 +791,44 @@ export class LivePages {
       const held = doc === "body" ? load.room.body : load.room.secrets.get(doc);
       if (!held) continue;
       sub.docs.set(doc, held.history);
+      sub.sent.set(doc, changesOf(held.ydoc));
       if (doc === "body") sub.bodyState = true;
       this.#send(s, { t: "reset", page: sub.page, doc, history: held.history, state: wholeState(states, held), rebase: false });
+    }
+  }
+
+  /**
+   * A store committed documents built again (section 7, D-261222-149), in its own task, before its `stored`: each
+   * subscription holding one under the history the room held before takes its `reset`, whose `rebase` is true only
+   * where it was sent every change that document holds, so a tab rebases its unsent changes only over a state it
+   * applied all of (D-261222-162). A body built again gives every secret a new anchor, which each subscription holding
+   * the body then takes for the secrets it reads, in an `update` with no facts, since no access changed. A subscription
+   * holding another history, as a write outside the room leaves until its recheck, takes nothing here.
+   */
+  compacted(room: Room, was: ReadonlyMap<string, { history: string; ydoc: Y.Doc }>): void {
+    const states = new Map<RoomDoc, string>();
+    for (const s of this.#d.socketsOf(room.campaign)) {
+      const sub = s.pages.get(room.page);
+      if (s.closing || sub === undefined) continue;
+      let anchors = false;
+      for (const [doc, old] of was) {
+        const held = doc === "body" ? room.body : room.secrets.get(doc);
+        if (held === undefined || sub.docs.get(doc) !== old.history) continue;
+        const rebase = sub.sent.get(doc) === changesOf(old.ydoc);
+        sub.docs.set(doc, held.history);
+        sub.sent.set(doc, changesOf(held.ydoc));
+        if (doc === "body") anchors = sub.bodyState = true;
+        this.#send(s, { t: "reset", page: room.page, doc, history: held.history, state: wholeState(states, held), rebase });
+      }
+      if (!anchors) continue;
+      const moved: Array<[string, string]> = [];
+      for (const id of sub.secrets) {
+        const secret = room.secrets.get(id);
+        const anchor = secret === undefined ? undefined : Buffer.from(secret.anchor).toString("base64");
+        if (anchor !== undefined && sub.anchors.get(id) !== anchor) moved.push([id, anchor]);
+      }
+      for (const [id, anchor] of moved) sub.anchors.set(id, anchor);
+      if (moved.length > 0) this.#send(s, { t: "update", page: room.page, secrets: { order: sub.secrets, anchors: Object.fromEntries(moved) } });
     }
   }
 
@@ -796,6 +850,13 @@ export class LivePages {
 /** A subscription that writes the page as its socket's own viewer, the one a `stored` or `unstored` reaches. */
 function writing(sub: Subscription): boolean {
   return sub.mode === "edit" && sub.preview === null;
+}
+
+/** Records the room's count of changes for a document the subscription just took from the room, and none otherwise. */
+function sent(sub: Subscription, room: Room | null, doc: string): void {
+  const held = room === null ? undefined : doc === "body" ? room.body : room.secrets.get(doc);
+  if (held !== undefined && sub.docs.get(doc) === held.history) sub.sent.set(doc, changesOf(held.ydoc));
+  else sub.sent.delete(doc);
 }
 
 /** Whether the subscription holds the room's document `doc` under the history the room holds it as. */

@@ -274,6 +274,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
       unstored: (room, doc, why) => pages.unstored(room, doc, why),
       lost: (room, docs) => pages.lost(room, docs),
       changed: (room, docs) => pages.changed(room, docs),
+      compacted: (room, was) => pages.compacted(room, was),
     },
   });
   const pages = new LivePages({

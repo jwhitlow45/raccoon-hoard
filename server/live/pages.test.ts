@@ -14,7 +14,8 @@ import { Executors, SYSTEM, WaitingInput } from "./executor.ts";
 import { LivePages, type AccessRead, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
 import { anchorsIn, buildDocument, indexIn } from "../pages/secrets.ts";
-import { Rooms, type Loaded, type Room, type StoreAsk, type StoreOutcome } from "./rooms.ts";
+import { structsOf } from "./compact.ts";
+import { changesOf, Rooms, type Loaded, type Room, type StoreAsk, type StoreOutcome } from "./rooms.ts";
 
 /**
  * The access table's own counts, bounds and orders
@@ -80,7 +81,7 @@ function socket(account = "a", tab: string | null = null): PageSocket & { ws: Fa
 
 /** A subscription the socket holds, as one that joined. */
 function held(s: PageSocket, page: string): void {
-  s.pages.set(page, { page, o: 0, preview: null, mode: "read", why: "role", secrets: [], anchors: new Map(), bodyState: false, docs: new Map([["body", null]]), facts: "" });
+  s.pages.set(page, { page, o: 0, preview: null, mode: "read", why: "role", secrets: [], anchors: new Map(), bodyState: false, docs: new Map([["body", null]]), sent: new Map(), facts: "" });
 }
 
 /**
@@ -504,6 +505,7 @@ describe("a room's unload and its page's subscriptions", () => {
         unstored: (room, doc, why) => pages!.unstored(room, doc, why),
         lost: (room, docs) => pages!.lost(room, docs),
         changed: (room, docs) => pages!.changed(room, docs),
+        compacted: (room, was) => pages!.compacted(room, was),
       },
       quietMs: 1,
       firstMs: 1,
@@ -532,7 +534,7 @@ describe("a room's unload and its page's subscriptions", () => {
     /** A socket of `account`, in `tab`, holding the page with `docs`, in edit mode or read. */
     const holder = (account: string, docs: Record<string, string | null>, mode: "edit" | "read" = "read", tab: string | null = null) => {
       const s = socket(account, tab);
-      s.pages.set("p1", { page: "p1", o: 7, preview: null, mode, why: mode === "edit" ? null : "role", secrets: "s1" in docs ? ["s1"] : [], anchors: new Map(), bodyState: true, docs: new Map(Object.entries(docs)), facts: "" });
+      s.pages.set("p1", { page: "p1", o: 7, preview: null, mode, why: mode === "edit" ? null : "role", secrets: "s1" in docs ? ["s1"] : [], anchors: new Map(), bodyState: true, docs: new Map(Object.entries(docs)), sent: new Map(), facts: "" });
       sockets.push(s);
       return s;
     };
@@ -545,7 +547,7 @@ describe("a room's unload and its page's subscriptions", () => {
       assert.ok(rooms.accepted(room, { account, tab, n, at: "2026-12-26 10:00:00+00", docs: new Map(docs.map((doc) => [doc, { urgent }])) }));
     const busy = (s: ReturnType<typeof socket>) => s.ws.sent.some((m) => m.t === "closed" && m.why === "busy" && m.retry === BUSY_RETRY_S);
     const line = (msg: string) => lines.filter(([m]) => m === msg).map(([, fields]) => fields);
-    return { rooms, pages, lines, line, holder, loaded, edit, busy, loads: () => loads };
+    return { rooms, pages, lines, line, holder, loaded, edit, busy, loads: () => loads, sockets };
   }
 
   /** The anchor each load of the harness gives s1, at the body's start, so a writer's read places it where the room does. */
@@ -844,6 +846,71 @@ describe("a room's unload and its page's subscriptions", () => {
       assert.deepEqual(opener.ws.sent.at(-1), word);
       await t.rooms.stop();
     });
+  });
+
+  test("sends each holder of a document built again its reset after the store, with rebase only where it was sent every change the document held, the body's new anchors to each reader of a secret, and the writers' stored after it (D-261222-149, D-261222-162)", async () => {
+    const t = unloading({
+      access: () => writes(H1),
+      store: (ask) => ({ stored: 2, svs: new Map([...ask.docs].map((doc) => [doc, Y.encodeStateVector(ask.compacted?.docs.get(doc)?.ydoc ?? ask.room.body.ydoc)])) }),
+    });
+    const room = await t.loaded();
+    // The tab that types, the tab refused read-only with a letter on its way, a Player on the body, and a tab holding
+    // the body under a history a write outside the room gave it, whose recheck has not run yet.
+    const typing = t.holder("dm", { body: "h1", s1: "h-s1" }, "edit", "t1");
+    const refused = t.holder("dm2", { body: "h1", s1: "h-s1" }, "read", "t0");
+    const player = t.holder("p", { body: "h1" });
+    const other = t.holder("x", { body: "h0" });
+    for (const s of [typing, refused, player]) for (const doc of s.pages.get("p1")!.docs.keys()) s.pages.get("p1")!.sent.set(doc, changesOf(doc === "body" ? room.body.ydoc : room.secrets.get(doc)!.ydoc));
+    const build = t.rooms.counted(room, "body")!.build;
+    // The typing tab's edits, past the body's bound: each relayed to it, as the edit's wiring sends, and to no one else.
+    const old = room.body.ydoc;
+    const typist = new Y.Doc();
+    Y.applyUpdate(typist, Y.encodeStateAsUpdate(old));
+    const words = (typist.getXmlFragment("prosemirror").get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    for (let i = 0; structsOf(old) <= 2 * build + 128; i++) {
+      typist.clientID = 100 + (i % 2);
+      words.insert(i % 3, "a");
+      words.delete(i % 3, 1);
+      Y.applyUpdate(old, Y.encodeStateAsUpdate(typist, Y.encodeStateVector(old)));
+    }
+    typist.destroy();
+    typing.pages.get("p1")!.sent.set("body", changesOf(old));
+    // After the body's only block, so its anchor names a block of the old history: one at the start names none.
+    room.secrets.get("s1")!.anchor = anchorsIn(old, [{ id: "s1", at: 1 }]).get("s1")!;
+    const oldAnchor = Buffer.from(room.secrets.get("s1")!.anchor).toString("base64");
+    for (const s of [typing, refused]) s.pages.get("p1")!.anchors.set("s1", oldAnchor);
+    const until = async (done: () => boolean) => {
+      const end = Date.now() + 1_000;
+      while (!done()) {
+        if (Date.now() > end) throw new Error("not in a second");
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    };
+    // A tab that opens now takes the room's state whole, every change so far in it.
+    const opener = socket("dm3", "t3");
+    t.sockets.push(opener);
+    t.pages.open(opener, "p1", null, 9, 10);
+    await until(() => opener.ws.sent.some((m) => m.t === "opened"));
+    opener.ws.sent.length = 0;
+    t.edit(room, ["body"]);
+    await until(() => typing.ws.sent.some((m) => m.t === "stored"));
+    assert.notEqual(room.body.history, "h1");
+    const reset = (rebase: boolean) => ({ t: "reset", page: "p1", doc: "body", history: room.body.history, state: Buffer.from(Y.encodeStateAsUpdate(room.body.ydoc)).toString("base64"), rebase });
+    const anchor = Buffer.from(room.secrets.get("s1")!.anchor).toString("base64");
+    assert.notEqual(anchor, oldAnchor);
+    const anchors = { t: "update", page: "p1", secrets: { order: ["s1"], anchors: { s1: anchor } } };
+    assert.deepEqual(typing.ws.sent.slice(0, 2), [reset(true), anchors], "the tab sent every change rebases over the reset, then takes the anchors");
+    assert.deepEqual(typing.ws.sent[2]?.t, "stored", "and hears the store after it");
+    assert.deepEqual(refused.ws.sent, [reset(false), anchors], "a tab that missed a change takes the state whole");
+    assert.deepEqual(player.ws.sent, [reset(false)], "a reader of no secret takes no anchors");
+    assert.deepEqual(other.ws.sent, [], "a subscription of another history takes nothing");
+    assert.deepEqual(opener.ws.sent.slice(0, 2), [reset(true), anchors], "a tab that opened after the changes rebases");
+    for (const s of [typing, refused, player, opener]) {
+      const sub = s.pages.get("p1")!;
+      assert.equal(sub.docs.get("body"), room.body.history);
+      assert.equal(sub.sent.get("body"), changesOf(room.body.ydoc));
+    }
+    await t.rooms.stop();
   });
 });
 

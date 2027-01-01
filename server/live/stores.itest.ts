@@ -413,6 +413,7 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
           told.push(["changed", [...docs]]);
           await rooms.open(room.campaign, room.loader, room.page);
         },
+        compacted: (_room, was) => told.push(["compacted", [...was.keys()]]),
       },
       retryMs: opts.retryMs ?? 50,
     });

@@ -69,6 +69,25 @@ import { SYSTEM, type Executors } from "./executor.ts";
 /** A room's document: its decoded state, its history and the state vector of what is stored. */
 export type RoomDoc = { ydoc: Y.Doc; history: string; storedSv: Uint8Array };
 
+/** Each room document's count of the transactions that changed it, from the first look at it on. */
+const CHANGES = new WeakMap<Y.Doc, { n: number }>();
+
+/**
+ * How many transactions changed `ydoc` since its count began, whatever wrote them: an edit's take, a store's
+ * corrections, a test. The count begins at the first look, so whoever reads it first reads 0 and every later change
+ * counts. A subscription keeps the count it was last brought up to (server/live/pages.ts), so a compaction's `reset`
+ * knows whether it was sent every change the document holds.
+ */
+export function changesOf(ydoc: Y.Doc): number {
+  let counted = CHANGES.get(ydoc);
+  if (counted === undefined) {
+    const fresh = { n: 0 };
+    ydoc.on("update", () => fresh.n++);
+    CHANGES.set(ydoc, (counted = fresh));
+  }
+  return counted.n;
+}
+
 /** A secret's document, with its anchor into the body and its place among the secrets at the anchor's index, as the room holds them. */
 export type RoomSecret = RoomDoc & { anchor: Uint8Array; place: number };
 
@@ -279,7 +298,7 @@ export type RoomTold = {
    * A store committed documents built again, which the room now holds under their new histories: each with the history
    * and the document the room held before, in the store's own task, before its `stored`.
    */
-  compacted?(room: Room, was: ReadonlyMap<string, { history: string; ydoc: Y.Doc }>): void;
+  compacted(room: Room, was: ReadonlyMap<string, { history: string; ydoc: Y.Doc }>): void;
 };
 
 /**
@@ -1266,7 +1285,7 @@ export class Rooms {
         }
       }
       this.#wrote(held, written.keys(), [], tried.places);
-      if (was.size > 0) this.#d.told?.compacted?.(held.room, was);
+      if (was.size > 0) this.#d.told?.compacted(held.room, was);
       // The marks are read after the store, so they name only edits it took, because the store runs as a task on the
       // campaign's executor and no edit was accepted between its start and here. Marks read anywhere else would name
       // edits the store never took.

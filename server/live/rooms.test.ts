@@ -222,6 +222,7 @@ describe("a room's stores", () => {
         told.push(["changed", [...docs]]);
         await opts.changed?.();
       },
+      compacted: (_room, was) => told.push(["compacted", [...was.keys()]]),
     };
     const executors = new Executors();
     const r = new Rooms({
