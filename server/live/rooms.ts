@@ -72,11 +72,12 @@ import { heldStructs } from "./scratch.ts";
 
 /**
  * A room's document: its decoded state, its history, the state vector of what is stored, its history's count toward
- * its compaction bound, which a load gives and `countFor()` reads from the document where none was given, and whether
+ * its compaction bound, which a load gives and `countFor()` reads from the document where none was given, whether
  * the room built it from its JSON, at the load or a compaction, which a scratch applies with no clock while the count
- * has taken no change since (D-261225-38).
+ * has taken no change since (D-261225-38), and its `secret_rev`, the revision of the store whose secret action last
+ * took blocks from it, which a copy's edit is checked against (D-261222-159).
  */
-export type RoomDoc = { ydoc: Y.Doc; history: string; storedSv: Uint8Array; count?: HistoryCount; built?: boolean };
+export type RoomDoc = { ydoc: Y.Doc; history: string; storedSv: Uint8Array; count?: HistoryCount; built?: boolean; secretRev?: number };
 
 /**
  * A room document's count (server/live/compact.ts), read from the document where it has none yet: a secret an edit
@@ -1730,6 +1731,13 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
         await lockCampaignShared(tx, campaign);
         const stored = await projectDocuments(tx, campaign, page, { json: true, secrets: null, lock: true });
         if (stored === null) return { refused: "gone" } as const;
+        // Each document's `secret_rev`, the body's under a null ID: a read of the revision alone, no column of a
+        // page's or a secret's content.
+        const revs = await tx.query<{ id: string | null; rev: number }>(
+          "select null::text as id, p.secret_rev as rev from pages p where p.campaign_id = $1 and p.id = $2 union all select s.id::text, s.secret_rev from page_secrets s where s.campaign_id = $1 and s.page_id = $2",
+          [campaign, page],
+        );
+        const secretRevs = new Map(revs.rows.map((r) => [r.id ?? "body", r.rev]));
         const taken: Array<[string, Taken]> = [];
         try {
           taken.push(["body", take("body", stored.body, draw, applyMs)]);
@@ -1777,7 +1785,7 @@ export function loadRoom(pool: pg.Pool, log: RoomLog, now: () => number = Date.n
         if (wrote) await tx.query("update pages set text_bytes = hoard_page_bytes(id) where campaign_id = $1 and id = $2", [campaign, page]);
         const gone = await tx.query<{ id: string }>("select d.id::text as id from page_deleted_secrets d where d.campaign_id = $1 and d.page_id = $2", [campaign, page]);
         const deleted = new Set(gone.rows.map((r) => r.id).filter((id) => !stored.secrets.has(id)));
-        const takenDoc = (doc: string, t: Taken): RoomDoc => ({ ydoc: t.ydoc, history: t.history, storedSv: Y.encodeStateVector(t.ydoc), count: countHistory(t.ydoc, counts.get(doc)!), built: t.built });
+        const takenDoc = (doc: string, t: Taken): RoomDoc => ({ ydoc: t.ydoc, history: t.history, storedSv: Y.encodeStateVector(t.ydoc), count: countHistory(t.ydoc, counts.get(doc)!), built: t.built, secretRev: secretRevs.get(doc) ?? 0 });
         const secretOf = (id: string, t: Taken): RoomSecret => {
           const s = stored.secrets.get(id)!;
           return { ...takenDoc(id, t), anchor: built.get(id) ?? new Uint8Array(s.anchor), place: s.place };
