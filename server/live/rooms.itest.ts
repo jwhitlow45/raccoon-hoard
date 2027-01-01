@@ -13,7 +13,7 @@ import { PAGE_SESSION_HEADER } from "#shared/pages.ts";
 import { buildApp } from "../app.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
 import { liveConfig, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
-import { clientsOf, contentOf, decoded, recordedDraw } from "../fixtures/liveStates.ts";
+import { clientsOf, contentOf, decoded, grow, recordedDraw } from "../fixtures/liveStates.ts";
 import { freshIp, insertPage, insertSecret, insertTrueValue, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
@@ -23,7 +23,6 @@ import { SYSTEM } from "./executor.ts";
 import { liveOf } from "./socket.ts";
 import { drawClient, loadRoom, type RoomDoc, type RoomLog, type StoreFirst } from "./rooms.ts";
 import { boundedApply, ConflictsPastBound } from "./conflicts.ts";
-import { heldStructs } from "./scratch.ts";
 
 /**
  * Rooms that load and serve (docs/design/m5-coediting.md, sections 1, 5.3
@@ -1654,16 +1653,7 @@ test("builds a document past its bound again under a client the rooms drew (D-26
   const { rows } = await owner.query<{ at: string }>("select clock_timestamp()::text as at");
   // Two other clients taking turns, as edits leave the body, past its bound.
   const ran = await live.executors.run(w.campaign, SYSTEM, 0, async () => {
-    const other = new Y.Doc();
-    Y.applyUpdate(other, Y.encodeStateAsUpdate(room.body.ydoc));
-    const words = (other.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
-    for (let i = 0; heldStructs(room.body.ydoc) <= 2 * build + 128; i++) {
-      other.clientID = 100 + (i % 2);
-      words.insert(i % 3, "a");
-      words.delete(i % 3, 1);
-      Y.applyUpdate(room.body.ydoc, Y.encodeStateAsUpdate(other, Y.encodeStateVector(room.body.ydoc)));
-    }
-    other.destroy();
+    grow(room.body.ydoc, 2 * build + 128);
     return live.rooms.accepted(room, { account: w.dm.account, tab: dm.tab!, n: 1, at: rows[0]!.at, docs: new Map([["body", { urgent: false }]]) });
   });
   assert.deepEqual(ran, { value: true });

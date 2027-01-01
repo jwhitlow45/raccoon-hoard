@@ -10,6 +10,7 @@ import { seedCampaign } from "../campaigns/fixtures.ts";
 import { PoolBusy } from "../db.ts";
 import { FreeDisk } from "../disk.ts";
 import { until } from "../fixtures/live.ts";
+import { grow } from "../fixtures/liveStates.ts";
 import { insertAccount, insertImage, insertPage, insertSecret, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import type { PageDeps } from "../pages/pages.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
@@ -2020,19 +2021,6 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
 describe("the store of a document past its own bound (D-261222-149, D-261225-53)", () => {
   const silent: RoomLog = { warn: () => undefined, error: () => undefined };
 
-  /** Structs written into `ydoc` by two other clients taking turns, as edits leave it, until it holds more than `to`. */
-  function grow(ydoc: Y.Doc, to: number): void {
-    const other = new Y.Doc();
-    Y.applyUpdate(other, Y.encodeStateAsUpdate(ydoc));
-    const words = (fragmentOf(other).get(0) as Y.XmlElement).get(0) as Y.XmlText;
-    for (let i = 0; heldStructs(ydoc) <= to; i++) {
-      other.clientID = 100 + (i % 2);
-      words.insert(i % 3, "a");
-      words.delete(i % 3, 1);
-      Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(other, Y.encodeStateVector(ydoc)));
-    }
-    other.destroy();
-  }
 
   function roomsOf(told: unknown[], pages: PageDeps = pageDeps(freeDisk), retryMs = 5_000): Rooms {
     return new Rooms({

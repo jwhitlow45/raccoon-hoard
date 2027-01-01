@@ -2,6 +2,7 @@ import * as Y from "yjs";
 import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { DRAWN_CLIENT_MIN, drawClient } from "../live/rooms.ts";
+import { heldStructs } from "../live/scratch.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
 
 /**
@@ -261,4 +262,21 @@ export function recordedDraw(): { draw: () => number; drawn: ReadonlySet<number>
     },
     drawn,
   };
+}
+
+/**
+ * Writes structs into `ydoc` until it holds more than `to`: two other clients taking turns, each inserting a letter in
+ * its first text and deleting it, as edits no store took yet leave a history, while its JSON stays as it was.
+ */
+export function grow(ydoc: Y.Doc, to: number): void {
+  const other = new Y.Doc();
+  Y.applyUpdate(other, Y.encodeStateAsUpdate(ydoc));
+  const text = (other.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+  for (let i = 0; heldStructs(ydoc) <= to; i++) {
+    other.clientID = 100 + (i % 2);
+    text.insert(i % 3, "a");
+    text.delete(i % 3, 1);
+    Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(other, Y.encodeStateVector(ydoc)));
+  }
+  other.destroy();
 }

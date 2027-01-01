@@ -6,6 +6,7 @@ import type { StoredDocument } from "../pages/project.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, indexIn } from "../pages/secrets.ts";
 import { CommitOutcomeUnknown } from "../auth/tx.ts";
 import { PoolBusy } from "../db.ts";
+import { grow } from "../fixtures/liveStates.ts";
 import { countHistory, jsonBytesOf, pastBound } from "./compact.ts";
 import { ApplyPastClock } from "./conflicts.ts";
 import { Executors, SYSTEM } from "./executor.ts";
@@ -1494,19 +1495,6 @@ describe("a room's count toward compaction (D-261222-149, D-261222-40)", () => {
 describe("a room's store of a document past its own bound (D-261222-149, D-261225-53)", () => {
   const TWO: BodyJson = { type: "doc", content: [0, 1].map((i) => ({ type: "paragraph", content: [{ type: "text", text: `Line ${i} of the harbor log` }] })) };
 
-  /** Structs written into `ydoc` by two other clients taking turns, as edits no store took yet leave it, until it holds more than `to`. */
-  function grow(ydoc: Y.Doc, to: number): void {
-    const other = new Y.Doc();
-    Y.applyUpdate(other, Y.encodeStateAsUpdate(ydoc));
-    const text = (other.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
-    for (let i = 0; heldStructs(ydoc) <= to; i++) {
-      other.clientID = 100 + (i % 2);
-      text.insert(i % 3, "a");
-      text.delete(i % 3, 1);
-      Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(other, Y.encodeStateVector(ydoc)));
-    }
-    other.destroy();
-  }
 
   const jsonOf = (ydoc: Y.Doc) => ydoc.getXmlFragment(BODY_FRAGMENT).toJSON();
 
@@ -1663,19 +1651,6 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
 });
 
 describe("an edit to a document past twice its bound while its store is refused for room (D-261225-53)", () => {
-  /** Structs written into `ydoc` by two other clients taking turns, until it holds more than `to`. */
-  function grow(ydoc: Y.Doc, to: number): void {
-    const other = new Y.Doc();
-    Y.applyUpdate(other, Y.encodeStateAsUpdate(ydoc));
-    const text = (other.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
-    for (let i = 0; heldStructs(ydoc) <= to; i++) {
-      other.clientID = 100 + (i % 2);
-      text.insert(i % 3, "a");
-      text.delete(i % 3, 1);
-      Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(other, Y.encodeStateVector(ydoc)));
-    }
-    other.destroy();
-  }
 
   test("is refused with the store's reason, and no edit is while the document is past its bound only once, while its store was refused for something else or not at all, or once a store stood", async () => {
     const outcomes: Array<(ask: StoreAsk) => StoreOutcome> = [
