@@ -1,11 +1,12 @@
 import { Extension } from "@tiptap/core";
 import { isHistoryTransaction } from "@tiptap/pm/history";
 import { Fragment, Slice, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model";
-import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Selection, type Transaction } from "@tiptap/pm/state";
+import { NodeSelection, Plugin, PluginKey, Selection, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { Mapping, ReplaceAroundStep } from "@tiptap/pm/transform";
 import { SECRETS_MAX } from "#shared/editor/check.ts";
 import { EDITOR_WORDS } from "../lib/editorWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
+import { MAKES_PLACE } from "./composing.ts";
 import { isEmptyLine } from "./content.ts";
 import { renewSharedHandles, type HandleTargets, type Renewed } from "./sharedHandles.ts";
 import { ofRefusedWord } from "./typeOver.ts";
@@ -26,10 +27,11 @@ import { ofRefusedWord } from "./typeOver.ts";
  * that leaves one link handle in two secrets goes, and the later secrets'
  * copies take handles of their own (client/editor/sharedHandles.ts).
  *
- * Nor does a step happen that takes text away over a secret's edge, as a
- * deletion from a line before a secret into one in it (D-261225-55). What
- * is left of both lines would be one line, so words of the secret would
- * stand in the page's own text, or the page's in the secret.
+ * Nor does a step happen that takes text over a secret's edge or away from
+ * both sides of one, as a deletion from a line before a secret into one in
+ * it (D-261225-55). What is left of both lines would be one line, so words
+ * of the secret would stand in the page's own text, or the page's in the
+ * secret.
  *
  * None of these steps goes into the undo history. An undo of **Add a
  * secret** or **Make secret** would take a secret away, and an undo of
@@ -88,11 +90,31 @@ export const edgeBetween = (doc: ProseMirrorNode, one: number, other: number): b
 /** Whether what is selected starts on one side of a secret's edge and ends on the other. */
 export const isAcross = (doc: ProseMirrorNode, { from, to }: Selection): boolean => edgeBetween(doc, from, to);
 
-/** Whether a step takes something away over a secret's edge: what goes starts on one side of it and ends on the other. */
+/** The sides the texts, pictures and other leaves of a range stand on: each secret, and null for the page's own text. */
+function sidesIn(doc: ProseMirrorNode, from: number, to: number): Set<string | null> {
+  const sides = new Set<string | null>();
+  doc.nodesBetween(from, to, (node, pos) => void (node.isLeaf && sides.add(secretAt(doc, pos))));
+  return sides;
+}
+
+/**
+ * Whether a step takes anything over a secret's edge: what follows a range
+ * it changed stands on another side than before, or text of both sides is
+ * in what it took. The range's ends alone don't say it, since ProseMirror
+ * often takes a secret's own first or last token along and puts it back.
+ * Nor is a range that only puts something in above suspicion, as what it
+ * puts in can end a secret before the text that follows.
+ */
 function crossesEdge(tr: Transaction): boolean {
   return tr.steps.some((step, i) => {
+    const [old, now] = [tr.docs[i]!, tr.docs[i + 1] ?? tr.doc];
     let crosses = false;
-    step.getMap().forEach((from, to) => (crosses ||= edgeBetween(tr.docs[i]!, from, to)));
+    step.getMap().forEach((from, to, _start, end) => {
+      const [was, is] = [secretAt(old, to), secretAt(now, end)];
+      // **Make secret** takes the page's own text into a secret that was not there.
+      const made = was === null && is !== null && !secretsIn(old).includes(is);
+      crosses ||= (was !== is && !made) || (edgeBetween(old, from, to) && sidesIn(old, from, to).size > 1);
+    });
     return crosses;
   });
 }
@@ -233,6 +255,24 @@ export class DeletedLinks<T> {
   }
 }
 
+/**
+ * The cursor back in a secret where all that was selected in it went.
+ * ProseMirror looks for its next place behind what went, and once all of a
+ * list at a secret's end went, that is the page's own next line, where the
+ * person's next letter would be public. Null where it stands right, and
+ * for a drop and an undo, whose selection goes where the text goes.
+ */
+function cursorBack(transactions: readonly Transaction[], before: EditorState, after: EditorState): Selection | null {
+  const { from, to, empty } = before.selection;
+  const secret = secretAt(before.doc, from);
+  const mapping = new Mapping(transactions.flatMap((tr) => tr.mapping.maps));
+  if (secret === null || empty || !mapping.mapResult(to).deletedBefore) return null;
+  if (!secretsIn(after.doc).includes(secret) || secretAt(after.doc, after.selection.from) === secret) return null;
+  if (transactions.some((tr) => tr.getMeta("uiEvent") === "drop" || isHistoryTransaction(tr))) return null;
+  const place = Selection.near(after.doc.resolve(mapping.map(from, -1)), 1);
+  return secretAt(after.doc, place.from) === secret ? place : null;
+}
+
 /** What happens beside the rule for secrets. */
 export type SecretHooks = {
   /** A step did not happen, as typing over a selection that holds a secret, for the reason `words` says. */
@@ -283,7 +323,8 @@ export function secretRulesPlugin(hooks: SecretHooks = {}): Plugin {
   return new Plugin({
     key: new PluginKey("hoardSecrets"),
     filterTransaction: (tr, state) => {
-      const why = refusal(tr);
+      // A word is composed where a letter could be typed, and not where the selection alone could go.
+      const why = refusal(tr) ?? (tr.getMeta(MAKES_PLACE) === true ? refusal(state.tr.insertText("x")) : null);
       if (why === null) return true;
       const words = REFUSED_WORDS[why];
       if (words !== null && tr.getMeta(CHECKING) !== true && !ofRefusedWord(tr, state)) hooks.refused?.(words);
@@ -298,6 +339,8 @@ export function secretRulesPlugin(hooks: SecretHooks = {}): Plugin {
         const renewed = renewSharedHandles(tr, hooks.targets);
         if (renewed.length > 0 && !transactions.some((t) => t.getMeta(CHECKING) === true)) hooks.renewed?.(renewed);
       }
+      const back = tr.docChanged ? null : cursorBack(transactions, before, after);
+      if (back !== null) return tr.setSelection(back);
       return tr.docChanged ? tr : null;
     },
   });

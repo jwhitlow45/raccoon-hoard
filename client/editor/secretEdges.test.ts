@@ -4,6 +4,7 @@ import { Editor } from "@tiptap/core";
 import { baseKeymap, splitBlock } from "@tiptap/pm/commands";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@tiptap/pm/model";
 import { GapCursor } from "@tiptap/pm/gapcursor";
+import { undo } from "@tiptap/pm/history";
 import { type Command, EditorState, NodeSelection, type Plugin, type Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { editorExtensions } from "#shared/editor/extensions.ts";
@@ -12,7 +13,7 @@ import { EDITOR_WORDS } from "../lib/editorWords.ts";
 import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { HoardEditor, pastePlugin, TypedInLink } from "./plugins.ts";
 import { SecretEdgeKeys } from "./secretEdges.ts";
-import { deleteSecret, makeSecret, SecretRules } from "./secrets.ts";
+import { addSecret, deleteSecret, makeSecret, SecretRules, secretsIn } from "./secrets.ts";
 
 /*
  * What takes text away over a secret's edge (docs/design/m4-audiences.md,
@@ -43,12 +44,18 @@ const words = (word: string): Range => ({ from: at(word), to: at(word) + word.le
 
 const named = (plugins: readonly Plugin[], name: string): Plugin => plugins.find((plugin) => (plugin as unknown as { key: string }).key.startsWith(name))!;
 
-/** The page in a state with every rule of the editor, where `from` to `to` is selected, and what the rules said. */
-function selecting({ from, to }: Range) {
+/** The place after some letters of a text in a page. */
+function placeIn(doc: ProseMirrorNode, text: string, letters: number): number {
+  let found = -1;
+  doc.descendants((node, pos) => void (node.text === text && (found = pos + letters)));
+  return found;
+}
+
+/** A page in a state with every rule of the editor, where `from` to `to` is selected, and what the rules said. */
+function selecting({ from, to }: Range, doc: ProseMirrorNode = page) {
   const said: string[] = [];
   const say = (line: string | null) => void (line !== null && said.push(line));
   const { plugins } = new Editor({ element: null, content: page.toJSON() as object, extensions: [...editorExtensions, HoardEditor.configure({ onNote: say }), SecretRules.configure({ refused: say }), TypedInLink] }).extensionManager;
-  const doc = editorSchema.nodeFromJSON(page.toJSON());
   const on = {
     said,
     state: EditorState.create({ doc, selection: TextSelection.create(doc, from, to), plugins }),
@@ -167,6 +174,96 @@ test("what takes text away within the page or within a secret goes on, and so do
     assert.notEqual(on.state.doc.toString(), page.toString(), what);
     assert.deepEqual(on.said, [], what);
   }
+});
+
+test("an edit wholly inside one secret goes on, whatever blocks ProseMirror takes apart for it", () => {
+  const item = (...content: object[]) => ({ type: "listItem", content });
+  const list = (...items: object[]) => ({ type: "bulletList", content: items });
+  const quote = (...content: object[]) => ({ type: "blockquote", content });
+  const rows: Array<[what: string, content: object[], from: [string, number], to: [string, number], left: string]> = [
+    ["its first line, by Shift+Down from its start", [p("Vault"), p("Coin"), p("Key")], ["Vault", 0], ["Coin", 0], "Coin|Key"],
+    ["a list and the line after it", [list(item(p("Vault")), item(p("Coin"))), p("Key")], ["Vault", 0], ["Key", 3], ""],
+    ["from a list's item into the line after it", [list(item(p("Vault")), item(p("Coin"))), p("Key")], ["Vault", 2], ["Key", 2], "Vay"],
+    ["from a quote into the line after it", [quote(p("Vault")), p("Key")], ["Vault", 2], ["Key", 2], "Vay"],
+    ["a line and the list after it", [p("Key"), list(item(p("Vault")), item(p("Coin")))], ["Key", 0], ["Coin", 4], ""],
+    ["a list with a list in it", [list(item(p("Vault")), item(p("Coin"), list(item(p("Key")))))], ["Vault", 0], ["Key", 3], ""],
+  ];
+  for (const [what, content, from, to, left] of rows) {
+    const doc = editorSchema.nodeFromJSON({ type: "doc", content: [p("Harbor"), secret(A, ...content), p("Well")] });
+    const range = { from: placeIn(doc, ...from), to: placeIn(doc, ...to) };
+    for (const [how, take] of Object.entries(TAKES)) {
+      if (how === "a change of two steps") continue;
+      const on = selecting(range, doc);
+      take(on);
+      const now = on.state.doc;
+      // **Enter** over all of a secret that is a list leaves the new line after the secret, as it does after any list.
+      const own = now.children.flatMap((node) => (node.type.name === "secret" || node.textContent === "" ? [] : [node.textContent]));
+      assert.deepEqual([now.eq(doc), own, secretsIn(now), on.said], [false, ["Harbor", "Well"], [A], []], `${how}, ${what}`);
+      if (how === "a delete key") assert.equal(now.child(1).textBetween(0, now.child(1).content.size, "|").replace(/^\|+|\|+$/g, ""), left, what);
+    }
+  }
+});
+
+test("what is typed after all of a secret's list went stays in the secret", () => {
+  const list = { type: "bulletList", content: [{ type: "listItem", content: [p("Vault")] }, { type: "listItem", content: [p("Coin")] }] };
+  const doc = editorSchema.nodeFromJSON({ type: "doc", content: [p("Harbor"), secret(A, list), p("Well")] });
+  for (const how of ["a delete key", "a cut", "Enter"]) {
+    const on = selecting({ from: placeIn(doc, "Vault", 0), to: placeIn(doc, "Coin", 4) }, doc);
+    TAKES[how]!(on);
+    on.dispatch(on.state.tr.insertText("New"));
+    const secretText = on.state.doc.children.find((node) => node.type.name === "secret")!.textContent;
+    assert.deepEqual([secretText, on.state.doc.lastChild!.textContent], ["New", "Well"], how);
+  }
+  // Whatever takes nothing selected away leaves the cursor where it puts it, as **Add a secret** and **Add text** do.
+  for (const { from, to } of [{ from: at("Vault") + 2, to: at("Vault") + 2 }, words("Vault")]) {
+    const added = selecting({ from, to });
+    added.dispatch(addSecret(added.state, 3, "c0000000-0000-4000-8000-000000000009")!);
+    added.dispatch(added.state.tr.insertText("New"));
+    assert.equal(added.state.doc.child(3).textContent, "New");
+    const under = selecting({ from, to });
+    const line = under.state.tr.insert(page.content.size, editorSchema.nodes.paragraph!.create());
+    under.dispatch(line.setSelection(TextSelection.atEnd(line.doc)).insertText("New"));
+    assert.deepEqual([under.state.doc.lastChild!.textContent, under.state.selection.to], ["New", under.state.doc.content.size - 1]);
+  }
+  // So does `/secret`, which takes what was typed of it away.
+  const slash = selecting({ from: at("Vault") + 5, to: at("Vault") + 5 });
+  slash.dispatch(addSecret(slash.state, 3, "c0000000-0000-4000-8000-000000000009")!.delete(at("Vault") + 3, at("Vault") + 5));
+  slash.dispatch(slash.state.tr.insertText("New"));
+  assert.deepEqual([slash.state.doc.child(2).textContent, slash.state.doc.child(3).textContent], ["VauCoin", "New"]);
+  // An undo goes to what it undid, as to words in the page that were dragged into the secret.
+  const dropped = selecting(words("Ferry"));
+  const drag = dropped.state.tr.deleteSelection().insertText("Ferry", at("Vault"));
+  dropped.dispatch(drag.setSelection(TextSelection.create(drag.doc, at("Vault"), at("Vault") + 5)).setMeta("uiEvent", "drop"));
+  dropped.run(undo);
+  assert.deepEqual([dropped.state.doc.toString(), dropped.state.selection.from], [page.toString(), at("Ferry")]);
+  // A drop's selection goes where the text goes.
+  const on = selecting({ from: placeIn(doc, "Vault", 0), to: placeIn(doc, "Coin", 4) }, doc);
+  const { tr } = on.state;
+  tr.deleteSelection();
+  const end = tr.doc.content.size;
+  tr.insert(end, editorSchema.nodeFromJSON(p("Moved")));
+  on.dispatch(tr.setSelection(TextSelection.create(tr.doc, end + 1, end + 6)).setMeta("uiEvent", "drop"));
+  assert.equal(on.state.selection.from, end + 1);
+});
+
+test("a whole line of the page goes that is selected up to a secret's first place, and a letter over it doesn't", () => {
+  const range = { from: at("Town"), to: at("Ring") };
+  const on = selecting(range);
+  TAKES["a delete key"]!(on);
+  assert.deepEqual(on.state.doc.children.map((node) => node.textContent), ["Harbor", "Mill", "VaultCoin", "Key", "Ferry", "Ring", "Well"]);
+  assert.deepEqual(on.said, []);
+  for (const how of ["a letter", "a paste", "a composed word"]) {
+    const over = selecting(range);
+    TAKES[how]!(over);
+    assert.deepEqual([over.state.doc.toString(), over.said], [page.toString(), [SECRET_WORDS.acrossEdge]], how);
+  }
+});
+
+test("a selection from the end of a secret through the empty line after it stays refused", () => {
+  const doc = editorSchema.nodeFromJSON({ type: "doc", content: [p("Harbor"), secret(A, p("Vault")), { type: "paragraph" }] });
+  const on = selecting({ from: placeIn(doc, "Vault", 1), to: doc.content.size - 1 }, doc);
+  TAKES["a delete key"]!(on);
+  assert.deepEqual([on.state.doc.toString(), on.said], [doc.toString(), [SECRET_WORDS.acrossEdge]]);
 });
 
 test("over a whole secret the editor still says that a secret stays", () => {
