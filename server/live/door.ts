@@ -5,7 +5,8 @@ import { editorSchema } from "#shared/editor/schema.ts";
 import type { RefusedMessage } from "#shared/live/messages.ts";
 import { secretAction, type DeleteSet, type SecretAction } from "#shared/live/secretAction.ts";
 import { BODY_FRAGMENT, indexIn } from "../pages/secrets.ts";
-import { checkPart, checkWhole, convertPart, editCount, measureWhole, weighPart, type EditCount, type Measured, type PartFacts } from "./bounds.ts";
+import { checkPart, checkWhole, convertPart, editCount, measureWhole, weighPart, type EditCount, type PartFacts } from "./bounds.ts";
+import type { HistoryCount } from "./compact.ts";
 import { ApplyClock, APPLY_CPU_MS, ApplyPastClock, clocked, lookAtClock } from "./conflicts.ts";
 import { correctJson, handleKinds, writeCorrected, type ChangedPart, type CorrectionPlan, type HandleKinds } from "./corrections.ts";
 import { actionDocs, checkCopy, GuardRecords, markAfter, readersKept, readMark, tookDocs, type DocMark, type MarkReading } from "./guard.ts";
@@ -164,11 +165,13 @@ type Ticket = {
 /** A room's guard, on the door's side with its documents, since `finish()` reads it: the relays' records and each document's mark. */
 type Guard = { records: GuardRecords; marks: Map<string, DocMark> };
 
-/** A room document's JSON with its facts and measure, kept with the count's changes they were read at. */
-const FACTS = new WeakMap<RoomDoc, { changes: number; json: BodyJson; facts: PartFacts; measured: Measured }>();
-
-/** The room document's handle kinds, kept with the count's changes they were read at, so an unchanged part is read once. */
-const KINDS = new WeakMap<RoomDoc, { changes: number; kinds: HandleKinds }>();
+/**
+ * A room document as the door reads it, its canonical JSON, facts and handle kinds, the kinds read from the JSON once
+ * asked, kept for one state of it: named by its count and that count's changes, since a compaction gives the document
+ * a count of its own that starts again at 0.
+ */
+type Read = { of: HistoryCount | null; changes: number; json: BodyJson; facts: PartFacts; kinds: HandleKinds | null };
+const READS = new WeakMap<RoomDoc, Read>();
 
 export type DoorDeps = {
   rooms: Rooms;
@@ -238,7 +241,7 @@ export class EditDoor {
     const unchanged = new Map<string, HandleKinds>();
     for (const doc of order) {
       const held = ticket.json.has(doc) ? undefined : docOf(room, doc);
-      if (held !== undefined) unchanged.set(doc, kindsOf(held));
+      if (held !== undefined) unchanged.set(doc, kindsOf(held, doc === "body"));
     }
     const nothing = edit.add.length === 0 && edit.delete.every((id) => room.deleted.has(id)) && edit.parts.every((p) => sameAsRoom(docOf(room, p.doc)!.ydoc, ticket.scratches.get(p.doc)!)) && edit.move.every((m) => room.deleted.has(m.id) || sameAnchor(room, m.id, m.anchor)) && Object.entries(edit.links).every(([handle, target]) => room.handles.get(handle)?.target === target);
     return { ok: true, ticket: id, changed, order, unchanged, nothing, removed };
@@ -299,7 +302,7 @@ export class EditDoor {
       const words = clocked(clock, () => wordsGone(held.ydoc, deletedSince(t.scratches.get(p.doc)!), did.get(p.doc)!));
       if (words === null) continue;
       unseen.set(p.doc, Y.encodeSnapshot(Y.createSnapshot(words, new Map())));
-      if (copy) blocks.set(p.doc, clocked(clock, () => linesOf(held.ydoc, words)));
+      if (copy) blocks.set(p.doc, clocked(clock, () => linesOf(held, p.doc === "body", words)));
     }
     // Whether each part gains, read before the corrections: a label the room sets writes structs into a part whose edit
     // only deleted, and the secret action's test would read it as the part gaining the blocks another part lost.
@@ -383,7 +386,7 @@ export class EditDoor {
       room,
       written.map((doc) => {
         const held = docOf(room, doc)!;
-        return { doc, reach: factsOf(held, doc === "body").facts.reach, edit: { reach: bounds.get(doc)!.reach, structs: heldStructs(t.scratches.get(doc)!.ydoc) } };
+        return { doc, reach: readOf(held, doc === "body").facts.reach, edit: { reach: bounds.get(doc)!.reach, structs: heldStructs(t.scratches.get(doc)!.ydoc) } };
       }),
     );
     if (grown !== null) return { ok: false, refused: { why: grown } };
@@ -406,16 +409,16 @@ export class EditDoor {
     const facts = new Map<string, PartFacts>();
     for (const [doc, json] of t.json) {
       const held = docOf(room, doc);
-      const before = held === undefined ? null : factsOf(held, doc === "body").measured;
+      const before = held === undefined ? null : readOf(held, doc === "body").facts;
       const checked = checkPart(json, doc === "body", before, clock);
       if (!checked.ok) return checked.why === "too_big" ? { why: "too_big", part: checked.part } : { why: checked.why };
       facts.set(doc, checked.facts);
       t.measured.set(doc, { json: checked.json, facts: checked.facts });
     }
     const kept = [...room.secrets.keys()].filter((id) => !edit.delete.includes(id));
-    const secrets = [...kept, ...edit.add.map((a) => a.id)].map((id) => facts.get(id) ?? factsOf(room.secrets.get(id)!, false).facts);
-    const body = facts.get("body") ?? factsOf(room.body, true).facts;
-    const before = measureWhole(factsOf(room.body, true).facts, [...room.secrets.values()].map((s) => factsOf(s, false).facts));
+    const secrets = [...kept, ...edit.add.map((a) => a.id)].map((id) => facts.get(id) ?? readOf(room.secrets.get(id)!, false).facts);
+    const body = facts.get("body") ?? readOf(room.body, true).facts;
+    const before = measureWhole(readOf(room.body, true).facts, [...room.secrets.values()].map((s) => readOf(s, false).facts));
     const whole = checkWhole(body, secrets, before, clock);
     if (!whole.ok) return whole.why === "too_big" ? { why: "too_big", part: whole.part } : { why: whole.why };
     return facts;
@@ -479,8 +482,9 @@ export class EditDoor {
     const room = this.#d.rooms.get(campaign, page);
     const held = room === null ? undefined : docOf(room, doc);
     if (held === undefined) return null;
-    const kept = FACTS.get(held);
-    return kept !== undefined && kept.changes === (countFor(held)?.changes ?? -1) ? kept.json : null;
+    const kept = READS.get(held);
+    const count = countFor(held);
+    return kept !== undefined && kept.of === count && kept.changes === (count?.changes ?? -1) ? kept.json : null;
   }
 
   /** A document's mark, for the tests. */
@@ -510,7 +514,9 @@ export class EditDoor {
     // count's changes after the take: the next edit converts none of the page again.
     for (const [doc, { json, facts }] of t.measured) {
       const held = docOf(room, doc);
-      if (held !== undefined) FACTS.set(held, { changes: countFor(held)?.changes ?? -1, json, facts, measured: { bytes: facts.bytes, reach: facts.reach } });
+      if (held === undefined) continue;
+      const count = countFor(held);
+      READS.set(held, { of: count, changes: count?.changes ?? -1, json, facts, kinds: null });
     }
     const moved = edit.move.filter((m) => room.secrets.has(m.id) && !sameAnchor(room, m.id, m.anchor));
     for (const m of moved) room.secrets.get(m.id)!.anchor = m.anchor;
@@ -605,7 +611,7 @@ export class EditDoor {
       // Against what the room measured for the part, so an edit that cuts a part already past its bound passes
       // (Appendix L step 5). A secret the edit adds has none.
       const held = docOf(room, doc);
-      const weighed = weighPart(converted.json, doc === "body", held === undefined ? null : factsOf(held, doc === "body").measured, t.count, clock);
+      const weighed = weighPart(converted.json, doc === "body", held === undefined ? null : readOf(held, doc === "body").facts, t.count, clock);
       if (weighed !== null) return weighed.why === "too_big" ? { why: "too_big", part: weighed.part } : { why: weighed.why };
       t.json.set(doc, converted.json);
     }
@@ -633,17 +639,6 @@ function destroy(t: Ticket): void {
   t.scratches.clear();
 }
 
-/** A room document's handle kinds, read once for each state of it. */
-function kindsOf(doc: RoomDoc): HandleKinds {
-  const changes = countFor(doc)?.changes ?? -1;
-  const kept = KINDS.get(doc);
-  if (kept !== undefined && kept.changes === changes) return kept.kinds;
-  const converted = clocked(null, () => convertPart({ ydoc: doc.ydoc, fragment: doc.ydoc.getXmlFragment(BODY_FRAGMENT) }, null));
-  const kinds = converted === null ? new Map() : handleKinds(converted.json);
-  KINDS.set(doc, { changes, kinds });
-  return kinds;
-}
-
 /**
  * The secrets the page holds after the edit, in page order: by the top-level index each anchor resolves to in the
  * scratch's body, a moved or added one at its new index, then by the room's places, an added secret after those it
@@ -659,19 +654,26 @@ function pageOrder(t: Ticket): string[] {
   return placed.sort((a, b) => a.at - b.at || a.place - b.place || a.i - b.i).map((x) => x.id);
 }
 
-/** A room document's JSON, facts and measure, read once for each state of it, a part past its bound measured as the tests measure one. */
-function factsOf(doc: RoomDoc, body: boolean): { json: BodyJson; facts: PartFacts; measured: Measured } {
-  const changes = countFor(doc)?.changes ?? -1;
-  const kept = FACTS.get(doc);
-  if (kept !== undefined && kept.changes === changes) return kept;
+/** A room document's reading, once for each state of it, a part past its bound measured as the tests measure one. */
+function readOf(doc: RoomDoc, body: boolean): Read {
+  const count = countFor(doc);
+  const changes = count?.changes ?? -1;
+  const kept = READS.get(doc);
+  if (kept !== undefined && kept.of === count && kept.changes === changes) return kept;
   const converted = clocked(null, () => convertPart({ ydoc: doc.ydoc, fragment: doc.ydoc.getXmlFragment(BODY_FRAGMENT) }, null));
   if (converted === null) throw new Error("a room's document did not convert");
   const unbounded = { bytes: Number.MAX_SAFE_INTEGER, reach: Number.MAX_SAFE_INTEGER };
   const checked = checkPart(converted.json, body, unbounded, null);
   if (!checked.ok) throw new Error("a room's document is past every bound");
-  const read = { changes, json: checked.json, facts: checked.facts, measured: { bytes: checked.facts.bytes, reach: checked.facts.reach } };
-  FACTS.set(doc, read);
+  const read: Read = { of: count, changes, json: checked.json, facts: checked.facts, kinds: null };
+  READS.set(doc, read);
   return read;
+}
+
+/** A room document's handle kinds, read from its reading's JSON once. */
+function kindsOf(doc: RoomDoc, body: boolean): HandleKinds {
+  const read = readOf(doc, body);
+  return (read.kinds ??= handleKinds(read.json));
 }
 
 /**
@@ -679,11 +681,10 @@ function factsOf(doc: RoomDoc, body: boolean): { json: BodyJson; facts: PartFact
  * a paragraph, a heading, a code block or the paragraph in a cell or a list item, and never the list, quote or table
  * around it, whose other lines can stand on the page still (BROWSER-FABLE-4).
  */
-function linesOf(room: Y.Doc, words: DeleteSet): unknown[] {
+function linesOf(held: RoomDoc, body: boolean, words: DeleteSet): unknown[] {
+  const room = held.ydoc;
   const root = room.getXmlFragment(BODY_FRAGMENT);
-  const converted = clocked(null, () => convertPart({ ydoc: room, fragment: root }, null));
-  if (converted === null) return [];
-  const page: ProseMirrorNode = editorSchema.nodeFromJSON(converted.json);
+  const page: ProseMirrorNode = editorSchema.nodeFromJSON(readOf(held, body).json);
   const pathOf = (type: Y.XmlFragment): number[] => {
     if (type === root) return [];
     const parent = type._item!.parent as Y.XmlFragment;

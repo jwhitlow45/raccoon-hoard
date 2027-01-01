@@ -288,6 +288,26 @@ describe("the door's scratches, walk, anchors and count (Appendix L steps 2 to 5
     await t.rooms.stop();
   });
 
+  test("reads a room document again once its count is another, as a compaction's new count at the same number of changes, never as the old document", async () => {
+    const H1 = "00000000-0000-4000-8000-0000000000c1";
+    const t = await opened([], false, { body: page(p(words("Ferry to "), mention(H1, "Harbor"))) });
+    const secretEdit = () => edit({ parts: [{ doc: B, history: "h-b", update: updateOf(t.room.secrets.get(B)!.ydoc, typing(0, "x")) }] });
+    const before = await t.door.check(CAMPAIGN, PAGE, secretEdit());
+    assert.ok(before.ok);
+    assert.ok(before.unchanged.get("body")?.has(H1));
+    t.door.drop(before.ticket);
+    // The compaction's swap, by hand: the body built again without the mention, under a new history and a count of its
+    // own, which starts at 0 changes as the old one stood.
+    t.room.body.ydoc = buildDocument(page(p(words("Dock"))), 2 ** 28 + 3);
+    t.room.body.history = "h-body-2";
+    delete t.room.body.count;
+    const after = await t.door.check(CAMPAIGN, PAGE, secretEdit());
+    assert.ok(after.ok);
+    assert.equal(after.unchanged.get("body")?.has(H1), false, "the body as it now stands");
+    t.door.drop(after.ticket);
+    await t.rooms.stop();
+  });
+
   test("keeps the scratches under a ticket, with the JSON of each part the edit changes in page order and the handle kinds of the rest, until it is dropped", async () => {
     const t = await opened();
     const fresh = "00000000-0000-4000-8000-0000000000ff";
