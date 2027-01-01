@@ -166,6 +166,14 @@ export const FRAME_RATE: Rate = { perSec: 100, burst: 200 };
 /** `open`, `close` and `ping` together. */
 export const OTHER_RATE: Rate = { perSec: 10, burst: 30 };
 
+/**
+ * Edits, each a socket and an account: 20 a second with a burst of 60, and their bytes 1 MiB a second with a burst of
+ * 8 MiB, an edit in pieces counted once when it is joined, with its bytes as they are. Past either an edit answers
+ * `refused` with `busy`, and three times either for 10 seconds closes `4008` (section 7, D-261222-127, D-261225-60).
+ */
+export const EDIT_RATE: Rate = { perSec: 20, burst: 60 };
+export const EDIT_BYTES_RATE: Rate = { perSec: 1024 * 1024, burst: 8 * 1024 * 1024 };
+
 /** How many times a rate a socket may go on sending, and for how long, before it closes `4008`. */
 export const ABUSE_TIMES = 3;
 export const ABUSE_MS = 10_000;

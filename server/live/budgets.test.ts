@@ -3,8 +3,8 @@ import { EventEmitter } from "node:events";
 import { describe, test } from "node:test";
 import fc from "fast-check";
 import type { WebSocket } from "ws";
-import { CLOSE, FRAME_RATE, MAX_FRAME_BYTES, OTHER_RATE, RECEIVED_BYTES, SEND_BUFFER, SOCKET_CAPS } from "#shared/live/limits.ts";
-import { RateGate, ReceivedAcross, TokenBucket } from "./budgets.ts";
+import { CLOSE, EDIT_BYTES_RATE, EDIT_RATE, FRAME_RATE, MAX_FRAME_BYTES, OTHER_RATE, RECEIVED_BYTES, SEND_BUFFER, SOCKET_CAPS } from "#shared/live/limits.ts";
+import { ALLOWANCE, Allowances, EditGate, RateGate, ReceivedAcross, TokenBucket } from "./budgets.ts";
 import { deliver, LatestAnswer, queue, SendBuffers, type Outlet } from "./deliver.ts";
 import { SeatRegistry, type Seat } from "./registry.ts";
 
@@ -521,5 +521,56 @@ describe("received bytes across the server", () => {
     assert.equal(RECEIVED_BYTES, 2 * MAX_FRAME_BYTES);
     // One account's 32 sockets, each at its bound, hold this much above their floors: far under the cap.
     assert.ok(SOCKET_CAPS.perAccount * (RECEIVED_BYTES - across.floor) < across.cap / 6);
+  });
+});
+
+describe("the edit rates and the allowance", () => {
+  test("edits past 60 at once or 20 a second are dropped, and so are bytes past 8 MiB at once or 1 MiB a second, each counted once an edit", () => {
+    const gate = new EditGate(0);
+    const verdicts = Array.from({ length: 61 }, () => gate.accept(0, 100));
+    assert.deepEqual([verdicts.filter((v) => v === "ok").length, verdicts.at(-1)], [60, "drop"]);
+    assert.equal(gate.accept(50, 100), "ok", "a twentieth of a second gives one more");
+    const bytes = new EditGate(0);
+    assert.equal(bytes.accept(0, EDIT_BYTES_RATE.burst), "ok", "one joined edit of 8 MiB");
+    assert.equal(bytes.accept(0, 1), "drop");
+    assert.equal(bytes.accept(1_000, EDIT_BYTES_RATE.perSec), "ok", "a second later, a MiB more");
+  });
+
+  test("three times the edit rate for 10 seconds is abuse, and three times its bytes too", () => {
+    for (const [perSecond, size] of [
+      [3.5 * EDIT_RATE.perSec, 10],
+      [4, EDIT_BYTES_RATE.perSec],
+    ] as const) {
+      const gate = new EditGate(0);
+      let abusedAt: number | null = null;
+      for (let ms = 0; ms < 12_000 && abusedAt === null; ms += Math.floor(1000 / perSecond)) if (gate.accept(ms, size) === "abuse") abusedAt = ms;
+      assert.ok(abusedAt !== null && abusedAt >= 10_000 && abusedAt < 11_500, `${perSecond} edits a second of ${size} bytes: ${abusedAt}`);
+    }
+  });
+
+  test("an account's allowance holds 10 seconds, takes what each edit cost, refills by 0.2 seconds a second, and names the seconds until it is at zero again", () => {
+    let now = 0;
+    const allowances = new Allowances(() => now);
+    assert.equal(allowances.left("a"), ALLOWANCE.ms);
+    assert.equal(allowances.retry("a"), 0);
+    allowances.charge("a", 10_500);
+    assert.equal(allowances.left("a"), -500, "one edit overdraws it");
+    assert.equal(allowances.retry("a"), 3, "500 ms at 200 a second, up to the next whole second");
+    assert.equal(allowances.left("b"), ALLOWANCE.ms, "each account its own");
+    now += 2_500;
+    assert.equal(allowances.left("a"), 0);
+    assert.equal(allowances.retry("a"), 0, "at zero the next edit goes");
+    now += 60_000;
+    assert.equal(allowances.left("a"), ALLOWANCE.ms, "never past its 10 seconds");
+    allowances.charge("a", 1);
+    assert.equal(allowances.left("a"), ALLOWANCE.ms - 1);
+  });
+
+  test("a clock that moves back refills nothing", () => {
+    let now = 5_000;
+    const allowances = new Allowances(() => now);
+    allowances.charge("a", 11_000);
+    now = 1_000;
+    assert.equal(allowances.left("a"), -1_000);
   });
 });

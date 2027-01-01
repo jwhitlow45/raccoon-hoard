@@ -1,4 +1,4 @@
-import { ABUSE_MS, ABUSE_TIMES, RECEIVED_ACROSS, type Rate } from "#shared/live/limits.ts";
+import { ABUSE_MS, ABUSE_TIMES, EDIT_BYTES_RATE, EDIT_RATE, RECEIVED_ACROSS, type Rate } from "#shared/live/limits.ts";
 
 /**
  * The counters behind the socket's rates (docs/design/m5-coediting.md,
@@ -89,15 +89,83 @@ export class RateGate {
     this.#second = Math.floor(now / 1000);
   }
 
-  accept(now: number): Verdict {
+  /** Counts `n` at `now`, one frame or an edit's bytes. */
+  accept(now: number, n = 1): Verdict {
     const second = Math.floor(now / 1000);
     if (second > this.#second) {
       this.#second = second;
       this.#count = 0;
     }
-    this.#count++;
+    this.#count += n;
     if (this.#count > this.#abuseAt && this.#sustained.over(now)) return "abuse";
-    return this.#bucket.take(now) ? "ok" : "drop";
+    return this.#bucket.take(now, n) ? "ok" : "drop";
+  }
+}
+
+/**
+ * The edit rates of one socket or one account: each edit counts once and its bytes as they are, and an edit past either
+ * rate is dropped, which the edit answers `busy`, while three times either for 10 seconds is abuse (section 7).
+ */
+export class EditGate {
+  readonly #edits: RateGate;
+  readonly #bytes: RateGate;
+
+  constructor(now: number) {
+    this.#edits = new RateGate(EDIT_RATE, now);
+    this.#bytes = new RateGate(EDIT_BYTES_RATE, now);
+  }
+
+  accept(now: number, bytes: number): Verdict {
+    const edits = this.#edits.accept(now);
+    const sized = this.#bytes.accept(now, bytes);
+    return edits === "abuse" || sized === "abuse" ? "abuse" : edits === "drop" || sized === "drop" ? "drop" : "ok";
+  }
+}
+
+/** Each account's allowance of the thread's CPU time: 10 seconds at most, filling by 0.2 seconds a second. */
+export const ALLOWANCE = { ms: 10_000, perSecondMs: 200 } as const;
+
+/**
+ * Each account's allowance of the thread's CPU time for its edits, across the server (section 7). Each edit takes what
+ * its synchronous stretches took, the room's state, the update, `collect()`, the corrections, the guard and the room's
+ * own apply added up, never a difference across an `await`, accepted or refused, so an account takes about a fifth of
+ * the thread for good and 10 seconds at once. An edit from an account below zero is refused `busy` before its
+ * preflight, with the seconds until the allowance is at zero again, and that `busy` counts toward neither `4011` nor
+ * the closing for abuse. Each edit is charged as its work ends and the next one reads the balance after, so an account
+ * overdraws by one edit for each campaign it has one under way in.
+ */
+export class Allowances {
+  readonly limits: { ms: number; perSecondMs: number };
+  readonly #now: Clock;
+  /** The accounts that spent some of theirs, with what they had left and when. An account at its whole allowance has none. */
+  readonly #spent = new Map<string, { left: number; at: number }>();
+
+  constructor(now: Clock, limits: Partial<{ ms: number; perSecondMs: number }> = {}) {
+    this.#now = now;
+    this.limits = { ...ALLOWANCE, ...limits };
+  }
+
+  /** The account's allowance now, in milliseconds, below zero once it overdrew. */
+  left(account: string): number {
+    const spent = this.#spent.get(account);
+    if (spent === undefined) return this.limits.ms;
+    const left = spent.left + (Math.max(0, this.#now() - spent.at) / 1000) * this.limits.perSecondMs;
+    if (left < this.limits.ms) return left;
+    this.#spent.delete(account);
+    return this.limits.ms;
+  }
+
+  /** Takes `ms` of the account's allowance, below zero where it overdraws. */
+  charge(account: string, ms: number): void {
+    const left = this.left(account) - ms;
+    if (left >= this.limits.ms) this.#spent.delete(account);
+    else this.#spent.set(account, { left, at: this.#now() });
+  }
+
+  /** The whole seconds until the account's allowance is at zero again, 0 while it is not below zero. */
+  retry(account: string): number {
+    const left = this.left(account);
+    return left >= 0 ? 0 : Math.ceil(-left / this.limits.perSecondMs);
   }
 }
 
