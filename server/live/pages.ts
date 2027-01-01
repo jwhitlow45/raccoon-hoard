@@ -8,6 +8,7 @@ import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts"
 import { PoolBusy } from "../db.ts";
 import { projectDocuments, projectLive, projectLiveFacts, type LiveAccess, type StoredDocuments } from "../pages/project.ts";
 import { indexIn } from "../pages/secrets.ts";
+import type { HistoryCount } from "./compact.ts";
 import { deliverPage, type OverloadLog, type SendBuffers, type Subscriber, type SubscriptionMessage } from "./deliver.ts";
 import type { Executors } from "./executor.ts";
 import type { Seat } from "./registry.ts";
@@ -85,16 +86,22 @@ export type Subscription = {
   /** The history of each document it holds, `body` or a secret's ID, which names its JSON with a state or without, null for one with none yet. */
   docs: Map<string, string | null>;
   /**
-   * For each document it took from the room, the changes of the room document's count (`countFor()`) it was last brought
-   * up to: by its `opened`, the `update` that gave it the document, or a `reset`, and from the edit's wiring on by each
-   * relay it was sent. A compaction's `reset` rebases only where this is the old document's count. One that took a
-   * document from what is stored, as a reader before the room loaded, has none and takes no rebase, which a reader never
-   * needs.
+   * For each document it holds a state of, the count it was last brought up to: the room document's count
+   * (`countFor()`) and that count's changes, by its `opened`, the `update` that gave it the document, or a `reset`, and
+   * from the edit's wiring on by each relay it was sent, which raises an entry only from the count right before it and
+   * only where it names the room's count. `of` is null for a document taken from what is stored with no room loaded. A
+   * document handed out with no state has no entry. A compaction's `reset` rebases only where this names the old
+   * document's count and its changes. A count names one load of the room: the next load takes the same history under a
+   * count of its own, starting at 0, and `LivePages.loaded()` moves each entry that was current to it, so a number
+   * from a room that went never reads as one of the next (LHS-OPUS-1, HIST-FABLE-1).
    */
-  sent: Map<string, number>;
+  sent: Map<string, Sent>;
   /** A digest of the facts last sent, so a document's change that changes them sends them, and one that does not sends nothing. */
   facts: string;
 };
+
+/** A subscription's count of one document (`Subscription.sent`). */
+export type Sent = { of: HistoryCount | null; changes: number };
 
 /** What the access table needs of a socket. */
 export type PageSocket = Omit<Subscriber, "pages"> & {
@@ -292,6 +299,27 @@ export class LivePages {
       this.#editors(campaign, page, null);
     } catch (err) {
       if (!(err instanceof PoolBusy)) this.#d.log.error({ err, campaignId: campaign, pageId: page }, "room load failed");
+    }
+  }
+
+  /**
+   * A load registered the page's room, inside `Rooms.open()`, so no caller of it skips this: each subscription holding
+   * one of the room's documents under the history the load took, whatever the load built, moves to the document's new
+   * count at its start where its entry was current, taken from what is stored or sent every change of the count it
+   * names. Any other entry stays as it is, and no entry stays none. A room that went never moves its count again, so a
+   * subscription it left behind stays behind through every later load, where an entry dropped at one load would read
+   * as current at the next (LHS-OPUS-8).
+   */
+  loaded(room: Room): void {
+    for (const s of this.#d.socketsOf(room.campaign)) {
+      const sub = s.pages.get(room.page);
+      if (sub === undefined) continue;
+      for (const [doc, at] of sub.sent) {
+        const held = docOf(room, doc);
+        if (held === undefined || sub.docs.get(doc) !== held.history || (at.of !== null && at.of.changes !== at.changes)) continue;
+        const count = countFor(held);
+        if (count !== null) sub.sent.set(doc, { of: count, changes: count.changes });
+      }
     }
   }
 
@@ -531,8 +559,8 @@ export class LivePages {
     const secrets: LiveSecretDoc[] = given.map((x) => ({ id: x.id, ...(anchored ? { anchor: x.anchor } : {}), ...docState(room, stored, x.id, have[x.id], writer) }));
     const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: secrets.map((x) => x.id), anchors: new Map(), bodyState: anchored, docs: new Map(), sent: new Map(), facts: factsDigest(facts) };
     if (anchored) for (const x of given) sub.anchors.set(x.id, x.anchor);
-    hold(sub, "body", body.history, room === null ? undefined : docOf(room, "body"));
-    for (const x of secrets) hold(sub, x.id, x.history, room === null ? undefined : docOf(room, x.id));
+    hold(sub, "body", body, room === null ? null : docOf(room, "body"));
+    for (const x of secrets) hold(sub, x.id, x, room === null ? null : docOf(room, x.id));
     s.pages.set(page, sub);
     s.mostPages = Math.max(s.mostPages, s.pages.size);
     const opened: OpenedMessage = { t: "opened", page, o, mode: sub.mode, m: ++s.modes, body, secrets, facts };
@@ -770,7 +798,7 @@ export class LivePages {
         sub.anchors.delete(id);
       }
       for (const x of add) {
-        hold(sub, x.id, x.history, room === null ? undefined : docOf(room, x.id));
+        hold(sub, x.id, x, room === null ? null : docOf(room, x.id));
         if (x.anchor !== undefined) sub.anchors.set(x.id, x.anchor);
       }
       sub.facts = factsDigest(facts);
@@ -792,20 +820,22 @@ export class LivePages {
 
   /** Sends the subscription `reset` of the room's document `held`, which it holds from here on as the room holds it. */
   #reset(s: PageSocket, sub: Subscription, doc: string, held: RoomDoc, states: Map<RoomDoc, string>, rebase: boolean): void {
-    hold(sub, doc, held.history, held);
+    const state = wholeState(states, held);
+    hold(sub, doc, { history: held.history, state }, held);
     if (doc === "body") sub.bodyState = true;
-    this.#send(s, { t: "reset", page: sub.page, doc, history: held.history, state: wholeState(states, held), rebase });
+    this.#send(s, { t: "reset", page: sub.page, doc, history: held.history, state, rebase });
   }
 
   /**
    * A store committed documents built again (section 7, D-261222-149), in its own task, before its `stored`: each
    * subscription holding one under the history the room held before takes its `reset`, whose `rebase` is true only
-   * where it was sent every change that document holds, so a tab rebases its unsent changes only over a state it
-   * applied all of (D-261222-162). A body built again gives every secret a new anchor, which each subscription holding
-   * the body then takes for the secrets it reads, in an `update` with no facts, since no access changed. A subscription
+   * where it was sent every change that document holds, its entry naming the old document's count and that count's
+   * changes, so a tab rebases its unsent changes only over a state it applied all of (D-261222-162). A body built again
+   * gives every secret a new anchor, which each subscription holding the body then takes for the secrets it reads, in
+   * an `update` with no facts, since no access changed. A subscription
    * holding another history, as a write outside the room leaves until its recheck, takes nothing here.
    */
-  compacted(room: Room, was: ReadonlyMap<string, { history: string; changes: number | null }>): void {
+  compacted(room: Room, was: ReadonlyMap<string, { history: string; count: HistoryCount | null }>): void {
     const states = new Map<RoomDoc, string>();
     for (const s of this.#d.socketsOf(room.campaign)) {
       const sub = s.pages.get(room.page);
@@ -814,7 +844,8 @@ export class LivePages {
       for (const [doc, old] of was) {
         const held = docOf(room, doc);
         if (held === undefined || sub.docs.get(doc) !== old.history) continue;
-        this.#reset(s, sub, doc, held, states, old.changes !== null && sub.sent.get(doc) === old.changes);
+        const at = sub.sent.get(doc);
+        this.#reset(s, sub, doc, held, states, old.count !== null && at?.of === old.count && at.changes === old.count.changes);
         if (doc === "body") anchors = true;
       }
       if (!anchors) continue;
@@ -850,14 +881,16 @@ function writing(sub: Subscription): boolean {
 }
 
 /**
- * The subscription holds `doc` under `history`, taken from the room's document `held` where it came from the room,
- * whose count's changes it is brought up to, and from what is stored otherwise, which gives it no count.
+ * The subscription holds `doc` as `given` hands it out, taken from the room's document `held`, whose count it is brought
+ * up to, or with `held` null from what is stored with no room loaded, which a room's load counts as current. A
+ * document handed out with no state, or from a room with no document of it, takes no entry.
  */
-function hold(sub: Subscription, doc: string, history: string | null, held: RoomDoc | undefined): void {
-  sub.docs.set(doc, history);
-  const changes = held === undefined ? null : (countFor(held)?.changes ?? null);
-  if (changes === null) sub.sent.delete(doc);
-  else sub.sent.set(doc, changes);
+function hold(sub: Subscription, doc: string, given: { history: string | null; state: string | null }, held: RoomDoc | null | undefined): void {
+  sub.docs.set(doc, given.history);
+  const count = held === null || held === undefined ? null : countFor(held);
+  if (given.state !== null && held === null) sub.sent.set(doc, { of: null, changes: 0 });
+  else if (given.state !== null && count !== null) sub.sent.set(doc, { of: count, changes: count.changes });
+  else sub.sent.delete(doc);
 }
 
 /** Each secret of `list` the subscription reads whose anchor is not the one it holds, which it holds from here on. */

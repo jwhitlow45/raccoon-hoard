@@ -233,6 +233,7 @@ describe("a room's stores", () => {
         await opts.changed?.();
       },
       compacted: (_room, was) => told.push(["compacted", [...was.keys()]]),
+      loaded: () => undefined,
     };
     const executors = new Executors();
     const r = new Rooms({
@@ -1528,6 +1529,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
         lost: () => 0,
         changed: async () => undefined,
         compacted: (_room, was) => told.push(["compacted", [...was].map(([doc, w]) => [doc, w.history])]),
+        loaded: () => undefined,
       },
       quietMs: 10,
       firstMs: 50,
@@ -1665,7 +1667,7 @@ describe("an edit to a document past twice its bound while its store is refused 
       executors: new Executors(),
       log: { warn: () => undefined, error: () => undefined },
       store: async (ask) => outcomes.shift()?.(ask) ?? { stored: ++rev, svs: new Map([...ask.docs].map((doc) => [doc, Y.encodeStateVector(ask.compacted?.docs.get(doc)?.ydoc ?? (doc === "body" ? ask.room.body.ydoc : ask.room.secrets.get(doc)!.ydoc))])) },
-      told: { stored: () => undefined, unstored: () => undefined, lost: () => 0, changed: async () => undefined, compacted: () => undefined },
+      told: { stored: () => undefined, unstored: () => undefined, lost: () => 0, changed: async () => undefined, compacted: () => undefined, loaded: () => undefined },
       quietMs: 5,
       firstMs: 20,
       retryMs: 60_000,
@@ -1703,7 +1705,7 @@ describe("an edit to a document past twice its bound while its store is refused 
       executors: new Executors(),
       log: { warn: () => undefined, error: () => undefined },
       store: async (ask) => outcomes.shift()?.(ask) ?? { stored: ++rev, svs: new Map([...ask.docs].map((doc) => [doc, Y.encodeStateVector(ask.room.body.ydoc)])) },
-      told: { stored: () => undefined, unstored: () => undefined, lost: () => 0, changed: async () => undefined, compacted: () => undefined },
+      told: { stored: () => undefined, unstored: () => undefined, lost: () => 0, changed: async () => undefined, compacted: () => undefined, loaded: () => undefined },
       quietMs: 5,
       firstMs: 20,
       retryMs: 60_000,

@@ -14,8 +14,10 @@ import { SendBuffers } from "./deliver.ts";
 import { Executors, SYSTEM, WaitingInput } from "./executor.ts";
 import { LivePages, type AccessRead, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
-import { anchorsIn, buildDocument, indexIn } from "../pages/secrets.ts";
+import { anchorsIn, BODY_FRAGMENT, buildDocument, indexIn } from "../pages/secrets.ts";
 import { countFor, Rooms, type Loaded, type Room, type StoreAsk, type StoreOutcome } from "./rooms.ts";
+import { HISTORY_SLACK_STRUCTS } from "./compact.ts";
+import { heldStructs } from "./scratch.ts";
 
 /**
  * The access table's own counts, bounds and orders
@@ -506,6 +508,7 @@ describe("a room's unload and its page's subscriptions", () => {
         lost: (room, docs) => pages!.lost(room, docs),
         changed: (room, docs) => pages!.changed(room, docs),
         compacted: (room, was) => pages!.compacted(room, was),
+        loaded: (room) => pages!.loaded(room),
       },
       quietMs: 1,
       firstMs: 1,
@@ -860,12 +863,17 @@ describe("a room's unload and its page's subscriptions", () => {
     const refused = t.holder("dm2", { body: "h1", s1: "h-s1" }, "read", "t0");
     const player = t.holder("p", { body: "h1" });
     const other = t.holder("x", { body: "h0" });
-    for (const s of [typing, refused, player]) for (const doc of s.pages.get("p1")!.docs.keys()) s.pages.get("p1")!.sent.set(doc, countFor(doc === "body" ? room.body : room.secrets.get(doc)!)!.changes);
+    for (const s of [typing, refused, player]) {
+      for (const doc of s.pages.get("p1")!.docs.keys()) {
+        const count = countFor(doc === "body" ? room.body : room.secrets.get(doc)!)!;
+        s.pages.get("p1")!.sent.set(doc, { of: count, changes: count.changes });
+      }
+    }
     const build = t.rooms.counted(room, "body")!.build;
     // The typing tab's edits, past the body's bound: each relayed to it, as the edit's wiring sends, and to no one else.
     const old = room.body.ydoc;
     grow(old, 2 * build + 128);
-    typing.pages.get("p1")!.sent.set("body", countFor(room.body)!.changes);
+    typing.pages.get("p1")!.sent.get("body")!.changes = countFor(room.body)!.changes;
     // After the body's only block, so its anchor names a block of the old history: one at the start names none.
     room.secrets.get("s1")!.anchor = anchorsIn(old, [{ id: "s1", at: 1 }]).get("s1")!;
     const oldAnchor = Buffer.from(room.secrets.get("s1")!.anchor).toString("base64");
@@ -899,8 +907,199 @@ describe("a room's unload and its page's subscriptions", () => {
     for (const s of [typing, refused, player, opener]) {
       const sub = s.pages.get("p1")!;
       assert.equal(sub.docs.get("body"), room.body.history);
-      assert.equal(sub.sent.get("body"), countFor(room.body)!.changes);
+      assert.deepEqual(sub.sent.get("body"), { of: countFor(room.body), changes: countFor(room.body)!.changes });
     }
+    await t.rooms.stop();
+  });
+});
+
+/**
+ * A subscription's count of a document across its room's loads (LHS-OPUS-1, LHS-OPUS-8, HIST-FABLE-1): a clean unload
+ * leaves every subscription in place, and the next load takes the same history under a count of its own, so the count
+ * a subscription holds names the room it was counted in.
+ */
+describe("a subscription's count across its room's loads", () => {
+  /**
+   * A page whose every load takes the body as stored, under the history stored, with a store that writes the body or
+   * its build. Each account of `readers` reads the page, and each of `stateless` reads it with no state stored.
+   */
+  function reloading(opts: { readers?: Set<string>; stateless?: Set<string> } = {}) {
+    const first = buildDocument({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Harbor" }] }] }, 2 ** 28 + 7);
+    const disk = { state: Y.encodeStateAsUpdate(first), history: "h1", rev: 1, build: heldStructs(first) };
+    first.destroy();
+    const executors = new Executors();
+    const sockets: Array<ReturnType<typeof socket>> = [];
+    let pages: LivePages | null = null;
+    const rooms = new Rooms({
+      load: async (campaign, account, page): Promise<Loaded> => {
+        const ydoc = new Y.Doc();
+        Y.applyUpdate(ydoc, disk.state);
+        return { room: { campaign, page, loader: account, client: 2 ** 28, owner: null, body: { ydoc, history: disk.history, storedSv: Y.encodeStateVector(ydoc) }, secrets: new Map(), handles: new Map(), deleted: new Set() }, changed: new Set(), rev: disk.rev };
+      },
+      executors,
+      log: { warn: () => undefined, error: () => undefined },
+      store: async (ask) => {
+        const built = ask.compacted?.docs.get("body");
+        const ydoc = built?.ydoc ?? ask.room.body.ydoc;
+        disk.state = Y.encodeStateAsUpdate(ydoc);
+        if (built) disk.history = built.history;
+        disk.build = heldStructs(ydoc);
+        return { stored: ++disk.rev, svs: new Map([["body", Y.encodeStateVector(ydoc)]]) };
+      },
+      told: {
+        stored: (room, rev, docs, marks) => pages!.stored(room, rev, docs, marks),
+        unstored: (room, doc, why) => pages!.unstored(room, doc, why),
+        lost: (room, docs) => pages!.lost(room, docs),
+        changed: (room, docs) => pages!.changed(room, docs),
+        compacted: (room, was) => pages!.compacted(room, was),
+        loaded: (room) => pages!.loaded(room),
+      },
+      quietMs: 1,
+      firstMs: 1,
+    });
+    pages = new LivePages({
+      read: async (_campaign, viewer, ids, factsFor) => {
+        const histories = { body: disk.history, secrets: new Map() };
+        const access: LiveAccess = opts.readers?.has(viewer.account) || opts.stateless?.has(viewer.account) ? { edit: false, why: "role", rev: null, secrets: [], histories } : { edit: true, why: null, rev: disk.rev, secrets: [], histories };
+        const found = new Map(ids.map((id) => [id, access] as const));
+        const none = opts.stateless?.has(viewer.account) === true;
+        const body = { state: none ? null : Buffer.from(disk.state), history: disk.history, structs: none ? null : disk.build, json: null, build: disk.build };
+        return { access: found, facts: new Map(factsFor(found).map((id) => [id, { links: {}, images: [] }] as const)), docs: new Map(ids.map((id) => [id, { rev: disk.rev, ownerId: null, body, secrets: new Map() }] as const)) };
+      },
+      followed: () => false,
+      executors,
+      rooms,
+      socketsOf: () => sockets,
+      dms: async () => [],
+      buffers: new SendBuffers(),
+      log: { warn: () => undefined, error: () => undefined },
+      close: () => undefined,
+      now: () => 0,
+    });
+    const until = async (done: () => boolean) => {
+      const end = Date.now() + 1_000;
+      while (!done()) {
+        if (Date.now() > end) throw new Error("not in a second");
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    };
+    const open = async (account: string) => {
+      const s = socket(account, `t-${account}`);
+      sockets.push(s);
+      pages!.open(s, "p1", null, 1, 10);
+      await until(() => s.ws.sent.some((m) => m.t === "opened"));
+      return s;
+    };
+    const entry = (s: ReturnType<typeof socket>) => s.pages.get("p1")!.sent.get("body");
+    /** Brings each of `to` from the count right before a change to the room's count after it, as the edit's wiring raises it with each relay. */
+    const relayed = (to: ReadonlyArray<ReturnType<typeof socket>>, count: NonNullable<ReturnType<typeof countFor>>, before: number) => {
+      for (const s of to) {
+        const at = entry(s);
+        if (at?.of === count && at.changes === before) at.changes = count.changes;
+      }
+    };
+    let n = 0;
+    /** A letter typed into the room's body, an accepted edit relayed to `to` alone. */
+    const edit = (to: ReadonlyArray<ReturnType<typeof socket>>) => {
+      const room = rooms.get(CAMPAIGN, "p1")!;
+      const count = countFor(room.body)!;
+      const before = count.changes;
+      ((room.body.ydoc.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "x");
+      relayed(to, count, before);
+      assert.ok(rooms.accepted(room, { account: "a1", tab: "t-a1", n: ++n, at: "2026-12-31 10:00:00+00", docs: new Map([["body", { urgent: false }]]) }));
+    };
+    /** The room stores what it holds and unloads with nothing unstored, which tells no subscription anything. */
+    const unload = async () => {
+      const room = rooms.get(CAMPAIGN, "p1")!;
+      await until(() => rooms.unstoredOf(room).size === 0);
+      rooms.unload(CAMPAIGN, "p1", "idle");
+      assert.equal(rooms.get(CAMPAIGN, "p1"), null);
+    };
+    /** Changes relayed to `to` take the body past its bound, and the edit's compaction stores its build. */
+    const compact = async (to: ReadonlyArray<ReturnType<typeof socket>>) => {
+      const room = rooms.get(CAMPAIGN, "p1")!;
+      const count = countFor(room.body)!;
+      const before = count.changes;
+      grow(room.body.ydoc, 2 * count.build + 128);
+      relayed(to, count, before);
+      await rooms.compact(room, { account: "a1", tab: "t-a1", n: ++n, at: "2026-12-31 10:00:00+00", docs: new Map([["body", { urgent: false }]]) });
+      assert.notEqual(room.body.history, "h1", "built again");
+    };
+    const rebases = (s: ReturnType<typeof socket>) => s.ws.sent.filter((m) => m.t === "reset").map((m) => m.rebase);
+    return { rooms, pages, sockets, open, entry, edit, unload, compact, rebases };
+  }
+
+  test("a load under the same history moves each subscription that was current to its new count and leaves one that was behind, so after one reload a tab sent every change rebases and one sent none does not", async () => {
+    const t = reloading();
+    const a = await t.open("a1");
+    for (let i = 0; i < 3; i++) t.edit([a]);
+    // B opens after the changes, so it takes them all, and the room goes clean.
+    const b = await t.open("b1");
+    await t.unload();
+    assert.ok(a.pages.has("p1") && b.pages.has("p1"), "a clean unload leaves every subscription");
+    const c = await t.open("c1");
+    const count = countFor(t.rooms.get(CAMPAIGN, "p1")!.body)!;
+    for (const s of [a, b, c]) assert.deepEqual(t.entry(s), { of: count, changes: 0 }, "each was current, so each takes the new count at its start");
+    // Room 2's changes go to A and C alone: B is sent none of them.
+    for (let i = 0; i < 3; i++) t.edit([a, c]);
+    await t.compact([a, c]);
+    assert.deepEqual(t.rebases(a), [true], "a tab sent every change across the reload rebases");
+    assert.deepEqual(t.rebases(b), [false], "a tab sent none of room 2's changes takes the state whole");
+    assert.deepEqual(t.rebases(c), [true]);
+    await t.rooms.stop();
+  });
+
+  test("a subscription a room left behind stays behind through every later load, never counted as current again (LHS-OPUS-8)", async () => {
+    const t = reloading();
+    const a = await t.open("a1");
+    const b = await t.open("b1");
+    for (let i = 0; i < 3; i++) t.edit([a]);
+    const room1 = countFor(t.rooms.get(CAMPAIGN, "p1")!.body)!;
+    await t.unload();
+    const c = await t.open("c1");
+    assert.deepEqual(t.entry(b), { of: room1, changes: 0 }, "B missed three changes, and its entry stays as it was");
+    await t.unload();
+    const d = await t.open("d1");
+    assert.deepEqual(t.entry(b), { of: room1, changes: 0 }, "and stays so at the next load, since a dropped room's count never moves again");
+    // Room 3 took no change, the number B's entry holds, so only the count's identity tells them apart: the count's build
+    // set low puts the body past its bound with no change.
+    const room3 = t.rooms.get(CAMPAIGN, "p1")!;
+    countFor(room3.body)!.build = -HISTORY_SLACK_STRUCTS;
+    await t.rooms.compact(room3, { account: "a1", tab: "t-a1", n: 99, at: "2026-12-31 10:00:00+00", docs: new Map([["body", { urgent: false }]]) });
+    assert.notEqual(room3.body.history, "h1", "built again");
+    assert.deepEqual(t.rebases(b), [false]);
+    for (const s of [a, c, d]) assert.deepEqual(t.rebases(s), [true], "tabs up to date rebase after one reload and after two");
+    await t.rooms.stop();
+  });
+
+  test("a reader that took the stored state with no room loaded is current at the room's load, and once turned to edit mode rebases at a compaction", async () => {
+    const readers = new Set(["r1"]);
+    const t = reloading({ readers });
+    const r = await t.open("r1");
+    assert.equal(t.rooms.get(CAMPAIGN, "p1"), null, "no room yet");
+    assert.deepEqual(t.entry(r), { of: null, changes: 0 }, "taken from what is stored");
+    const w = await t.open("w1");
+    const count = countFor(t.rooms.get(CAMPAIGN, "p1")!.body)!;
+    assert.deepEqual(t.entry(r), { of: count, changes: 0 });
+    for (let i = 0; i < 2; i++) t.edit([w, r]);
+    readers.delete("r1");
+    await t.pages.recheck(CAMPAIGN, t.sockets, "p1");
+    assert.equal(r.pages.get("p1")!.mode, "edit");
+    await t.compact([w, r]);
+    assert.deepEqual(t.rebases(r), [true]);
+    assert.deepEqual(t.rebases(w), [true]);
+    await t.rooms.stop();
+  });
+
+  test("a subscription handed a document with no state holds no count, and a load gives it none", async () => {
+    const t = reloading({ stateless: new Set(["r1"]) });
+    const r = await t.open("r1");
+    assert.equal(t.entry(r), undefined);
+    const w = await t.open("w1");
+    assert.equal(t.entry(r), undefined, "no entry stays none");
+    await t.compact([w]);
+    assert.deepEqual(t.rebases(r), [false]);
+    assert.deepEqual(t.rebases(w), [true]);
     await t.rooms.stop();
   });
 });

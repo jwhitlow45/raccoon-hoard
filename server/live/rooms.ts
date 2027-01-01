@@ -293,9 +293,11 @@ export type RoomTold = {
   changed(room: Room, docs: ReadonlySet<string>): Promise<void>;
   /**
    * A store committed documents built again, which the room now holds under their new histories: each with the history
-   * the room held before and the changes its count had taken, in the store's own task, before its `stored`.
+   * the room held before and its count as it stood, in the store's own task, before its `stored`.
    */
-  compacted(room: Room, was: ReadonlyMap<string, { history: string; changes: number | null }>): void;
+  compacted(room: Room, was: ReadonlyMap<string, { history: string; count: HistoryCount | null }>): void;
+  /** A load registered the page's room, in the load's own task, before any open or edit meets it. */
+  loaded(room: Room): void;
 };
 
 /**
@@ -468,6 +470,7 @@ export class Rooms {
     clearTimeout(fresh.idle);
     fresh.idle = this.#idleTimer(fresh);
     this.#rooms.set(key(campaign, page), fresh);
+    this.#d.told?.loaded(loaded.room);
     return loaded;
   }
 
@@ -1245,7 +1248,7 @@ export class Rooms {
       held.rev = tried.stored;
       this.#stood(held);
       const written = new Map<string, Uint8Array>();
-      const was = new Map<string, { history: string; changes: number | null }>();
+      const was = new Map<string, { history: string; count: HistoryCount | null }>();
       const old: Y.Doc[] = [];
       for (const doc of docs) {
         const sv = tried.svs.get(doc);
@@ -1255,7 +1258,7 @@ export class Rooms {
         // The count was read exactly as the try built, with no change since, so it gives the bytes the build replaces.
         const from = c === undefined ? 0 : (countFor(roomDoc)?.bytes ?? 0);
         if (c !== undefined) {
-          was.set(doc, { history: roomDoc.history, changes: countFor(roomDoc)?.changes ?? null });
+          was.set(doc, { history: roomDoc.history, count: countFor(roomDoc) });
           old.push(roomDoc.ydoc);
           roomDoc.ydoc = c.ydoc;
           roomDoc.history = c.history;

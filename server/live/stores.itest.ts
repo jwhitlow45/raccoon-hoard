@@ -416,6 +416,7 @@ describe("a store an edit waits for (Appendix L step 8)", () => {
           await rooms.open(room.campaign, room.loader, room.page);
         },
         compacted: (_room, was) => told.push(["compacted", [...was.keys()]]),
+        loaded: () => undefined,
       },
       retryMs: opts.retryMs ?? 50,
     });
@@ -2034,6 +2035,7 @@ describe("the store of a document past its own bound (D-261222-149, D-261225-53)
         lost: () => 0,
         changed: async () => undefined,
         compacted: (_room, was) => told.push(["compacted", [...was.keys()]]),
+        loaded: () => undefined,
       },
       quietMs: 1,
       firstMs: 1,
