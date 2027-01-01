@@ -56,6 +56,16 @@ async function opened(deleted: readonly string[] = [], refused = false, docs: { 
   return { rooms, room: loaded.room, door, errors };
 }
 
+/** The room takes a change of the body at once, and waits for its store, refused for room. */
+async function bodyRefused(t: Awaited<ReturnType<typeof opened>>): Promise<void> {
+  t.rooms.accepted(t.room, { account: "a1", tab: "t1", n: 1, at: "2026-12-31 10:00:00+00", docs: new Map([["body", { urgent: true }]]) });
+  const end = Date.now() + 1_000;
+  while (t.rooms.refused(CAMPAIGN, PAGE).get("body") !== "page_space") {
+    if (Date.now() > end) throw new Error("no refused store");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 /** A tab's copy of a room document, with a client of its own. */
 function tabOf(room: Y.Doc, client: number): Y.Doc {
   const tab = liveDoc({ gc: true });
@@ -276,12 +286,7 @@ describe("the door's scratches, walk, anchors and count (Appendix L steps 2 to 5
     // The room takes the block, its store refused for room, so the stored body lacks it.
     const sv = Y.encodeStateVector(t.room.body.ydoc);
     Y.applyUpdate(t.room.body.ydoc, Y.encodeStateAsUpdate(tab, sv));
-    t.rooms.accepted(t.room, { account: "a1", tab: "t1", n: 1, at: "2026-12-31 10:00:00+00", docs: new Map([["body", { urgent: true }]]) });
-    const end = Date.now() + 1_000;
-    while (t.rooms.refused(CAMPAIGN, PAGE).get("body") !== "page_space") {
-      if (Date.now() > end) throw new Error("no refused store");
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+    await bodyRefused(t);
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, add(ahead)), { ok: false, refused: { why: "page_space" } });
     tab.destroy();
     await t.rooms.stop();
@@ -371,6 +376,36 @@ function written(room: Y.Doc, next: BodyJson, client = 77): Uint8Array {
   const update = Y.encodeStateAsUpdate(tab, sv);
   tab.destroy();
   return update;
+}
+
+/** A copy's edit made from `base`, the room's snapshot then, whose one change `removal` is all its person deleted. */
+function copyRemoving(base: Uint8Array, removal: Uint8Array): EditIn {
+  const own = Y.encodeSnapshot(Y.createSnapshot(Y.decodeUpdate(removal).ds, new Map()));
+  return edit({ seen: null, copy: { rev: 1, base: new Map([["body", base]]), own: new Map([["body", own]]) }, parts: [bodyPart(removal)] });
+}
+
+/**
+ * The session of launder7: tab B nests an item as `nested`, which reaches the room first, while tab A turns its copy into
+ * `mine`, then takes B's relay, after which A's binding draws the item the schema refuses. Answers A's one edit of all
+ * of it and the `own` of what A's person deleted.
+ */
+function drawn(body: Y.Doc, nested: BodyJson, mine: BodyJson): { own: Uint8Array; update: Uint8Array } {
+  const relay = written(body, nested, 12);
+  const a = tabOf(body, 11);
+  Y.applyUpdate(body, relay);
+  const kept: Uint8Array[] = [];
+  a.on("update", (update: Uint8Array, origin: unknown) => {
+    if (origin !== REMOTE) kept.push(update);
+  });
+  const fragment = a.getXmlFragment(BODY_FRAGMENT);
+  const { meta } = initProseMirrorDoc(fragment, editorSchema);
+  updateYFragment(a, fragment, editorSchema.nodeFromJSON(mine), meta);
+  const own = Y.encodeSnapshot(Y.createSnapshot(Y.mergeDeleteSets(kept.map((update) => Y.decodeUpdate(update).ds)), new Map()));
+  Y.applyUpdate(a, relay, REMOTE);
+  initProseMirrorDoc(fragment, editorSchema);
+  const update = Y.mergeUpdates(kept);
+  a.destroy();
+  return { own, update };
 }
 
 /** The letters of `room` an encoded snapshot's delete set names, in the page's order. */
@@ -510,12 +545,7 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
 
   test("answers an edit that writes into a document past twice its bound with its store refused for room with that refusal, and takes one that makes its text smaller (D-261225-53, D-261225-58)", async () => {
     const t = await opened([], true);
-    t.rooms.accepted(t.room, { account: "a1", tab: "t1", n: 1, at: "2026-12-31 10:00:00+00", docs: new Map([["body", { urgent: true }]]) });
-    const end = Date.now() + 1_000;
-    while (t.rooms.refused(CAMPAIGN, PAGE).get("body") !== "page_space") {
-      if (Date.now() > end) throw new Error("no refused store");
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+    await bodyRefused(t);
     grow(t.room.body.ydoc, 2 * (2 * t.rooms.counted(t.room, "body")!.build + 128));
     const grew = await t.door.check(CAMPAIGN, PAGE, edit({ parts: [bodyPart(written(t.room.body.ydoc, page(p(words("Ferry boat")))))] }));
     assert.ok(grew.ok);
@@ -530,12 +560,7 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
     const handles = Array.from({ length: 12 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
     const line = [words("Ferry"), ...handles.flatMap((h) => [words(" "), mention(h, "Old")])];
     const t = await opened([], true, { body: page(p(words("Head")), p(...line)) });
-    t.rooms.accepted(t.room, { account: "a1", tab: "t1", n: 1, at: "2026-12-31 10:00:00+00", docs: new Map([["body", { urgent: true }]]) });
-    const end = Date.now() + 1_000;
-    while (t.rooms.refused(CAMPAIGN, PAGE).get("body") !== "page_space") {
-      if (Date.now() > end) throw new Error("no refused store");
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+    await bodyRefused(t);
     grow(t.room.body.ydoc, 2 * (2 * t.rooms.counted(t.room, "body")!.build + 128));
     // The server's label of each handle, which a rename changed since the mentions were written: each correction
     // writes a mention anew, a struct each, and a label moves no reach.
@@ -631,8 +656,7 @@ describe("the words an edit's apply deleted that its sender never saw (D-261225-
     const base = Y.encodeSnapshot(Y.snapshot(body));
     const removal = written(body, WITHOUT, 82);
     for (const [i, letter] of ["X", "Y", "Z"].entries()) Y.applyUpdate(body, updateOf(body, typeAt([1], 2 + i, letter), 81));
-    const own = Y.encodeSnapshot(Y.createSnapshot(Y.decodeUpdate(removal).ds, new Map()));
-    const { ticket, finished } = await through(t, edit({ seen: null, copy: { rev: 1, base: new Map([["body", base]]), own: new Map([["body", own]]) }, parts: [bodyPart(removal)] }));
+    const { ticket, finished } = await through(t, copyRemoving(base, removal));
     assert.ok(finished.ok, JSON.stringify(finished));
     assert.equal(named(body, finished.unseen.get("body")), "XYZ");
     assert.deepEqual(finished.blocks.get("body"), [p(words("cdXYZef"))]);
@@ -646,8 +670,7 @@ describe("the words an edit's apply deleted that its sender never saw (D-261225-
     const base = Y.encodeSnapshot(Y.snapshot(body));
     const removal = written(body, page(p(words("head"))), 82);
     Y.applyUpdate(body, updateOf(body, typeAt([1, 1, 0], 3, "X"), 81));
-    const own = Y.encodeSnapshot(Y.createSnapshot(Y.decodeUpdate(removal).ds, new Map()));
-    const { ticket, finished } = await through(t, edit({ seen: null, copy: { rev: 1, base: new Map([["body", base]]), own: new Map([["body", own]]) }, parts: [bodyPart(removal)] }));
+    const { ticket, finished } = await through(t, copyRemoving(base, removal));
     assert.ok(finished.ok, JSON.stringify(finished));
     assert.equal(named(body, finished.unseen.get("body")), "X");
     assert.deepEqual(finished.blocks.get("body"), [p(words("twoX"))]);
@@ -681,22 +704,8 @@ describe("the words an edit's apply deleted that its sender never saw (D-261225-
     const start = page(p(words("head")), ul(li(p(words("one")), p(words("two words")))));
     const t = await opened([], false, { body: start });
     const body = t.room.body.ydoc;
-    const nested = written(body, page(p(words("head")), ul(li(p(words("one")), ul(li(p(words("two words"))))))), 12);
-    const a = tabOf(body, 11);
-    Y.applyUpdate(body, nested);
-    const kept: Uint8Array[] = [];
-    a.on("update", (update: Uint8Array, origin: unknown) => {
-      if (origin !== REMOTE) kept.push(update);
-    });
     // A's own change, then B's relay, then the drawing of the item the schema refuses, all in one edit of A's.
-    const fragment = a.getXmlFragment(BODY_FRAGMENT);
-    const { meta } = initProseMirrorDoc(fragment, editorSchema);
-    updateYFragment(a, fragment, editorSchema.nodeFromJSON(page(p(words("head")), ul(li(p(words("two words")))))), meta);
-    const own = Y.encodeSnapshot(Y.createSnapshot(Y.mergeDeleteSets(kept.map((update) => Y.decodeUpdate(update).ds)), new Map()));
-    Y.applyUpdate(a, nested, REMOTE);
-    initProseMirrorDoc(fragment, editorSchema);
-    const update = Y.mergeUpdates(kept);
-    a.destroy();
+    const { own, update } = drawn(body, page(p(words("head")), ul(li(p(words("one")), ul(li(p(words("two words"))))))), page(p(words("head")), ul(li(p(words("two words"))))));
     const withOwn = await through(t, edit({ own: new Map([["body", own]]), parts: [bodyPart(update)] }));
     assert.ok(withOwn.finished.ok, JSON.stringify(withOwn.finished));
     assert.equal(named(body, withOwn.finished.unseen.get("body")), "two words");
@@ -780,21 +789,7 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     const start = page(p(words("head")), ul(li(p(words("zero"))), li(p(words("one")), p(words("two words")))));
     const t = await opened([], false, { body: start });
     const body = t.room.body.ydoc;
-    const nested = written(body, page(p(words("head")), ul(li(p(words("zero"))), li(p(words("one")), ul(li(p(words("two words"))))))), 12);
-    const a = tabOf(body, 11);
-    Y.applyUpdate(body, nested);
-    const kept: Uint8Array[] = [];
-    a.on("update", (update: Uint8Array, origin: unknown) => {
-      if (origin !== REMOTE) kept.push(update);
-    });
-    const fragment = a.getXmlFragment(BODY_FRAGMENT);
-    const { meta } = initProseMirrorDoc(fragment, editorSchema);
-    updateYFragment(a, fragment, editorSchema.nodeFromJSON(page(p(words("head")), ul(li(p(words("zero"))), li(p(words("two words")))))), meta);
-    const own = Y.encodeSnapshot(Y.createSnapshot(Y.mergeDeleteSets(kept.map((update) => Y.decodeUpdate(update).ds)), new Map()));
-    Y.applyUpdate(a, nested, REMOTE);
-    initProseMirrorDoc(fragment, editorSchema);
-    const update = Y.mergeUpdates(kept);
-    a.destroy();
+    const { own, update } = drawn(body, page(p(words("head")), ul(li(p(words("zero"))), li(p(words("one")), ul(li(p(words("two words"))))))), page(p(words("head")), ul(li(p(words("zero"))), li(p(words("two words"))))));
     const done = await taken(t, edit({ own: new Map([["body", own]]), parts: [bodyPart(update)] }), [[1, 1]]);
     assert.ok(done.taken.ok, JSON.stringify(done.taken));
     assert.equal(t.door.markOf(CAMPAIGN, PAGE, "body"), null);
