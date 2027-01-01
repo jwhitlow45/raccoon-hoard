@@ -14,7 +14,7 @@ import { onSessionsEnded, type SessionStore } from "../auth/sessions.ts";
 import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { Config } from "../config.ts";
 import type { PageDeps } from "../pages/pages.ts";
-import { RateGate, type Clock } from "./budgets.ts";
+import { RateGate, ReceivedAcross, type Clock } from "./budgets.ts";
 import type { HttpConnections } from "./connections.ts";
 import { cut, deliver, LatestAnswer, ping, pong, SendBuffers, shut, type SendLimits } from "./deliver.ts";
 import { Executors, WaitingInput, type ExecutorLimits } from "./executor.ts";
@@ -88,6 +88,8 @@ export type LiveOptions = {
   checkMs?: number;
   /** A room's unload timers, after its last subscription in edit mode closes and after its load, and the draw of each build's client. */
   rooms?: { leftMs?: number; idleMs?: number; draw?: () => number };
+  /** A socket's bound on received bytes, its floor of them and the cap above the floors across the server. */
+  received?: { socket?: number; floor?: number; cap?: number };
 };
 
 /** `pages` is the page routes' own budget, limits and disk, which a room's store meets as a save does (section 5.8). */
@@ -169,6 +171,7 @@ export type Live = {
   readonly rechecks: Rechecks<LiveSocket>;
   readonly holds: Holds;
   readonly settler: Settler;
+  readonly received: ReceivedAcross;
 };
 
 const lives = new WeakMap<FastifyInstance, Live>();
@@ -247,6 +250,8 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   const trustCf = config.TRUST_CF_CONNECTING_IP === "1";
   const registry = new SeatRegistry(opts.caps);
   const buffers = new SendBuffers(opts.sendLimits, now);
+  const receivedMax = opts.received?.socket ?? RECEIVED_BYTES;
+  const across = new ReceivedAcross(opts.received);
   const sockets = new Set<LiveSocket>();
   const bySocket = new WeakMap<WebSocket, LiveSocket>();
   const admitted = new WeakMap<FastifyRequest, Admitted>();
@@ -312,7 +317,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     live: (campaign, page) => pages.live(campaign, page),
     storeRoom: (campaign, page, unless) => rooms.storeNow(campaign, page, unless),
   });
-  const live: Live = { registry, buffers, sockets, connections, executors, pages, rooms, rechecks: checks, holds, settler };
+  const live: Live = { registry, buffers, sockets, connections, executors, pages, rooms, rechecks: checks, holds, settler, received: across };
   lives.set(app, live);
 
   // A session's end closes its sockets right after its commit (D-261222-14).
@@ -512,21 +517,46 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     // the chunk, since ws emits its messages as it reads, so whole messages
     // that arrive together in one read never count toward it, as an honest
     // tab's do when its network hands them over at once.
+    //
+    // Across the server the sockets hold at most `across.cap` above their floors, and the socket whose read passes it
+    // is cut, logged `1013`, and nobody else. What counts there is what the socket keeps alive: an unfinished frame's
+    // first bytes keep the whole network read they came in, the whole messages before them in it included, so those
+    // bytes count too until the next whole message. A closing socket counts nothing, so the bytes of a socket cut go back at once,
+    // before the next read of another socket is judged (D-261225-60).
     const connection = req.raw.socket;
     let received = 0;
+    // What the socket keeps alive beyond `received`: the bytes before an unfinished frame's first bytes in their read.
+    let kept = 0;
+    let lastRead = 0;
+    const setReceived = (bytes: number, keeping = kept) => {
+      const before = received + kept;
+      received = s.closing ? 0 : bytes;
+      kept = s.closing ? 0 : keeping;
+      across.moved(before, received + kept);
+    };
     const counted = (chunk: Buffer) => {
-      received += chunk.length;
+      lastRead = chunk.length;
+      setReceived(received + chunk.length);
     };
     const judged = () => {
-      if (received <= RECEIVED_BYTES || s.closing) return;
-      log.warn({ ...ids(), bytes: received }, "socket received too much");
-      cut(s, CLOSE.tooBig);
+      if (s.closing) return;
+      if (received > receivedMax) {
+        log.warn({ ...ids(), bytes: received }, "socket received too much");
+        cut(s, CLOSE.tooBig);
+      } else if (across.past(received + kept)) {
+        log.warn({ ...ids(), bytes: received + kept, cap: "server" }, "socket received too much");
+        cut(s, CLOSE.overloaded);
+      } else {
+        return;
+      }
+      setReceived(0);
     };
     connection.prependListener("data", counted);
     connection.on("data", judged);
     ws.once("close", () => {
       connection.removeListener("data", counted);
       connection.removeListener("data", judged);
+      setReceived(0, 0);
     });
 
     // Pings and pongs count in the frame rate as messages do, until the
@@ -546,7 +576,8 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
 
     ws.on("message", (data: RawData, isBinary: boolean) => {
       try {
-        received = readAhead(ws);
+        const ahead = readAhead(ws);
+        setReceived(ahead, ahead > 0 ? Math.max(0, lastRead - ahead) : 0);
         // Every frame is counted before it is read, those of a closing socket too.
         const verdict = s.frames.accept(now());
         if (verdict === "abuse") return abuse("frames");
@@ -604,7 +635,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
       control();
       if (s.alive || s.pingData === null || !data.equals(s.pingData)) return;
       s.alive = true;
-      received = Math.max(0, received - (MASKED_CONTROL_HEADER_BYTES + data.length));
+      setReceived(Math.max(0, received - (MASKED_CONTROL_HEADER_BYTES + data.length)));
     });
 
     // `code` is what the connection reported, `1006` for one ended at once,

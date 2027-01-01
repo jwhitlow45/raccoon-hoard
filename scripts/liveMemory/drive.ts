@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile } from "node:fs/promises";
 import net from "node:net";
 import WebSocket from "ws";
-import { CLOSE, LIVE_VERSION, livePath, MAX_FRAME_BYTES, RECEIVED_BYTES, SOCKET_CAPS } from "#shared/live/limits.ts";
+import { CLOSE, LIVE_VERSION, livePath, MAX_FRAME_BYTES, RECEIVED_ACROSS, RECEIVED_BYTES, SOCKET_CAPS } from "#shared/live/limits.ts";
 
 /**
  * The full-load memory run's driver (docs/design/m5-coediting.md, section 7
@@ -14,9 +14,10 @@ import { CLOSE, LIVE_VERSION, livePath, MAX_FRAME_BYTES, RECEIVED_BYTES, SOCKET_
  * them, holds the HTTP cap's 64 connections open with 9 of them slow
  * readers, and fills the heap's rows with the dense shapes, then with the
  * text shapes. It fills the same queued bytes with the smallest message
- * and checks they hold no more than they were counted. Last, every socket holds the most received bytes it can
+ * and checks they hold no more than they were counted. Last, every socket in turn holds the most received bytes it can
  * short of its bound, a network read of whole messages that ends in the
- * start of a frame, then more of that frame. It prints its numbers as JSON,
+ * start of a frame, then more of that frame, until the cap across the server
+ * cuts the sockets past it, and a socket that closes frees what it held. It prints its numbers as JSON,
  * writes a summary for the CI run's page, and exits 1 when a gate fails.
  *
  * `SOCKETS` below 400 is for the small run on a laptop that checks the
@@ -34,11 +35,15 @@ const FULL = SOCKETS >= SOCKET_CAPS.total;
 /** Set in CI: the gates that need the container's cgroup and the pinned socket buffers must find them. */
 const LINUX = process.env.REQUIRE_LINUX === "1";
 
-/** The gates, from Appendix F: 85 percent of `--max-old-space-size=704`, and the resident table's 1,023.6 MiB. */
+/** The gates, from Appendix F: 85 percent of `--max-old-space-size=704`, and the resident table's 1,022.6 MiB. */
 const HEAP_GATE = 0.85 * 704 * MIB;
-const RESIDENT_GATE = 1_023.6 * MIB;
-/** Appendix F's row for received bytes: each socket's bound and the one network read of up to 64 KiB an unfinished frame can keep. */
-const RECEIVED_GATE = SOCKETS * (RECEIVED_BYTES + 64 * KIB);
+const RESIDENT_GATE = 1_022.6 * MIB;
+/**
+ * Appendix F's row for received bytes: each socket's floor and the cap above the floors across the server, which counts
+ * the network read an unfinished frame keeps (D-261225-60). A run of fewer sockets than it takes to reach the cap holds
+ * each socket's bound and its kept read.
+ */
+const RECEIVED_GATE = Math.min(SOCKETS * RECEIVED_ACROSS.floor + RECEIVED_ACROSS.cap, SOCKETS * (RECEIVED_BYTES + MAX_FRAME_BYTES));
 /** A stalled socket's bytes in the kernel, both ends: 64 KiB to send, 64 KiB to receive, with room for the kernel's rounding. */
 const KERNEL_GATE = 256 * KIB;
 
@@ -69,6 +74,7 @@ type Stats = {
   answersWaiting: number;
   queued: number;
   aboveFloors: number;
+  receivedAbove: number;
 };
 
 const stats = (gc = false) => control<Stats>("/stats", { gc });
@@ -201,17 +207,17 @@ function textFrame(payload: Buffer): Buffer {
 
 /**
  * Has a socket hold the most received bytes it can short of its bound:
- * whole `ping` messages padded to the frame's bound, about 60 KiB in one
- * write so one network read can carry them, ending in the first bytes of
- * one more frame, which keep the read they came in, then the rest of that
- * frame but its end. ws copies a message's fragments into buffers of their
- * own, so only an unfinished frame keeps a read
- * (server/live/wsReads.test.ts). How much of the 60 KiB one read carries
- * is the kernel's to say, so a run holds less than the row's worst.
+ * whole `ping` messages, about 60 KiB in one write so one network read
+ * can carry them, ending in the first bytes of one more frame, which keep
+ * the read they came in, then the rest of that frame but its end. ws
+ * copies a message's fragments into buffers of their own, so only an
+ * unfinished frame keeps a read (server/live/wsReads.test.ts). How much of
+ * the 60 KiB one read carries is the kernel's to say, so a run holds less
+ * than the row's worst.
  */
 function holdReceived(ws: WebSocket): void {
   const raw = (ws as unknown as { _socket: net.Socket })._socket;
-  const ping = Buffer.from(`{"t":"ping"}${" ".repeat(MAX_FRAME_BYTES - 12 - 8)}`);
+  const ping = Buffer.from(`{"t":"ping"}${" ".repeat(20 * KIB - 12 - 8)}`);
   const message = textFrame(ping);
   const begun = 16;
   raw.write(Buffer.concat([...Array.from({ length: Math.floor((60 * KIB) / ping.length) }, () => message), message.subarray(0, begun)]));
@@ -364,22 +370,39 @@ try {
   report.socketsClosedDuringRun = closedEarly;
   gate(closedEarly === 0, `${closedEarly} sockets closed during the run`);
 
-  // Received bytes (D-261223-103): every socket at once holds what it can short of its bound.
+  // Received bytes (D-261223-103, D-261225-60): every socket in turn holds what it can short of its bound, until the
+  // cap above the floors across the server cuts the socket whose read passes it, and each socket after it.
   const beforeHeld = await settled();
-  for (const s of sockets) holdReceived(s.ws);
+  for (const s of sockets) {
+    holdReceived(s.ws);
+    await wait(5);
+  }
   await wait(1_500);
   const held = await stats(true);
   const cut = sockets.filter((s) => s.ws.readyState !== WebSocket.OPEN).length;
   const grew = held.arrayBuffers - beforeHeld.arrayBuffers;
+  // A socket that closes gives back what it held at once.
+  const closing = sockets.find((s) => s.ws.readyState === WebSocket.OPEN);
+  let freed: number | null = null;
+  if (closing !== undefined) {
+    closing.ws.terminate();
+    await wait(500);
+    freed = held.receivedAbove - (await stats(true)).receivedAbove;
+  }
+  const capReached = SOCKETS * (RECEIVED_BYTES + 60 * KIB - RECEIVED_ACROSS.floor) > RECEIVED_ACROSS.cap;
   report.received = {
     arrayBuffersMiB: mib(grew),
     aSocketKiB: kib(grew / SOCKETS),
     unreclaimableMiB: held.unreclaimable === null || beforeHeld.unreclaimable === null ? null : mib(held.unreclaimable - beforeHeld.unreclaimable),
+    countedAboveFloorsMiB: mib(held.receivedAbove),
     rowMiB: mib(RECEIVED_GATE),
     socketsCut: cut,
+    freedByOneKiB: freed === null ? null : kib(freed),
   };
-  gate(cut === 0, `${cut} sockets were cut holding received bytes under their bound`);
+  gate(held.receivedAbove <= RECEIVED_ACROSS.cap, `the sockets counted ${mib(held.receivedAbove)} MiB above their floors, past the cap's ${mib(RECEIVED_ACROSS.cap)} MiB`);
+  gate(capReached ? cut > 0 : cut === 0, capReached ? "no socket was cut at the cap across the server" : `${cut} sockets were cut holding received bytes under their bound`);
   gate(grew <= RECEIVED_GATE, `the sockets' received bytes held ${mib(grew)} MiB, past the row's ${mib(RECEIVED_GATE)} MiB`);
+  gate(freed === null || freed > 0, "a socket that closed freed none of its counted bytes");
 
   const end = await stats(true);
   report.peaks = {
@@ -420,7 +443,7 @@ if (process.env.GITHUB_STEP_SUMMARY) {
     `| Peak socket buffers (memory.stat sock) | ${p.sockMiB} MiB | |`,
     `| A socket | ${JSON.stringify(report.aSocket)} | |`,
     `| Upgrade | ${JSON.stringify(report.upgrade)} | |`,
-    `| Received bytes held, every socket at its bound | ${JSON.stringify(report.received)} | ${mib(RECEIVED_GATE)} MiB |`,
+    `| Received bytes held, every socket at its bound until the cap across the server | ${JSON.stringify(report.received)} | ${mib(RECEIVED_GATE)} MiB |`,
     `| A queued pong, held and counted | ${JSON.stringify((report.rounds as { small?: unknown } | undefined)?.small)} | held within counted |`,
     `| Two large decodes in a row | ${JSON.stringify((report.files as { large?: unknown } | undefined)?.large)} | neither refused |`,
     "",

@@ -453,8 +453,8 @@ async function fill(variant: "dense" | "text"): Promise<Record<string, unknown>>
     add("waiting input", frame.length, JSON.parse(frame.replace('"n":1', `"n":${n}`)));
     if (n % 500 === 0) await yieldTurn();
   }
-  // Joins: 32 MiB of pieces of 768 KiB and one 8 MiB edit, joined and parsed.
-  for (let n = 0; n < (32 * MIB * SCALE) / (768 * KIB); n++) add("joins", 768 * KIB, randomBytes(576 * KIB).toString("base64"));
+  // Joins: 32 MiB of slices of 48 KiB and one 8 MiB edit, joined and parsed.
+  for (let n = 0; n < (32 * MIB * SCALE) / (48 * KIB); n++) add("joins", 48 * KIB, randomBytes(36 * KIB).toString("base64"));
   const joined = `{"t":"edit","parts":{"body":{"update":"${randomBytes(Math.floor(6 * MIB * SCALE)).toString("base64")}"}}}`;
   add("joins", joined.length * 2, [joined, JSON.parse(joined)]);
   await yieldTurn();
@@ -507,7 +507,7 @@ async function fill(variant: "dense" | "text"): Promise<Record<string, unknown>>
 const handlers: Record<string, (body: Record<string, unknown>) => Promise<unknown>> = {
   "/stats": async (b) => {
     const live = liveOf(app);
-    return { ...(await sample(b.gc === true)), peaks, heapLimit, sockets: live.sockets.size, httpConnections: live.connections.size, answersWaiting: live.connections.waitingBytes, queued: live.buffers.total, aboveFloors: live.buffers.aboveFloors };
+    return { ...(await sample(b.gc === true)), peaks, heapLimit, sockets: live.sockets.size, httpConnections: live.connections.size, answersWaiting: live.connections.waitingBytes, queued: live.buffers.total, aboveFloors: live.buffers.aboveFloors, receivedAbove: live.received.total };
   },
   "/shapes": async () => shapes(),
   "/files": async () => filesThenDecode(),

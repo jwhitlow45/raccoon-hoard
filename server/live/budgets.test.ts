@@ -3,8 +3,8 @@ import { EventEmitter } from "node:events";
 import { describe, test } from "node:test";
 import fc from "fast-check";
 import type { WebSocket } from "ws";
-import { CLOSE, FRAME_RATE, OTHER_RATE, SEND_BUFFER, SOCKET_CAPS } from "#shared/live/limits.ts";
-import { RateGate, TokenBucket } from "./budgets.ts";
+import { CLOSE, FRAME_RATE, MAX_FRAME_BYTES, OTHER_RATE, RECEIVED_BYTES, SEND_BUFFER, SOCKET_CAPS } from "#shared/live/limits.ts";
+import { RateGate, ReceivedAcross, TokenBucket } from "./budgets.ts";
 import { deliver, LatestAnswer, queue, SendBuffers, type Outlet } from "./deliver.ts";
 import { SeatRegistry, type Seat } from "./registry.ts";
 
@@ -492,5 +492,34 @@ describe("answers to the peer's pings", () => {
     answers.answer("1");
     answers.answer("2");
     assert.deepEqual(sent, ["1", "2"]);
+  });
+});
+
+describe("received bytes across the server", () => {
+  test("only what each socket holds above its floor counts, and a socket holding nothing above its floor is never the one past the cap", () => {
+    const across = new ReceivedAcross({ floor: 8, cap: 20 });
+    across.moved(0, 8);
+    assert.equal(across.total, 0, "a socket within its floor counts nothing");
+    across.moved(8, 18);
+    across.moved(0, 18);
+    assert.equal(across.total, 20);
+    assert.equal(across.past(18), false, "at the cap, not past it");
+    across.moved(0, 9);
+    assert.equal(across.total, 21);
+    assert.equal(across.past(9), true, "the socket whose bytes took it past");
+    assert.equal(across.past(8), false, "a socket at its floor holds none of it");
+    across.moved(9, 0);
+    assert.equal(across.total, 20, "its bytes come back");
+    across.moved(18, 3);
+    across.moved(18, 0);
+    assert.equal(across.total, 0);
+  });
+
+  test("the floor and the cap hold 400 sockets within the memory table's 28.1 MiB of received bytes", () => {
+    const across = new ReceivedAcross();
+    assert.ok((SOCKET_CAPS.total * across.floor + across.cap) / (1024 * 1024) <= 28.1);
+    assert.equal(RECEIVED_BYTES, 2 * MAX_FRAME_BYTES);
+    // One account's 32 sockets, each at its bound, hold this much above their floors: far under the cap.
+    assert.ok(SOCKET_CAPS.perAccount * (RECEIVED_BYTES - across.floor) < across.cap / 6);
   });
 });

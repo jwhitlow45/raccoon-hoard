@@ -8,7 +8,7 @@ import WebSocket from "ws";
 import { CLOSE, HELLO_MS, livePath, MAX_FRAME_BYTES, RECEIVED_BYTES } from "#shared/live/limits.ts";
 import { buildApp } from "../app.ts";
 import { seedCampaign } from "../campaigns/fixtures.ts";
-import { liveConfig, ORIGIN, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
+import { liveConfig, ORIGIN, openSocket, rawUpgrade, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
 import { freshIp, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import { LogCapture } from "../testing.ts";
 import { liveOf } from "./socket.ts";
@@ -175,13 +175,29 @@ const CONTINUATION = 0x0;
 const PING = 0x9;
 const PONG = 0xa;
 
+/** A socket's bound on received bytes in the app `small`, whose pings padded to half of it show reads the real bound cannot: a network read holds at most 64 KiB. */
+const SMALL_RECEIVED = 8 * 1024;
+
+/** An app of its own, with each socket's received bytes at `received.socket` and the cap above their floors at `received.cap`. */
+async function appWith(received: { socket?: number; cap?: number }, pingMs?: number): Promise<{ app: FastifyInstance; port: number }> {
+  const other = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { now: () => clock, received, ...(pingMs === undefined ? {} : { pingMs }) } });
+  await other.listen({ port: 0, host: "127.0.0.1" });
+  return { app: other, port: (other.server.address() as AddressInfo).port };
+}
+
+async function openedOn(at: number): Promise<{ s: TestSocket; dm: TestSession }> {
+  const { campaign, dm } = await member();
+  const s = await openSocket({ port: at, campaign, cookie: dm.cookie, headers: { "cf-connecting-ip": freshIp() } });
+  return { s, dm };
+}
+
 describe("received bytes", () => {
-  test("past 8 KiB received since the last whole message the socket is cut, whatever frames carry them: a one-byte fragment, then pongs", async () => {
+  test(`past ${RECEIVED_BYTES / 1024} KiB received since the last whole message the socket is cut, whatever frames carry them: a one-byte fragment, then pongs`, async () => {
     const { s, dm } = await opened();
     await s.hello(dm);
     clock += 60_000;
-    // About 64 KiB of pongs, each one a whole frame and none a message.
-    const pongs = Buffer.concat(Array.from({ length: 500 }, () => frame(PONG, Buffer.alloc(125, 0x70))));
+    // Pongs past the bound, each one a whole frame and none a message.
+    const pongs = Buffer.concat(Array.from({ length: Math.ceil(RECEIVED_BYTES / 131) + 100 }, () => frame(PONG, Buffer.alloc(125, 0x70))));
     rawOf(s).write(Buffer.concat([frame(TEXT, Buffer.from("x"), false), pongs]));
     const closed = await Promise.race([s.closed, new Promise<null>((resolve) => setTimeout(() => resolve(null), 3_000))]);
     assert.ok(closed, "the socket is cut");
@@ -190,16 +206,18 @@ describe("received bytes", () => {
     assert.deepEqual({ code: line.code, closedWith: line.closedWith }, { code: 1006, closedWith: CLOSE.tooBig }, "cut with no close frame, the server's code kept apart");
   });
 
-  test("whole messages that arrive together in one network read pass however many bytes they carry, and only what follows the last counts", async () => {
-    const { s, dm } = await opened();
+  test("whole messages that arrive together in one network read pass however many bytes they carry, and only what follows the last counts", async (t) => {
+    const small = await appWith({ socket: SMALL_RECEIVED });
+    t.after(() => small.app.close());
+    const { s, dm } = await openedOn(small.port);
     await s.hello(dm);
     clock += 60_000;
-    // Six pings, each padded to the frame's bound, 24 KiB in one write, so one read carries three times the bound.
+    // Six pings, each padded to half the bound, 24 KiB in one write, so one read carries three times the bound.
     // Then a message's first fragment and pongs to just under the bound, a margin left for pongs to the server's pings.
-    const ping = Buffer.from(`{"t":"ping"}${" ".repeat(MAX_FRAME_BYTES - 12 - 8)}`);
+    const ping = Buffer.from(`{"t":"ping"}${" ".repeat(SMALL_RECEIVED / 2 - 12 - 8)}`);
     const first = frame(TEXT, Buffer.from("{"), false);
     const pong = frame(PONG, Buffer.alloc(125, 0x70));
-    const pongs = Math.floor((RECEIVED_BYTES - 256 - first.length) / pong.length);
+    const pongs = Math.floor((SMALL_RECEIVED - 256 - first.length) / pong.length);
     rawOf(s).write(Buffer.concat([...Array.from({ length: 6 }, () => frame(TEXT, ping)), first, ...Array.from({ length: pongs }, () => pong)]));
     await until("a pong", () => s.messages.some((m) => m.t === "pong"));
     await quiet();
@@ -236,6 +254,77 @@ describe("received bytes", () => {
     clock += 1_000;
     s.send("{garbage read");
     assert.equal((await s.closed).code, CLOSE.violation);
+  });
+});
+
+describe("received bytes across the server", () => {
+  test("the socket whose read takes the sockets past the cap above their floors is cut, logged 1013, no other, and its bytes come back at once", async (t) => {
+    const KIB = 1024;
+    const capped = await appWith({ cap: 32 * KIB });
+    t.after(() => capped.app.close());
+    const across = liveOf(capped.app).received;
+    const [a, b, c] = [await openedOn(capped.port), await openedOn(capped.port), await openedOn(capped.port)];
+    for (const x of [a, b, c]) await x.s.hello(x.dm);
+    // Each a message's first fragment, held unfinished: 12 KiB above A's floor of 8, then 22 above B's.
+    rawOf(a.s).write(frame(TEXT, Buffer.alloc(20 * KIB, 0x78), false));
+    await until("A's bytes", () => across.total >= 12 * KIB);
+    rawOf(b.s).write(frame(TEXT, Buffer.alloc(30 * KIB, 0x78), false));
+    const cutOff = await Promise.race([b.s.closed, new Promise<null>((resolve) => setTimeout(() => resolve(null), 5_000))]);
+    assert.equal(cutOff?.code, 1006, "B is cut, with no close frame");
+    await until("B's lines", () => log.entries().some((e) => e.msg === "socket closed" && e.accountId === b.dm.account));
+    const line = log.entries().find((e) => e.msg === "socket received too much" && e.accountId === b.dm.account);
+    assert.equal(line?.cap, "server");
+    assert.equal(log.entries().find((e) => e.msg === "socket closed" && e.accountId === b.dm.account)?.closedWith, CLOSE.overloaded);
+    assert.ok(across.total >= 12 * KIB && across.total < 13 * KIB, `A's bytes alone are held: ${across.total}`);
+    // 17 KiB above C's floor fits beside A's 12.
+    rawOf(c.s).write(frame(TEXT, Buffer.alloc(25 * KIB, 0x78), false));
+    await until("C's bytes", () => across.total >= 29 * KIB);
+    await quiet();
+    assert.equal(a.s.ws.readyState, WebSocket.OPEN);
+    assert.equal(c.s.ws.readyState, WebSocket.OPEN);
+    assert.ok(!log.entries().some((e) => e.msg === "socket received too much" && (e.accountId === a.dm.account || e.accountId === c.dm.account)));
+    a.s.ws.terminate();
+    c.s.ws.terminate();
+    await until("every socket's bytes back", () => across.total === 0);
+  });
+
+  test("a socket closing counts none of what it receives in its grace, so no closing socket keeps the cap full", async (t) => {
+    const KIB = 1024;
+    const other = await appWith({});
+    t.after(() => other.app.close());
+    const across = liveOf(other.app).received;
+    const { campaign, dm } = await member();
+    const raw = await rawUpgrade(other.port, livePath(campaign), { cookie: dm.cookie, headers: { "cf-connecting-ip": freshIp() } });
+    t.after(() => raw.socket.destroy());
+    assert.equal(await raw.status, 101);
+    // A frame outside the union: the server closes 4003 and waits its grace for an answer this client never gives.
+    raw.socket.write(frame(TEXT, Buffer.from('{"t":"nope"}')));
+    await until("closing", () => [...liveOf(other.app).sockets].some((s) => s.closing));
+    raw.socket.write(frame(TEXT, Buffer.alloc(30 * KIB, 0x78), false));
+    await quiet();
+    assert.ok(!raw.isClosed(), "still in its grace");
+    assert.equal(across.total, 0, "nothing counted while it closes");
+  });
+
+  // Not seen by any test: that a socket the cap cut gives its bytes back at the cut, and not only at its close a moment
+  // later. Only a read of another socket between the two would tell, and no test can place one there.
+
+  test("a message's first bytes count with the whole network read they came in, the whole messages before them included, until the next whole message", async (t) => {
+    const KIB = 1024;
+    const app2 = await appWith({});
+    t.after(() => app2.app.close());
+    const across = liveOf(app2.app).received;
+    const { s, dm } = await openedOn(app2.port);
+    await s.hello(dm);
+    clock += 60_000;
+    // Three pings of 15 KiB and a message's one-byte first fragment in one write, which one network read carries.
+    const ping = Buffer.from(`{"t":"ping"}${" ".repeat(15 * KIB - 12)}`);
+    rawOf(s).write(Buffer.concat([frame(TEXT, ping), frame(TEXT, ping), frame(TEXT, ping), frame(TEXT, Buffer.from("{"), false)]));
+    await until("the pongs", () => s.messages.filter((m) => m.t === "pong").length >= 1);
+    await quiet();
+    assert.ok(across.total >= 45 * KIB - 8 * KIB, `the read the fragment keeps counts: ${across.total}`);
+    s.ws.terminate();
+    await until("its bytes back", () => across.total === 0);
   });
 });
 
@@ -368,9 +457,9 @@ describe("the heartbeat and shutdown", () => {
     const { campaign, dm } = await member();
     const ws = new WebSocket(`ws://127.0.0.1:${port}${livePath(campaign)}`, { headers: { cookie: dm.cookie, origin: ORIGIN, "cf-connecting-ip": freshIp() }, autoPong: false });
     ws.on("error", () => undefined);
-    // 40 copies of each echo, the first of which keeps the socket, are 39 counted a ping, past RECEIVED_BYTES within about 15 pings.
+    // 600 copies of each echo, the first of which keeps the socket, are 599 counted a ping, past RECEIVED_BYTES within about 16 pings.
     ws.on("ping", (data: Buffer) => {
-      for (let i = 0; i < 40; i++) ws.pong(data);
+      for (let i = 0; i < 600; i++) ws.pong(data);
     });
     await new Promise((resolve) => ws.once("open", resolve));
     ws.send(JSON.stringify({ t: "hello", v: 1, session: dm.id, tab: randomUUID() }));
@@ -386,9 +475,10 @@ describe("the heartbeat and shutdown", () => {
     assert.ok(log.entries().some((e) => e.msg === "socket received too much" && e.accountId === dm.account));
   });
 
-  test("a tab that only answers the server's pings, for more pings than 8 KiB of pongs, is never cut for their bytes", async () => {
-    // Every 25 ms, since a busy machine missed an answer to pings every 5 ms now and then, and the heartbeat cut the socket for it.
-    const fast = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { pingMs: 25 } });
+  test("a tab that only answers the server's pings, for more pings than its received bytes' bound of pongs, is never cut for their bytes", async () => {
+    // Every 25 ms, since a busy machine missed an answer to pings every 5 ms now and then, and the heartbeat cut the
+    // socket for it. Under a bound of 8 KiB, since the real one would take minutes of pings.
+    const fast = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { pingMs: 25, received: { socket: SMALL_RECEIVED } } });
     await fast.listen({ port: 0, host: "127.0.0.1" });
     try {
       const { campaign, dm } = await member();

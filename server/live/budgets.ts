@@ -1,4 +1,4 @@
-import { ABUSE_MS, ABUSE_TIMES, type Rate } from "#shared/live/limits.ts";
+import { ABUSE_MS, ABUSE_TIMES, RECEIVED_ACROSS, type Rate } from "#shared/live/limits.ts";
 
 /**
  * The counters behind the socket's rates (docs/design/m5-coediting.md,
@@ -98,5 +98,36 @@ export class RateGate {
     this.#count++;
     if (this.#count > this.#abuseAt && this.#sustained.over(now)) return "abuse";
     return this.#bucket.take(now) ? "ok" : "drop";
+  }
+}
+
+/**
+ * The bytes every socket has received since its last whole message, above each socket's floor, across the server
+ * (section 7, D-261225-60). Each socket tells it when its own count moves, and a socket that closes takes its count
+ * back, so a socket the cap cut frees its bytes at once.
+ */
+export class ReceivedAcross {
+  readonly floor: number;
+  readonly cap: number;
+  #total = 0;
+
+  constructor(limits: Partial<{ floor: number; cap: number }> = {}) {
+    this.floor = limits.floor ?? RECEIVED_ACROSS.floor;
+    this.cap = limits.cap ?? RECEIVED_ACROSS.cap;
+  }
+
+  /** The bytes above the floors. */
+  get total(): number {
+    return this.#total;
+  }
+
+  /** A socket's count moved from `before` to `after`. */
+  moved(before: number, after: number): void {
+    this.#total += Math.max(0, after - this.floor) - Math.max(0, before - this.floor);
+  }
+
+  /** Whether the sockets hold more than the cap above their floors, and a socket holding `held` holds some of it. */
+  past(held: number): boolean {
+    return this.#total > this.cap && held > this.floor;
   }
 }

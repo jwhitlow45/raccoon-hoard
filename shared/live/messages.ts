@@ -71,9 +71,9 @@ export type HeldDoc = { history: string; sv: string };
  * `MAX_FRAME_BYTES`: the body first, then the secrets in the order given, which is the page's, up to the first that
  * does not fit. It counts the frame's own bytes, never a number of documents, since a state vector grows with every
  * client that ever wrote in its document, so a page many people edited still fits. A document left out, or one whose
- * state vector passes `STATE_VECTOR_MAX`, comes whole, as with no `have`. Part C, which raises the frame's bound for
- * edits, brings a cap on received bytes across the server with it, and `have` may then name every document
- * (ROOMS-OPUS-13).
+ * state vector passes `STATE_VECTOR_MAX`, comes whole, as with no `have`. The frame's bound of 64 KiB, raised for
+ * edits with a cap on received bytes across the server, holds every document of an ordinary page, and only a page of
+ * many documents many people wrote meets the rule (ROOMS-OPUS-13, D-261225-60).
  */
 export function openMessage(open: { page: string; o: number; preview?: z.infer<typeof LivePreview> }, held: ReadonlyArray<readonly [string, HeldDoc]>): OpenMessage {
   const base: OpenMessage = { t: "open", page: open.page, o: open.o, ...(open.preview === undefined ? {} : { preview: open.preview }) };
@@ -106,8 +106,12 @@ export const EDIT_BOUNDS = { links: 500, add: SECRETS_MAX, delete: 200, move: SE
 /** The most bytes of an anchor, a relative position into the body: far past what one names. */
 export const ANCHOR_MAX_BYTES = 64;
 
-/** The most bytes of one slice of an edit in pieces, and of the whole edit joined (section 5.6). */
-export const EDIT_SLICE_MAX = 768 * 1024;
+/**
+ * The most of one slice of an edit in pieces, in characters of the edit's JSON, and the most bytes of the whole edit
+ * joined (section 5.6). A slice leaves a frame room for its piece's other fields and the escapes of its quotes, and 8
+ * MiB is 171 pieces, inside the frames' burst of 200 (D-261225-60).
+ */
+export const EDIT_SLICE_MAX = 48 * 1024;
 export const EDIT_JOINED_MAX = 8 * 1024 * 1024;
 
 /** A number the tab or the server counts: an edit's, a mode's, a relay's or a revision. */

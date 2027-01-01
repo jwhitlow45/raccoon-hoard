@@ -25,11 +25,12 @@ export type SocketCap = "session" | "account" | "address" | "server";
 
 /**
  * The largest frame the server reads, ws's `maxPayload`. A larger one
- * closes the socket `1009`. This commit's messages, `hello` and `ping`,
- * are under 300 bytes: the commit that adds edits raises it, and
- * `RECEIVED_BYTES` and ws's `maxBufferedChunks` with it (D-261223-103).
+ * closes the socket `1009`. An edit past one frame goes in pieces, so no
+ * frame needs more: a paste of some 30 KB of text still fits one, and
+ * ws's 64 buffered chunks hold it in network reads of 1,380 bytes
+ * (D-261223-103, D-261225-60).
  */
-export const MAX_FRAME_BYTES = 4 * 1024;
+export const MAX_FRAME_BYTES = 64 * 1024;
 
 /**
  * Bytes a socket may receive since its last whole message, read-ahead
@@ -37,6 +38,15 @@ export const MAX_FRAME_BYTES = 4 * 1024;
  * pongs between them, cannot keep network reads past it (D-261223-103).
  */
 export const RECEIVED_BYTES = 2 * MAX_FRAME_BYTES;
+
+/**
+ * The received bytes across the server: each socket's first 8 KiB are its
+ * floor, and what the sockets hold above their floors is at most 24 MiB.
+ * A network read that takes the server past it cuts the socket that read
+ * it, logged `1013`. One account's 32 sockets hold at most 3.8 MiB above
+ * their floors, so no one member fills it (D-261225-60).
+ */
+export const RECEIVED_ACROSS = { floor: 8 * 1024, cap: 24 * 1024 * 1024 } as const;
 
 /** How long a socket has to send `hello` after the upgrade before it closes `4002`, which the client retries. */
 export const HELLO_MS = 10_000;
