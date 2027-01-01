@@ -269,7 +269,8 @@ export class EditDoor {
       const held = ticket.docs.has(doc) ? undefined : docOf(room, doc);
       if (held !== undefined) unchanged.set(doc, kindsOf(held, doc === "body"));
     }
-    const nothing = edit.add.length === 0 && edit.delete.every((id) => room.deleted.has(id)) && partsOf(ticket).every((d) => sameAsRoom(d.held!.ydoc, d.scratch)) && edit.move.every((m) => room.deleted.has(m.id) || sameAnchor(room, m.id, m.anchor)) && Object.entries(edit.links).every(([handle, target]) => room.handles.get(handle)?.target === target);
+    // Only `check()` reads the links, which the corrections may change: `finish()` asks again without them.
+    const nothing = changesNothing(ticket) && Object.entries(edit.links).every(([handle, target]) => room.handles.get(handle)?.target === target);
     return { ok: true, ticket: id, changed, order, unchanged, nothing, removed };
   }
 
@@ -328,7 +329,7 @@ export class EditDoor {
     const added = edit.add.map((a) => a.id);
     const deleted = edit.delete.filter((id) => room.secrets.has(id));
     const action = actionOf(t, parts, added, deleted);
-    const nothing = added.length === 0 && deleted.length === 0 && [...t.docs.values()].every((d) => sameAsRoom(d.held!.ydoc, d.scratch)) && edit.move.every((m) => room.deleted.has(m.id) || sameAnchor(room, m.id, m.anchor));
+    const nothing = changesNothing(t);
     const guard = this.#guardOf(room);
     const marks = marksOf(t, parts, guard);
     if (!nothing || edit.copy === null) guarded(t, parts, guard, action, added, input);
@@ -739,11 +740,19 @@ function partsOf(t: Ticket): EditDoc[] {
 function pageOrder(t: Ticket, at: ReadonlyMap<string, number>): string[] {
   const body = t.docs.get("body")?.scratch.ydoc ?? t.room.body.ydoc;
   const kept = [...t.room.secrets].filter(([id]) => !t.edit.delete.includes(id));
-  const placed = [
-    ...kept.map(([id, s], i) => ({ id, at: at.get(id) ?? indexIn(body, s.anchor) ?? Number.MAX_SAFE_INTEGER, place: s.place, i })),
-    ...t.edit.add.map((a, i) => ({ id: a.id, at: at.get(a.id)!, place: Number.MAX_SAFE_INTEGER, i: kept.length + i })),
-  ];
-  return placed.sort((a, b) => a.at - b.at || a.place - b.place || a.i - b.i).map((x) => x.id);
+  const placed = [...kept.map(([id, s]) => ({ id, at: at.get(id) ?? indexIn(body, s.anchor) ?? Number.MAX_SAFE_INTEGER, place: s.place })), ...t.edit.add.map((a) => ({ id: a.id, at: at.get(a.id)!, place: Number.MAX_SAFE_INTEGER }))];
+  return inPageOrder(placed).map((x) => x.id);
+}
+
+/** Secrets by the top-level index each anchor resolves to, then by place, equals in the order given, since the sort is stable. */
+function inPageOrder<T extends { at: number; place: number }>(placed: T[]): T[] {
+  return placed.sort((a, b) => a.at - b.at || a.place - b.place);
+}
+
+/** Whether the edit changes nothing the room holds: no struct or deletion new to it, no secret added or deleted, no anchor moved (Appendix L step 3). */
+function changesNothing(t: Ticket): boolean {
+  const { room, edit } = t;
+  return edit.add.length === 0 && edit.delete.every((id) => room.deleted.has(id)) && [...t.docs.values()].every((d) => sameAsRoom(d.held!.ydoc, d.scratch)) && edit.move.every((m) => room.deleted.has(m.id) || sameAnchor(room, m.id, m.anchor));
 }
 
 /** A room document's reading, once for each state of it, a part past its bound measured as the tests measure one. */
@@ -789,8 +798,7 @@ function blocksChange(room: Y.Doc, scratch: Y.Doc | undefined): boolean {
 
 /** Each secret's place among those at its anchor's top-level index in the room's body, in the room's order. */
 function placesOf(room: Room): Map<string, number> {
-  const placed = [...room.secrets].map(([id, s], i) => ({ id, at: indexIn(room.body.ydoc, s.anchor) ?? Number.MAX_SAFE_INTEGER, place: s.place, i }));
-  placed.sort((a, b) => a.at - b.at || a.place - b.place || a.i - b.i);
+  const placed = inPageOrder([...room.secrets].map(([id, s]) => ({ id, at: indexIn(room.body.ydoc, s.anchor) ?? Number.MAX_SAFE_INTEGER, place: s.place })));
   const places = new Map<string, number>();
   let at = -1;
   let place = 0;
