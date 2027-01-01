@@ -57,7 +57,6 @@ export function countHistory(ydoc: Y.Doc, at: HistoryRead): HistoryCount {
   return count;
 }
 
-
 /** The most structs a history begun with `build` may hold. */
 export function structBound(build: number): number {
   return 2 * build + HISTORY_SLACK_STRUCTS;

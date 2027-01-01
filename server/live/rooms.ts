@@ -1415,8 +1415,7 @@ function isUnstoredWhy(why: string): why is UnstoredWhy {
   return why === "page_space" || why === "storage_full";
 }
 
-/** A try of the room's store: its outcome, or what it threw. */
-/** A try's outcome, or its throw, and the builds of a stored try, which the room takes. */
+/** A try of the room's store: its outcome, or what it threw, and the builds of a stored try, which the room takes. */
 type Tried = (StoreOutcome | { threw: unknown }) & { built?: Compactions };
 
 /** Destroys each build the room did not take. */

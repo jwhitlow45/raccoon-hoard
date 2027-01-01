@@ -428,7 +428,7 @@ async function prepare(
     built.get(doc)?.history ?? (doc === "body" || asStored.has(doc) ? null : (first?.histories.get(doc) ?? room.secrets.get(doc)?.history ?? null));
   const histories = new Map([...parts.keys()].map((doc) => [doc, begins(doc)]));
   const write: RoomWrite = {
-    states: new Map([...parts].map(([doc, p]) => [doc, { state: p.state, structs: p.structs, history: histories.get(doc)! }])),
+    states: new Map([...parts].map(([doc, p]) => [doc, { state: p.state, structs: p.structs, history: histories.get(doc) ?? null }])),
     times,
     at,
     places,
