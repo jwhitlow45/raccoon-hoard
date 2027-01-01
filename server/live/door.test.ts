@@ -7,9 +7,10 @@ import { editorSchema } from "#shared/editor/schema.ts";
 import { liveDoc } from "#shared/live/liveDoc.ts";
 import { grow } from "../fixtures/liveStates.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
-import { EditDoor, type EditIn, type FinishIn } from "./door.ts";
+import { EditDoor, endingOf, type EditIn, type FinishIn } from "./door.ts";
 import { checkPart, convertPart } from "./bounds.ts";
-import { useReadings } from "./conflicts.ts";
+import { ApplyPastClock, useReadings } from "./conflicts.ts";
+import { ScratchMismatch } from "./corrections.ts";
 import { Executors } from "./executor.ts";
 import { countUpdate, SCRATCH_RANGES_MAX, SCRATCH_STRUCTS_MAX } from "./preflight.ts";
 import { Rooms, type Loaded, type Room, type RoomSecret } from "./rooms.ts";
@@ -535,6 +536,12 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
       t.door.drop(cut.ticket);
     }
     await t.rooms.stop();
+  });
+
+  test("answers invalid for a scratch that does not hold the JSON it converted to, as past the clock, where the finish threw, and lets any other throw go on", () => {
+    assert.deepEqual(endingOf(new ScratchMismatch()), { refused: { why: "invalid" } });
+    assert.deepEqual(endingOf(new ApplyPastClock()), { refused: { why: "invalid" } });
+    assert.equal(endingOf(new TypeError("a fault of the door's own")), null);
   });
 
   test("answers invalid for an edit past its clock, in its check or its finish, and keeps no ticket", async () => {
