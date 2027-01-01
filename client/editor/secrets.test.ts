@@ -7,6 +7,7 @@ import { EditorState, NodeSelection, TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { LinkMap } from "#shared/pages.ts";
 import { EDITOR_WORDS } from "../lib/editorWords.ts";
+import { SECRET_WORDS } from "../lib/secretWords.ts";
 import { LinkView, type ShownTarget } from "./linkView.ts";
 import { pastePlugin, withinBounds } from "./plugins.ts";
 import { SecretFacts } from "./secretFacts.ts";
@@ -121,6 +122,23 @@ test("an undo that would hold a secret's ID twice does not happen, and a step th
   const twice = s.tr.insert(0, s.doc.child(1)).setMeta("history$", { redo: false });
   assert.equal(isHistoryTransaction(twice), true);
   assert.equal(s.applyTransaction(twice).transactions.length, 0, "an undo's step holding the ID twice is refused");
+});
+
+test("an undo that would hold an ID twice says why where it takes a secret away or text over an edge as well, and nothing where it does neither", () => {
+  const said: string[] = [];
+  const s = EditorState.create({ doc: doc(p("start"), secret(S1, p("hidden"), p("more")), secret(S2, p("other"))), plugins: [history(), secretRulesPlugin({ refused: (words) => said.push(words) })] });
+  const [first, second] = [s.doc.child(1), s.doc.child(2)];
+  /** An undo's step that puts the first secret in once more, after what `change` does. */
+  const undone = (change: (tr: Transaction) => Transaction) => change(s.tr).insert(0, first).setMeta("history$", { redo: false });
+  const rows: Array<[string, Transaction, string[]]> = [
+    ["an ID twice alone", undone((tr) => tr), []],
+    ["the other secret gone", undone((tr) => tr.delete(s.doc.content.size - second.nodeSize, s.doc.content.size)), [EDITOR_WORDS.secretStays]],
+    ["text over an edge gone", undone((tr) => tr.delete(3, inside(s.doc, 1, 2) + 2)), [SECRET_WORDS.acrossEdge]],
+  ];
+  for (const [what, tr, words] of rows) {
+    assert.equal(happens(s, tr), false, what);
+    assert.deepEqual(said.splice(0), words, what);
+  }
 });
 
 test("an undo goes on over a secret's edge, where no other step takes text away", () => {
