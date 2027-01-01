@@ -92,11 +92,8 @@ export function jsonBytesOf(json: BodyJson): number {
   return Buffer.byteLength(JSON.stringify(json));
 }
 
-/**
- * A document built again from its own JSON: its document, new history, state, the build count its history begins
- * with, its JSON, and the bytes of the state it was built from.
- */
-export type Compacted = { ydoc: Y.Doc; history: string; state: Uint8Array; build: number; json: BodyJson; from: number };
+/** A document built again from its own JSON: its document, new history, state, its JSON, and the bytes of the state it was built from. */
+export type Compacted = { ydoc: Y.Doc; history: string; state: Uint8Array; json: BodyJson; from: number };
 
 /**
  * A document past its bound by the count, read exactly: built again when
@@ -115,11 +112,10 @@ export function compaction(ydoc: Y.Doc, count: HistoryRead, draw: () => number):
   return { compacted: built(converted.json, draw, exact.bytes) };
 }
 
-/** A document built from `json` under a new history, its build count read from its state, in place of one of `from` bytes. */
+/** A document built from `json` under a new history, in place of one of `from` bytes. */
 function built(json: BodyJson, draw: () => number, from: number): Compacted {
   const ydoc = buildDocument(json, draw());
-  const state = Y.encodeStateAsUpdate(ydoc);
-  return { ydoc, history: randomUUID(), state, build: structCount(state), json, from };
+  return { ydoc, history: randomUUID(), state: Y.encodeStateAsUpdate(ydoc), json, from };
 }
 
 /** A document's exact count with its history begun at `build`, or null for one that does not convert. */

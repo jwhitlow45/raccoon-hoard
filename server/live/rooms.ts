@@ -189,8 +189,8 @@ export type StoreAsk = {
 export type Compactions = { docs: ReadonlyMap<string, Compacted>; anchors: ReadonlyMap<string, Uint8Array> | null };
 
 /**
- * A document's count as a store wrote it, exact: its JSON's bytes and its state's, and the build count where the store
- * began a history, as for a secret it stores for the first time (D-261222-40).
+ * A document's count as a store wrote it, exact: its JSON's bytes and its state's, and the build count where the state
+ * it wrote began a history, a secret's first or a build's, which is that state's own struct count (D-261222-40).
  */
 export type StoredCount = { json: number; bytes: number; build?: number };
 
@@ -1274,7 +1274,7 @@ export class Rooms {
           delete roomDoc.count;
         }
         roomDoc.storedSv = sv;
-        storedCount(roomDoc, tried.counts?.get(doc), c);
+        storedCount(roomDoc, tried.counts?.get(doc), c !== undefined);
         if (c !== undefined) this.#d.log.info?.({ campaignId: held.room.campaign, pageId: held.room.page, doc: doc === "body" ? "body" : "secret", from: c.from, to: tried.counts?.get(doc)?.bytes ?? c.state.length }, "document compacted");
         held.unstored.delete(doc);
         written.set(doc, sv);
@@ -1388,13 +1388,13 @@ function exactly(count: HistoryCount, read: Pick<HistoryRead, "json" | "bytes">)
 }
 
 /**
- * A written document's count as the store gives it, exact, its build count the store's where the store began a history,
- * and the build's where the room takes a document built again, whose count begins there.
+ * A written document's count as the store gives it, exact, its build count the store's where the state it wrote began a
+ * history, and for a document built again, whose count begins there, the build's own where the store gives none.
  */
-function storedCount(roomDoc: RoomDoc, count: StoredCount | undefined, built: Compacted | undefined = undefined): void {
+function storedCount(roomDoc: RoomDoc, count: StoredCount | undefined, built = false): void {
   if (count === undefined) return;
-  if (built !== undefined) {
-    roomDoc.count = countHistory(roomDoc.ydoc, { build: built.build, json: count.json, bytes: count.bytes });
+  if (built) {
+    roomDoc.count = countHistory(roomDoc.ydoc, { build: count.build ?? structsOf(roomDoc.ydoc), json: count.json, bytes: count.bytes });
     return;
   }
   const held = countFor(roomDoc);

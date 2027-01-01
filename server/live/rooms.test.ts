@@ -1560,7 +1560,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     assert.ok(c !== undefined, "the body went built again");
     assert.notEqual(c.history, "h1");
     assert.equal(jsonOf(c.ydoc), json, "the same text");
-    assert.equal(c.build, build, "the history begins as small as the page's first build");
+    assert.equal(structsOf(c.ydoc), build, "the history begins as small as the page's first build");
     const anchor = ask.compacted!.anchors!.get("s1")!;
     assert.equal(indexIn(c.ydoc, anchor), indexIn(old, oldAnchor), "the secret stands at its index in the body built again");
     assert.deepEqual(t.during[0], { history: "h1", ydoc: old }, "the room held its own document while the store ran");
@@ -1569,7 +1569,7 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     assert.deepEqual(rm.secrets.get("s1")!.anchor, anchor);
     assert.ok(old.isDestroyed, "the old document is gone");
     assert.deepEqual(t.told, [["compacted", [["body", "h1"]]], ["stored", 2, ["body"]]], "the holders hear the new history before the store");
-    assert.deepEqual(t.r.counted(rm, "body"), { build: c.build, json: 100, bytes: Y.encodeStateAsUpdate(c.ydoc).length });
+    assert.deepEqual(t.r.counted(rm, "body"), { build: structsOf(c.ydoc), json: 100, bytes: Y.encodeStateAsUpdate(c.ydoc).length });
     assert.deepEqual([...t.r.overBound(rm)], []);
     assert.deepEqual(t.infos, [["document compacted", { campaignId: CAMPAIGN, pageId: PAGE, doc: "body", from: c.from, to: Y.encodeStateAsUpdate(c.ydoc).length }]]);
     assert.ok(c.from > Y.encodeStateAsUpdate(c.ydoc).length, "from the grown state's bytes");

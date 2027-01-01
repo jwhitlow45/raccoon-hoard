@@ -422,18 +422,14 @@ async function prepare(
   const newest = await tx.query<{ at: string | null }>("select max(t)::text as at from unnest($1::timestamptz[]) as t", [[...times.values(), ...(first === undefined ? [] : [first.edit.at])]]);
   const at = newest.rows[0]?.at;
   if (at === null || at === undefined) throw new Error("a room's store has no change time");
+  // The history a written state begins: a build's, and for a secret no store holds yet an edit stored first's for the
+  // secrets it adds, else the one the room gave it (STORE-FABLE-1). A stored document keeps its own.
+  const begins = (doc: string): string | null =>
+    built.get(doc)?.history ?? (doc === "body" || asStored.has(doc) ? null : (first?.histories.get(doc) ?? room.secrets.get(doc)?.history ?? null));
+  const histories = new Map([...parts.keys()].map((doc) => [doc, begins(doc)]));
   const write: RoomWrite = {
-    states: new Map(
-      [...parts].map(([doc, p]) => {
-        const c = built.get(doc);
-        return [doc, { state: p.state, structs: p.structs, ...(c === undefined ? {} : { build: { history: c.history, structs: c.build } }) }];
-      }),
-    ),
+    states: new Map([...parts].map(([doc, p]) => [doc, { state: p.state, structs: p.structs, history: histories.get(doc)! }])),
     times,
-    // A secret no store holds yet takes the history the room gave it, and a stored one keeps its own, which the
-    // secrets' write never reads. An edit stored first names the histories of the secrets it adds, which win, and a
-    // secret an earlier edit added that no store has written takes the room's (STORE-FABLE-1).
-    histories: new Map([...secrets.filter((s) => room.secrets.has(s.id)).map((s) => [s.id, built.get(s.id)?.history ?? docOf(room, s.id).history] as const), ...(first?.histories ?? [])]),
     at,
     places,
     took: first?.took ?? new Set(),
@@ -448,10 +444,8 @@ async function prepare(
     save: { baseRev: ask.rev, saveId: randomUUID(), body: bodyJson, secrets, newLinks, deleted },
     room: write,
     svs: new Map([...parts].map(([doc]) => [doc, Y.encodeStateVector(ydocOf(doc))])),
-    // A secret stored for the first time begins its history with the state stored, which the secrets' write counts.
-    counts: new Map(
-      [...parts].map(([doc, p]) => [doc, { json: jsonBytesOf(p.json), bytes: p.state.length, ...(doc !== "body" && !asStored.has(doc) && built.get(doc) === undefined ? { build: p.structs } : {}) }]),
-    ),
+    // A state that begins a history begins it with its own struct count.
+    counts: new Map([...parts].map(([doc, p]) => [doc, { json: jsonBytesOf(p.json), bytes: p.state.length, ...(histories.get(doc) === null ? {} : { build: p.structs }) }])),
     handles,
     kept: kept.handles,
   };

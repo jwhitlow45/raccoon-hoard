@@ -137,12 +137,11 @@ describe("a compaction", () => {
     assert.ok(documentHolds(c.ydoc, text));
     assert.match(c.history, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     assert.deepEqual(c.state, Y.encodeStateAsUpdate(c.ydoc));
-    assert.equal(c.build, structCount(c.state));
-    assert.equal(c.build, structsOf(c.ydoc));
-    assert.ok(c.build < before / 4, `${c.build} structs from ${before}`);
+    assert.equal(structsOf(c.ydoc), structCount(c.state));
+    assert.ok(structsOf(c.ydoc) < before / 4, `${structsOf(c.ydoc)} structs from ${before}`);
     assert.deepEqual(drawn, [2 ** 28 + 77]);
     assert.deepEqual([...new Set(Y.decodeUpdate(c.state).structs.map((s) => s.id.client))], [2 ** 28 + 77]);
-    assert.equal(pastBound(c.ydoc, { build: c.build, json: jsonBytesOf(c.json), bytes: c.state.length }), false);
+    assert.equal(pastBound(c.ydoc, { build: structsOf(c.ydoc), json: jsonBytesOf(c.json), bytes: c.state.length }), false);
     assert.equal(structsOf(ydoc), before, "the old document is left as it was");
     assert.deepEqual(jsonOf(ydoc), text);
     ydoc.destroy();

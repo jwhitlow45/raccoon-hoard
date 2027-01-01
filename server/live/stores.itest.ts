@@ -2201,6 +2201,90 @@ describe("the store of a document past its own bound (D-261222-149, D-261225-53)
     assert.deepEqual(rows[0], { at: 2, own: true }, "its own move's time, never the body's, whose change did not move it");
   });
 
+  test("gives a secret stored for the first time, built again and corrected in the same store, one build count in the room and the row: its stored state's", async () => {
+    const dm = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+    const mira = await insertPage(owner, { campaign, title: "Mira" });
+    const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+    const told: unknown[] = [];
+    const rooms = roomsOf(told);
+    const loaded = await rooms.open(campaign, dm, page);
+    assert.ok("room" in loaded);
+    const room = loaded.room;
+    // A secret an edit added, which no store has written, holding a mention whose label the room keeps otherwise.
+    const [id, handle] = [randomUUID(), randomUUID()];
+    const ydoc = buildDocument(doc(paragraph(text("Ask "), mention(handle, "Mira"))), drawClient());
+    room.secrets.set(id, { ydoc, history: randomUUID(), storedSv: new Uint8Array([0]), anchor: anchorsIn(room.body.ydoc, [{ id, at: 1 }]).get(id)!, place: 0 });
+    room.handles.set(handle, { label: "Mira Vell", secret: id, target: mira, renewed: false, account: dm });
+    const build = rooms.counted(room, id)!.build;
+    grow(ydoc, 2 * build + 128);
+    rooms.accepted(room, { account: dm, tab: "t1", n: 1, at: await now(), docs: new Map([[id, { urgent: false }]]) });
+    await until("the store", () => told.some((x) => (x as unknown[])[0] === "stored"), 10_000);
+    assert.deepEqual(told, [["compacted", [id]], ["stored", [id]]]);
+    const s = await secretOf(id);
+    assert.equal(s.history, room.secrets.get(id)!.history);
+    assert.deepEqual(s.body, doc(paragraph(text("Ask "), mention(handle, "Mira Vell"))), "corrected in the build");
+    assert.equal(s.built, s.structs, "the row's history begins with its stored state");
+    assert.equal(rooms.counted(room, id)!.build, s.built, "the room's count names the same build count");
+    await rooms.stop();
+  });
+
+  test("gives a secret stored for the first time and corrected, with nothing built, one build count in the room and the row: its stored state's", async () => {
+    const dm = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+    const mira = await insertPage(owner, { campaign, title: "Mira" });
+    const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+    const told: unknown[] = [];
+    const rooms = roomsOf(told);
+    const loaded = await rooms.open(campaign, dm, page);
+    assert.ok("room" in loaded);
+    const room = loaded.room;
+    // A secret an edit added, which no store has written, holding a mention whose label the room keeps otherwise.
+    const [id, handle] = [randomUUID(), randomUUID()];
+    const ydoc = buildDocument(doc(paragraph(text("Ask "), mention(handle, "Mira"))), drawClient());
+    room.secrets.set(id, { ydoc, history: randomUUID(), storedSv: new Uint8Array([0]), anchor: anchorsIn(room.body.ydoc, [{ id, at: 1 }]).get(id)!, place: 0 });
+    room.handles.set(handle, { label: "Mira Vell", secret: id, target: mira, renewed: false, account: dm });
+    // The room's count begins before the store, as a count read at the secret's first look does.
+    assert.ok(rooms.counted(room, id) !== null);
+    rooms.accepted(room, { account: dm, tab: "t1", n: 1, at: await now(), docs: new Map([[id, { urgent: false }]]) });
+    await until("the store", () => told.some((x) => (x as unknown[])[0] === "stored"), 10_000);
+    assert.deepEqual(told, [["stored", [id]]]);
+    const s = await secretOf(id);
+    assert.equal(s.history, room.secrets.get(id)!.history);
+    assert.deepEqual(s.body, doc(paragraph(text("Ask "), mention(handle, "Mira Vell"))), "corrected");
+    assert.equal(s.built, s.structs, "the row's history begins with its stored state");
+    assert.equal(rooms.counted(room, id)!.build, s.built, "the room's count names the same build count");
+    await rooms.stop();
+  });
+
+  test("gives a stored secret built again the struct count of its stored state as its build count, in the room and the row", async () => {
+    const dm = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+    const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Harbor lights"))) });
+    const secret = await insertSecret(owner, { campaign, page, at: 1, body: doc(paragraph(text("The ferry runs late"))) });
+    const told: unknown[] = [];
+    const rooms = roomsOf(told);
+    const loaded = await rooms.open(campaign, dm, page);
+    assert.ok("room" in loaded);
+    const room = loaded.room;
+    const before = await secretOf(secret);
+    const ydoc = room.secrets.get(secret)!.ydoc;
+    const build = rooms.counted(room, secret)!.build;
+    grow(ydoc, 2 * build + 128);
+    // A line more, so the build's count differs from the first build's.
+    const line = new Y.XmlElement("paragraph");
+    line.insert(0, [new Y.XmlText("And the tide with it")]);
+    fragmentOf(ydoc).insert(1, [line]);
+    rooms.accepted(room, { account: dm, tab: "t1", n: 1, at: await now(), docs: new Map([[secret, { urgent: false }]]) });
+    await until("the store", () => told.some((x) => (x as unknown[])[0] === "stored"), 10_000);
+    const s = await secretOf(secret);
+    assert.notEqual(s.history, before.history);
+    assert.ok(s.built > before.built, `a build of the longer text: ${s.built} against ${before.built}`);
+    assert.equal(s.built, s.structs);
+    assert.equal(rooms.counted(room, secret)!.build, s.built);
+    await rooms.stop();
+  });
+
   test("writes a secret built again under its new history and build count, its anchor and the body as they were", async () => {
     const dm = await insertAccount(owner);
     const campaign = await seedCampaign(owner, [[dm, "dm"]]);

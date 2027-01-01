@@ -119,11 +119,11 @@ async function store(w: World, s: Store): Promise<number> {
   const blocks = fragmentOf(w.room.body.ydoc).length;
   for (const id of fresh.keys()) places.set(id, { anchor: anchorsIn(w.room.body.ydoc, [{ id, at: blocks }]).get(id)!, at: blocks, place: 0 });
   const docOf = (id: string): Y.Doc => (id === "body" ? w.room.body.ydoc : (fresh.get(id)?.ydoc ?? w.room.secrets.get(id)!.ydoc));
-  const states = new Map<string, { state: Uint8Array; structs: number }>();
+  const states = new Map<string, { state: Uint8Array; structs: number; history: string | null }>();
   const times = new Map<string, string>();
   for (const [id, at] of s.writes) {
     const state = Y.encodeStateAsUpdate(docOf(id));
-    states.set(id, { state, structs: structCount(state) });
+    states.set(id, { state, structs: structCount(state), history: fresh.get(id)?.history ?? null });
     times.set(id, at.toISOString());
   }
   const body = s.writes.has("body") ? jsonOf(w.room.body.ydoc) : (await storedBody(w.page)).body;
@@ -135,7 +135,6 @@ async function store(w: World, s: Store): Promise<number> {
   const room: RoomWrite = {
     states,
     times,
-    histories: new Map([...fresh].map(([id, f]) => [id, f.history])),
     at,
     places,
     took: s.took ?? new Set(),
