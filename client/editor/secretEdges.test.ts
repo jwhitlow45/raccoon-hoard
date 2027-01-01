@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { Editor } from "@tiptap/core";
 import { baseKeymap, splitBlock } from "@tiptap/pm/commands";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@tiptap/pm/model";
-import { type Command, EditorState, type Plugin, TextSelection, type Transaction } from "@tiptap/pm/state";
+import { GapCursor } from "@tiptap/pm/gapcursor";
+import { type Command, EditorState, type Plugin, type Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { editorExtensions } from "#shared/editor/extensions.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
@@ -178,11 +179,12 @@ test("over a whole secret the editor still says that a secret stays", () => {
 });
 
 /** The plugin of the keys at a secret's edge, and a page in it, with the cursor at a place or what is selected. */
-function atRules(doc: ProseMirrorNode, from: number, to = from, editable = true) {
+function atRules(doc: ProseMirrorNode, from: number | Selection, to = Number(from), editable = true) {
   const said: string[] = [];
   const { plugins } = new Editor({ element: null, content: page.toJSON() as object, extensions: [...editorExtensions, SecretEdgeKeys.configure({ said: (line) => said.push(line) })] }).extensionManager;
   const plugin = named(plugins, "hoardSecretEdgeKeys");
-  const view = { state: EditorState.create({ doc, selection: TextSelection.create(doc, from, to) }), editable } as unknown as EditorView;
+  const selection = typeof from === "number" ? TextSelection.create(doc, from, to) : from;
+  const view = { state: EditorState.create({ doc, selection }), editable } as unknown as EditorView;
   /** Whether the rules took a key from the browser, and what they said. */
   const press = (key: string, more: object = {}) => [plugin.props.handleKeyDown!.call(plugin, view, { key, ctrlKey: false, ...more } as KeyboardEvent), said.splice(0)];
   return { plugin, view, said, press };
@@ -221,6 +223,28 @@ test("Backspace at a secret's first place and Delete at its last do nothing, and
   // Something selected is the rule for secrets' to keep, and a page that only reads has no keys.
   assert.deepEqual(atRules(page, first, first + 2).press("Backspace"), left);
   assert.deepEqual(atRules(page, first, first, false).press("Backspace"), left);
+});
+
+test("at the page's very start and end, where no block holds the cursor, the keys and a phone's keyboard are left to the editor", () => {
+  const divider = { type: "horizontalRule" };
+  const pages: Record<string, object[]> = {
+    secrets: [secret(A, p("Vault")), p("Harbor"), secret(B, p("Coin"))],
+    "secrets of a picture alone": [secret(A, image), p("Harbor"), secret(B, image)],
+    "one secret and nothing else": [secret(A, p("Vault"))],
+    dividers: [divider, p("Harbor"), divider],
+    pictures: [image, p("Harbor"), image],
+  };
+  for (const [what, content] of Object.entries(pages)) {
+    const doc = editorSchema.nodeFromJSON({ type: "doc", content });
+    for (const pos of [0, doc.content.size]) {
+      const { plugin, view, press } = atRules(doc, new GapCursor(doc.resolve(pos)));
+      for (const key of ["Backspace", "Delete"]) assert.deepEqual(press(key), [false, []], `${key} at ${pos}, ${what}`);
+      for (const inputType of ["deleteContentBackward", "deleteContentForward"]) {
+        const event = { inputType, cancelable: true, preventDefault: () => assert.fail("the rules take it") } as unknown as InputEvent;
+        assert.equal(plugin.props.handleDOMEvents!.beforeinput!.call(plugin, view, event), false, `${inputType} at ${pos}, ${what}`);
+      }
+    }
+  }
 });
 
 test("a Mac's Control+H and Control+D are Backspace and Delete at a secret's edge too, and other systems' are not", (t) => {

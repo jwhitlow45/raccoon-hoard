@@ -2654,11 +2654,19 @@ describe("the cursor beside an image", () => {
         await page.keyboard.press(key);
         await cursor.waitFor({ state: "attached" });
         assert.deepEqual(await places(), still, at);
+        if (at !== "before the first image") continue;
+        // Nothing stands before the page's start, for Backspace to take.
+        await page.keyboard.press("Backspace");
+        await sleep(60);
+        assert.deepEqual(await places(), still, "Backspace at the page's start");
       }
       await page.keyboard.press("ArrowRight");
       await waitFor("the cursor after the secret", async () => (await editorOf(page).locator(":scope > .ProseMirror-gapcursor:last-child").count()) === 1 || null);
       assert.deepEqual(await places(), still, "after the secret, at the text's end");
-      await clean(page);
+      await page.keyboard.press("Delete");
+      await sleep(60);
+      assert.deepEqual(await places(), still, "Delete at the page's end");
+      await clean(page, consoles.at(-1));
     } finally {
       await done(context);
     }

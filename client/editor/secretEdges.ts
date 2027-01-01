@@ -23,9 +23,14 @@ function takes({ key, ctrlKey }: KeyboardEvent): -1 | 0 | 1 {
   return key === "Delete" || (mac && key === "d") ? 1 : 0;
 }
 
-/** Whether the next text or picture back or forward from a cursor stands past a secret's edge, with nothing else between. */
+/**
+ * Whether the next text or picture back or forward from a cursor stands
+ * past a secret's edge, with nothing else between. A cursor can stand in
+ * no block too, before a secret, a divider or a picture at the page's very
+ * start and after one at its end, where nothing comes next.
+ */
 function overEdge(doc: ProseMirrorNode, { $from: $at, empty }: Selection, way: -1 | 1): boolean {
-  if (!empty || $at.parentOffset !== (way < 0 ? 0 : $at.parent.content.size)) return false;
+  if (!empty || $at.depth === 0 || $at.parentOffset !== (way < 0 ? 0 : $at.parent.content.size)) return false;
   const next = Selection.findFrom(doc.resolve(way < 0 ? $at.before() : $at.after()), way);
   return next !== null && secretAt(doc, next.head) !== secretAt(doc, $at.pos);
 }
