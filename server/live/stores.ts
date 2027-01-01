@@ -384,7 +384,10 @@ async function prepare(
       const own = body === undefined && !parts.has(id) ? null : (times.get(id) ?? ask.changes.get(id) ?? null);
       let shifted = false;
       if (bodyAt !== null && p.at !== was.at) {
-        const storedAt = Buffer.from(p.anchor).equals(Buffer.from(was.anchor)) ? was.at : indexIn((await readStored()).ydoc, p.anchor);
+        // A body built again names its blocks under a new history the stored body lacks, so the anchor the room held
+        // before the build says where the secret stands there.
+        const anchor = ask.compacted?.anchors?.has(id) === true ? (room.secrets.get(id)?.anchor ?? p.anchor) : p.anchor;
+        const storedAt = Buffer.from(anchor).equals(Buffer.from(was.anchor)) ? was.at : indexIn((await readStored()).ydoc, anchor);
         shifted = storedAt !== p.at;
       }
       // A secret the store does not place anew keeps its order, so its move, if any, waits for a store that does.

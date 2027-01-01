@@ -15,7 +15,7 @@ import type { PageDeps } from "../pages/pages.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
-import { compaction, structsOf } from "./compact.ts";
+import { compactedAnchors, compaction, structsOf } from "./compact.ts";
 import { Executors, SYSTEM } from "./executor.ts";
 import { drawClient, loadRoom, Rooms, type Compactions, type Room, type RoomLog, type RoomStore, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
 import { roomStore, type StoresDeps } from "./stores.ts";
@@ -2177,6 +2177,28 @@ describe("the store of a document past its own bound (D-261222-149, D-261225-53)
     assert.equal(row.history, built.history);
     assert.deepEqual(row.body, jsonOf(built.ydoc));
     assert.deepEqual(outcome.svs.get("body"), Y.encodeStateVector(built.ydoc));
+  });
+
+  test("gives a secret the body's store moves by its own move the move's time, where the body goes built again", async () => {
+    const dm = await insertAccount(owner);
+    const campaign = await seedCampaign(owner, [[dm, "dm"]]);
+    const page = await insertPage(owner, { campaign, body: doc(paragraph(text("Line 0 of the log")), paragraph(text("Line 1 of the log")), paragraph(text("Line 2 of the log"))) });
+    const secret = await insertSecret(owner, { campaign, page, at: 1, body: doc(paragraph(text("The ferry runs late"))) });
+    const room = await load(campaign, dm, page);
+    // The secret's own move, after the second line, then the body's edits, later, past its bound.
+    room.secrets.get(secret)!.anchor = anchorsIn(room.body.ydoc, [{ id: secret, at: 2 }]).get(secret)!;
+    const movedAt = await now();
+    const build = structsOf(room.body.ydoc);
+    grow(room.body.ydoc, 2 * build + 128);
+    const bodyAt = await now();
+    const read = compaction(room.body.ydoc, { build, json: 100, bytes: 0 }, drawClient);
+    assert.ok(read !== null && "compacted" in read);
+    const built = read.compacted;
+    const anchors = compactedAnchors(room.body.ydoc, built.ydoc, new Map([[secret, room.secrets.get(secret)!.anchor]]));
+    const { outcome } = await store(room, ["body"], [dm], { times: new Map([["body", bodyAt]]), changes: new Map([[secret, movedAt]]), moves: new Map([[secret, movedAt]]), compacted: { docs: new Map([["body", built]]), anchors } });
+    assert.ok("stored" in outcome, JSON.stringify(outcome));
+    const { rows } = await owner.query<{ at: number; own: boolean }>("select at, updated_at = $2::timestamptz as own from page_secrets where id = $1", [secret, movedAt]);
+    assert.deepEqual(rows[0], { at: 2, own: true }, "its own move's time, never the body's, whose change did not move it");
   });
 
   test("writes a secret built again under its new history and build count, its anchor and the body as they were", async () => {
