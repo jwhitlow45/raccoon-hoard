@@ -18,7 +18,7 @@ import { imagesIn, placeAt, placeAtCursor, type AddingPlace } from "./imageAddin
 import { PastedImages, takeMarkers, type PastedPlace } from "./pastedImages.ts";
 import { joinLinks, typedInLink } from "./linkRange.ts";
 import type { ShownTarget } from "./linkView.ts";
-import { CHECKING, deadMentionsAsText, refusedWords, renewLinks } from "./secrets.ts";
+import { CHECKING, deadMentionsAsText, isAcross, refusedWords, renewLinks } from "./secrets.ts";
 import { typeOver } from "./typeOver.ts";
 
 /*
@@ -611,7 +611,7 @@ export function pastePlugin(note: (words: string | null) => void, schema: Schema
         // (client/editor/secrets.ts): the drop does nothing, rather than say the paste is too much. One of text over a
         // secret's edge says why, as the drag that moves such text does by that rule.
         if (!moved && holdsSecret(slice)) {
-          if (startsOrEndsInSecret(slice)) note(SECRET_WORDS.acrossEdge);
+          if (isAcross(view.state.doc, view.state.selection)) note(SECRET_WORDS.acrossEdge);
           return true;
         }
         if (moved) return false;
@@ -641,11 +641,6 @@ export function pastePlugin(note: (words: string | null) => void, schema: Schema
       },
     },
   });
-}
-
-/** Whether a slice holds a part of a secret, as one of text over a secret's edge does at its start or its end. */
-function startsOrEndsInSecret({ content, openStart, openEnd }: Slice): boolean {
-  return (openStart > 0 && content.firstChild?.type.name === "secret") || (openEnd > 0 && content.lastChild?.type.name === "secret");
 }
 
 /** Whether a slice holds a secret at its top, as a drag of a selection across one does. */

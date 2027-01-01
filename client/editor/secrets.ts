@@ -1,7 +1,7 @@
 import { Extension } from "@tiptap/core";
 import { isHistoryTransaction } from "@tiptap/pm/history";
 import { Fragment, Slice, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model";
-import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
+import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState, type Selection, type Transaction } from "@tiptap/pm/state";
 import { Mapping, ReplaceAroundStep } from "@tiptap/pm/transform";
 import { SECRETS_MAX } from "#shared/editor/check.ts";
 import { EDITOR_WORDS } from "../lib/editorWords.ts";
@@ -95,6 +95,9 @@ export function secretAt(doc: ProseMirrorNode, pos: number): string | null {
   const $pos = doc.resolve(pos);
   return $pos.depth > 0 && $pos.node(1).type.name === "secret" ? String($pos.node(1).attrs.id) : null;
 }
+
+/** Whether what is selected starts on one side of a secret's edge and ends on the other. */
+export const isAcross = (doc: ProseMirrorNode, { from, to }: Selection): boolean => secretAt(doc, from) !== secretAt(doc, to);
 
 /** Whether a step takes something away over a secret's edge: what goes starts on one side of it and ends on the other. */
 export function crossesEdge(tr: Transaction): boolean {

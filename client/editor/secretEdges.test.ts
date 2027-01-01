@@ -4,7 +4,7 @@ import { Editor } from "@tiptap/core";
 import { baseKeymap, splitBlock } from "@tiptap/pm/commands";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@tiptap/pm/model";
 import { GapCursor } from "@tiptap/pm/gapcursor";
-import { type Command, EditorState, type Plugin, type Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
+import { type Command, EditorState, NodeSelection, type Plugin, type Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { editorExtensions } from "#shared/editor/extensions.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
@@ -337,7 +337,7 @@ test("Enter over a secret's edge says why where ProseMirror asks no rule, as on 
   assert.deepEqual(entered(at("Vault") + 1, at("Coin") + 2), left);
 });
 
-test("a drag of text over a secret's edge drops nothing and says why, moved or copied, and a copy of a whole secret says nothing", () => {
+test("a drag of text over a secret's edge drops nothing and says why, moved or copied, and a copy of a whole secret or of words in one says nothing", () => {
   const { acrossEdge } = SECRET_WORDS;
   const over = { from: at("Mill") + 1, to: at("Vault") + 2 };
   const on = selecting(over);
@@ -345,15 +345,19 @@ test("a drag of text over a secret's edge drops nothing and says why, moved or c
   on.dispatch(tr.deleteSelection().insert(0, on.state.selection.content().content).setMeta("uiEvent", "drop"));
   assert.equal(on.state.doc.toString(), page.toString());
   assert.deepEqual(on.said, [acrossEdge]);
-  const copied = ({ from, to }: Range) => {
+  /** The copying drag of what is selected, which takes the secrets around it along, and what the page says as it is dropped. */
+  const copied = (selection: Selection) => {
     const said: Array<string | null> = [];
     const plugin = pastePlugin((words) => said.push(words), editorSchema, null);
-    const view = { state: EditorState.create({ doc: page }), dispatch: () => assert.fail("nothing goes in") } as unknown as EditorView;
-    return [plugin.props.handleDrop!.call(plugin, view, { clientX: 0, clientY: 0 } as DragEvent, page.slice(from, to), false), said];
+    const view = { state: EditorState.create({ doc: page, selection }), dispatch: () => assert.fail("nothing goes in") } as unknown as EditorView;
+    return [plugin.props.handleDrop!.call(plugin, view, { clientX: 0, clientY: 0 } as DragEvent, selection.content(), false), said];
   };
-  assert.deepEqual(copied(over), [true, [acrossEdge]]);
-  assert.deepEqual(copied({ from: at("Key") + 1, to: at("Ferry") + 2 }), [true, [acrossEdge]]);
-  assert.deepEqual(copied({ from: at("Coin") + 1, to: at("Key") + 2 }), [true, [acrossEdge]]);
-  assert.deepEqual(copied({ from: at("Harbor") + 1, to: at("Ferry") + 2 }), [true, []], "two whole secrets, and lines cut before and after them");
-  assert.deepEqual(copied(block("Ring", 2)), [true, []]);
+  const text = (from: number, to: number) => TextSelection.create(page, from, to);
+  assert.deepEqual(copied(text(over.from, over.to)), [true, [acrossEdge]]);
+  assert.deepEqual(copied(text(at("Key") + 1, at("Ferry") + 2)), [true, [acrossEdge]]);
+  assert.deepEqual(copied(text(at("Coin") + 1, at("Key") + 2)), [true, [acrossEdge]]);
+  assert.deepEqual(copied(text(at("Harbor") + 1, at("Ferry") + 2)), [true, []], "two whole secrets, and lines cut before and after them");
+  assert.deepEqual(copied(NodeSelection.create(page, at("Ring", 2))), [true, []], "one whole secret");
+  assert.deepEqual(copied(text(at("Vault") + 1, at("Vault") + 3)), [true, []], "a word of one secret");
+  assert.deepEqual(copied(text(at("Vault") + 1, at("Coin") + 2)), [true, []], "two lines of one secret");
 });
