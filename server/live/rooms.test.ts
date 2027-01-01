@@ -1602,6 +1602,24 @@ describe("a room's store of a document past its own bound (D-261222-149, D-26122
     await t.r.stop();
   });
 
+  test("counts a throw while building as a failed try, so a save's store goes on and the document waits for the room's retry", async () => {
+    const t = compacting([]);
+    const loaded = await t.r.open(CAMPAIGN, "a1", PAGE);
+    assert.ok("room" in loaded);
+    const rm = loaded.room;
+    grow(rm.body.ydoc, 2 * t.r.counted(rm, "body")!.build + 128);
+    // A secret no store holds whose anchor names a block of another document: only damaged data leaves one, and the
+    // body's build cannot place it.
+    const stray = buildDocument(TWO, 45);
+    rm.secrets.set("s2", { ydoc: buildDocument(TWO, 44), history: "h-s2", storedSv: new Uint8Array([0]), anchor: anchorsIn(stray, [{ id: "s2", at: 1 }]).get("s2")!, place: 0 });
+    t.r.accepted(rm, edit(1, ["body"]));
+    await assert.doesNotReject(t.r.storeNow(CAMPAIGN, PAGE), "the save's store goes on");
+    assert.deepEqual(t.asks, [], "no store was asked");
+    assert.ok(t.r.unstoredOf(rm).has("body"), "the body waits for the retry");
+    stray.destroy();
+    await t.r.stop();
+  });
+
   test("compacts in the task that asks, a document with changes no store took and one stored as it is, with its last change's time, and leaves one whose store waits for the retry to the retry", async () => {
     const t = compacting([null, null, () => ({ refused: "page_space" })]);
     const loaded = await t.r.open(CAMPAIGN, "a1", PAGE);
