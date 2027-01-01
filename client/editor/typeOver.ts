@@ -202,6 +202,10 @@ export function ofRefusedWord(tr: Transaction, state: EditorState): boolean {
 }
 
 export function typeOver(): Plugin {
+  // As a word begins over several lines, ProseMirror deletes what is selected by itself right after our own handler, and says
+  // nothing of the word. Over a whole line of the page up to a secret that deletion alone could happen, and the word would
+  // land in the secret. So once a word is refused nothing changes until the browser's event is over.
+  let refusing = false;
   return new Plugin<Refused | null>({
     key: REFUSED,
     state: {
@@ -216,6 +220,7 @@ export function typeOver(): Plugin {
     // over less of it. A cursor alone is where the writer went meanwhile with no key and no click, as by the space bar of a
     // phone's keyboard. What anybody else writes goes in.
     filterTransaction(tr, state) {
+      if (refusing && tr.docChanged) return false;
       return !ofRefusedWord(tr, state) || (!tr.docChanged && tr.selection.empty);
     },
     props: {
@@ -289,7 +294,11 @@ export function typeOver(): Plugin {
           const holdsPlace = beforeName || (besideBoldLink(tr.selection) && !marks.some(isLink));
           tr.setStoredMarks(Mark.sameSet(marks, $at.marks()) && !holdsPlace ? null : marks);
           if (tr.docChanged || tr.storedMarks !== storedMarks) view.dispatch(tr);
-          if (tr.docChanged && view.state.doc === doc) view.dispatch(view.state.tr.setMeta(REFUSED, { word: inner(view).input.compositionID, over: selection.getBookmark() }));
+          if (tr.docChanged && view.state.doc === doc) {
+            view.dispatch(view.state.tr.setMeta(REFUSED, { word: inner(view).input.compositionID, over: selection.getBookmark() }));
+            refusing = true;
+            queueMicrotask(() => (refusing = false));
+          }
           return false;
         },
         // Chrome goes on with less of what was selected, which the next key would take.

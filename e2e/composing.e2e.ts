@@ -826,6 +826,25 @@ test("an edit wholly inside a secret goes on, and a whole line of the page goes 
   }
 });
 
+test("a word composed over a whole line of the page up to a secret's first place changes nothing, and the next word at a cursor goes in", { skip: NO_COMPOSING }, async () => {
+  const content = [lineOf(BELOW), lineOf(DUSK), secretOf(0, lineOf(MILL), lineOf(GATE))];
+  for (const phone of SCREENS) {
+    await open(notesId, neverAnswer, phone);
+    await afresh(content);
+    await selectFrom([DUSK, 0], [MILL, 0]);
+    const before = await shows();
+    await compose(KANA);
+    await waitFor(`the line${on(phone)}`, async () => (await across().count()) === 1, 3_000);
+    await sleep(60);
+    assert.deepEqual(await shows(), before, on(phone));
+    await selectFrom([BELOW, 0], [BELOW, 0]);
+    await compose(KANA);
+    await waitFor(`the next word${on(phone)}`, async () => (await shows()).words.includes(KANA.leaves + BELOW), 3_000);
+    assert.ok((await shows()).words.includes(DUSK), on(phone));
+    assert.deepEqual(faults, [], on(phone));
+  }
+});
+
 test("a cut over a whole secret leaves the clipboard as it was, and says that the secret stays", async () => {
   await afresh([lineOf(DUSK), secretOf(0, lineOf(MILL)), lineOf(BELOW)]);
   await selectFrom([DUSK, 3], [BELOW, 4]);

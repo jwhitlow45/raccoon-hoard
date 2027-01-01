@@ -127,10 +127,11 @@ test("nothing takes text away over a secret's edge, and a line says so", () => {
   }
 });
 
-test("the letters of a composed word that was refused say nothing more, whatever the browser makes of them", () => {
+test("the letters of a composed word that was refused say nothing more, whatever the browser makes of them", async () => {
   const on = selecting({ from: at("Harbor") + 1, to: at("Ferry") + 1 });
   on.compose(1);
   assert.deepEqual(on.said, [EDITOR_WORDS.secretStays]);
+  await null;
   // In WebKit what such a letter changed can end in a secret's line, where the selection went on past it.
   const letters = (word: string) => on.state.tr.insertText(word, at("Harbor") + 1, at("Coin") + 2);
   for (const word of ["w", "wo"]) on.dispatch(letters(word).setMeta("composition", 1));
@@ -257,6 +258,16 @@ test("a whole line of the page goes that is selected up to a secret's first plac
     TAKES[how]!(over);
     assert.deepEqual([over.state.doc.toString(), over.said], [page.toString(), [SECRET_WORDS.acrossEdge]], how);
   }
+});
+
+test("once a word over such a line is refused, ProseMirror's own deletion of it doesn't happen either, and the next word is asked anew", async () => {
+  const on = selecting({ from: at("Town"), to: at("Ring") });
+  on.compose(1);
+  on.dispatch(on.state.tr.deleteSelection());
+  assert.deepEqual([on.state.doc.toString(), on.said], [page.toString(), [SECRET_WORDS.acrossEdge]]);
+  await null;
+  on.dispatch(on.state.tr.insertText("x", at("Well")).setMeta("composition", 2));
+  assert.equal(on.state.doc.lastChild!.textContent, "xWell");
 });
 
 test("a selection from the end of a secret through the empty line after it stays refused", () => {
