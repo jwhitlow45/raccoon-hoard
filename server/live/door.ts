@@ -1,7 +1,5 @@
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
-import { editorSchema } from "#shared/editor/schema.ts";
 import type { RefusedMessage } from "#shared/live/messages.ts";
 import { secretAction, type DeleteSet, type SecretAction } from "#shared/live/secretAction.ts";
 import { BODY_FRAGMENT, indexIn } from "../pages/secrets.ts";
@@ -12,7 +10,7 @@ import { correctJson, handleKinds, ScratchMismatch, writeCorrected, type Changed
 import { actionDocs, checkCopy, GuardRecords, markAfter, readersKept, readMark, tookDocs, type DocMark, type MarkReading } from "./guard.ts";
 import { countSnapshot, countUpdate, deleteSetOf, SCRATCH_RANGES_MAX, SCRATCH_STRUCTS_MAX, type Counted } from "./preflight.ts";
 import { countFor, docOf, type Room, type RoomDoc, type Rooms } from "./rooms.ts";
-import { cleanedUp, wordsGone } from "./gone.ts";
+import { cleanedUp, linesOf, wordsGone } from "./gone.ts";
 import { collect, deletedSince, heldStructs, makeScratch, sameAsRoom, type Scratch } from "./scratch.ts";
 import { takeEdit } from "./take.ts";
 import { checkAnchor, walkPasses } from "./walk.ts";
@@ -595,7 +593,7 @@ function wordsUnseen(t: Ticket, parts: readonly EditDoc[], since: ReadonlyMap<st
     const words = clocked(t.clock, () => wordsGone(d.held!.ydoc, since.get(d.doc)!, d.own));
     if (words === null) continue;
     unseen.set(d.doc, Y.encodeSnapshot(Y.createSnapshot(words, new Map())));
-    if (t.edit.copy !== null) blocks.set(d.doc, clocked(t.clock, () => linesOf(d.held!, d.doc === "body", words)));
+    if (t.edit.copy !== null) blocks.set(d.doc, clocked(t.clock, () => linesOf(d.held!.ydoc, readOf(d.held!, d.doc === "body").json, words)));
   }
   return { unseen, blocks };
 }
@@ -768,39 +766,6 @@ function readOf(doc: RoomDoc, body: boolean): Read {
 function kindsOf(doc: RoomDoc, body: boolean): HandleKinds {
   const read = readOf(doc, body);
   return (read.kinds ??= handleKinds(read.json));
-}
-
-/**
- * The lines `words` stand in, in page order, as the editor's JSON from `room`: each the innermost line around a word,
- * a paragraph, a heading, a code block or the paragraph in a cell or a list item, and never the list, quote or table
- * around it, whose other lines can stand on the page still (BROWSER-FABLE-4).
- */
-function linesOf(held: RoomDoc, body: boolean, words: DeleteSet): unknown[] {
-  const room = held.ydoc;
-  const root = room.getXmlFragment(BODY_FRAGMENT);
-  const page: ProseMirrorNode = editorSchema.nodeFromJSON(readOf(held, body).json);
-  const pathOf = (type: Y.XmlFragment): number[] => {
-    if (type === root) return [];
-    const parent = type._item!.parent as Y.XmlFragment;
-    // A mention stands in a text, and the line around that is met first.
-    return [...pathOf(parent), parent instanceof Y.XmlText ? 0 : parent.toArray().indexOf(type as Y.XmlElement)];
-  };
-  const lines = new Map<number, ProseMirrorNode>();
-  for (const [client, ranges] of words.clients) {
-    for (const { clock, len } of ranges) {
-      for (let i = 0; i < len; i++) {
-        lookAtClock();
-        let [node, pos] = [page, 0];
-        for (const at of pathOf(Y.getItem(room.store, Y.createID(client, clock + i)).parent as Y.XmlFragment)) {
-          if (node.isTextblock) break;
-          for (let before = 0; before < at; before++) pos += node.child(before).nodeSize;
-          [node, pos] = [node.child(at), pos + 1];
-        }
-        lines.set(pos, node);
-      }
-    }
-  }
-  return [...lines].sort(([a], [b]) => a - b).map(([, line]) => line.toJSON() as unknown);
 }
 
 /** Whether the scratch holds a struct the room's document did not: the edit adds to it. */

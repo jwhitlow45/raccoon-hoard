@@ -1,5 +1,9 @@
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import * as Y from "yjs";
+import type { BodyJson } from "#shared/editor/check.ts";
+import { editorSchema } from "#shared/editor/schema.ts";
 import type { DeleteSet } from "#shared/live/secretAction.ts";
+import { BODY_FRAGMENT } from "../pages/secrets.ts";
 import { lookAtClock } from "./conflicts.ts";
 
 /*
@@ -76,4 +80,46 @@ export function cleanedUp(room: Y.Doc, scratch: Y.Doc, since: DeleteSet, update:
     }
   }
   return false;
+}
+
+/**
+ * The lines `words` stand in, in page order, as the editor's JSON from `room`, whose JSON is `json`: each the innermost
+ * line around a word, a paragraph, a heading, a code block or the paragraph in a cell or a list item, and never the
+ * list, quote or table around it, whose other lines can stand on the page still (BROWSER-FABLE-4). Each text or
+ * element the words stand in is found once, however many letters stand in it, so a copy's edit that took a long page
+ * costs its blocks, not its letters times its blocks. It looks at the clock for each struct and each line.
+ */
+export function linesOf(room: Y.Doc, json: BodyJson, words: DeleteSet): unknown[] {
+  const root = room.getXmlFragment(BODY_FRAGMENT);
+  const parents = new Set<Y.XmlFragment>();
+  for (const [client, ranges] of words.clients) {
+    const structs = room.store.clients.get(client);
+    if (structs === undefined) continue;
+    for (const { clock, len } of ranges) {
+      for (let i = Y.findIndexSS(structs, clock); i < structs.length && structs[i]!.id.clock < clock + len; i++) {
+        lookAtClock();
+        const s = structs[i]!;
+        if (s instanceof Y.Item) parents.add(s.parent as Y.XmlFragment);
+      }
+    }
+  }
+  const page: ProseMirrorNode = editorSchema.nodeFromJSON(json);
+  const pathOf = (type: Y.XmlFragment): number[] => {
+    if (type === root) return [];
+    const parent = type._item!.parent as Y.XmlFragment;
+    // A mention stands in a text, and the line around that is met first.
+    return [...pathOf(parent), parent instanceof Y.XmlText ? 0 : parent.toArray().indexOf(type as Y.XmlElement)];
+  };
+  const lines = new Map<number, ProseMirrorNode>();
+  for (const parent of parents) {
+    lookAtClock();
+    let [node, pos] = [page, 0];
+    for (const at of pathOf(parent)) {
+      if (node.isTextblock) break;
+      for (let before = 0; before < at; before++) pos += node.child(before).nodeSize;
+      [node, pos] = [node.child(at), pos + 1];
+    }
+    lines.set(pos, node);
+  }
+  return [...lines].sort(([a], [b]) => a - b).map(([, line]) => line.toJSON() as unknown);
 }
