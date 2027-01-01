@@ -4,7 +4,8 @@ import * as Y from "yjs";
 import { secretAction, type DeleteSet } from "#shared/live/secretAction.ts";
 import { BODY_FRAGMENT } from "../pages/secrets.ts";
 import { ApplyClock, ApplyPastClock, clocked } from "./conflicts.ts";
-import { actionDocs, checkCopy, GuardRecords, markAfter, readMark, mergeRanges, NAME_BYTES, readersKept, RECORD_BYTES, RECORD_MS, RECORDS_MAX_BYTES, type CopyPart, type DocMark, type RelayRecord } from "./guard.ts";
+import { actionDocs, checkCopy, GuardRecords, markAfter, readMark, NAME_BYTES, readersKept, RECORD_BYTES, RECORD_MS, RECORDS_MAX_BYTES, type CopyPart, type DocMark, type RelayRecord } from "./guard.ts";
+import { mergeRanges } from "./ranges.ts";
 import { makeScratch, type Scratch } from "./scratch.ts";
 import { takeEdit } from "./take.ts";
 

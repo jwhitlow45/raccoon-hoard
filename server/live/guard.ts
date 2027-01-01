@@ -692,6 +692,3 @@ function structAt(doc: Y.Doc, id: Y.ID): Y.Item | Y.GC | null {
   structsIn(doc.store, { client: id.client, clock: id.clock, len: 1 }, (s) => (found = s));
   return found;
 }
-
-/** For guard.test.ts, until it reads it from ranges.ts. */
-export { mergeRanges };
