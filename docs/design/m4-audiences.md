@@ -1043,7 +1043,7 @@ Round 3 of commit 4's review, with the owner's decision on its question. Each fi
 - **A phone's keyboard names no key**, and the browser deletes by itself. At a secret's first place Chrome then joins the line to the page's own line before the secret, in front of everyone who reads the page. So such a deletion beside an edge goes to the editor as the key it stands for, and a plain line says why nothing happened while a list gives its line up, as from a keyboard. It was seen and tested in Chrome on a computer, under the name of an Android phone's browser and with a key that names no letter. A real phone has not been tried.
 - **A refused cut leaves the clipboard as it was.** ProseMirror writes what is cut to the clipboard before it asks any rule, in place of what the person has there.
 - **An undo goes on over an edge.** Refused, the history would try the same step at every press and stop there for good (B2-FABLE-2).
-- **Tests.** `client/editor/secretEdges.test.ts` takes ten ways to take text away over nine selections, into a secret, out of one and from one into the next, and then over selections with no edge between, where each still works.
+- **Tests.** `client/editor/secretEdges.test.ts` takes ten ways to take text away over nine selections, into a secret, out of one and from one into the next, and then over selections with no edge between, where each still works. `e2e/composing.e2e.ts` does it in the browser, on a desktop's and a phone's screen, with keys, the browser's own menu, keys that name no letter, a paste, a cut, dictation and a composed word, and finds the page and every element of it as they were. It runs in WebKit too.
 
 ## Appendix A. Measured numbers
 

@@ -80,14 +80,14 @@ const neverAnswer = (route: Route): unknown => (unanswered === null ? route.abor
  * broke off. `save` answers its saves. Without it each waits for an answer
  * that never comes, so none changes a link's target while a test writes.
  */
-async function open(id: string = notesId, save: (route: Route) => unknown = neverAnswer): Promise<void> {
+async function open(id: string = notesId, save: (route: Route) => unknown = neverAnswer, phone = false): Promise<void> {
   // WebKit sends a save that waits on to the server as its page closes, and the notes then named none of the other links.
   const waiting = unanswered ?? [];
   unanswered = null;
   await Promise.all(waiting.map((route) => route.abort().catch(() => undefined)));
   await context?.close();
   unanswered = [];
-  context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  context = await browser.newContext(phone ? PHONE_SCREEN : { viewport: { width: 1280, height: 800 } });
   await useSession(context, server, dm);
   page = await context.newPage();
   page.on("pageerror", (err) => faults.push(err.stack ?? err.message));
@@ -96,6 +96,9 @@ async function open(id: string = notesId, save: (route: Route) => unknown = neve
   await page.goto(`${server.origin}/c/${campaignId}/pages/${id}`);
   await page.getByRole("button", { name: "Add text", exact: true }).waitFor();
 }
+
+/** An Android phone, where ProseMirror goes by what the keyboard did to the page and not by its keys. */
+const PHONE_SCREEN = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36" };
 
 /** A new page of notes with every link and name in its first line, so each has a target, and `BELOW` under it. */
 async function newNotes(title: string): Promise<string> {
@@ -643,15 +646,147 @@ async function composeByHand({ shows, leaves }: Composed): Promise<void> {
   await event("compositionend", leaves);
 }
 
+/** The text as the editor holds it, and as the page shows it with every element. */
+const shows = () =>
+  page.evaluate(() => {
+    const root = (globalThis as unknown as Dom).document.querySelector(".hoard-editor")! as unknown as { editor: { getJSON(): unknown }; innerHTML: string; innerText: string };
+    return { doc: JSON.stringify(root.editor.getJSON()), html: root.innerHTML, words: root.innerText.replace(/\n+/g, "\n") };
+  });
+
+/** Selects from a place in one text of the page to one in another, each given by the text and how many of its letters stand before the place. */
+async function selectFrom(from: readonly [string, number], to: readonly [string, number]): Promise<void> {
+  await page.evaluate((ends) => {
+    const { view, state, commands } = (globalThis as unknown as Dom).document.querySelector(".hoard-editor")!.editor as unknown as Editor & { state: { doc: { descendants(run: (node: InDoc, at: number) => void): void } } };
+    const places = ends.map(([words, letters]) => {
+      let at = -1;
+      state.doc.descendants((node, place) => void (node.text === words && (at = place + letters)));
+      return at;
+    });
+    view.focus();
+    commands.setTextSelection({ from: places[0]!, to: places[1]! });
+  }, [from, to] as const);
+  await sleep(30);
+}
+
+/** Has the browser itself delete or begin a new line, as its own menu does and a phone's keyboard, whose keys have no name. */
+async function byBrowser(does: "deleteBackward" | "insertNewline", keyCode?: 229): Promise<void> {
+  if (cdp === null) await page.evaluate((name) => (globalThis as unknown as { document: { execCommand(name: string): boolean } }).document.execCommand(name), does === "deleteBackward" ? "delete" : "insertParagraph");
+  else await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", commands: [does], ...(keyCode === undefined ? {} : { key: "Unidentified", windowsVirtualKeyCode: keyCode }) });
+}
+
+/** Pastes text, or cuts what is selected, with a clipboard that holds `text` and isn't the machine's, and answers what it holds then. */
+async function clipboard(what: "paste" | "cut", text: string): Promise<string> {
+  return page.evaluate(([type, words]) => {
+    const dom = globalThis as unknown as Dom & { DataTransfer: new () => { setData(type: string, text: string): void; getData(type: string): string }; ClipboardEvent: new (type: string, init: object) => unknown };
+    const clipboardData = new dom.DataTransfer();
+    clipboardData.setData("text/plain", words!);
+    (dom.document.querySelector(".hoard-editor")! as unknown as Target).dispatchEvent(new dom.ClipboardEvent(type!, { bubbles: true, cancelable: true, clipboardData }));
+    return clipboardData.getData("text/plain");
+  }, [what, text]);
+}
+
+const ACROSS_EDGE = "Nothing changed. Text inside a secret and text outside it can't be deleted, replaced or joined in one step.";
+const [DUSK, MILL, GATE, KEY] = ["At dusk the ferry leaves", "Under the mill", "Past the gate", "The key is brass"] as const;
+/** Two secrets, by their number, which every text of one page holds, since only **Delete secret** takes one away. */
+const SECRETS = [randomUUID(), randomUUID()] as const;
+const secretOf = (nth: 0 | 1, ...blocks: object[]) => ({ type: "secret", attrs: { id: SECRETS[nth] }, content: blocks });
+const lineOf = (words: string) => paragraphOf(letters(words));
+const across = () => page.getByText(ACROSS_EDGE, { exact: true });
+
+/** Puts a text in the editor anew, which takes the last line over the page away. */
+async function afresh(content: readonly object[]): Promise<void> {
+  await setText({ type: "doc", content: [...content, lineOf(BELOW)] });
+  await setText({ type: "doc", content });
+  await across().waitFor({ state: "detached" });
+}
+
+/** Both kinds of screen, a phone's with the keyboard of one. */
+const SCREENS = WEBKIT ? [false] : [false, true];
+const on = (phone: boolean) => (phone ? ", on a phone" : "");
+
+test("nothing a person does takes text away over a secret's edge, and a line says why", async () => {
+  const content = [lineOf(DUSK), secretOf(0, lineOf(MILL), lineOf(GATE)), secretOf(1, lineOf(KEY)), lineOf(BELOW)];
+  const over = {
+    "from a line into a secret": [[DUSK, 8], [MILL, 6]],
+    "from a secret into the next": [[GATE, 5], [KEY, 4]],
+    "from a secret of one line into the line after it": [[KEY, 4], [BELOW, 4]],
+  } as const;
+  const ways: Record<string, () => Promise<unknown>> = {
+    Backspace: () => press("Backspace"),
+    Delete: () => press("Delete"),
+    "a letter": () => press("X"),
+    Enter: () => page.keyboard.press("Enter"),
+    "Shift+Enter": () => page.keyboard.press("Shift+Enter"),
+    "the browser's own menu": () => byBrowser("deleteBackward"),
+    "a phone's Backspace": () => byBrowser("deleteBackward", 229),
+    "a phone's Enter": () => byBrowser("insertNewline", 229),
+    "a paste": () => clipboard("paste", "Pasted"),
+    "a cut": () => clipboard("cut", "held"),
+    dictation: () => page.evaluate(() => void (globalThis as unknown as { document: { execCommand(name: string, ui: boolean, text: string): boolean } }).document.execCommand("insertText", false, "Dusk")),
+    "a composed word": () => (WEBKIT ? composeByHand(KANA) : compose(KANA)),
+  };
+  for (const phone of SCREENS) {
+    await open(notesId, neverAnswer, phone);
+    for (const [way, take] of Object.entries(ways)) {
+      // Each of them does take text away where no edge stands in between.
+      await afresh(content);
+      await selectFrom([DUSK, 3], [DUSK, 8]);
+      await take();
+      await waitFor(`${way} in one line${on(phone)}`, async () => !(await shows()).words.includes(DUSK), 3_000);
+      assert.equal(await across().count(), 0, `${way} in one line${on(phone)}`);
+      for (const [where, [from, to]] of Object.entries(over)) {
+        const what = `${way}, ${where}${on(phone)}`;
+        await afresh(content);
+        await selectFrom(from, to);
+        const before = await shows();
+        const held = await take();
+        if (way === "a cut") assert.equal(held, "held", `${what}: the clipboard keeps what it had`);
+        await waitFor(`the line, ${what}`, async () => (await across().count()) === 1, 3_000);
+        await sleep(60);
+        assert.deepEqual(await shows(), before, what);
+        assert.deepEqual(faults, [], what);
+      }
+    }
+  }
+});
+
+test("Backspace at a secret's first place and Delete at its last do nothing and say why, and a list or a quote beside an edge still gives its line up", async () => {
+  const line = lineOf(MILL);
+  const list = { type: "bulletList", content: [{ type: "listItem", content: [line] }] };
+  const first = (block: object) => [lineOf(DUSK), secretOf(0, block, lineOf(GATE)), lineOf(BELOW)];
+  const after = (block: object) => [secretOf(0, lineOf(GATE)), block, lineOf(BELOW)];
+  for (const phone of SCREENS) {
+    await open(notesId, neverAnswer, phone);
+    const keys = { Backspace: () => (phone ? byBrowser("deleteBackward", 229) : press("Backspace")), Delete: () => press("Delete") };
+    for (const [way, block, at] of [["Backspace", line, [MILL, 0]], ["Delete", line, [GATE, GATE.length]], ["Delete", list, [GATE, GATE.length]]] as const) {
+      await afresh(first(block));
+      await selectFrom(at, at);
+      const before = await shows();
+      await keys[way]();
+      await waitFor(`the line, ${way}${on(phone)}`, async () => (await across().count()) === 1, 3_000);
+      await sleep(60);
+      assert.deepEqual(await shows(), before, `${way}${on(phone)}`);
+      assert.deepEqual(faults, [], `${way}${on(phone)}`);
+    }
+    const quote = { type: "blockquote", content: [line] };
+    for (const [where, text, block] of [["a list that begins a secret", first, list], ["a quote that begins a secret", first, quote], ["a list right after a secret", after, list]] as const) {
+      const what = `Backspace in ${where}${on(phone)}`;
+      await afresh(text(line));
+      const plain = (await shows()).doc;
+      await afresh(text(block));
+      await selectFrom([MILL, 0], [MILL, 0]);
+      await keys.Backspace();
+      await waitFor(what, async () => (await shows()).doc === plain, 3_000);
+      assert.equal(await across().count(), 0, what);
+      assert.deepEqual(faults, [], what);
+    }
+  }
+});
+
 test("over all of a text with a secret in it a composed word changes nothing, what somebody else writes meanwhile goes in, and so does the next letter at the cursor", async () => {
   const secret = { type: "secret", attrs: { id: randomUUID() }, content: [paragraphOf(letters("Under the mill"))] };
   const named = paragraphOf([...letters("At dusk "), name(handles.mira)]);
   const rows = { last: [named, secret], first: [secret, named], "in the middle": [named, secret, paragraphOf(letters(BELOW))] };
-  /** The text as the editor holds it, and as the page shows it with every element. */
-  const shows = () => page.evaluate(() => {
-    const root = (globalThis as unknown as Dom).document.querySelector(".hoard-editor")! as unknown as { editor: { getJSON(): unknown }; innerHTML: string; innerText: string };
-    return { doc: JSON.stringify(root.editor.getJSON()), html: root.innerHTML, words: root.innerText.replace(/\n+/g, "\n") };
-  });
   for (const [where, content] of Object.entries(rows)) {
     for (const elsewhere of [false, true]) {
       const what = `a secret ${where}${elsewhere ? ", and somebody else writes" : ""}`;
