@@ -425,6 +425,32 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
     await t.rooms.stop();
   });
 
+  test("reads whether a part gains before the corrections, so a label the room sets makes no secret action of a plain deletion, with a cleanup of marks beside it too", async () => {
+    const H = "00000000-0000-4000-8000-0000000000c1";
+    for (const cleanup of [false, true]) {
+      const t = await opened([], false, { body: page(p(words("Ferry")), p(words("Dock")), p(words("End"))), b: page(p(words("ab", ["bold"]), words(" of "), mention(H, "Old"))) });
+      const secret = t.room.secrets.get(B)!.ydoc;
+      const text = (f: Y.XmlFragment) => (f.get(0) as Y.XmlElement).get(0) as Y.XmlText;
+      // The body loses a block and the secret a letter. With the cleanup, another tab's deletion of the bold's other
+      // letter reached the room first, the order of Probe 5, so the bold's marks go with the last of them.
+      const other = updateOf(secret, (f) => text(f).delete(0, 1), 81);
+      const letter = updateOf(secret, (f) => text(f).delete(1, 1), 78);
+      if (cleanup) Y.applyUpdate(secret, other);
+      const parts = [bodyPart(written(t.room.body.ydoc, page(p(words("Ferry")), p(words("End"))))), { doc: B, history: "h-b", update: letter }];
+      const plain = await through(t, edit({ parts }));
+      assert.ok(plain.finished.ok, JSON.stringify(plain.finished));
+      assert.equal(plain.finished.roomWrote, cleanup, cleanup ? "the cleanup of marks writes into the secret's scratch" : "nothing of the room's writes");
+      assert.equal(plain.finished.action, null);
+      t.door.drop(plain.ticket);
+      const label = { plans: new Map([[B, { labels: new Map([[H, "New"]]) }]]), readers: new Map() };
+      const made = await through(t, edit({ parts }), label);
+      assert.ok(made.finished.ok, JSON.stringify(made.finished));
+      assert.equal(made.finished.action, null, cleanup ? "with the cleanup of marks" : "the reader's order");
+      t.door.drop(made.ticket);
+      await t.rooms.stop();
+    }
+  });
+
   test("answers too_big for a part past its bound under twice it, which the count passed", async () => {
     const t = await opened();
     const big = updateOf(t.room.secrets.get(B)!.ydoc, typing(0, "x".repeat(64 * 1024 + 10)));

@@ -301,6 +301,10 @@ export class EditDoor {
       unseen.set(p.doc, Y.encodeSnapshot(Y.createSnapshot(words, new Map())));
       if (copy) blocks.set(p.doc, clocked(clock, () => linesOf(held.ydoc, words)));
     }
+    // Whether each part gains, read before the corrections: a label the room sets writes structs into a part whose edit
+    // only deleted, and the secret action's test would read it as the part gaining the blocks another part lost.
+    const gained = new Map(edit.parts.map((p) => [p.doc, gainsOver(docOf(room, p.doc)!.ydoc, t.scratches.get(p.doc)!.ydoc)] as const));
+    const gains = (doc: string) => gained.get(doc) ?? true;
     // The room's own writes: the conversion's, a cleanup's of a text's marks that deleted items the edit did not
     // (EDIT-FABLE-28), and each correction.
     let roomWrote = t.converted || clocked(clock, () => edit.parts.some((p) => cleanedUp(docOf(room, p.doc)!.ydoc, t.scratches.get(p.doc)!.ydoc, deletedSince(t.scratches.get(p.doc)!), Y.decodeUpdate(p.update).ds)));
@@ -329,10 +333,6 @@ export class EditDoor {
       if (writeCorrected(scratch, json!, corrected, clock) > 0) roomWrote = true;
       t.json.set(doc, corrected.json);
     }
-    const gains = (doc: string) => {
-      const held = docOf(room, doc);
-      return held === undefined || gainsOver(held.ydoc, t.scratches.get(doc)!.ydoc);
-    };
     const added = edit.add.map((a) => a.id);
     const deleted = edit.delete.filter((id) => room.secrets.has(id));
     // All that a live edit deletes: what its tab drew is no less gone from there (LIVE-SONNET-1, EDIT-OPUS-59).
