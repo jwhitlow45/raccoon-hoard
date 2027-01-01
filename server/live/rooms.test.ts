@@ -6,7 +6,7 @@ import type { StoredDocument } from "../pages/project.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, indexIn } from "../pages/secrets.ts";
 import { CommitOutcomeUnknown } from "../auth/tx.ts";
 import { PoolBusy } from "../db.ts";
-import { jsonBytesOf, structsOf } from "./compact.ts";
+import { countHistory, jsonBytesOf, structsOf } from "./compact.ts";
 import { ApplyPastClock } from "./conflicts.ts";
 import { Executors, SYSTEM } from "./executor.ts";
 import { anchorStored, roomState, Rooms, storedState, type Loaded, type Room, type RoomSecret, type RoomTold, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
@@ -1431,9 +1431,13 @@ describe("a room's stores", () => {
 });
 
 describe("a room's count toward compaction (D-261222-149, D-261222-40)", () => {
-  test("starts from the load's counts, reads a document the load gave none from the document itself, adds the bytes each accepted edit's take emitted, reads the structs from the document, and finds a document past its bound by its own count alone", async () => {
+  test("starts from the load's counts, reads a document the load gave none from the document itself, adds the bytes each change emitted, reads the structs from the document, and finds a document past its bound by its own count alone", async () => {
     const r = new Rooms({
-      load: async (): Promise<Loaded> => ({ room: room(PAGE, ["s1", "s2"]), changed: new Set(), rev: 1, counts: new Map([["body", { build: 4, json: 50, bytes: 100 }]]) }),
+      load: async (): Promise<Loaded> => {
+        const loaded = room(PAGE, ["s1", "s2"]);
+        loaded.body.count = countHistory(loaded.body.ydoc, { build: 4, json: 50, bytes: 100 });
+        return { room: loaded, changed: new Set(), rev: 1 };
+      },
       executors: new Executors(),
       log: { warn: () => undefined, error: () => undefined },
     });
@@ -1446,11 +1450,18 @@ describe("a room's count toward compaction (D-261222-149, D-261222-40)", () => {
     assert.equal(r.counted(rm, "gone"), null);
     assert.deepEqual([...r.overBound(rm)], []);
 
-    const edit = (n: number, docs: Record<string, number>) => ({ account: "a1", tab: "t1", n, at: "2026-12-26 10:00:00+00", docs: new Map(Object.entries(docs).map(([doc, bytes]) => [doc, { urgent: false, bytes }])) });
-    assert.ok(r.accepted(rm, edit(1, { body: 16_000 })));
-    assert.equal(r.counted(rm, "body")!.bytes, 16_100);
+    // Each change of the body emits an update, whose bytes the count adds, as an edit's take writes into the room.
+    const emitted: number[] = [];
+    rm.body.ydoc.on("update", (update: Uint8Array) => emitted.push(update.length));
+    const words = (rm.body.ydoc.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    const edit = (n: number) => ({ account: "a1", tab: "t1", n, at: "2026-12-26 10:00:00+00", docs: new Map([["body", { urgent: false }]]) });
+    words.insert(0, "x".repeat(16_000 - 40));
+    assert.ok(r.accepted(rm, edit(1)));
+    assert.equal(r.counted(rm, "body")!.bytes, 100 + emitted.reduce((a, b) => a + b, 0));
+    assert.ok(r.counted(rm, "body")!.bytes <= 16_584);
     assert.deepEqual([...r.overBound(rm)], [], "at 4 times its JSON plus 16 KiB, 16,584 bytes, it is not past");
-    r.accepted(rm, edit(2, { body: 500 }));
+    words.insert(0, "x".repeat(1_000));
+    r.accepted(rm, edit(2));
     assert.deepEqual([...r.overBound(rm)], ["body"]);
 
     // Structs another client wrote into a secret's document, which no edit's bytes counted, are read from the document.
@@ -1708,10 +1719,8 @@ describe("an edit to a document past twice its bound while its store is refused 
     r.accepted(rm, { account: "a1", tab: "t1", n: 1, at: "2026-12-31 10:00:01+00", docs: new Map([["body", { urgent: false }]]) });
     await until("the refused store", () => r.refused(CAMPAIGN, PAGE).get("body") === "page_space");
     // A paste while the store waits for the retry, which no store reads.
-    const sv = Y.encodeStateVector(ydoc);
     ((fragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "x".repeat(60_000));
-    const pasted = Y.encodeStateAsUpdate(ydoc, sv).length;
-    r.accepted(rm, { account: "a1", tab: "t1", n: 2, at: "2026-12-31 10:00:02+00", docs: new Map([["body", { urgent: false, bytes: pasted }]]) });
+    r.accepted(rm, { account: "a1", tab: "t1", n: 2, at: "2026-12-31 10:00:02+00", docs: new Map([["body", { urgent: false }]]) });
     reads = 0;
     assert.equal(r.grownRefused(rm, ["body"]), null, "a long text under its bound by an exact read");
     assert.equal(reads, 1);

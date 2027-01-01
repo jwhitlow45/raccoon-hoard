@@ -15,7 +15,7 @@ import { LivePages, type AccessRead, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
 import { anchorsIn, buildDocument, indexIn } from "../pages/secrets.ts";
 import { structsOf } from "./compact.ts";
-import { changesOf, Rooms, type Loaded, type Room, type StoreAsk, type StoreOutcome } from "./rooms.ts";
+import { countFor, Rooms, type Loaded, type Room, type StoreAsk, type StoreOutcome } from "./rooms.ts";
 
 /**
  * The access table's own counts, bounds and orders
@@ -860,7 +860,7 @@ describe("a room's unload and its page's subscriptions", () => {
     const refused = t.holder("dm2", { body: "h1", s1: "h-s1" }, "read", "t0");
     const player = t.holder("p", { body: "h1" });
     const other = t.holder("x", { body: "h0" });
-    for (const s of [typing, refused, player]) for (const doc of s.pages.get("p1")!.docs.keys()) s.pages.get("p1")!.sent.set(doc, changesOf(doc === "body" ? room.body.ydoc : room.secrets.get(doc)!.ydoc));
+    for (const s of [typing, refused, player]) for (const doc of s.pages.get("p1")!.docs.keys()) s.pages.get("p1")!.sent.set(doc, countFor(doc === "body" ? room.body : room.secrets.get(doc)!)!.changes);
     const build = t.rooms.counted(room, "body")!.build;
     // The typing tab's edits, past the body's bound: each relayed to it, as the edit's wiring sends, and to no one else.
     const old = room.body.ydoc;
@@ -874,7 +874,7 @@ describe("a room's unload and its page's subscriptions", () => {
       Y.applyUpdate(old, Y.encodeStateAsUpdate(typist, Y.encodeStateVector(old)));
     }
     typist.destroy();
-    typing.pages.get("p1")!.sent.set("body", changesOf(old));
+    typing.pages.get("p1")!.sent.set("body", countFor(room.body)!.changes);
     // After the body's only block, so its anchor names a block of the old history: one at the start names none.
     room.secrets.get("s1")!.anchor = anchorsIn(old, [{ id: "s1", at: 1 }]).get("s1")!;
     const oldAnchor = Buffer.from(room.secrets.get("s1")!.anchor).toString("base64");
@@ -908,7 +908,7 @@ describe("a room's unload and its page's subscriptions", () => {
     for (const s of [typing, refused, player, opener]) {
       const sub = s.pages.get("p1")!;
       assert.equal(sub.docs.get("body"), room.body.history);
-      assert.equal(sub.sent.get("body"), changesOf(room.body.ydoc));
+      assert.equal(sub.sent.get("body"), countFor(room.body)!.changes);
     }
     await t.rooms.stop();
   });

@@ -16,10 +16,10 @@ import { convertPart } from "./bounds.ts";
  * every holder was sent and drops the history's deleted items and split
  * runs.
  *
- * The room counts at every accepted edit: the structs exactly, read from
+ * The room counts each document itself: the structs exactly, read from
  * the document's own struct store, which holds as many as its encoded
- * state, and the state's bytes by adding what each edit's take emitted to
- * the last exact count. Only a document the count finds past its bound is
+ * state, and the state's bytes by adding what each change emitted to the
+ * last exact count. Only a document the count finds past its bound is
  * converted and encoded, and only one past its bound by that exact read is
  * compacted. A share's or a budget's pressure never reaches here
  * (M5D-OPUS-31).
@@ -30,13 +30,32 @@ export const HISTORY_SLACK_STRUCTS = 128;
 /** The bytes a history's state may hold past 4 times its JSON. */
 export const HISTORY_SLACK_BYTES = 16 * 1024;
 
+/** A document's history as read: the struct count it began with, its JSON's bytes and its state's bytes. */
+export type HistoryRead = { build: number; json: number; bytes: number };
+
 /**
- * What a room counts of one document's history: the struct count it began
- * with, its JSON's bytes as last read, and its state's bytes, read exactly
- * at a load or a store and raised at each accepted edit by what the edit's
- * take emitted.
+ * What a room counts of one document's history, kept with the document: the
+ * read it last took, exact at a load or a store, its state's bytes raised
+ * since by what each change emitted, the changes it took since the count
+ * began, and how many it had taken when its JSON's bytes were last read
+ * exactly, which a change since makes stale.
  */
-export type HistoryCount = { build: number; json: number; bytes: number };
+export type HistoryCount = HistoryRead & { changes: number; exactAt: number };
+
+/**
+ * A count of `ydoc`'s history from the exact read `at`, raised by every
+ * transaction that changes the document, whatever wrote it: an edit's take,
+ * a store's corrections, a test. Its bytes take what each change emitted,
+ * which can overstate what the state grew by until the next exact read.
+ */
+export function countHistory(ydoc: Y.Doc, at: HistoryRead): HistoryCount {
+  const count: HistoryCount = { ...at, changes: 0, exactAt: 0 };
+  ydoc.on("update", (update: Uint8Array) => {
+    count.changes++;
+    count.bytes += update.length;
+  });
+  return count;
+}
 
 /**
  * A document's struct count, read from its struct store: as many as
@@ -64,7 +83,7 @@ export function byteBound(json: number): number {
  * Whether the count finds the document past its bound, or past `times` its bound, its structs read exactly and its
  * bytes as counted.
  */
-export function pastBound(ydoc: Y.Doc, count: HistoryCount, times = 1): boolean {
+export function pastBound(ydoc: Y.Doc, count: HistoryRead, times = 1): boolean {
   return structsOf(ydoc) > times * structBound(count.build) || count.bytes > times * byteBound(count.json);
 }
 
@@ -82,16 +101,16 @@ export type Compacted = { ydoc: Y.Doc; history: string; state: Uint8Array; build
 /**
  * A document past its bound by the count, read exactly: built again when
  * that read finds it past too, and its exact count otherwise, as when the
- * bytes an edit's take emitted overstate what the state grew by. Null for
+ * bytes its changes emitted overstate what the state grew by. Null for
  * a document that does not convert, which a room never holds: its store
  * would refuse it too. The build's client comes from `draw`, so a reader
  * learns nothing from its number (D-261222-152). The document itself is
  * left as it is.
  */
-export function compaction(ydoc: Y.Doc, count: HistoryCount, draw: () => number): { compacted: Compacted } | { count: HistoryCount } | null {
+export function compaction(ydoc: Y.Doc, count: HistoryRead, draw: () => number): { compacted: Compacted } | { count: HistoryRead } | null {
   const converted = convertPart({ ydoc, fragment: ydoc.getXmlFragment(BODY_FRAGMENT) }, null);
   if (converted === null) return null;
-  const exact: HistoryCount = { build: count.build, json: jsonBytesOf(converted.json), bytes: Y.encodeStateAsUpdate(ydoc).length };
+  const exact: HistoryRead = { build: count.build, json: jsonBytesOf(converted.json), bytes: Y.encodeStateAsUpdate(ydoc).length };
   if (!pastBound(ydoc, exact)) return { count: exact };
   return { compacted: built(converted.json, draw, exact.bytes) };
 }
@@ -104,13 +123,13 @@ function built(json: BodyJson, draw: () => number, from: number): Compacted {
 }
 
 /** A document's exact count with its history begun at `build`, or null for one that does not convert. */
-export function exactCount(ydoc: Y.Doc, build: number): HistoryCount | null {
+export function exactCount(ydoc: Y.Doc, build: number): HistoryRead | null {
   const converted = convertPart({ ydoc, fragment: ydoc.getXmlFragment(BODY_FRAGMENT) }, null);
   return converted === null ? null : historyCount(ydoc, build, converted.json);
 }
 
 /** A document's exact count with its history begun at `build`, read once the document converts, as at a room's load. */
-export function historyCount(ydoc: Y.Doc, build: number, json: BodyJson): HistoryCount {
+export function historyCount(ydoc: Y.Doc, build: number, json: BodyJson): HistoryRead {
   return { build, json: jsonBytesOf(json), bytes: Y.encodeStateAsUpdate(ydoc).length };
 }
 

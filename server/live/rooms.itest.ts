@@ -21,7 +21,7 @@ import { LogCapture } from "../testing.ts";
 import { asOneRequest, workDoneInRequest } from "../auth/tx.ts";
 import { SYSTEM } from "./executor.ts";
 import { liveOf } from "./socket.ts";
-import { drawClient, loadRoom, type RoomLog, type StoreFirst } from "./rooms.ts";
+import { drawClient, loadRoom, type RoomDoc, type RoomLog, type StoreFirst } from "./rooms.ts";
 import { boundedApply, ConflictsPastBound } from "./conflicts.ts";
 import { structsOf } from "./compact.ts";
 
@@ -577,12 +577,13 @@ describe("a writer's open", () => {
       return { body: Buffer.byteLength(JSON.stringify(rows[0]!.body)), secret: Buffer.byteLength(JSON.stringify(rows[0]!.secret)) };
     };
     const json = await jsonBytes();
+    const read = (doc: RoomDoc | undefined) => (doc?.count === undefined ? undefined : { build: doc.count.build, json: doc.count.json, bytes: doc.count.bytes });
     const first = await loadRoom(pool, quiet)(w.campaign, w.dm.account, page);
-    assert.ok("room" in first && first.counts !== undefined);
+    assert.ok("room" in first);
     let body = await storedPage(page);
     let secrets = await storedSecrets(page);
-    assert.deepEqual(first.counts.get("body"), { build: body.ydoc_build_structs, json: json.body, bytes: body.body_ydoc!.length });
-    assert.deepEqual(first.counts.get(id), { build: secrets.get(id)!.ydoc_build_structs, json: json.secret, bytes: secrets.get(id)!.ydoc!.length });
+    assert.deepEqual(read(first.room.body), { build: body.ydoc_build_structs, json: json.body, bytes: body.body_ydoc!.length });
+    assert.deepEqual(read(first.room.secrets.get(id)), { build: secrets.get(id)!.ydoc_build_structs, json: json.secret, bytes: secrets.get(id)!.ydoc!.length });
     first.room.body.ydoc.destroy();
     for (const s of first.room.secrets.values()) s.ydoc.destroy();
 
@@ -590,9 +591,9 @@ describe("a writer's open", () => {
     await owner.query("update pages set ydoc_build_structs = 2 where id = $1", [page]);
     await owner.query("update page_secrets set ydoc_build_structs = 3 where id = $1", [id]);
     const again = await loadRoom(pool, quiet)(w.campaign, w.dm.account, page);
-    assert.ok("room" in again && again.counts !== undefined && again.changed.size === 0);
-    assert.deepEqual(again.counts.get("body"), { build: 2, json: json.body, bytes: body.body_ydoc!.length });
-    assert.deepEqual(again.counts.get(id), { build: 3, json: json.secret, bytes: secrets.get(id)!.ydoc!.length });
+    assert.ok("room" in again && again.changed.size === 0);
+    assert.deepEqual(read(again.room.body), { build: 2, json: json.body, bytes: body.body_ydoc!.length });
+    assert.deepEqual(read(again.room.secrets.get(id)), { build: 3, json: json.secret, bytes: secrets.get(id)!.ydoc!.length });
     again.room.body.ydoc.destroy();
     for (const s of again.room.secrets.values()) s.ydoc.destroy();
     body = await storedPage(page);

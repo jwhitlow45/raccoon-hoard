@@ -6,7 +6,7 @@ import { liveDoc } from "#shared/live/liveDoc.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
-import { byteBound, compactedAnchors, compaction, jsonBytesOf, pastBound, structBound, structsOf, type HistoryCount } from "./compact.ts";
+import { byteBound, compactedAnchors, compaction, jsonBytesOf, pastBound, structBound, structsOf, type HistoryRead } from "./compact.ts";
 
 /**
  * Compaction's bound and build (docs/design/m5-coediting.md, section 7,
@@ -107,7 +107,7 @@ describe("the history bound", () => {
     const structs = structsOf(ydoc);
     assert.ok(structs > 200, `${structs} structs`);
     const at = (structs - 128) / 2;
-    const count = (build: number, json: number, bytes: number): HistoryCount => ({ build, json, bytes });
+    const count = (build: number, json: number, bytes: number): HistoryRead => ({ build, json, bytes });
     assert.equal(pastBound(ydoc, count(at, 1_000, 0)), false, "at 2 times the build count plus 128");
     assert.equal(pastBound(ydoc, count(at - 1, 1_000, 0)), true, "one struct past");
     assert.equal(pastBound(ydoc, count(structs, 1_000, byteBound(1_000))), false, "at 4 times the JSON plus 16 KiB");

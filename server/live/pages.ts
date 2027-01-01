@@ -11,7 +11,7 @@ import { indexIn } from "../pages/secrets.ts";
 import { deliverPage, type OverloadLog, type SendBuffers, type Subscriber, type SubscriptionMessage } from "./deliver.ts";
 import type { Executors } from "./executor.ts";
 import type { Seat } from "./registry.ts";
-import { changesOf, listedAsStored, markOf, roomState, sameAsStored, storedState, type Have, type Loaded, type Room, type RoomDoc, type Rooms, type StoredPage } from "./rooms.ts";
+import { countFor, listedAsStored, markOf, roomState, sameAsStored, storedState, type Have, type Loaded, type Room, type RoomDoc, type Rooms, type StoredPage } from "./rooms.ts";
 
 /**
  * Pages opened over the socket (docs/design/m5-coediting.md, sections 1,
@@ -85,7 +85,7 @@ export type Subscription = {
   /** The history of each document it holds, `body` or a secret's ID, which names its JSON with a state or without, null for one with none yet. */
   docs: Map<string, string | null>;
   /**
-   * For each document it took from the room, the room document's count of changes (`changesOf()`) it was last brought
+   * For each document it took from the room, the changes of the room document's count (`countFor()`) it was last brought
    * up to: by its `opened`, the `update` that gave it the document, or a `reset`, and from the edit's wiring on by each
    * relay it was sent. A compaction's `reset` rebases only where this is the old document's count. One that took a
    * document from what is stored, as a reader before the room loaded, has none and takes no rebase, which a reader never
@@ -791,7 +791,7 @@ export class LivePages {
       const held = doc === "body" ? load.room.body : load.room.secrets.get(doc);
       if (!held) continue;
       sub.docs.set(doc, held.history);
-      sub.sent.set(doc, changesOf(held.ydoc));
+      sent(sub, held, doc);
       if (doc === "body") sub.bodyState = true;
       this.#send(s, { t: "reset", page: sub.page, doc, history: held.history, state: wholeState(states, held), rebase: false });
     }
@@ -805,7 +805,7 @@ export class LivePages {
    * the body then takes for the secrets it reads, in an `update` with no facts, since no access changed. A subscription
    * holding another history, as a write outside the room leaves until its recheck, takes nothing here.
    */
-  compacted(room: Room, was: ReadonlyMap<string, { history: string; ydoc: Y.Doc }>): void {
+  compacted(room: Room, was: ReadonlyMap<string, { history: string; changes: number | null }>): void {
     const states = new Map<RoomDoc, string>();
     for (const s of this.#d.socketsOf(room.campaign)) {
       const sub = s.pages.get(room.page);
@@ -814,9 +814,9 @@ export class LivePages {
       for (const [doc, old] of was) {
         const held = doc === "body" ? room.body : room.secrets.get(doc);
         if (held === undefined || sub.docs.get(doc) !== old.history) continue;
-        const rebase = sub.sent.get(doc) === changesOf(old.ydoc);
+        const rebase = old.changes !== null && sub.sent.get(doc) === old.changes;
         sub.docs.set(doc, held.history);
-        sub.sent.set(doc, changesOf(held.ydoc));
+        sent(sub, held, doc);
         if (doc === "body") anchors = sub.bodyState = true;
         this.#send(s, { t: "reset", page: room.page, doc, history: held.history, state: wholeState(states, held), rebase });
       }
@@ -852,11 +852,12 @@ function writing(sub: Subscription): boolean {
   return sub.mode === "edit" && sub.preview === null;
 }
 
-/** Records the room's count of changes for a document the subscription just took from the room, and none otherwise. */
-function sent(sub: Subscription, room: Room | null, doc: string): void {
-  const held = room === null ? undefined : doc === "body" ? room.body : room.secrets.get(doc);
-  if (held !== undefined && sub.docs.get(doc) === held.history) sub.sent.set(doc, changesOf(held.ydoc));
-  else sub.sent.delete(doc);
+/** Records the changes of the room document's count for a document the subscription just took from the room, and none otherwise. */
+function sent(sub: Subscription, room: Room | RoomDoc | null, doc: string): void {
+  const held = room === null ? undefined : "ydoc" in room ? room : doc === "body" ? room.body : room.secrets.get(doc);
+  const changes = held === undefined || sub.docs.get(doc) !== held.history ? null : (countFor(held)?.changes ?? null);
+  if (changes === null) sub.sent.delete(doc);
+  else sub.sent.set(doc, changes);
 }
 
 /** Whether the subscription holds the room's document `doc` under the history the room holds it as. */
