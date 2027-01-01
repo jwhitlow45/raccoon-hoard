@@ -103,6 +103,12 @@ function built(json: BodyJson, draw: () => number, from: number): Compacted {
   return { ydoc, history: randomUUID(), state, build: structCount(state), json, from };
 }
 
+/** A document's exact count with its history begun at `build`, or null for one that does not convert. */
+export function exactCount(ydoc: Y.Doc, build: number): HistoryCount | null {
+  const converted = convertPart({ ydoc, fragment: ydoc.getXmlFragment(BODY_FRAGMENT) }, null);
+  return converted === null ? null : historyCount(ydoc, build, converted.json);
+}
+
 /** A document's exact count with its history begun at `build`, read once the document converts, as at a room's load. */
 export function historyCount(ydoc: Y.Doc, build: number, json: BodyJson): HistoryCount {
   return { build, json: jsonBytesOf(json), bytes: Y.encodeStateAsUpdate(ydoc).length };

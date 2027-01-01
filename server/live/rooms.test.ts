@@ -1679,4 +1679,48 @@ describe("an edit to a document past twice its bound while its store is refused 
     assert.ok(structsOf(rm.body.ydoc) <= build, "its history small again");
     await r.stop();
   });
+
+  test("reads the document exactly before it refuses, so a paste that grew the JSON refuses nothing, and once for each state of it", async () => {
+    let rev = 1;
+    const outcomes: Array<(ask: StoreAsk) => StoreOutcome> = [() => ({ refused: "page_space" })];
+    const r = new Rooms({
+      load: async (_c, _a, page): Promise<Loaded> => ({ room: room(page), changed: new Set(), rev: 1 }),
+      executors: new Executors(),
+      log: { warn: () => undefined, error: () => undefined },
+      store: async (ask) => outcomes.shift()?.(ask) ?? { stored: ++rev, svs: new Map([...ask.docs].map((doc) => [doc, Y.encodeStateVector(ask.room.body.ydoc)])) },
+      told: { stored: () => undefined, unstored: () => undefined, lost: () => 0, changed: async () => undefined, compacted: () => undefined },
+      quietMs: 5,
+      firstMs: 20,
+      retryMs: 60_000,
+    });
+    const loaded = await r.open(CAMPAIGN, "a1", PAGE);
+    assert.ok("room" in loaded);
+    const rm = loaded.room;
+    const ydoc = rm.body.ydoc;
+    // Each conversion of the body reads its fragment, which counts the reads.
+    let reads = 0;
+    const fragment = ydoc.getXmlFragment.bind(ydoc);
+    ydoc.getXmlFragment = (name?: string) => {
+      reads++;
+      return fragment(name);
+    };
+    const build = r.counted(rm, "body")!.build;
+    r.accepted(rm, { account: "a1", tab: "t1", n: 1, at: "2026-12-31 10:00:01+00", docs: new Map([["body", { urgent: false }]]) });
+    await until("the refused store", () => r.refused(CAMPAIGN, PAGE).get("body") === "page_space");
+    // A paste while the store waits for the retry, which no store reads.
+    const sv = Y.encodeStateVector(ydoc);
+    ((fragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "x".repeat(60_000));
+    const pasted = Y.encodeStateAsUpdate(ydoc, sv).length;
+    r.accepted(rm, { account: "a1", tab: "t1", n: 2, at: "2026-12-31 10:00:02+00", docs: new Map([["body", { urgent: false, bytes: pasted }]]) });
+    reads = 0;
+    assert.equal(r.grownRefused(rm, ["body"]), null, "a long text under its bound by an exact read");
+    assert.equal(reads, 1);
+    assert.equal(r.counted(rm, "body")!.json, jsonBytesOf(JSON.parse(JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: `${"x".repeat(60_000)}Harbor lights` }] }] }))), "the count now exact");
+    grow(ydoc, 2 * (2 * build + 128));
+    reads = 0;
+    assert.equal(r.grownRefused(rm, ["body"]), "page_space", "past twice by an exact read");
+    assert.equal(r.grownRefused(rm, ["body"]), "page_space");
+    assert.equal(reads, 1, "one read for one state");
+    await r.stop();
+  });
 });

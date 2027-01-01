@@ -10,7 +10,7 @@ import { projectDocuments, type StoredDocument } from "../pages/project.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
-import { compactedAnchors, compaction, historyCount, jsonBytesOf, pastBound, structsOf, type Compacted, type HistoryCount } from "./compact.ts";
+import { compactedAnchors, compaction, exactCount, historyCount, jsonBytesOf, pastBound, structsOf, type Compacted, type HistoryCount } from "./compact.ts";
 import { APPLY_CPU_MS, ApplyPastClock, boundedApply, CONFLICT_STEPS, ConflictsPastBound } from "./conflicts.ts";
 import { handleKinds, type UnstoredHandle } from "./corrections.ts";
 import { SYSTEM, type Executors } from "./executor.ts";
@@ -402,6 +402,8 @@ type Held = {
   stored: StoredPage;
   /** Each document's history as counted toward its compaction bound (D-261222-149, D-261222-40). */
   counts: Map<string, HistoryCount>;
+  /** Each document's count of changes when the room last read its count exactly for an edit's refusal. */
+  exactAt: Map<string, number>;
   /**
    * Each document's last accepted change time, kept after its store too, which a store that only compacts it takes,
    * since it writes no change of its own.
@@ -475,7 +477,7 @@ export class Rooms {
       return { refused: "busy" };
     }
     // Another load cannot have landed meanwhile: both run on the campaign's executor, one task at a time.
-    const fresh: Held = { room: loaded.room, left: null, idle: setTimeout(() => undefined, 0), rev: loaded.rev ?? 0, unstored: new Map(), marks: new Map(), retry: 0, retryTimer: null, retryAt: 0, waiting: new Set(), stored: loaded.stored ?? storedOf(loaded.room), counts: new Map([...(loaded.counts ?? [])].map(([doc, c]) => [doc, { ...c }])), lastAt: new Map() };
+    const fresh: Held = { room: loaded.room, left: null, idle: setTimeout(() => undefined, 0), rev: loaded.rev ?? 0, unstored: new Map(), marks: new Map(), retry: 0, retryTimer: null, retryAt: 0, waiting: new Set(), stored: loaded.stored ?? storedOf(loaded.room), counts: new Map([...(loaded.counts ?? [])].map(([doc, c]) => [doc, { ...c }])), exactAt: new Map(), lastAt: new Map() };
     clearTimeout(fresh.idle);
     fresh.idle = this.#idleTimer(fresh);
     this.#rooms.set(key(campaign, page), fresh);
@@ -553,7 +555,9 @@ export class Rooms {
    * is past twice its own bound by the room's count. A store refused changes nothing in the room, so without this a
    * room whose store is refused for room would hold a history growing without end, which no compaction can shorten
    * until a store stands. Once room frees, the retry compacts the document before it stores (section 5.8). Null for
-   * any other state, where the edit's check goes on.
+   * any other state, where the edit's check goes on. The count's JSON bytes move only at a read, so a paste that
+   * grew the JSON would read as a history past its bound: the document is read exactly before an edit is refused, once
+   * for each state of it, so a tab that keeps sending costs no conversion each time.
    */
   grownRefused(room: Room, docs: Iterable<string>): UnstoredWhy | null {
     const held = this.#rooms.get(key(room.campaign, room.page));
@@ -561,8 +565,16 @@ export class Rooms {
     for (const doc of docs) {
       const why = held.unstored.get(doc)?.refused ?? null;
       const roomDoc = docOf(room, doc);
-      const count = why === null ? null : this.#count(held, doc);
-      if (why !== null && roomDoc !== undefined && count !== null && pastBound(roomDoc.ydoc, count, 2)) return why;
+      let count = why === null ? null : this.#count(held, doc);
+      if (why === null || roomDoc === undefined || count === null || !pastBound(roomDoc.ydoc, count, 2)) continue;
+      const changes = changesOf(roomDoc.ydoc);
+      if (held.exactAt.get(doc) !== changes) {
+        count = exactCount(roomDoc.ydoc, count.build);
+        if (count === null) continue;
+        held.counts.set(doc, count);
+        held.exactAt.set(doc, changes);
+      }
+      if (pastBound(roomDoc.ydoc, count, 2)) return why;
     }
     return null;
   }
