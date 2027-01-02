@@ -271,22 +271,33 @@ export function deliverPage(o: Subscriber, msg: SubscriptionMessage, buffers: Se
     const sub = o.pages.get(msg.page);
     if (!sub) throw new Error(`${msg.t} for a page the socket does not hold`);
     const reads = new Set(sub.secrets);
-    const named =
-      msg.t === "opened"
-        ? msg.secrets.map((x) => x.id)
-        : msg.t === "update"
-          ? [...(msg.parts ?? []).flatMap((x) => (x.doc === "body" ? [] : [x.doc])), ...(msg.secrets?.add ?? []).map((x) => x.id), ...(msg.secrets?.order ?? []), ...Object.keys(msg.secrets?.anchors ?? {}), ...Object.keys(msg.unseen ?? {}).filter((doc) => doc !== "body")]
-          : msg.t === "accepted"
-            ? Object.keys(msg.blocks ?? {}).filter((doc) => doc !== "body")
-          : (msg.t === "reset" || msg.t === "unstored") && msg.doc !== "body"
-            ? [msg.doc]
-            : msg.t === "stored"
-              ? Object.keys(msg.docs).filter((doc) => doc !== "body")
-              : [];
-    for (const id of named) if (!reads.has(id)) throw new Error(`${msg.t} names a secret the subscription does not read`);
+    for (const id of secretsNamed(msg)) if (!reads.has(id)) throw new Error(`${msg.t} names a secret the subscription does not read`);
   }
   if (o.closing || o.ws.readyState !== o.ws.OPEN) return false;
   return queue(o, Buffer.from(JSON.stringify(msg), "utf8"), buffers, log);
+}
+
+/** The secrets a subscription message names. A switch with no default, so the compiler asks for each new type. */
+function secretsNamed(msg: Exclude<SubscriptionMessage, { t: "closed" }>): string[] {
+  const secrets = (docs: Iterable<string>) => [...docs].filter((doc) => doc !== "body");
+  switch (msg.t) {
+    case "opened":
+      return msg.secrets.map((x) => x.id);
+    case "update":
+      return [...secrets((msg.parts ?? []).map((x) => x.doc)), ...(msg.secrets?.add ?? []).map((x) => x.id), ...(msg.secrets?.order ?? []), ...Object.keys(msg.secrets?.anchors ?? {}), ...secrets(Object.keys(msg.unseen ?? {}))];
+    case "accepted":
+      return secrets(Object.keys(msg.blocks ?? {}));
+    case "reset":
+    case "unstored":
+      return secrets([msg.doc]);
+    case "stored":
+      return secrets(Object.keys(msg.docs));
+    case "mode":
+      return [];
+    case "refused":
+      // It names back the edit's own document, and a secret its subscription does not read answers as one the page never held.
+      return [];
+  }
 }
 
 /** Queues one encoded message, after the shares and the server's cap. Exported for the tests of the counts alone. */
