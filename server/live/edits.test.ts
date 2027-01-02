@@ -76,7 +76,7 @@ const WRITES: LiveAccess = { edit: true, why: null, rev: 1, histories: { body: n
 const SECRET = "00000000-0000-4000-8000-0000000000c5";
 
 /** Everything an edit meets, the planner `plan` gives, with every account a writer of the page, which holds `SECRET` after its line where `secret`. */
-async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 }), opts: { secret?: boolean; blind?: string } = {}) {
+async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 }), opts: { secret?: boolean; blind?: string; reloads?: Array<"busy" | "gone" | "rebuild"> } = {}) {
   const executors = new Executors();
   const log = { warn: () => undefined, error: () => undefined, info: () => undefined };
   let pages: LivePages | null = null;
@@ -91,9 +91,19 @@ async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Ma
     return { body, secrets };
   };
   const stored = built();
+  let loads = 0;
+  let bodyHistory = "00000000-0000-4000-8000-0000000000b0";
   const rooms = new Rooms({
     load: async (campaign, account, page): Promise<Loaded> => {
+      // Each load after the first as `reloads` names it: refused, or the body built anew under a history of its own.
+      const then = loads++ === 0 ? undefined : opts.reloads?.shift();
+      if (then === "busy" || then === "gone") return { refused: then };
       const { body, secrets } = built();
+      if (then === "rebuild") {
+        bodyHistory = "00000000-0000-4000-8000-0000000000b9";
+        const room: Room = { campaign, page, loader: account, client: 2 ** 28 + 9, owner: null, body: { ydoc: body, history: "00000000-0000-4000-8000-0000000000b9", storedSv: Y.encodeStateVector(body) }, secrets, handles: new Map(), deleted: new Set() };
+        return { room, changed: new Set(["body"]), rev: 1 };
+      }
       const room: Room = { campaign, page, loader: account, client: 2 ** 28 + 9, owner: null, body: { ydoc: body, history: "00000000-0000-4000-8000-0000000000b0", storedSv: Y.encodeStateVector(body) }, secrets, handles: new Map(), deleted: new Set() };
       return { room, changed: new Set(), rev: 1 };
     },
@@ -119,7 +129,7 @@ async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Ma
       // The account `blind` names reads the body alone.
       const reads = [...stored.secrets].filter(() => viewer.account !== opts.blind);
       const secrets = reads.map(([id, x]) => ({ id, anchor: Buffer.from(x.anchor).toString("base64") }));
-      const histories = { body: "00000000-0000-4000-8000-0000000000b0", secrets: new Map(reads.map(([id, x]) => [id, x.history] as const)) };
+      const histories = { body: bodyHistory, secrets: new Map(reads.map(([id, x]) => [id, x.history] as const)) };
       const access = new Map(ids.map((id) => [id, { ...WRITES, secrets, histories } as LiveAccess] as const));
       return { access, facts: new Map(factsFor(access).map((id) => [id, { links: {}, images: [] }] as const)), docs: new Map() };
     },
@@ -292,6 +302,49 @@ describe("the documents an edit's relay names (SOCKET-ASTRA-01, OPUS-2, FABLE-2)
     w.edits.receive(a.s, { ...letter(a), seen: 1 }, 100);
     await until(() => of(b.s, "update").length === 1);
     assert.equal((of(b.s, "update")[0] as { no: number }).no, 1, "the body's reader's next relay is its first");
+    await w.rooms.stop();
+  });
+});
+
+describe("an edit to a page whose room went (section 5.8, OPUS-1)", () => {
+  test("loads the room again in its own task, as an open does, and is taken and relayed to each writer", async () => {
+    const w = await wired();
+    const a = await w.opened("dm");
+    const b = await w.opened("dm2");
+    w.rooms.unload(CAMPAIGN, PAGE, "idle");
+    assert.equal(w.rooms.get(CAMPAIGN, PAGE), null);
+    w.edits.receive(a.s, letter(a), 100);
+    await until(() => of(a.s, "accepted").length === 1 && of(b.s, "update").length === 1);
+    assert.match(w.rooms.get(CAMPAIGN, PAGE)!.body.ydoc.getXmlFragment(BODY_FRAGMENT).toJSON(), /AHarbor lights/);
+    assert.deepEqual([a.s.closes, of(a.s, "refused")], [[], []]);
+    await w.rooms.stop();
+  });
+
+  test("a load that builds a document anew resets the sender's own subscription onto it, and the edit made under the old history answers stale", async () => {
+    const w = await wired(undefined, { reloads: ["rebuild"] });
+    const a = await w.opened("dm");
+    w.rooms.unload(CAMPAIGN, PAGE, "idle");
+    w.edits.receive(a.s, letter(a), 100);
+    await until(() => of(a.s, "refused").length === 1);
+    assert.deepEqual(of(a.s, "reset").map((m) => [m.doc, m.history]), [["body", "00000000-0000-4000-8000-0000000000b9"]]);
+    assert.equal((of(a.s, "refused")[0] as { why: string }).why, "stale");
+    assert.ok(a.s.ws.sent.indexOf(of(a.s, "reset")[0]!) < a.s.ws.sent.indexOf(of(a.s, "refused")[0]!), "the reset before the answer");
+    await w.rooms.stop();
+  });
+
+  test("a load refused for now answers the edit busy at its turn, the subscription kept, and a page gone ends the subscription", async () => {
+    const w = await wired(undefined, { reloads: ["busy", "gone"] });
+    const a = await w.opened("dm");
+    w.rooms.unload(CAMPAIGN, PAGE, "idle");
+    w.edits.receive(a.s, letter(a), 100);
+    await until(() => of(a.s, "refused").length === 1);
+    assert.equal((of(a.s, "refused")[0] as { why: string }).why, "busy");
+    assert.ok(a.s.pages.has(PAGE), "the subscription stays");
+    a.m = (of(a.s, "refused")[0] as { m: number }).m;
+    w.edits.receive(a.s, { ...letter(a), n: a.n }, 100);
+    await until(() => of(a.s, "closed").length === 1);
+    assert.deepEqual(of(a.s, "closed").map((m) => m.why), ["gone"]);
+    assert.ok(!a.s.pages.has(PAGE));
     await w.rooms.stop();
   });
 });

@@ -448,17 +448,36 @@ export class LivePages {
   }
 
   /**
-   * An open's read and join, in one task, so no recheck falls between them. An open no longer the page's latest joins
-   * nothing. A page a write still followed covers answers `busy` after the read, and only with access, so it names no
-   * page its viewer cannot read (D-261225-2). A writer's open loads the page's room, in the same task, and a reader's
-   * takes the room's documents when one is loaded and the stored ones, read with its access, otherwise. A room loaded
-   * before the open whose histories, or whose secrets' anchors and order, are not those the open's own read gives as
-   * stored, for the documents its viewer reads, as a write no recheck has followed yet leaves it, has the page
-   * rechecked in the same task, and the open answers `busy`, so its tab opens the page again from the room as the
-   * recheck left it (ROOMS-OPUS-2, ROOMS-FABLE-1).
+   * The room of an edit's page where its room went, as one that unloaded idle leaves its writers' subscriptions, loaded
+   * again in the edit's own task as an open loads it, the sender's own subscription taking the resets of what the load
+   * built anew (section 5.8). Answers the room; `busy` where none can load now, which the edit answers at its turn;
+   * `read_only` where the viewer no longer writes the page; or null where the subscription ended, as with its page
+   * gone, or is no longer the socket's.
    */
-  async #join(s: PageSocket, page: string, preview: string | null, o: number, have: Readonly<Record<string, Have>>, latest: () => boolean, stream: string | null = null): Promise<void> {
-    if (s.closing || s.seat.ended || !latest()) return;
+  async roomForEdit(s: PageSocket, sub: Subscription): Promise<Room | "busy" | "read_only" | null> {
+    const latest = () => !s.closing && s.pages.get(sub.page) === sub;
+    const got = await this.#roomFor(s, sub.page, sub.preview, latest, true);
+    if (got === null || !latest()) return null;
+    if ("lost" in got) {
+      if (got.lost === "busy") return "busy";
+      this.#lost(s, sub.page, sub.o, got.lost, got.retry);
+      return null;
+    }
+    if (got.room === null) return "read_only";
+    this.#editors(s.campaign, sub.page, null);
+    return got.room;
+  }
+
+  /**
+   * A viewer's access to the page and, for a writer, its room, loaded where none stands, in the caller's task, for an
+   * open's join and for an edit whose room went alike (section 5.8): a page a write still follows answers `busy` after
+   * the read, a room loaded before whose stored page a write moved is rechecked and answers `busy`, the load runs under
+   * the viewer's scope, each other holder of a document the load built takes it, the caller's own subscription too
+   * where `self`, since no `opened` carries it there, and a revision that moved between the read and the load is read
+   * again once. Answers the read, the access and facts and the room, null for a reader's, which loads none; what the
+   * caller's subscription loses, with its wait; or null where the caller is no longer the page's latest.
+   */
+  async #roomFor(s: PageSocket, page: string, preview: string | null, latest: () => boolean, self: boolean): Promise<{ read: AccessFound; access: LiveAccess; facts: LiveFacts; room: Room | null } | { lost: ClosedWhy; retry?: number } | null> {
     // Asked before the read: a follow that ends during it leaves `busy`, which a retry corrects, never a stale join.
     const followed = this.#d.followed(s.campaign, page);
     const viewer = { account: s.account, preview };
@@ -477,21 +496,14 @@ export class LivePages {
     } catch (err) {
       // No free connection is the server's to answer: the tab opens the page again, and its other pages stay.
       if (!(err instanceof PoolBusy)) throw err;
-      if (s.closing || s.seat.ended || !latest()) return;
-      this.#lost(s, page, o, "busy", BUSY_RETRY_S);
-      return;
+      if (s.closing || s.seat.ended || !latest()) return null;
+      return { lost: "busy", retry: BUSY_RETRY_S };
     }
     let access = read?.access.get(page);
     let facts = read?.facts.get(page);
-    if (s.closing || s.seat.ended || !latest()) return;
-    if (!access || !facts) {
-      this.#lost(s, page, o, "gone");
-      return;
-    }
-    if (followed) {
-      this.#lost(s, page, o, "busy", BUSY_RETRY_S);
-      return;
-    }
+    if (s.closing || s.seat.ended || !latest()) return null;
+    if (!read || !access || !facts) return { lost: "gone" };
+    if (followed) return { lost: "busy", retry: BUSY_RETRY_S };
     let room: Room | null = this.#d.rooms.get(s.campaign, page);
     const onDisk = this.#d.rooms.stored(s.campaign, page);
     if (room !== null && onDisk !== null && !listedAsStored(onDisk, access)) {
@@ -501,9 +513,8 @@ export class LivePages {
         if (!(err instanceof PoolBusy)) this.#d.log.error({ err, campaignId: s.campaign, pageId: page }, "page recheck failed");
         this.unload(s.campaign, page);
       }
-      if (s.closing || s.seat.ended || !latest()) return;
-      this.#lost(s, page, o, "busy", BUSY_RETRY_S);
-      return;
+      if (s.closing || s.seat.ended || !latest()) return null;
+      return { lost: "busy", retry: BUSY_RETRY_S };
     }
     if (access.edit) {
       let loaded: Loaded;
@@ -514,9 +525,8 @@ export class LivePages {
         loaded = { refused: "busy" };
       }
       if ("refused" in loaded) {
-        if (s.closing || s.seat.ended || !latest()) return;
-        this.#lost(s, page, o, loaded.refused, loaded.refused === "busy" ? BUSY_RETRY_S : undefined);
-        return;
+        if (s.closing || s.seat.ended || !latest()) return null;
+        return loaded.refused === "busy" ? { lost: "busy", retry: BUSY_RETRY_S } : { lost: loaded.refused };
       }
       // Others holding a document the load built take it whatever becomes of this open, as from a recheck's load: each
       // viewer's access and facts are read again first, so a reader never holds a new text with the old links and
@@ -527,7 +537,7 @@ export class LivePages {
       // (ROOMS-OPUS-23, ROOMS-FABLE-16).
       const built = [...loaded.changed];
       const others = this.#d.socketsOf(s.campaign).filter((x) => {
-        const sub = x === s ? undefined : x.pages.get(page);
+        const sub = x === s && !self ? undefined : x.pages.get(page);
         return sub !== undefined && built.some((doc) => sub.docs.has(doc));
       });
       if (others.length > 0) {
@@ -545,7 +555,7 @@ export class LivePages {
         // The room stays loaded, and its count of editors goes to the rooms as a close's would, so with none left it
         // unloads after its time (ROOMS-ASTRA-05, ROOMS-OPUS-10).
         this.#editors(s.campaign, page, s.closing || s.seat.ended ? s : null);
-        return;
+        return null;
       }
       if (loaded.rev !== null && loaded.rev !== access.rev) {
         // A save that committed between the open's read and its load gave the room text that read does not match, as a
@@ -561,15 +571,37 @@ export class LivePages {
         const now = again?.access.get(page);
         const nowFacts = again?.facts.get(page);
         if (s.closing || s.seat.ended || !latest() || !now?.edit || !nowFacts || now.rev !== loaded.rev) {
-          if (!(s.closing || s.seat.ended || !latest())) this.#lost(s, page, o, again !== null && !now ? "gone" : "busy", again !== null && !now ? undefined : BUSY_RETRY_S);
           this.#editors(s.campaign, page, s.closing || s.seat.ended ? s : null);
-          return;
+          if (s.closing || s.seat.ended || !latest()) return null;
+          return again !== null && !now ? { lost: "gone" } : { lost: "busy", retry: BUSY_RETRY_S };
         }
         access = now;
         facts = nowFacts;
       }
       room = loaded.room;
     }
+    return { read: read!, access, facts, room };
+  }
+
+  /**
+   * An open's read and join, in one task, so no recheck falls between them. An open no longer the page's latest joins
+   * nothing. A page a write still followed covers answers `busy` after the read, and only with access, so it names no
+   * page its viewer cannot read (D-261225-2). A writer's open loads the page's room, in the same task, and a reader's
+   * takes the room's documents when one is loaded and the stored ones, read with its access, otherwise. A room loaded
+   * before the open whose histories, or whose secrets' anchors and order, are not those the open's own read gives as
+   * stored, for the documents its viewer reads, as a write no recheck has followed yet leaves it, has the page
+   * rechecked in the same task, and the open answers `busy`, so its tab opens the page again from the room as the
+   * recheck left it (ROOMS-OPUS-2, ROOMS-FABLE-1).
+   */
+  async #join(s: PageSocket, page: string, preview: string | null, o: number, have: Readonly<Record<string, Have>>, latest: () => boolean, stream: string | null = null): Promise<void> {
+    if (s.closing || s.seat.ended || !latest()) return;
+    const got = await this.#roomFor(s, page, preview, latest, false);
+    if (got === null) return;
+    if ("lost" in got) {
+      this.#lost(s, page, o, got.lost, got.retry);
+      return;
+    }
+    const { read, access, facts, room } = got;
     const stored = read?.docs.get(page) ?? null;
     const writer = access.rev !== null;
     const body = docState(room, stored, "body", have.body, writer);

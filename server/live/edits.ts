@@ -238,9 +238,24 @@ export class LiveEdits {
       this.#busy(s, sub, msg.n, this.#d.allowances.retry(s.account));
       return;
     }
-    const room = this.#d.rooms.get(s.campaign, msg.page);
-    // An edit-mode subscription holds its room, and one whose room went is ended with it.
-    if (room === null) return;
+    let room = this.#d.rooms.get(s.campaign, msg.page);
+    // A room that unloaded idle leaves its writers' subscriptions, so the edit loads it again in its own task, as an
+    // open does, and a load refused now answers `busy` at the edit's turn (section 5.8).
+    if (room === null) {
+      const loaded = await this.#d.pages.roomForEdit(s, sub);
+      if (loaded === null) return;
+      if (loaded === "busy") {
+        this.#busy(s, sub, msg.n, BUSY_RETRY_S);
+        return;
+      }
+      if (loaded === "read_only") {
+        this.#refused(s, sub, msg.n, { why: "read_only" });
+        return;
+      }
+      room = loaded;
+      // The load read the viewer's access again, which can change the subscription's mode.
+      if (this.#admitted(s, msg.page, msg.n, msg.m) === null) return;
+    }
     const meter = new CpuMeter();
     try {
       await this.#door(s, sub, room, msg, meter);
