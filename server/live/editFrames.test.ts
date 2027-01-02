@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 import { EDIT_JOINED_MAX, EDIT_SLICE_MAX, EditPieceMessage, type EditMessage } from "#shared/live/messages.ts";
 import { MAX_FRAME_BYTES } from "#shared/live/limits.ts";
-import { EditJoin, JoinBytes } from "./editFrames.ts";
+import { EditJoin, JOIN_IDLE_MS, JoinBytes, type GaveWay } from "./editFrames.ts";
 
 /**
  * An edit past one frame joined from its pieces within the joins' bounds (docs/design/m5-coediting.md, section 5.6).
@@ -142,5 +142,61 @@ describe("the joins", () => {
     assert.ok(bytes.total > 0);
     join.abandon();
     assert.equal(bytes.total, 0);
+  });
+});
+
+describe("joins in the way (OPUS-4, FABLE-6, OPUS-14)", () => {
+  const kinds = (reads: ReturnType<EditJoin["piece"]>[]) => reads.map((r) => Object.keys(r)[0]);
+
+  test("at the server's bound the open join of the account holding the most gives way, where it holds more than the asker then would, its edit answered once and its later pieces dropped", () => {
+    const bytes = new JoinBytes({ server: 4 * EDIT_SLICE_MAX });
+    const gone: GaveWay[] = [];
+    const a = new EditJoin("a", bytes, { gaveWay: (g) => gone.push(g) });
+    const b = new EditJoin("b", bytes);
+    const pa = piecesOf(edit(1, 4 * EDIT_SLICE_MAX));
+    const pb = piecesOf(edit(2, EDIT_SLICE_MAX));
+    assert.deepEqual([pa.length, pb.length], [5, 2]);
+    assert.deepEqual(kinds(pa.slice(0, 3).map((p) => a.piece(p))), ["first", "kept", "kept"]);
+    assert.deepEqual(kinds(pb.map((p) => b.piece(p))), ["first", "joined"], "the asker's edit joins");
+    assert.deepEqual(gone, [{ page: PAGE, n: 1, m: 1 }]);
+    assert.deepEqual(kinds(pa.slice(3).map((p) => a.piece(p))), ["dropped", "dropped"]);
+    assert.ok(bytes.held("a") === 0 && bytes.total === bytes.held("b"), "only the joined edit holds bytes");
+    // A holder with no more than the asker would then hold keeps its join, and the asker waits.
+    const even = new JoinBytes({ server: 4 * EDIT_SLICE_MAX });
+    const kept: GaveWay[] = [];
+    const c = new EditJoin("c", even, { gaveWay: (g) => kept.push(g) });
+    const d = new EditJoin("d", even);
+    const pd = piecesOf(edit(4, 4 * EDIT_SLICE_MAX));
+    assert.deepEqual(kinds(pa.slice(0, 2).map((p) => c.piece(p))), ["first", "kept"]);
+    assert.deepEqual(kinds(pd.slice(0, 3).map((p) => d.piece(p))), ["first", "kept", "busy"]);
+    assert.deepEqual(kept, []);
+  });
+
+  test("at an account's own bound its joins with no piece for 30 seconds give way, and a younger one does not", () => {
+    let now = 0;
+    const bytes = new JoinBytes({ account: 3 * EDIT_SLICE_MAX });
+    const gone: GaveWay[] = [];
+    const one = new EditJoin("a", bytes, { now: () => now, gaveWay: (g) => gone.push(g) });
+    const two = new EditJoin("a", bytes, { now: () => now });
+    const p1 = piecesOf(edit(1, 4 * EDIT_SLICE_MAX));
+    assert.deepEqual(kinds(p1.slice(0, 2).map((p) => one.piece(p))), ["first", "kept"]);
+    now = JOIN_IDLE_MS - 1;
+    const p2 = piecesOf(edit(2, 4 * EDIT_SLICE_MAX));
+    assert.deepEqual(kinds(p2.slice(0, 2).map((p) => two.piece(p))), ["first", "busy"]);
+    assert.deepEqual(gone, []);
+    now = JOIN_IDLE_MS;
+    const p3 = piecesOf(edit(3, 4 * EDIT_SLICE_MAX));
+    assert.deepEqual(kinds(p3.slice(0, 2).map((p) => two.piece(p))), ["first", "kept"]);
+    assert.deepEqual(gone, [{ page: PAGE, n: 1, m: 1 }]);
+    assert.equal(bytes.held("a"), 2 * EDIT_SLICE_MAX);
+  });
+
+  test("a slice but the last short of its bound closes the socket, while a short last slice ends every edit", () => {
+    const e = edit(1, 2 * EDIT_SLICE_MAX);
+    const bytes = new JoinBytes();
+    const short = sliced(JSON.stringify(e), e.n, e.m, { body: HISTORY }, EDIT_SLICE_MAX - 1);
+    assert.ok("violation" in new EditJoin("a", bytes).piece(short[0]!));
+    assert.equal(bytes.total, 0);
+    assert.ok("joined" in send(new EditJoin("a", bytes), piecesOf(e)));
   });
 });

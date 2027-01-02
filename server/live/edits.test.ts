@@ -77,7 +77,7 @@ const WRITES: LiveAccess = { edit: true, why: null, rev: 1, histories: { body: n
 const SECRET = "00000000-0000-4000-8000-0000000000c5";
 
 /** Everything an edit meets, the planner `plan` gives, with every account a writer of the page, which holds `SECRET` after its line where `secret`. */
-async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 }), opts: { secret?: boolean; blind?: string; reloads?: Array<"busy" | "gone" | "rebuild"> } = {}) {
+async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 }), opts: { secret?: boolean; blind?: string; reloads?: Array<"busy" | "gone" | "rebuild">; joins?: { server: number } } = {}) {
   const executors = new Executors();
   const log = { warn: () => undefined, error: () => undefined, info: () => undefined };
   let pages: LivePages | null = null;
@@ -147,7 +147,7 @@ async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Ma
     now: () => 0,
   });
   const allowances = new Allowances(() => clock.now);
-  const joins = new JoinBytes();
+  const joins = new JoinBytes(opts.joins);
   const edits = new LiveEdits({ rooms, door, pages, plan, allowances, joins, buffers, log, close: (s, code, reason) => (s as FakeSocket).closes.push({ code, reason }), abuse: (s) => (s as FakeSocket).closes.push({ code: CLOSE.abuse, reason: "abuse" }), now: () => clock.now });
   /** A socket of `account` with the page open in edit mode, and its tab's copy of the body. */
   const opened = async (account: string) => {
@@ -700,6 +700,29 @@ describe("an edit's bytes and its count against the edit rates (SOCKET-ASTRA-02,
     assert.deepEqual(a.s.closes, []);
     assert.ok(tab.drained, `${tab.works.filter((x) => x.accepted).length} of 200 taken after 2 minutes`);
     assert.deepEqual([tab.givenUp, tab.overtook], [0, 0]);
+    await w.rooms.stop();
+  });
+});
+
+describe("a join in the way (OPUS-4, OPUS-14)", () => {
+  test("at the server's bound the join of the account holding the most gives way to another's paste: its edit is answered busy once, as at arrival, and its later pieces dropped", async () => {
+    const w = await wired(undefined, { joins: { server: 4 * EDIT_SLICE_MAX } });
+    const a = await w.opened("dm");
+    const b = await w.opened("dm2");
+    const piece = (t: { m: number; n: number; history: string }, slices: string[], i: number) => ({ t: "edit" as const, page: PAGE, n: t.n, m: t.m, piece: { i, of: slices.length }, ...(i === 0 ? { histories: { body: t.history } } : {}), slice: slices[i]! });
+    const long = slicesOf(letter(a, "word ".repeat(36_000)));
+    const paste = slicesOf(letter(b, PASTE));
+    assert.deepEqual([long.length, paste.length], [5, 2]);
+    for (let i = 0; i < 3; i++) w.edits.receive(a.s, piece(a, long, i), 100);
+    for (let i = 0; i < 2; i++) w.edits.receive(b.s, piece(b, paste, i), 100);
+    await until(() => of(b.s, "accepted").length === 1);
+    assert.deepEqual(of(a.s, "refused").map((m) => [m.n, m.why, m.retry]), [[a.n, "busy", BUSY_RETRY_S]]);
+    assert.ok((of(a.s, "refused")[0] as Answer).m! > a.m, "raised as a busy at arrival raises it");
+    for (let i = 3; i < 5; i++) w.edits.receive(a.s, piece(a, long, i), 100);
+    await settle();
+    assert.equal(of(a.s, "refused").length, 1, "its later pieces dropped, unanswered");
+    assert.deepEqual([a.s.closes, b.s.closes], [[], []]);
+    assert.equal(w.joins.total, 0);
     await w.rooms.stop();
   });
 });

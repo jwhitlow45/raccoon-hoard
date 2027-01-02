@@ -1,4 +1,5 @@
-import { EDIT_JOINED_MAX, EditMessage, type EditPieceMessage } from "#shared/live/messages.ts";
+import { EDIT_JOINED_MAX, EDIT_SLICE_MAX, EditMessage, type EditPieceMessage } from "#shared/live/messages.ts";
+import type { Clock } from "./budgets.ts";
 
 /**
  * An edit past one frame, joined from its pieces (docs/design/m5-coediting.md, section 5.6, Appendix A). Each list its
@@ -8,15 +9,28 @@ import { EDIT_JOINED_MAX, EditMessage, type EditPieceMessage } from "#shared/liv
  * account and 32 MiB across the server, past which the piece answers `busy`. An edit within one frame never joins, so
  * these bounds never meet it. A joined edit's bytes count until its task runs, never against the waiting input (section
  * 7, An edit in pieces).
+ *
+ * A join whose pieces stop coming would hold its bytes for as long as its socket lives, so a join that is in the way
+ * gives way, with no timer: at the server's bound the open join of the account holding the most, where it holds more
+ * than the asker then would, as the send buffers do, and at an account's own bound that account's joins with no piece
+ * for 30 seconds, which a phone's slowest line still sends within. A join that gives way answers its edit `busy` once,
+ * and its later pieces are dropped (OPUS-4, FABLE-6, OPUS-14).
  */
 
 /** The bytes one account may hold in joins, and the server. */
 export const JOINING = { account: EDIT_JOINED_MAX, server: 32 * 1024 * 1024 } as const;
 
-/** The bytes every socket's joins hold, by account and across the server. */
+/** The milliseconds with no piece after which a join gives way at its account's own bound. */
+export const JOIN_IDLE_MS = 30_000;
+
+/** An open join as the bytes know it: its account, what it holds, when its last piece came, and how it gives way. */
+export type OpenJoin = { readonly account: string; bytes: number; last: number; readonly giveWay: () => void };
+
+/** The bytes every socket's joins hold, by account and across the server, and each join still open. */
 export class JoinBytes {
   readonly limits: { account: number; server: number };
   readonly #byAccount = new Map<string, number>();
+  readonly #open = new Map<string, Set<OpenJoin>>();
   #total = 0;
 
   constructor(limits: Partial<{ account: number; server: number }> = {}) {
@@ -31,13 +45,53 @@ export class JoinBytes {
     return this.#byAccount.get(account) ?? 0;
   }
 
-  /** Takes `bytes` for the account, or answers false past its bound or the server's, taking nothing. */
-  take(account: string, bytes: number): boolean {
-    const held = this.held(account);
-    if (held + bytes > this.limits.account || this.#total + bytes > this.limits.server) return false;
-    this.#byAccount.set(account, held + bytes);
+  /**
+   * Takes `bytes` at `now` for `join`, which is open from then on, the joins in the way giving way first, or answers
+   * false past its account's bound or the server's, taking nothing.
+   */
+  take(join: OpenJoin, bytes: number, now: number): boolean {
+    const { account } = join;
+    if (this.held(account) + bytes > this.limits.account) {
+      for (const idle of [...(this.#open.get(account) ?? [])]) if (idle !== join && now - idle.last >= JOIN_IDLE_MS) idle.giveWay();
+      if (this.held(account) + bytes > this.limits.account) return false;
+    }
+    while (this.#total + bytes > this.limits.server) {
+      const most = this.#most(account);
+      if (most === null || this.held(most) <= this.held(account) + bytes) return false;
+      const before = this.#total;
+      this.#stalest(most).giveWay();
+      if (this.#total >= before) throw new Error("a join gave way and gave nothing back");
+    }
+    this.#byAccount.set(account, this.held(account) + bytes);
     this.#total += bytes;
+    join.bytes += bytes;
+    join.last = now;
+    let open = this.#open.get(account);
+    if (open === undefined) this.#open.set(account, (open = new Set()));
+    open.add(join);
     return true;
+  }
+
+  /** The join is no longer open: it is whole, or it went. What it holds stays until it is given back. */
+  closed(join: OpenJoin): void {
+    const open = this.#open.get(join.account);
+    if (open === undefined) return;
+    open.delete(join);
+    if (open.size === 0) this.#open.delete(join.account);
+  }
+
+  /** Of the accounts other than `asker` with a join open, the one holding the most, or null. */
+  #most(asker: string): string | null {
+    let most: string | null = null;
+    for (const account of this.#open.keys()) if (account !== asker && (most === null || this.held(account) > this.held(most))) most = account;
+    return most;
+  }
+
+  /** The account's open join whose last piece came longest ago, the one holding the most on a tie. */
+  #stalest(account: string): OpenJoin {
+    let pick: OpenJoin | null = null;
+    for (const join of this.#open.get(account)!) if (pick === null || join.last < pick.last || (join.last === pick.last && join.bytes > pick.bytes)) pick = join;
+    return pick!;
   }
 
   give(account: string, bytes: number): void {
@@ -68,17 +122,27 @@ export type PieceRead =
 
 type Join = { page: string; n: number; m: number; of: number; next: number; histories: Readonly<Record<string, string>>; slices: string[]; bytes: number };
 
+/** The edit of a join that gave way, which its socket answers `busy`. */
+export type GaveWay = { page: string; n: number; m: number };
+
 /** One socket's join of an edit in pieces. */
 export class EditJoin {
   readonly #account: string;
   readonly #bytes: JoinBytes;
+  readonly #now: Clock;
+  readonly #gaveWay: (gone: GaveWay) => void;
+  /** The open join as the bytes know it, one for the socket's whole life, since it holds one join at a time. */
+  readonly #open: OpenJoin;
   #join: Join | null = null;
-  /** The edit whose later pieces are dropped: a join refused `busy`, or by its subscription at its first piece. */
+  /** The edit whose later pieces are dropped: a join refused `busy`, by its subscription at its first piece, or one that gave way. */
   #dropping: { page: string; n: number; of: number } | null = null;
 
-  constructor(account: string, bytes: JoinBytes) {
+  constructor(account: string, bytes: JoinBytes, opts: { now?: Clock; gaveWay?: (gone: GaveWay) => void } = {}) {
     this.#account = account;
     this.#bytes = bytes;
+    this.#now = opts.now ?? Date.now;
+    this.#gaveWay = opts.gaveWay ?? (() => undefined);
+    this.#open = { account, bytes: 0, last: 0, giveWay: () => this.#giveWay() };
   }
 
   /** Whether a join is open, so that a whole edit arriving now would break the order of the tab's edits. */
@@ -88,6 +152,8 @@ export class EditJoin {
 
   piece(msg: EditPieceMessage): PieceRead {
     const { page, n, m, piece, slice } = msg;
+    // A tab cuts every slice but the last at the bound, so a short one only stretches a join out (OPUS-14).
+    if (piece.i < piece.of - 1 && slice.length !== EDIT_SLICE_MAX) return { violation: "edit slice short of its bound" };
     const dropping = this.#dropping;
     if (dropping !== null && dropping.page === page && dropping.n === n && dropping.of === piece.of && piece.i > 0) {
       if (piece.i === piece.of - 1) this.#dropping = null;
@@ -97,14 +163,15 @@ export class EditJoin {
     const bytes = Buffer.byteLength(slice);
     if (piece.i === 0) {
       if (this.#join !== null) return { violation: "edit pieces interleaved" };
-      if (!this.#bytes.take(this.#account, bytes)) return this.#busy(page, n, piece.of, 0);
+      this.#open.bytes = 0;
+      if (!this.#bytes.take(this.#open, bytes, this.#now())) return this.#busy(page, n, piece.of, 0);
       const histories = msg.histories ?? {};
       this.#join = { page, n, m, of: piece.of, next: 1, histories, slices: [slice], bytes };
       return { first: true };
     }
     const join = this.#join;
     if (join === null || join.page !== page || join.n !== n || join.m !== m || join.of !== piece.of || join.next !== piece.i) return { violation: "edit piece out of order" };
-    if (join.bytes + bytes > EDIT_JOINED_MAX || !this.#bytes.take(this.#account, bytes)) {
+    if (join.bytes + bytes > EDIT_JOINED_MAX || !this.#bytes.take(this.#open, bytes, this.#now())) {
       this.abandon();
       return this.#busy(page, n, piece.of, piece.i);
     }
@@ -113,6 +180,7 @@ export class EditJoin {
     join.next++;
     if (join.next < join.of) return { kept: true };
     this.#join = null;
+    this.#bytes.closed(this.#open);
     return this.#whole(join);
   }
 
@@ -129,7 +197,17 @@ export class EditJoin {
     const join = this.#join;
     if (join === null) return;
     this.#join = null;
+    this.#bytes.closed(this.#open);
     this.#bytes.give(this.#account, join.bytes);
+  }
+
+  /** The open join gives way to another's piece: it goes, its later pieces are dropped, and its socket answers its edit. */
+  #giveWay(): void {
+    const join = this.#join;
+    if (join === null) return;
+    this.abandon();
+    this.#dropping = { page: join.page, n: join.n, of: join.of };
+    this.#gaveWay({ page: join.page, n: join.n, m: join.m });
   }
 
   /** `busy` for the piece at `at`, the edit's later pieces dropped. */

@@ -6,7 +6,7 @@ import { CpuMeter } from "./conflicts.ts";
 import { deliverPage, type OverloadLog, type SendBuffers } from "./deliver.ts";
 import { PoolBusy } from "../db.ts";
 import type { Checked, EditDoor, EditIn, Refusal } from "./door.ts";
-import { EditJoin, type JoinBytes } from "./editFrames.ts";
+import { EditJoin, type GaveWay, type JoinBytes } from "./editFrames.ts";
 import { holdsAsRoom, type LivePages, type PageSocket, type Subscription } from "./pages.ts";
 import { markOf, type Room, type Rooms } from "./rooms.ts";
 
@@ -125,8 +125,17 @@ export class LiveEdits {
 
   #of(s: PageSocket): SocketEdits {
     let mine = this.#sockets.get(s);
-    if (mine === undefined) this.#sockets.set(s, (mine = { gate: new EditGate(this.#d.now()), join: new EditJoin(s.account, this.#d.joins), accepted: 0, waiting: [] }));
+    if (mine === undefined) {
+      const join = new EditJoin(s.account, this.#d.joins, { now: this.#d.now, gaveWay: (gone) => this.#gaveWay(s, gone) });
+      this.#sockets.set(s, (mine = { gate: new EditGate(this.#d.now()), join, accepted: 0, waiting: [] }));
+    }
     return mine;
+  }
+
+  /** A join of the socket gave way to another's piece: its edit answers `busy` as it would at arrival. */
+  #gaveWay(s: PageSocket, gone: GaveWay): void {
+    const sub = this.#admitted(s, gone.page, gone.n, gone.m, "arrival");
+    if (sub !== null) this.#busy(s, sub, gone.n, BUSY_RETRY_S, "arrival");
   }
 
   #piece(s: PageSocket, mine: SocketEdits, msg: EditPieceMessage): void {
