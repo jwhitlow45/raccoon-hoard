@@ -225,19 +225,24 @@ export class EditJoin {
   }
 
   #whole(join: Join): PieceRead {
+    // `release` outlives the join while its edit waits for its task, so it keeps the count alone: holding the join would
+    // keep its slices beside the parsed edit, twice the bytes the joins counted (FABLE-4).
+    const { bytes } = join;
     let released = false;
     const release = () => {
       if (released) return;
       released = true;
-      this.#bytes.give(this.#account, join.bytes);
+      this.#bytes.give(this.#account, bytes);
     };
     const refused = (violation: string): PieceRead => {
       release();
       return { violation };
     };
+    const text = join.slices.join("");
+    join.slices.length = 0;
     let json: unknown;
     try {
-      json = JSON.parse(join.slices.join(""));
+      json = JSON.parse(text);
     } catch {
       return refused("joined edit not json");
     }
@@ -247,6 +252,6 @@ export class EditJoin {
     // The first piece named each part's history, which its subscription was checked against before anything was kept.
     const named = Object.keys(join.histories).length === edit.parts.length && edit.parts.every((p) => join.histories[p.doc] === p.history);
     if (edit.page !== join.page || edit.n !== join.n || edit.m !== join.m || !named) return refused("joined edit unlike its pieces");
-    return { joined: { edit, bytes: join.bytes, release } };
+    return { joined: { edit, bytes, release } };
   }
 }

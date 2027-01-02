@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 import { EDIT_JOINED_MAX, EDIT_SLICE_MAX, EditPieceMessage, type EditMessage } from "#shared/live/messages.ts";
@@ -216,5 +217,34 @@ describe("a join's structure (FABLE-1, OPUS-5)", () => {
       assert.equal(bytes.total, 0, `${name}: nothing held`);
     }
     assert.equal(parse.mock.callCount(), 0);
+  });
+});
+
+describe("a joined edit's memory (FABLE-4)", () => {
+  test("a joined edit waiting for its task holds its bytes once, as its edit, and lets go of its slices", () => {
+    // In a process of its own with the collector at hand, so the heap after the join is read with nothing else in it.
+    const script = `
+      import { EditJoin, JoinBytes } from "./server/live/editFrames.ts";
+      import { EDIT_SLICE_MAX, EditPieceMessage } from "./shared/live/messages.ts";
+      const mib = 1024 * 1024;
+      const heap = () => (globalThis.gc(), globalThis.gc(), process.memoryUsage().heapUsed);
+      const join = new EditJoin("a", new JoinBytes());
+      const before = heap();
+      let text = JSON.stringify({ t: "edit", page: "${PAGE}", n: 1, m: 1, seen: 0, parts: [{ doc: "body", history: "${HISTORY}", update: "A".repeat(7 * mib) }] });
+      let pieces = [];
+      // Each slice copied, as a socket's frames are, so none holds the whole text.
+      for (let at = 0; at < text.length; at += EDIT_SLICE_MAX) pieces.push(Buffer.from(text.slice(at, at + EDIT_SLICE_MAX)).toString());
+      text = null;
+      const of = pieces.length;
+      let read = null;
+      for (const [i, slice] of pieces.entries()) read = join.piece(EditPieceMessage.parse({ t: "edit", page: "${PAGE}", n: 1, m: 1, piece: { i, of }, ...(i === 0 ? { histories: { body: "${HISTORY}" } } : {}), slice }));
+      pieces = null;
+      const kept = read.joined;
+      read = null;
+      console.log(JSON.stringify({ held: (heap() - before) / mib, counted: kept.bytes / mib, edit: kept.edit.parts.length }));
+    `;
+    const out = execFileSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", script], { cwd: new URL("../..", import.meta.url), encoding: "utf8" });
+    const { held, counted } = JSON.parse(out) as { held: number; counted: number };
+    assert.ok(held < 1.4 * counted, `${held.toFixed(2)} MiB held for ${counted.toFixed(2)} MiB counted`);
   });
 });
