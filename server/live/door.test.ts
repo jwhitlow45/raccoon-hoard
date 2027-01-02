@@ -277,6 +277,29 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
     await t.rooms.stop();
   });
 
+  test("answers invalid for a copy's delete of a secret the page holds with no part of it, which the guard reads what the copy never saw from, and gone first for one its sender does not read", async () => {
+    const t = await opened([A]);
+    const secret = t.room.secrets.get(B)!.ydoc;
+    const base = Y.encodeSnapshot(Y.snapshot(secret));
+    const none = Y.encodeSnapshot(Y.emptySnapshot);
+    const copy = (more: EditMore) => edit({ copy: { rev: 1, base: new Map([[B, base]]), own: new Map([[B, none]]) }, ...more });
+    const part = { doc: B, history: "h-b", update: Uint8Array.of(0, 0) };
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, copy({ delete: [B] })), { ok: false, refused: { why: "invalid" } });
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, copy({ delete: [B], reads: new Set() })), { ok: false, refused: { why: "gone", doc: B } });
+    const gone = await through(t, copy({ delete: [A], reads: new Set([A, B]) }));
+    assert.ok(gone.finished.ok, "a secret deleted already needs none");
+    t.door.drop(gone.ticket);
+    // With the part, another person's letter the copy never saw refuses the delete.
+    const seen = await through(t, copy({ delete: [B], parts: [part] }));
+    assert.ok(seen.finished.ok, JSON.stringify(seen.finished));
+    t.door.drop(seen.ticket);
+    Y.applyUpdate(secret, updateOf(secret, typing(0, "new "), 70));
+    const unseen = await t.door.check(CAMPAIGN, PAGE, copy({ delete: [B], parts: [part] }));
+    assert.ok(unseen.ok);
+    assert.deepEqual(await t.door.finish(unseen.ticket, NONE), { ok: false, refused: { why: "stale" } });
+    await t.rooms.stop();
+  });
+
   test("answers the room gone, and keeps no ticket", async () => {
     const t = await opened();
     t.rooms.unload(CAMPAIGN, PAGE, "left");

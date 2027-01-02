@@ -239,7 +239,8 @@ export class EditDoor {
    *
    * - The lists: two parts of one document, two adds or two moves of one secret, one secret in two of `add`,
    *   `delete` and `move`, or a copy's edit without `base` and `own` for each of its parts answer `invalid`. A secret
-   *   `delete` names twice is deleted once.
+   *   `delete` names twice is deleted once. A copy's `delete` of a secret the page holds with no part of it is `invalid`
+   *   too, after every `gone`.
    * - Each `add`, right after the mode check and the lists, before anything else: one naming a deleted secret answers `gone` with
    *   its ID, and one naming a secret the page holds answers `stale` of the waiting kind, or `gone` where the sender
    *   does not read that secret (EDIT-OPUS-56, EDIT-FABLE-79, EDIT-FABLE-81). Nothing of such an edit applies.
@@ -535,6 +536,10 @@ export class EditDoor {
       if (held.history !== p.history) refuse({ why: "stale" });
     }
     for (const id of [...edit.delete, ...edit.move.map((m) => m.id)]) if (unread(id) || (!room.secrets.has(id) && !room.deleted.has(id))) refuse({ why: "gone", doc: id });
+    // The guard reads what a copy had seen of a secret it deletes from that secret's part, its `base` and its `own`
+    // (Appendix L step 6), so without the part another person's words there would go with nobody told. Asked last, so
+    // it tells nothing of a secret the sender does not read.
+    if (copy !== null && edit.delete.some((id) => room.secrets.has(id) && !edit.parts.some((p) => p.doc === id))) refuse({ why: "invalid" });
     if (edit.add.length > 0 && edit.delete.some((id) => deletedAlready(room, edit, id))) refuse({ why: "stale" });
   }
 
