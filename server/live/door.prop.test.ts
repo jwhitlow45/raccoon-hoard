@@ -94,13 +94,14 @@ const snapshotOf = fc.oneof(
 /** Most often nothing, as most edits carry, else what `arb` makes. */
 const mostlyNone = <T>(arb: fc.Arbitrary<T[]>) => fc.oneof({ weight: 4, arbitrary: fc.constant<T[]>([]) }, { weight: 1, arbitrary: arb });
 const idArb = fc.constantFrom(...IDS, "body");
+const orderArb = fc.array(idArb, { maxLength: 4 });
 const edits = fc.record({
   parts: fc.array(fc.oneof({ weight: 4, arbitrary: rightPart }, { weight: 1, arbitrary: anyPart }), { maxLength: 2 }),
   copy: fc.option(fc.record({ rev: fc.nat(3), base: fc.array(snapshotOf, { maxLength: 3 }), own: fc.array(snapshotOf, { maxLength: 3 }) }), { nil: null }),
   own: mostlyNone(fc.array(fc.tuple(fc.constantFrom(...DOCS), bytesArb), { maxLength: 2 })),
-  add: mostlyNone(fc.array(fc.record({ id: idArb, anchor: bytesArb, at: fc.nat(3), state: bytesArb }), { maxLength: 2 })),
+  add: mostlyNone(fc.array(fc.record({ id: idArb, anchor: bytesArb, at: fc.nat(3), order: orderArb, state: bytesArb }), { maxLength: 2 })),
   delete: mostlyNone(fc.array(idArb, { maxLength: 3 })),
-  move: mostlyNone(fc.array(fc.record({ id: idArb, anchor: bytesArb, at: fc.nat(3) }), { maxLength: 2 })),
+  move: mostlyNone(fc.array(fc.record({ id: idArb, anchor: bytesArb, at: fc.nat(3), order: orderArb }), { maxLength: 2 })),
   links: fc.oneof({ weight: 4, arbitrary: fc.constant<Record<string, string>>({}) }, { weight: 1, arbitrary: fc.dictionary(fc.constantFrom("h1", "h2"), fc.constantFrom(B, F, "x")) }),
   reads: fc.oneof(fc.constant([B]), fc.subarray([...IDS])),
   typed: fc.boolean(),
@@ -130,9 +131,9 @@ test("no edit a tab can send makes the door throw, whatever is left out, doubled
           typed: e.typed,
           parts: e.parts.map((p, i) => ({ doc: p.doc, history: p.history, update: bytesOf(room, p.update, 70 + i) })),
           links: e.links,
-          add: e.add.map((a, i) => ({ id: a.id, anchor: anchorOf(room, a.id, a.anchor, a.at), state: bytesOf(room, a.state, 60 + i) })),
+          add: e.add.map((a, i) => ({ id: a.id, anchor: anchorOf(room, a.id, a.anchor, a.at), order: a.order, state: bytesOf(room, a.state, 60 + i) })),
           delete: e.delete,
-          move: e.move.map((m) => ({ id: m.id, anchor: anchorOf(room, m.id, m.anchor, m.at) })),
+          move: e.move.map((m) => ({ id: m.id, anchor: anchorOf(room, m.id, m.anchor, m.at), order: m.order })),
           reads: new Set(e.reads),
         };
         t.door.meet(CAMPAIGN, PAGE, 1, 0);

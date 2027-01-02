@@ -12,6 +12,7 @@ import { countSnapshot, countUpdate, deleteSetOf, SCRATCH_RANGES_MAX, SCRATCH_ST
 import { countFor, docOf, type Room, type RoomDoc, type Rooms } from "./rooms.ts";
 import { cleanedUp, linesOf, wordsGone } from "./gone.ts";
 import { collect, deletedSince, heldStructs, makeScratch, sameAsRoom, type Scratch } from "./scratch.ts";
+import { placeAsSent, sentOrder } from "./secretOrder.ts";
 import { takeEdit } from "./take.ts";
 import { checkAnchor, walkPasses } from "./walk.ts";
 
@@ -50,10 +51,13 @@ import { checkAnchor, walkPasses } from "./walk.ts";
 export type PartIn = { doc: string; history: string; update: Uint8Array };
 
 /**
- * A secret an edit adds: its ID, its anchor into the body and its first state. Its place comes from the room, never
- * from the sender's order (STORE-FABLE-9).
+ * A secret an edit moves: its ID, its new anchor into the body, and the sender's order of the secrets it holds, which
+ * places this secret among those at its gap and no other (STORE-FABLE-9, server/live/secretOrder.ts).
  */
-export type AddIn = { id: string; anchor: Uint8Array; state: Uint8Array };
+export type MoveIn = { id: string; anchor: Uint8Array; order: readonly string[] };
+
+/** A secret an edit adds: placed as a moved one is, with its first state. */
+export type AddIn = MoveIn & { state: Uint8Array };
 
 /** A live edit's `seen` and the last relay number its subscription was sent, with its `own` by document where its delete set holds more than the person deleted (D-261225-49). */
 export type LiveBy = { seen: number; last: number; own: ReadonlyMap<string, Uint8Array> };
@@ -73,7 +77,7 @@ export type EditIn = {
   links: Readonly<Record<string, string>>;
   add: readonly AddIn[];
   delete: readonly string[];
-  move: ReadonlyArray<{ id: string; anchor: Uint8Array }>;
+  move: readonly MoveIn[];
   /**
    * The secrets the sender's subscription reads, a deleted one among them until its tab heard the removal: every answer
    * naming a secret it does not read is the answer for one the page never held.
@@ -168,11 +172,19 @@ type Ticket = {
   clock: ApplyClock;
   /** Each document of the edit, its parts in the edit's order, then the secrets it adds, then any renewal's. */
   docs: Map<string, EditDoc>;
+  /** Where the page's secrets stand after the edit, null before `check()` read the anchors. */
+  placement: Placement | null;
   /** Whether the conversion wrote into a scratch. */
   converted: boolean;
   /** What `finish()` read of an edit it passed, which `take()` acts on, null before. */
   passed: Passed | null;
 };
+
+/**
+ * Where the page's secrets stand after an edit, read once: every one the page then holds, in page order, and each move
+ * that changed its secret's gap or its order there, with its new anchor.
+ */
+type Placement = { order: string[]; moved: Array<{ id: string; anchor: Uint8Array }> };
 
 /** What `finish()` read of an edit it passed. */
 type Passed = {
@@ -250,10 +262,10 @@ export class EditDoor {
     // A secret deleted twice in one edit is deleted once, as a tab that recorded its deletion twice sends it.
     const edit: EditIn = { ...sent, delete: [...new Set(sent.delete)] };
     const removed = [...edit.delete, ...edit.move.map((m) => m.id)].filter((id) => room.deleted.has(id));
-    const ticket: Ticket = { room, edit, clock: new ApplyClock(this.#d.clockMs ?? APPLY_CPU_MS), docs: new Map(), converted: false, passed: null };
+    const ticket: Ticket = { room, edit, clock: new ApplyClock(this.#d.clockMs ?? APPLY_CPU_MS), docs: new Map(), placement: null, converted: false, passed: null };
     const made = stepped(ticket, () => {
       this.#documents(room, edit);
-      return this.#made(ticket);
+      this.#made(ticket);
     });
     if ("ending" in made) {
       destroy(ticket);
@@ -261,7 +273,7 @@ export class EditDoor {
     }
     const id = ++this.#next;
     this.#tickets.set(id, ticket);
-    const order = ["body", ...pageOrder(ticket, made.value)];
+    const order = ["body", ...ticket.placement!.order];
     const changed = order.flatMap((doc) => {
       const d = ticket.docs.get(doc);
       return d === undefined ? [] : [{ doc, json: d.json! }];
@@ -404,8 +416,8 @@ export class EditDoor {
   /**
    * Takes an edit `finish()` passed into its room (Appendix L step 8), one the room does not store
    * first: each scratch collected on the edit's clock, past which the edit answers `invalid`, each document's
-   * difference taken through `takeEdit()`, each `move`'s anchor and place set from the room's own order (STORE-FABLE-9),
-   * the relay's record kept with `numbers`, each writer subscription's number for it, and each document's mark set or
+   * difference taken through `takeEdit()`, each move that counted given its anchor and every secret its place in the
+   * order `check()` read, the relay's record kept with `numbers`, each writer subscription's number for it, and each document's mark set or
    * moved as `markAfter()` read it (D-261225-33). An edit that changes nothing only marks, as of `numbers`, each
    * subscription's last number then. Answers what each document emitted, which the relay sends, so nothing is read from
    * a document between the take and the relay. The ticket goes either way.
@@ -481,14 +493,12 @@ export class EditDoor {
       const count = countFor(held);
       READS.set(held, { of: count, changes: count?.changes ?? -1, json, facts, kinds: null });
     }
-    const moved = edit.move.filter((m) => room.secrets.has(m.id) && !sameAnchor(room, m.id, m.anchor));
+    const { order, moved } = t.placement!;
     for (const m of moved) room.secrets.get(m.id)!.anchor = m.anchor;
-    if (moved.length > 0) {
-      for (const [id, place] of placesOf(room)) room.secrets.get(id)!.place = place;
-    }
+    if (moved.length > 0) placeInOrder(room, order);
     guard.records.record({ from: passed.roomWrote ? 0 : edit.from, numbers, changed: parts.map((p) => p.doc), took: tookDocs(passed.action) });
     mark();
-    return { ok: true, emitted, moved: moved.map((m) => ({ id: m.id, anchor: m.anchor })) };
+    return { ok: true, emitted, moved };
   }
 
   /** Step 1's reading of the page's documents, nothing applied. */
@@ -518,8 +528,8 @@ export class EditDoor {
     for (const id of [...edit.delete, ...edit.move.map((m) => m.id)]) if (unread(id) || (!room.secrets.has(id) && !room.deleted.has(id))) refuse({ why: "gone", doc: id });
   }
 
-  /** Steps 2 to 5 of the check, into the ticket's documents. Answers the top-level index each anchor of an `add` and a `move` resolves to in the scratch's body. */
-  #made(t: Ticket): Map<string, number> {
+  /** Steps 2 to 5 of the check, into the ticket's documents and its placement. */
+  #made(t: Ticket): void {
     const { room, edit, clock } = t;
     const at = new Map<string, number>();
     const count = editCount();
@@ -574,6 +584,7 @@ export class EditDoor {
       const why = this.#d.rooms.anchorRefused(room, a.anchor);
       if (why !== null) refuse({ why });
     }
+    t.placement = clocked(clock, () => placementOf(t, body, at));
     for (const d of t.docs.values()) {
       const wrote = () => (t.converted = true);
       d.scratch.ydoc.on("update", wrote);
@@ -586,7 +597,6 @@ export class EditDoor {
       if (weighed !== null) refuse(refusalOf(weighed));
       d.json = converted.json;
     }
-    return at;
   }
 }
 
@@ -748,27 +758,43 @@ function partsOf(t: Ticket): EditDoc[] {
   return [...t.docs.values()].filter((d) => d.part);
 }
 
+/** The top-level index of the body an anchor names, past every other for one that resolves nowhere, which only damaged data leaves. It looks at the clock it runs on, if any, for each anchor. */
+function gapOf(body: Y.Doc, anchor: Uint8Array): number {
+  lookAtClock();
+  return indexIn(body, anchor) ?? Number.MAX_SAFE_INTEGER;
+}
+
 /**
- * The secrets the page holds after the edit, in page order: by the top-level index each anchor resolves to in the
- * scratch's body, a moved or added one at its new index, then by the room's places, an added secret after those it
- * stands beside, as a store places it.
+ * Where the page's secrets stand after the edit, `body` the body it leaves and `at` the gap there each of its anchors
+ * names. The room's own order is by gap and place in its body as it stands, and by ID at a tie, as every viewer is
+ * given it (server/live/pages.ts). A block the edit deletes joins two gaps, whose secrets keep that order. The
+ * sender's order is read for the secrets it reads and those it adds alone.
  */
-function pageOrder(t: Ticket, at: ReadonlyMap<string, number>): string[] {
-  const body = t.docs.get("body")?.scratch.ydoc ?? t.room.body.ydoc;
-  const kept = [...t.room.secrets].filter(([id]) => !t.edit.delete.includes(id));
-  const placed = [...kept.map(([id, s]) => ({ id, at: at.get(id) ?? indexIn(body, s.anchor) ?? Number.MAX_SAFE_INTEGER, place: s.place })), ...t.edit.add.map((a) => ({ id: a.id, at: at.get(a.id)!, place: Number.MAX_SAFE_INTEGER }))];
-  return inPageOrder(placed).map((x) => x.id);
+function placementOf(t: Ticket, body: Y.Doc, at: ReadonlyMap<string, number>): Placement {
+  const { room, edit } = t;
+  const deleted = new Set(edit.delete);
+  const stood = [...room.secrets]
+    .filter(([id]) => !deleted.has(id))
+    .map(([id, s]) => {
+      const was = gapOf(room.body.ydoc, s.anchor);
+      return { id, was, place: s.place, at: body === room.body.ydoc ? was : gapOf(body, s.anchor) };
+    })
+    .sort((a, b) => a.was - b.was || a.place - b.place || (a.id < b.id ? -1 : 1));
+  const moves = edit.move.filter((m) => room.secrets.has(m.id));
+  const adding = new Set(edit.add.map((a) => a.id));
+  const entries = [...edit.add, ...moves];
+  const { order, placed } = placeAsSent(
+    stood,
+    new Map(entries.map((e) => [e.id, at.get(e.id)!])),
+    sentOrder(entries, (id) => adding.has(id) || (edit.reads.has(id) && room.secrets.has(id) && !deleted.has(id))),
+  );
+  return { order: order.map((s) => s.id), moved: moves.filter((m) => placed.has(m.id)).map((m) => ({ id: m.id, anchor: m.anchor })) };
 }
 
-/** Secrets by the top-level index each anchor resolves to, then by place, equals in the order given, since the sort is stable. */
-function inPageOrder<T extends { at: number; place: number }>(placed: T[]): T[] {
-  return placed.sort((a, b) => a.at - b.at || a.place - b.place);
-}
-
-/** Whether the edit changes nothing the room holds: no struct or deletion new to it, no secret added or deleted, no anchor moved (Appendix L step 3). */
+/** Whether the edit changes nothing the room holds: no struct or deletion new to it, no secret added or deleted, and no move that counted (Appendix L step 3). */
 function changesNothing(t: Ticket): boolean {
   const { room, edit } = t;
-  return edit.add.length === 0 && edit.delete.every((id) => room.deleted.has(id)) && [...t.docs.values()].every((d) => sameAsRoom(d.held!.ydoc, d.scratch)) && edit.move.every((m) => room.deleted.has(m.id) || sameAnchor(room, m.id, m.anchor));
+  return edit.add.length === 0 && edit.delete.every((id) => room.deleted.has(id)) && [...t.docs.values()].every((d) => sameAsRoom(d.held!.ydoc, d.scratch)) && t.placement!.moved.length === 0;
 }
 
 /** A room document's reading, once for each state of it, a part past its bound measured as the tests measure one. */
@@ -812,22 +838,15 @@ function blocksChange(room: Y.Doc, scratch: Y.Doc | undefined): boolean {
   return false;
 }
 
-/** Each secret's place among those at its anchor's top-level index in the room's body, in the room's order. */
-function placesOf(room: Room): Map<string, number> {
-  const placed = inPageOrder([...room.secrets].map(([id, s]) => ({ id, at: indexIn(room.body.ydoc, s.anchor) ?? Number.MAX_SAFE_INTEGER, place: s.place })));
-  const places = new Map<string, number>();
+/** Gives each secret of the room its place among those at its anchor's gap, `order` the page's secrets in page order. */
+function placeInOrder(room: Room, order: readonly string[]): void {
   let at = -1;
   let place = 0;
-  for (const x of placed) {
-    place = x.at === at ? place + 1 : 0;
-    at = x.at;
-    places.set(x.id, place);
+  for (const id of order) {
+    const secret = room.secrets.get(id)!;
+    const gap = gapOf(room.body.ydoc, secret.anchor);
+    place = gap === at ? place + 1 : 0;
+    at = gap;
+    secret.place = place;
   }
-  return places;
-}
-
-/** Whether a `move` names the anchor the room holds for that secret already. */
-function sameAnchor(room: Room, id: string, anchor: Uint8Array): boolean {
-  const held = room.secrets.get(id)?.anchor;
-  return held !== undefined && Buffer.from(held).equals(Buffer.from(anchor));
 }

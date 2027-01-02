@@ -6,8 +6,8 @@ import type { BodyJson } from "#shared/editor/check.ts";
 import { editorSchema } from "#shared/editor/schema.ts";
 import { liveDoc } from "#shared/live/liveDoc.ts";
 import { grow } from "../fixtures/liveStates.ts";
-import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
-import { EditDoor, endingOf, type AddIn, type CopyBy, type EditIn, type FinishIn } from "./door.ts";
+import { anchorsIn, BODY_FRAGMENT, buildDocument, indexIn } from "../pages/secrets.ts";
+import { EditDoor, endingOf, type CopyBy, type EditIn, type FinishIn } from "./door.ts";
 import { checkPart, convertPart } from "./bounds.ts";
 import { ApplyPastClock, useReadings } from "./conflicts.ts";
 import { ScratchMismatch } from "./corrections.ts";
@@ -32,15 +32,19 @@ const doc = (...texts: string[]): BodyJson => ({ type: "doc", content: texts.map
 
 /**
  * A room of body "Ferry" and secret B holding "Vault", or the documents `docs` gives, with `deleted` among the page's
- * deleted secrets, its store refused for room where `refused`.
+ * deleted secrets, its store refused for room where `refused`. `stand` gives other secrets beside B or in its place,
+ * each ID with its gap, those at one gap in the order given.
  */
-async function opened(deleted: readonly string[] = [], refused = false, docs: { body?: BodyJson; b?: BodyJson; clockMs?: number } = {}) {
+async function opened(deleted: readonly string[] = [], refused = false, docs: { body?: BodyJson; b?: BodyJson; clockMs?: number; stand?: ReadonlyArray<readonly [id: string, at: number]> } = {}) {
   const rooms = new Rooms({
     load: async (_c, _a, page): Promise<Loaded> => {
       const body = buildDocument(docs.body ?? doc("Ferry"), 2 ** 28 + 1);
-      const secret = buildDocument(docs.b ?? doc("Vault"), 2 ** 28 + 2);
-      const b: RoomSecret = { ydoc: secret, history: "h-b", storedSv: Y.encodeStateVector(secret), anchor: anchorsIn(body, [{ id: B, at: 1 }]).get(B)!, place: 0 };
-      const room: Room = { campaign: CAMPAIGN, page, loader: "a1", client: 2 ** 28 + 9, owner: null, body: { ydoc: body, history: "h-body", storedSv: Y.encodeStateVector(body) }, secrets: new Map([[B, b]]), handles: new Map(), deleted: new Set(deleted) };
+      const stand = docs.stand ?? [[B, 1]];
+      const secretOf = ([id, at]: readonly [string, number], i: number): [string, RoomSecret] => {
+        const secret = buildDocument(docs.b ?? doc("Vault"), 2 ** 28 + 2);
+        return [id, { ydoc: secret, history: "h-b", storedSv: Y.encodeStateVector(secret), anchor: anchorsIn(body, [{ id, at }]).get(id)!, place: stand.slice(0, i).filter(([, other]) => other === at).length }];
+      };
+      const room: Room = { campaign: CAMPAIGN, page, loader: "a1", client: 2 ** 28 + 9, owner: null, body: { ydoc: body, history: "h-body", storedSv: Y.encodeStateVector(body) }, secrets: new Map(stand.map(secretOf)), handles: new Map(), deleted: new Set(deleted) };
       return { room, changed: new Set(), rev: 1 };
     },
     executors: new Executors(),
@@ -87,24 +91,22 @@ function updateOf(room: Y.Doc, change: (fragment: Y.XmlFragment) => void, client
 const typing = (at: number, words: string) => (fragment: Y.XmlFragment) => ((fragment.get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(at, words);
 
 /**
- * What a test says of an edit, as the wire gives it: the tab's number and each secret's order, which the door does not
- * read, a live edit's `seen`, `last` and `own`, or a copy's `rev`, `base` and `own` with `seen` null.
+ * What a test says of an edit, as the wire gives it: the tab's number, which the door does not read, a live edit's
+ * `seen`, `last` and `own`, or a copy's `rev`, `base` and `own` with `seen` null.
  */
-type EditMore = Partial<Omit<EditIn, "by" | "add" | "move">> & {
+type EditMore = Partial<Omit<EditIn, "by">> & {
   n?: number;
   seen?: number | null;
   last?: number;
   own?: ReadonlyMap<string, Uint8Array>;
   copy?: CopyBy | null;
-  add?: ReadonlyArray<AddIn & { order?: readonly string[] }>;
-  move?: ReadonlyArray<{ id: string; anchor: Uint8Array; order?: readonly string[] }>;
 };
 
 /** A live edit with nothing but what `more` gives, or a copy's where it gives one. */
 function edit(more: EditMore = {}): EditIn {
-  const { n: _n, seen, last = 0, own = new Map(), copy = null, add = [], move = [], ...rest } = more;
+  const { n: _n, seen, last = 0, own = new Map(), copy = null, ...rest } = more;
   const by = copy === null ? { live: { seen: seen ?? 0, last, own } } : { copy };
-  return { sub: 1, from: 1, by, typed: false, parts: [], links: {}, delete: [], reads: new Set([B]), ...rest, add: add.map((a) => ({ id: a.id, anchor: a.anchor, state: a.state })), move: move.map((m) => ({ id: m.id, anchor: m.anchor })) };
+  return { sub: 1, from: 1, by, typed: false, parts: [], links: {}, add: [], delete: [], move: [], reads: new Set([B]), ...rest };
 }
 
 /** A new secret's first state holding `words`, with a letter typed and deleted after them where `typo`, as a corrected typo leaves. */
@@ -961,6 +963,121 @@ function valuesOnly(n: number): Uint8Array {
   ydoc.destroy();
   return update;
 }
+
+/** The page's secrets among `reads`, in the order the room gives every viewer, by their gap in its body and their place there. */
+function seenBy(room: Room, reads: ReadonlySet<string>): string[] {
+  const at = (id: string) => indexIn(room.body.ydoc, room.secrets.get(id)!.anchor)!;
+  return [...room.secrets.keys()].filter((id) => reads.has(id)).sort((a, b) => at(a) - at(b) || room.secrets.get(a)!.place - room.secrets.get(b)!.place);
+}
+
+describe("the order of the secrets at one gap (Appendix L step 4, STORE-FABLE-9)", () => {
+  const C = "00000000-0000-4000-8000-00000000000c";
+  const D = "00000000-0000-4000-8000-00000000000d";
+  const U = "00000000-0000-4000-8000-0000000000aa";
+  const names = new Map([[A, "A"], [B, "B"], [C, "C"], [D, "D"], [U, "U"]]);
+  const spell = (ids: readonly string[]) => ids.map((id) => names.get(id)).join(" ");
+  const READS = new Set([A, B, C, D]);
+  const BODY = page(p(words("Ferry")), p(words("Dock")));
+
+  /** One edit through the door on a page whose secrets stand at `stand`, and all its sender is told of it or sees after. */
+  async function told(stand: ReadonlyArray<readonly [string, number]>, moves: ReadonlyArray<readonly [id: string, at: number]>, order: readonly string[]) {
+    const t = await opened([], false, { body: BODY, stand });
+    const at = new Map(anchorsIn(t.room.body.ydoc, moves.map(([id, to]) => ({ id, at: to }))));
+    const done = await taken(t, edit({ reads: READS, move: moves.map(([id]) => ({ id, anchor: at.get(id)!, order })) }), [[1, 1]]);
+    assert.ok(done.taken.ok && done.finished.ok);
+    const out = { finished: done.finished, taken: done.taken, order: spell(seenBy(t.room, READS)), whole: spell(seenBy(t.room, new Set(names.keys()))) };
+    await t.rooms.stop();
+    return out;
+  }
+
+  test("keeps a secret dragged above another at its gap, answers it moved, and numbers the places from the room's whole order", async () => {
+    const made = await told([[B, 1], [A, 1]], [[A, 1], [B, 1]], [A, B]);
+    assert.equal(made.order, "A B");
+    assert.equal(made.finished.nothing, false);
+    assert.deepEqual(made.taken.moved.map((m) => m.id), [A, B]);
+    // The unread secret at that gap keeps its place before or after them, and only the room's own order holds it.
+    const beside = await told([[B, 1], [U, 1], [A, 1]], [[A, 1], [B, 1]], [A, B]);
+    assert.equal(beside.order, "A B");
+    assert.equal(beside.whole, "U A B");
+  });
+
+  test("puts a secret dropped at another gap where it was dropped there, at its top, between two and at its bottom", async () => {
+    for (const order of [[C, A, B], [A, C, B], [A, B, C]]) {
+      const made = await told([[A, 1], [U, 1], [B, 1], [C, 2]], [[C, 1]], order);
+      assert.equal(made.order, spell(order));
+      assert.deepEqual(made.taken.moved.map((m) => m.id), [C]);
+    }
+  });
+
+  test("puts an added secret where its order has it among those at its gap", async () => {
+    const fresh = C;
+    for (const [order, expected] of [[[fresh, A, B], "C A B"], [[A, fresh, B], "A C B"], [[A, B, fresh], "A B C"]] as const) {
+      const t = await opened([], false, { body: BODY, stand: [[A, 1], [B, 1]] });
+      const checked = await t.door.check(CAMPAIGN, PAGE, edit({ reads: READS, add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order, state: stateOf("New") }] }));
+      assert.ok(checked.ok, JSON.stringify(checked));
+      assert.equal(spell(checked.order.slice(1)), expected);
+      t.door.drop(checked.ticket);
+      await t.rooms.stop();
+    }
+  });
+
+  test("changes nothing for a move to the gap its secret stands at in the order its sender sees, a move sent again among them, whatever the bytes of its anchor", async () => {
+    const t = await opened([], false, { body: BODY, stand: [[A, 1], [B, 1]] });
+    const held = t.room.secrets.get(A)!.anchor;
+    // The gap named from the block after it, which the room's own anchor names from the block before.
+    const other = Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(t.room.body.ydoc.getXmlFragment(BODY_FRAGMENT), 1, 0));
+    for (const anchor of [held, other]) {
+      const done = await taken(t, edit({ reads: READS, move: [{ id: A, anchor, order: [A, B] }] }), [[1, 1]]);
+      assert.ok(done.finished.ok && done.finished.nothing);
+      assert.deepEqual(done.taken, { ok: true, emitted: [], moved: [] });
+    }
+    assert.deepEqual(t.room.secrets.get(A)!.anchor, held);
+    await t.rooms.stop();
+  });
+
+  test("tells its sender nothing of a secret at the gap it does not read: every answer and the order it sees are the same as without it", async () => {
+    const at1 = (...ids: string[]) => ids.map((id) => [id, 1] as const);
+    for (const [what, stand, moves, order, changes] of [
+      ["a move sent again after someone added U before A's end", at1(A, U), [A], [A], false],
+      ["a move in the order its sender sees already", at1(A, U, B), [A], [A, B], false],
+      ["a move whose order names the unread U, above A", at1(A, U), [A], [U, A], false],
+      ["a move whose order names the unread U among others", at1(B, D, C, A, U), [A], [B, U, A, C, D], true],
+      ["a reorder around U", at1(A, U, B), [A, B], [B, A], true],
+    ] as const) {
+      const sent = moves.map((id) => [id, 1] as const);
+      const withU = await told(stand, sent, order);
+      const without = await told(stand.filter(([id]) => id !== U), sent, order);
+      const { whole: _w, ...told1 } = withU;
+      const { whole: _o, ...told2 } = without;
+      assert.deepEqual(told1, told2, what);
+      assert.equal(withU.finished.nothing, !changes, what);
+    }
+  });
+
+  test("reads the gaps in the body the edit leaves, so a block put in above two secrets moves neither, and one put between a block and its secret does", async () => {
+    const t = await opened([], false, { body: BODY, stand: [[A, 1], [B, 1]] });
+    const body = t.room.body.ydoc;
+    const above = written(body, page(p(words("Top")), p(words("Ferry")), p(words("Dock"))));
+    const first = await t.door.check(CAMPAIGN, PAGE, edit({ reads: READS, parts: [bodyPart(above)], move: [{ id: A, anchor: t.room.secrets.get(A)!.anchor, order: [A, B] }] }));
+    assert.ok(first.ok);
+    assert.deepEqual(spell(first.order.slice(1)), "A B");
+    t.door.drop(first.ticket);
+    // Enter after "Ferry", before A: A goes after the new block, and B stays where it stood.
+    const tab = tabOf(body, 77);
+    const sv = Y.encodeStateVector(tab);
+    const line = new Y.XmlElement("paragraph");
+    line.insert(0, [new Y.XmlText("New")]);
+    tab.getXmlFragment(BODY_FRAGMENT).insert(1, [line]);
+    const enter = Y.encodeStateAsUpdate(tab, sv);
+    const after = anchorsIn(tab, [{ id: A, at: 2 }]).get(A)!;
+    tab.destroy();
+    const second = await t.door.check(CAMPAIGN, PAGE, edit({ reads: READS, parts: [bodyPart(enter)], move: [{ id: A, anchor: after, order: [B, A] }] }));
+    assert.ok(second.ok, JSON.stringify(second));
+    assert.equal(spell(second.order.slice(1)), "B A");
+    t.door.drop(second.ticket);
+    await t.rooms.stop();
+  });
+});
 
 describe("the structs and ranges one document's updates bring into one scratch", () => {
   test("answers too_big with history for one struct or one range past its limit, before any scratch is made, and goes on at each limit", async () => {
