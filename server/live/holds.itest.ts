@@ -444,7 +444,15 @@ describe("a save that took no hold", () => {
     try {
       const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Public words, cut" }] }] };
       assert.equal((await call("POST", `/api/campaigns/${campaign}/pages/${page}/body`, dm, { body: { baseRev: 0, saveId: randomUUID(), doc, newLinks: {}, deleted: [] } })).status, 200);
-      await until("the Player's reset with the saved text", () => p.messages.some((m) => m.t === "reset" && m.doc === "body" && contentOf(m.state as string).includes("cut")));
+      // The recheck resets the Player. Where the app's own check, every CHECK_TEST_MS here and every minute in the app,
+      // read the page before the commit and the Player's access after it, that check closes the page `busy` first, and
+      // the Player's tab opens it again.
+      await until("the Player's reset with the saved text, or the page's close for a new open", () => p.messages.some((m) => (m.t === "reset" && m.doc === "body" && contentOf(m.state as string).includes("cut")) || (m.t === "closed" && m.why === "busy")));
+      if (p.messages.some((m) => m.t === "closed")) {
+        const opened = await answerTo(p, p.open(page));
+        assert.equal(opened.t, "opened");
+        assert.ok(contentOf((opened.body as { state: string }).state).includes("cut"), "the page opened again with the saved text");
+      }
       assert.ok(asks >= 2, "the save asked again after its commit");
     } finally {
       delete (holds as unknown as { live?: unknown }).live;
