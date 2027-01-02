@@ -312,7 +312,9 @@ export class LiveEdits {
       return;
     }
     const emitted = new Map(taken.emitted.map((e) => [e.doc, e.updates] as const));
-    const changedDocs = new Map([...emitted.keys()].map((doc) => [doc, { urgent: Object.keys(msg.links ?? {}).length > 0, moved: (msg.secrets?.move ?? []).some((mv) => mv.id === doc) }] as const));
+    // New links or images store at once (section 5.8).
+    const urgent = (doc: string) => Object.keys(msg.links ?? {}).length > 0 || finished.imaged.includes(doc);
+    const changedDocs = new Map([...emitted.keys()].map((doc) => [doc, { urgent: urgent(doc), moved: (msg.secrets?.move ?? []).some((mv) => mv.id === doc) }] as const));
     for (const mv of taken.moved) if (!changedDocs.has(mv.id)) changedDocs.set(mv.id, { urgent: false, moved: true });
     if (!this.#d.rooms.accepted(room, { account: s.account, tab: s.tab!, n: msg.n, at: planned.at, docs: changedDocs })) return;
     if (!nothing) pages.relay(room, { docs, before, emitted, unseen: finished.unseen, sender: { s, n: msg.n, removed: finished.removed } });

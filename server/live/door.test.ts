@@ -573,7 +573,7 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
   test("finishes an edit the guard and the bounds pass, stored first only for an add, a secret action or a change of the body's blocks", async () => {
     const t = await opened();
     const typed = await through(t, edit({ parts: [bodyPart(updateOf(t.room.body.ydoc, typing(5, " boat")))] }));
-    assert.deepEqual(typed.finished, { ok: true, first: false, action: null, unseen: new Map(), blocks: new Map(), removed: { handles: [], images: [] }, roomWrote: false, nothing: false });
+    assert.deepEqual(typed.finished, { ok: true, first: false, action: null, unseen: new Map(), blocks: new Map(), removed: { handles: [], images: [] }, imaged: [], roomWrote: false, nothing: false });
     assert.equal(t.door.held, 1, "the ticket waits for the take");
     t.door.drop(typed.ticket);
     const block = await through(t, edit({ parts: [bodyPart(written(t.room.body.ydoc, page(p(words("Ferry")), p(words("Dock")))))] }));
@@ -708,6 +708,24 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
       t.door.drop(made.ticket);
       await t.rooms.stop();
     }
+  });
+
+  test("names each document the edit puts an image into that the room's document did not hold, which stores at once, and none for an image it held already", async () => {
+    const asset = "00000000-0000-4000-8000-0000000000d1";
+    const t = await opened();
+    const secret = t.room.secrets.get(B)!.ydoc;
+    const image = { type: "image", attrs: { asset } };
+    const added = await through(t, edit({ parts: [{ doc: B, history: "h-b", update: written(secret, page(p(words("Vault")), image)) }] }));
+    assert.ok(added.finished.ok, JSON.stringify(added.finished));
+    assert.deepEqual(added.finished.imaged, [B]);
+    t.door.drop(added.ticket);
+    const u = await opened([], false, { b: page(p(words("Vault")), image) });
+    const typedBeside = await through(u, edit({ parts: [{ doc: B, history: "h-b", update: updateOf(u.room.secrets.get(B)!.ydoc, typing(0, "x")) }] }));
+    assert.ok(typedBeside.finished.ok, JSON.stringify(typedBeside.finished));
+    assert.deepEqual(typedBeside.finished.imaged, [], "the image stood there before");
+    u.door.drop(typedBeside.ticket);
+    await t.rooms.stop();
+    await u.rooms.stop();
   });
 
   test("answers too_big for a part past its bound under twice it, which the count passed", async () => {

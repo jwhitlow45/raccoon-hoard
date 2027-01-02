@@ -2,6 +2,7 @@ import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
 import type { RefusedMessage } from "#shared/live/messages.ts";
 import { secretAction, type DeleteSet, type SecretAction } from "#shared/live/secretAction.ts";
+import { bodyImages } from "../pages/images.ts";
 import { BODY_FRAGMENT, indexIn } from "../pages/secrets.ts";
 import { checkPart, checkWhole, convertPart, editCount, measureWhole, weighPart, type BoundsRefusal, type PartFacts } from "./bounds.ts";
 import type { HistoryCount } from "./compact.ts";
@@ -129,6 +130,8 @@ export type Finished =
       blocks: Map<string, unknown[]>;
       /** What the corrections removed from the edit's own parts and the secrets it adds, for the sender. */
       removed: { handles: string[]; images: string[] };
+      /** Each document the edit puts an image into that the room's document did not hold, which stores at once (section 5.8). */
+      imaged: string[];
       /** Whether the room wrote into a scratch, a correction or the conversion's own write, so the relay is news to its sender too. */
       roomWrote: boolean;
       /**
@@ -389,6 +392,11 @@ export class EditDoor {
     const read = this.#bounds(t);
     this.#grown(t, read, changed);
     const first = action !== null || added.length > 0 || clocked(clock, () => blocksChange(room.body.ydoc, t.docs.get("body")?.scratch.ydoc));
+    const imaged = [...read].filter(([doc, { json }]) => {
+      const held = t.docs.get(doc)?.held ?? null;
+      const before = new Set(held === null ? [] : bodyImages(readOf(held, doc === "body").json));
+      return bodyImages(json).some((id) => !before.has(id));
+    });
     t.passed = { first, nothing, roomWrote, action, marks, read };
     return {
       ok: true,
@@ -397,6 +405,7 @@ export class EditDoor {
       unseen,
       blocks,
       removed: corrected.removed,
+      imaged: imaged.map(([doc]) => doc),
       roomWrote,
       nothing,
     };
