@@ -7,10 +7,10 @@ import { editorSchema } from "#shared/editor/schema.ts";
 import { liveDoc } from "#shared/live/liveDoc.ts";
 import { grow } from "../fixtures/liveStates.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, indexIn } from "../pages/secrets.ts";
-import { EditDoor, endingOf, type CopyBy, type EditIn, type FinishIn } from "./door.ts";
+import { EditDoor, endingOf, gainsImage, type CopyBy, type EditIn, type FinishIn } from "./door.ts";
 import { checkPart, convertPart } from "./bounds.ts";
 import { compactedAnchors } from "./compact.ts";
-import { ApplyPastClock, useReadings } from "./conflicts.ts";
+import { ApplyClock, ApplyPastClock, clocked, useReadings } from "./conflicts.ts";
 import { ScratchMismatch } from "./corrections.ts";
 import { Executors } from "./executor.ts";
 import { BASE_RANGES_MAX, countUpdate, SCRATCH_RANGES_MAX, SCRATCH_STRUCTS_MAX } from "./preflight.ts";
@@ -1577,5 +1577,30 @@ describe("the structs and ranges one document's updates bring into one scratch",
     assert.ok(finished.ok, JSON.stringify(finished));
     t.door.drop(ticket);
     await t.rooms.stop();
+  });
+});
+
+describe("an edit's new images (section 5.8, FABLE-8)", () => {
+  const image = (asset: string): J => ({ type: "image", attrs: { asset, alt: "" } });
+  const A = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
+  const B = "6c1f8f3d-2e4b-4d9f-8a32-8b7c6d5e4f30";
+  const facts = (images: number) => ({ bytes: 0, reach: 0, mentions: new Set<string>(), pageLinks: new Set<string>(), images });
+  const withA = page(p(words("x")), ul(li(p(words("one")), image(A))));
+  const withB = page(p(words("x")), ul(li(p(words("one")), image(A), image(B))));
+
+  test("names a part that gains an image the room's document did not hold, and walks each JSON only where its count says an image stands", () => {
+    assert.equal(gainsImage({ json: withB, facts: facts(2) }, { json: withA, facts: facts(1) }), true);
+    assert.equal(gainsImage({ json: withA, facts: facts(1) }, { json: withA, facts: facts(1) }), false);
+    // The counts rule: a part whose count holds none is not walked, and a room's whose count holds none is not either.
+    assert.equal(gainsImage({ json: withB, facts: facts(0) }, null), false, "the part's walk skipped");
+    assert.equal(gainsImage({ json: withA, facts: facts(1) }, { json: withA, facts: facts(0) }), true, "the room's walk skipped");
+  });
+
+  test("looks at the running clock for each node it walks, and at none where it walks nothing", (t) => {
+    let now = 0;
+    useReadings({ cpu: () => (now += 10), wall: () => (now += 10) });
+    t.after(() => useReadings(null));
+    assert.throws(() => clocked(new ApplyClock(5), () => gainsImage({ json: withA, facts: facts(1) }, null)), ApplyPastClock);
+    assert.doesNotThrow(() => clocked(new ApplyClock(5), () => gainsImage({ json: withA, facts: facts(0) }, { json: withA, facts: facts(1) })));
   });
 });
