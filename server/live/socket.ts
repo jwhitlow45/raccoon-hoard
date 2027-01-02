@@ -337,7 +337,6 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     rooms,
     door,
     pages,
-    socketsOf: (campaign) => checks.socketsOf(campaign),
     // Each edit's corrections, read under its sender's scope as a save reads them, with the time of its task.
     plan: (ask) =>
       withScope(

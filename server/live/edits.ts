@@ -1,5 +1,5 @@
 import { BUSY_RETRY_S, CLOSE } from "#shared/live/limits.ts";
-import type { EditMessage, EditPieceMessage, UpdateMessage } from "#shared/live/messages.ts";
+import type { EditMessage, EditPieceMessage } from "#shared/live/messages.ts";
 import { type Allowances, EditGate, type Clock } from "./budgets.ts";
 import type { ChangedPart, CorrectionPlan, PageHandles } from "./corrections.ts";
 import { CpuMeter } from "./conflicts.ts";
@@ -7,8 +7,8 @@ import { deliverPage, type OverloadLog, type SendBuffers } from "./deliver.ts";
 import { PoolBusy } from "../db.ts";
 import type { Checked, EditDoor, EditIn, Refusal } from "./door.ts";
 import { EditJoin, type JoinBytes } from "./editFrames.ts";
-import type { LivePages, PageSocket, Subscription } from "./pages.ts";
-import { countFor, docOf, type Room, type Rooms } from "./rooms.ts";
+import { holdsAsRoom, type LivePages, type PageSocket, type Subscription } from "./pages.ts";
+import type { Room, Rooms } from "./rooms.ts";
 
 /*
  * The edit's wiring (docs/design/m5-coediting.md, sections 5.5 and 5.6, Appendix L): an `edit` read off the socket,
@@ -41,8 +41,6 @@ export type LiveEditsDeps = {
   rooms: Rooms;
   door: EditDoor;
   pages: LivePages;
-  /** The campaign's sockets open and not closing. */
-  socketsOf: (campaign: string) => readonly PageSocket[];
   plan: (ask: PlanAsk) => Promise<Planned>;
   allowances: Allowances;
   joins: JoinBytes;
@@ -289,13 +287,14 @@ export class LiveEdits {
       return;
     }
     const docs = [...new Set([...checked.changed.map((c) => c.doc), ...planned.plans.keys()])];
-    const before = new Map(docs.map((doc) => [doc, changesOf(room, doc)] as const));
+    const { pages } = this.#d;
+    const before = pages.countsOf(room, docs);
     // The door never sees the links: one that gives a handle a target the room does not hold is news all the same,
     // relayed and never answered `stored`.
     const nothing = finished.nothing && Object.entries(msg.links ?? {}).every(([handle, target]) => room.handles.get(handle)?.target === target);
-    const relayed = nothing ? [] : this.#holders(room, docs);
-    // Each writer's number for this relay, or for an edit that changes nothing its last number, as of which the room marks.
-    const numbers = nothing ? this.#holders(room, null).filter((h) => h.sub.mode === "edit").map((h) => [h.sub.edits.key, h.sub.edits.no] as const) : relayed.filter((h) => h.sub.mode === "edit").map((h) => [h.sub.edits.key, h.sub.edits.no + 1] as const);
+    // A subscription that ends while the door takes the edit keeps the number given here in the take's record, and
+    // nobody asks for that number's mark once it is gone, while the relay after the take reaches only those still open.
+    const numbers = pages.numbered(room, docs, nothing);
     const taken = await meter.run(() => door.take(checked.ticket, numbers));
     if (!taken.ok) {
       if ("refused" in taken) this.#refused(s, sub, msg.n, taken.refused);
@@ -305,24 +304,9 @@ export class LiveEdits {
     const changedDocs = new Map([...emitted.keys()].map((doc) => [doc, { urgent: Object.keys(msg.links ?? {}).length > 0, moved: (msg.secrets?.move ?? []).some((mv) => mv.id === doc) }] as const));
     for (const mv of taken.moved) if (!changedDocs.has(mv.id)) changedDocs.set(mv.id, { urgent: false, moved: true });
     if (!this.#d.rooms.accepted(room, { account: s.account, tab: s.tab!, n: msg.n, at: planned.at, docs: changedDocs })) return;
-    for (const h of relayed) {
-      const parts = docs.flatMap((doc) => (readsAs(h.sub, room, doc) ? (emitted.get(doc) ?? []).map((u) => ({ doc, update: Buffer.from(u).toString("base64") })) : []));
-      const update: UpdateMessage = { t: "update", page, no: ++h.sub.edits.no, parts };
-      const unseen = Object.fromEntries([...finished.unseen].filter(([doc]) => readsAs(h.sub, room, doc)).map(([doc, ds]) => [doc, Buffer.from(ds).toString("base64")]));
-      if (Object.keys(unseen).length > 0) update.unseen = unseen;
-      if (h.s === s) update.edits = [msg.n];
-      if (h.s === s && (finished.removed.handles.length > 0 || finished.removed.images.length > 0)) update.removed = finished.removed;
-      deliverPage(h.s, update, this.#d.buffers, this.#d.log);
-      // Each document's count it was brought up to moves with the relay, only from the count right before it.
-      for (const doc of docs) {
-        const held = docOf(room, doc);
-        const count = held === undefined ? null : countFor(held);
-        const at = h.sub.sent.get(doc);
-        if (count !== null && at?.of === count && at.changes === before.get(doc)) h.sub.sent.set(doc, { of: count, changes: count.changes });
-      }
-    }
+    if (!nothing) pages.relay(room, { docs, before, emitted, unseen: finished.unseen, sender: { s, n: msg.n, removed: finished.removed } });
     if (s.closing || s.pages.get(page) !== sub) return;
-    const blocks = Object.fromEntries([...finished.blocks].filter(([doc]) => readsAs(sub, room, doc)));
+    const blocks = Object.fromEntries([...finished.blocks].filter(([doc]) => holdsAsRoom(sub, room, doc)));
     const stored = nothing && !docs.some((doc) => this.#d.rooms.unstoredOf(room).has(doc));
     deliverPage(s, { t: "accepted", page, n: msg.n, ...(stored ? { stored: true as const } : {}), ...(Object.keys(blocks).length > 0 ? { blocks } : {}) }, this.#d.buffers, this.#d.log);
     this.#of(s).accepted++;
@@ -360,17 +344,6 @@ export class LiveEdits {
     return n;
   }
 
-  /** Each subscription on the room's page that holds one of `docs` as the room holds it, or every subscription there for null. */
-  #holders(room: Room, docs: readonly string[] | null): Array<{ s: PageSocket; sub: Subscription }> {
-    const out: Array<{ s: PageSocket; sub: Subscription }> = [];
-    for (const x of this.#d.socketsOf(room.campaign)) {
-      const sub = x.pages.get(room.page);
-      if (x.closing || sub === undefined) continue;
-      if (docs === null || docs.some((doc) => readsAs(sub, room, doc))) out.push({ s: x, sub });
-    }
-    return out;
-  }
-
   /** Answers `busy` to an edit under the subscription's mode number, raising the number, so no later edit overtakes this one. */
   #busy(s: PageSocket, sub: Subscription, n: number, retry: number): void {
     if (s.closing || s.pages.get(sub.page) !== sub) return;
@@ -394,17 +367,4 @@ export class LiveEdits {
     sub.edits.dropping = true;
     deliverPage(s, { t: "refused", page: sub.page, n, ...refusal }, this.#d.buffers, this.#d.log);
   }
-}
-
-/** Whether the subscription holds `doc` under the history the room holds it as, and reads it. */
-function readsAs(sub: Subscription, room: Room, doc: string): boolean {
-  const held = docOf(room, doc);
-  return held !== undefined && sub.docs.get(doc) === held.history && (doc === "body" || sub.secrets.includes(doc));
-}
-
-/** The changes of a room document's count now, null where it has none. */
-function changesOf(room: Room, doc: string): number | null {
-  const held = docOf(room, doc);
-  const count = held === undefined ? null : countFor(held);
-  return count === null ? null : count.changes;
 }

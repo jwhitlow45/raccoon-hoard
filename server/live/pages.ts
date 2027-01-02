@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type pg from "pg";
 import * as Y from "yjs";
 import { BUSY_CLOSE_MS, BUSY_GAP_MS, BUSY_RETRY_S, CLOSE, PAGES_A_SOCKET } from "#shared/live/limits.ts";
-import type { ClosedWhy, LiveDocState, LiveFacts, LiveMode, LiveSecret, LiveSecretDoc, ModeMessage, ModeWhy, OpenedMessage, StoredMessage, UnstoredWhy } from "#shared/live/messages.ts";
+import type { ClosedWhy, LiveDocState, LiveFacts, LiveMode, LiveSecret, LiveSecretDoc, ModeMessage, ModeWhy, OpenedMessage, StoredMessage, UnstoredWhy, UpdateMessage } from "#shared/live/messages.ts";
 import { PREVIEW_PARTY } from "#shared/preview.ts";
 import { setPreview, withReadOnlyScope, withScope } from "../campaigns/scope.ts";
 import { PoolBusy } from "../db.ts";
@@ -897,6 +897,61 @@ export class LivePages {
     }
   }
 
+  /**
+   * The numbers an edit's relay of `docs` takes on each subscription in edit mode that holds one of them as the room holds
+   * it, its next one, or for an edit that changes nothing, and so is relayed nowhere, each such subscription's last one.
+   */
+  numbered(room: Room, docs: readonly string[], nothing: boolean): Array<readonly [number, number]> {
+    return this.#holders(room, nothing ? null : docs)
+      .filter(({ sub }) => sub.mode === "edit")
+      .map(({ sub }) => [sub.edits.key, sub.edits.no + (nothing ? 0 : 1)] as const);
+  }
+
+  /** The changes of each document's count now, from which its relay moves each subscription's count. */
+  countsOf(room: Room, docs: readonly string[]): Map<string, number | null> {
+    return new Map(docs.map((doc) => [doc, countOf(room, doc)?.changes ?? null] as const));
+  }
+
+  /**
+   * An edit's relay (section 5.5, D-261225-36), in one synchronous step, so nothing stands between the pick of its holders
+   * and the send: each subscription holding one of `docs` as the room holds it takes its next number and what it reads of
+   * what the take emitted and of the words `unseen` names, its sender also the edit it came from and what the corrections
+   * removed, and its count of each document moves with the relay, only from the count right before it. Each update and
+   * each reading is encoded once for every holder. A subscription that ended since its number was given gets nothing.
+   */
+  relay(room: Room, relay: { docs: readonly string[]; before: ReadonlyMap<string, number | null>; emitted: ReadonlyMap<string, readonly Uint8Array[]>; unseen: ReadonlyMap<string, Uint8Array>; sender: { s: PageSocket; n: number; removed: { handles: string[]; images: string[] } } }): void {
+    const parts = new Map(relay.docs.map((doc) => [doc, (relay.emitted.get(doc) ?? []).map((u) => ({ doc, update: Buffer.from(u).toString("base64") }))] as const));
+    const unseen = new Map([...relay.unseen].map(([doc, ds]) => [doc, Buffer.from(ds).toString("base64")] as const));
+    const { removed } = relay.sender;
+    for (const { s, sub } of this.#holders(room, relay.docs)) {
+      const held = relay.docs.filter((doc) => holdsAsRoom(sub, room, doc));
+      const update: UpdateMessage = { t: "update", page: room.page, no: ++sub.edits.no, parts: held.flatMap((doc) => parts.get(doc)!) };
+      const words = Object.fromEntries(held.flatMap((doc) => (unseen.has(doc) ? [[doc, unseen.get(doc)!] as const] : [])));
+      if (Object.keys(words).length > 0) update.unseen = words;
+      if (s === relay.sender.s) {
+        update.edits = [relay.sender.n];
+        if (removed.handles.length > 0 || removed.images.length > 0) update.removed = removed;
+      }
+      this.#send(s, update);
+      for (const doc of held) {
+        const count = countOf(room, doc);
+        const at = sub.sent.get(doc);
+        if (count !== null && at?.of === count && at.changes === relay.before.get(doc)) sub.sent.set(doc, { of: count, changes: count.changes });
+      }
+    }
+  }
+
+  /** Each subscription of the room's page, open on a socket not closing, that holds one of `docs` as the room holds it, or each for null. */
+  #holders(room: Room, docs: readonly string[] | null): Array<{ s: PageSocket; sub: Subscription }> {
+    const out: Array<{ s: PageSocket; sub: Subscription }> = [];
+    for (const s of this.#d.socketsOf(room.campaign)) {
+      const sub = s.pages.get(room.page);
+      if (s.closing || sub === undefined) continue;
+      if (docs === null || docs.some((doc) => holdsAsRoom(sub, room, doc))) out.push({ s, sub });
+    }
+    return out;
+  }
+
   #send(s: PageSocket, msg: SubscriptionMessage): void {
     deliverPage(s, msg, this.#d.buffers, this.#d.log);
   }
@@ -950,9 +1005,15 @@ function movedAnchors(sub: Subscription, list: readonly { id: string; anchor: st
 }
 
 /** Whether the subscription holds the room's document `doc` under the history the room holds it as. */
-function holdsAsRoom(sub: Subscription, room: Room, doc: string): boolean {
+export function holdsAsRoom(sub: Subscription, room: Room, doc: string): boolean {
   const history = docOf(room, doc)?.history;
   return history !== undefined && sub.docs.get(doc) === history;
+}
+
+/** A room document's count, null for a document the room does not hold or whose count it cannot read. */
+function countOf(room: Room, doc: string): HistoryCount | null {
+  const held = docOf(room, doc);
+  return held === undefined ? null : countFor(held);
 }
 
 /**
