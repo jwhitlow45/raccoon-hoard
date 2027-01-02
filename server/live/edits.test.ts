@@ -8,7 +8,7 @@ import { CLOSE } from "#shared/live/limits.ts";
 import type { EditMessage } from "#shared/live/messages.ts";
 import type { LiveAccess } from "../pages/project.ts";
 import { PoolBusy } from "../db.ts";
-import { BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
+import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
 import { Allowances } from "./budgets.ts";
 import { SendBuffers } from "./deliver.ts";
 import { EditDoor } from "./door.ts";
@@ -17,7 +17,7 @@ import { LiveEdits, type Planned } from "./edits.ts";
 import { Executors, SYSTEM } from "./executor.ts";
 import { LivePages, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
-import { Rooms, type Loaded, type Room } from "./rooms.ts";
+import { Rooms, type Loaded, type Room, type RoomSecret } from "./rooms.ts";
 
 /**
  * The edit's wiring with a real door, rooms and access table, and sockets, a planner and a clock of the test's own
@@ -73,15 +73,28 @@ const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "tex
 
 const WRITES: LiveAccess = { edit: true, why: null, rev: 1, histories: { body: null, secrets: new Map() }, secrets: [] } as unknown as LiveAccess;
 
-/** Everything an edit meets, the planner `plan` gives, with every account a writer of the page. */
-async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00" })) {
+const SECRET = "00000000-0000-4000-8000-0000000000c5";
+
+/** Everything an edit meets, the planner `plan` gives, with every account a writer of the page, which holds `SECRET` after its line where `secret`. */
+async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00" }), opts: { secret?: boolean } = {}) {
   const executors = new Executors();
   const log = { warn: () => undefined, error: () => undefined, info: () => undefined };
   let pages: LivePages | null = null;
+  // The page as stored, which each load builds the same, so the access table can name its secret before any load.
+  const built = () => {
+    const body = buildDocument({ type: "doc", content: [paragraph("Harbor lights"), paragraph("Dock")] } as BodyJson, 2 ** 28 + 1);
+    const secrets = new Map<string, RoomSecret>();
+    if (opts.secret === true) {
+      const ydoc = buildDocument({ type: "doc", content: [paragraph("Vault")] } as BodyJson, 2 ** 28 + 2);
+      secrets.set(SECRET, { ydoc, history: "00000000-0000-4000-8000-0000000000b1", storedSv: Y.encodeStateVector(ydoc), anchor: anchorsIn(body, [{ id: SECRET, at: 1 }]).get(SECRET)!, place: 0 });
+    }
+    return { body, secrets };
+  };
+  const stored = built();
   const rooms = new Rooms({
     load: async (campaign, account, page): Promise<Loaded> => {
-      const body = buildDocument({ type: "doc", content: [paragraph("Harbor lights")] } as BodyJson, 2 ** 28 + 1);
-      const room: Room = { campaign, page, loader: account, client: 2 ** 28 + 9, owner: null, body: { ydoc: body, history: "00000000-0000-4000-8000-0000000000b0", storedSv: Y.encodeStateVector(body) }, secrets: new Map(), handles: new Map(), deleted: new Set() };
+      const { body, secrets } = built();
+      const room: Room = { campaign, page, loader: account, client: 2 ** 28 + 9, owner: null, body: { ydoc: body, history: "00000000-0000-4000-8000-0000000000b0", storedSv: Y.encodeStateVector(body) }, secrets, handles: new Map(), deleted: new Set() };
       return { room, changed: new Set(), rev: 1 };
     },
     executors,
@@ -103,7 +116,9 @@ async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Ma
   pages = new LivePages({
     door,
     read: async (_c, _viewer, ids, factsFor) => {
-      const access = new Map(ids.map((id) => [id, { ...WRITES, histories: { body: rooms.get(CAMPAIGN, PAGE)?.body.history ?? null, secrets: new Map() } } as LiveAccess] as const));
+      const secrets = [...stored.secrets].map(([id, x]) => ({ id, anchor: Buffer.from(x.anchor).toString("base64") }));
+      const histories = { body: "00000000-0000-4000-8000-0000000000b0", secrets: new Map([...stored.secrets].map(([id, x]) => [id, x.history] as const)) };
+      const access = new Map(ids.map((id) => [id, { ...WRITES, secrets, histories } as LiveAccess] as const));
       return { access, facts: new Map(factsFor(access).map((id) => [id, { links: {}, images: [] }] as const)), docs: new Map() };
     },
     followed: () => false,
@@ -203,6 +218,18 @@ describe("the edit's task", () => {
     assert.equal(of(a.s, "accepted").length, 1);
     assert.equal(of(c.s, "update").length, 1, "the other holder has its relay");
     assert.equal(of(b.s, "update").length, 0, "the reader who closed has none");
+    await w.rooms.stop();
+  });
+
+  test("an edit that only moves a secret closes its socket 4003 as every edit did, since no relay carries a move yet", async () => {
+    const w = await wired(undefined, { secret: true });
+    const a = await w.opened("dm");
+    // The open runs on the room's load, so the room and its secret stand by now.
+    const anchor = Buffer.from(anchorsIn(w.rooms.get(CAMPAIGN, PAGE)!.body.ydoc, [{ id: SECRET, at: 2 }]).get(SECRET)!).toString("base64");
+    w.edits.receive(a.s, { t: "edit", page: PAGE, n: 1, m: a.m, seen: 0, parts: [], secrets: { move: [{ id: SECRET, anchor }], order: [SECRET] } }, 100);
+    await until(() => a.s.closes.length > 0 || of(a.s, "accepted").length > 0);
+    assert.deepEqual(a.s.closes.map((c) => c.code), [CLOSE.violation]);
+    assert.equal(of(a.s, "accepted").length, 0);
     await w.rooms.stop();
   });
 });

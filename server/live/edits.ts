@@ -64,11 +64,11 @@ type Waiting = { readonly msg: EditMessage; readonly release: () => void };
 /**
  * An edit the room does not take yet, which closes its socket `4003` as every edit did before, and answers nothing a tab
  * would send again: one the room stores before it takes it, a secret action, an `add` or a change of the body's
- * top-level blocks, and one that adds or renews a handle, which the room keeps until its store writes it. Both come with
- * the stores before relays.
+ * top-level blocks, one that adds or renews a handle, which the room keeps until its store writes it, and one that moves
+ * a secret, whose anchor and order no relay carries yet. All come with the stores before relays.
  */
 function notTakenYet(first: boolean, edit: EditMessage, plans: ReadonlyMap<string, CorrectionPlan>): boolean {
-  return first || Object.keys(edit.links ?? {}).length > 0 || [...plans.values()].some((plan) => (plan.renew?.size ?? 0) > 0);
+  return first || (edit.secrets?.move?.length ?? 0) > 0 || Object.keys(edit.links ?? {}).length > 0 || [...plans.values()].some((plan) => (plan.renew?.size ?? 0) > 0);
 }
 
 export class LiveEdits {
