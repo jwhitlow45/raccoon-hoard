@@ -2,7 +2,7 @@ import { BUSY_RETRY_S, CLOSE } from "#shared/live/limits.ts";
 import type { EditMessage, EditPieceMessage } from "#shared/live/messages.ts";
 import { type Allowances, EditGate, type Clock, type Verdict } from "./budgets.ts";
 import type { ChangedPart, CorrectionPlan, PageHandles } from "./corrections.ts";
-import { CpuMeter } from "./conflicts.ts";
+import { ApplyClock, ApplyPastClock, CpuMeter } from "./conflicts.ts";
 import { deliverPage, type OverloadLog, type SendBuffers } from "./deliver.ts";
 import { PoolBusy } from "../db.ts";
 import type { Checked, EditDoor, EditIn, Refusal } from "./door.ts";
@@ -34,14 +34,14 @@ import { markOf, type Room, type Rooms } from "./rooms.ts";
 /** The seconds an edit past the edit rate's count asks its tab to wait. An edit past the byte rate waits until it fits. */
 export const EDIT_RATE_RETRY_S = 1;
 
-/** An edit's changed parts, the page's handles and the link targets it names, which its corrections read under its sender's scope. */
-export type PlanAsk = { campaign: string; page: string; account: string; owner: string | null; changed: readonly ChangedPart[]; links: Readonly<Record<string, string>>; handles: PageHandles };
-
 /**
- * The corrections of each part, the time of the edit's task by the database, `clock_timestamp()`, which the room's store
- * moves the page's time toward, and the milliseconds of the thread's CPU time the planning's own stretches took.
+ * An edit's changed parts, the page's handles and the link targets it names, which its corrections read under its
+ * sender's scope, on `clock`, the planning's own, which the wiring makes and reads on every way out (SOCKET-ASTRA-03).
  */
-export type Planned = { plans: Map<string, CorrectionPlan>; at: string; ms: number } | "invalid";
+export type PlanAsk = { campaign: string; page: string; account: string; owner: string | null; changed: readonly ChangedPart[]; links: Readonly<Record<string, string>>; handles: PageHandles; clock: ApplyClock };
+
+/** The corrections of each part and the time of the edit's task by the database, `clock_timestamp()`, which the room's store moves the page's time toward. */
+export type Planned = { plans: Map<string, CorrectionPlan>; at: string } | "invalid";
 
 export type LiveEditsDeps = {
   rooms: Rooms;
@@ -356,17 +356,22 @@ export class LiveEdits {
   async #checked(s: PageSocket, sub: Subscription, room: Room, msg: EditMessage, meter: CpuMeter, checked: Extract<Checked, { ok: true }>): Promise<void> {
     const { door } = this.#d;
     const { campaign, page } = room;
+    // The planning's stretches are the edit's work too, which its account's allowance takes however the planning ends.
+    const clock = new ApplyClock();
     let planned: Planned;
     try {
-      planned = await this.#d.plan({ campaign, page, account: s.account, owner: room.owner, changed: checked.changed, links: msg.links ?? {}, handles: { order: checked.order, unchanged: checked.unchanged, unstored: room.handles } });
+      planned = await this.#d.plan({ campaign, page, account: s.account, owner: room.owner, changed: checked.changed, links: msg.links ?? {}, handles: { order: checked.order, unchanged: checked.unchanged, unstored: room.handles }, clock });
     } catch (err) {
+      // A planning past its clock reads more of the edit than the edit's bounds let an honest one reach, as `invalid`.
+      if (err instanceof ApplyPastClock) planned = "invalid";
       // No free connection is the server's to answer, as for an open: the tab sends the edit again after the wait.
-      if (!(err instanceof PoolBusy)) throw err;
-      this.#busy(s, sub, msg.n, BUSY_RETRY_S, "turn");
-      return;
+      else if (err instanceof PoolBusy) {
+        this.#busy(s, sub, msg.n, BUSY_RETRY_S, "turn");
+        return;
+      } else throw err;
+    } finally {
+      this.#d.allowances.charge(s.account, clock.used);
     }
-    // The planning's stretches are the edit's work too, which its account's allowance takes as they end.
-    if (planned !== "invalid") this.#d.allowances.charge(s.account, planned.ms);
     if (s.closing || this.#d.rooms.get(campaign, page) !== room) return;
     if (planned === "invalid") {
       this.#refused(s, sub, msg.n, { why: "invalid" }, "turn");

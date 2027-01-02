@@ -14,8 +14,8 @@ import { Allowances } from "./budgets.ts";
 import { SendBuffers } from "./deliver.ts";
 import { EditDoor } from "./door.ts";
 import { JoinBytes } from "./editFrames.ts";
-import { EDIT_RATE_RETRY_S, LiveEdits, type Planned } from "./edits.ts";
-import { useReadings } from "./conflicts.ts";
+import { EDIT_RATE_RETRY_S, LiveEdits, type PlanAsk, type Planned } from "./edits.ts";
+import { ApplyPastClock, useReadings } from "./conflicts.ts";
 import { Executors, SYSTEM } from "./executor.ts";
 import { LivePages, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
@@ -78,7 +78,7 @@ const WRITES: LiveAccess = { edit: true, why: null, rev: 1, histories: { body: n
 const SECRET = "00000000-0000-4000-8000-0000000000c5";
 
 /** Everything an edit meets, the planner `plan` gives, with every account a writer of the page, which holds `SECRET` after its line where `secret`. */
-async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 }), opts: { secret?: boolean; blind?: string; reloads?: Array<"busy" | "gone" | "rebuild">; joins?: { server: number } } = {}) {
+async function wired(plan: (ask: PlanAsk) => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00" }), opts: { secret?: boolean; blind?: string; reloads?: Array<"busy" | "gone" | "rebuild">; joins?: { server: number } } = {}) {
   const executors = new Executors();
   const log = { warn: () => undefined, error: () => undefined, info: () => undefined };
   let pages: LivePages | null = null;
@@ -183,6 +183,14 @@ function letter(t: { tab: Y.Doc; m: number; history: string; n: number }, words 
 
 const of = (s: FakeSocket, t: string) => s.ws.sent.filter((m) => m.t === t);
 
+/** The thread's readings the test's own for its length, whose CPU time moves only as `spend()` says. */
+function spentBy(t: { after: (fn: () => void) => void }): { spend: (ms: number) => void } {
+  let cpu = 0;
+  useReadings({ cpu: () => cpu, wall: () => cpu });
+  t.after(() => useReadings(null));
+  return { spend: (ms) => void (cpu += ms) };
+}
+
 /** Words whose letter's edit is past one slice and within two. */
 const PASTE = "word ".repeat(9_000);
 
@@ -268,8 +276,12 @@ describe("the edit's task", () => {
     await w.rooms.stop();
   });
 
-  test("the account is charged the planning's thread time with the rest of the edit's work", async () => {
-    const w = await wired(async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 12_000 }));
+  test("the account is charged the planning's thread time with the rest of the edit's work", async (t) => {
+    const cpu = spentBy(t);
+    const w = await wired(async (ask) => {
+      ask.clock.run(() => cpu.spend(12_000));
+      return { plans: new Map(), at: "2027-01-01 10:00:00+00" };
+    });
     const a = await w.opened("dm");
     w.edits.receive(a.s, letter(a), 100);
     await until(() => of(a.s, "accepted").length === 1);
@@ -478,7 +490,7 @@ describe("an edit told to wait, and the edits around it (OPUS-3, FABLE-3, OPUS-1
     let noConnection = 1;
     const w = await wired(async () => {
       if (noConnection-- > 0) throw new PoolBusy("in_use", false, new Error("no connection"));
-      return { plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 };
+      return { plans: new Map(), at: "2027-01-01 10:00:00+00" };
     });
     const a = await w.opened("dm");
     const works = ["a", "b", "c"].map((c) => appended(a.tab, c));
@@ -541,7 +553,7 @@ describe("an edit told to wait, and the edits around it (OPUS-3, FABLE-3, OPUS-1
     let first = true;
     const w = await wired(async () => {
       if (first) return ((first = false), "invalid");
-      return { plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 };
+      return { plans: new Map(), at: "2027-01-01 10:00:00+00" };
     });
     const a = await w.opened("dm");
     const release = await held(w);
@@ -558,7 +570,7 @@ describe("an edit told to wait, and the edits around it (OPUS-3, FABLE-3, OPUS-1
     let noConnection = 1;
     const w = await wired(async () => {
       if (noConnection-- > 0) throw new PoolBusy("in_use", false, new Error("no connection"));
-      return { plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 };
+      return { plans: new Map(), at: "2027-01-01 10:00:00+00" };
     });
     const a = await w.opened("dm");
     const tab = new WaitingTab(a, (edit) => w.edits.receive(a.s, edit, 200));
@@ -597,7 +609,7 @@ describe("an edit told to wait, and the edits around it (OPUS-3, FABLE-3, OPUS-1
             noConnection--;
             throw new PoolBusy("in_use", false, new Error("no connection"));
           }
-          return { plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 };
+          return { plans: new Map(), at: "2027-01-01 10:00:00+00" };
         });
         const a = await w.opened("dm");
         const tab = new WaitingTab(a, (edit) => w.edits.receive(a.s, edit, 200));
@@ -675,11 +687,13 @@ describe("an edit's bytes and its count against the edit rates (SOCKET-ASTRA-02,
     await w.rooms.stop();
   });
 
-  test("200 edits typed through a stall with little allowance left, each costing 25 ms: every one goes in and the socket is not cut, since only an admitted edit counts toward the edit rate", async () => {
+  test("200 edits typed through a stall with little allowance left, each costing 25 ms: every one goes in and the socket is not cut, since only an admitted edit counts toward the edit rate", async (t) => {
     let noConnection = 1;
-    const w = await wired(async () => {
+    const cpu = spentBy(t);
+    const w = await wired(async (ask) => {
       if (noConnection-- > 0) throw new PoolBusy("in_use", false, new Error("no connection"));
-      return { plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 25 };
+      ask.clock.run(() => cpu.spend(25));
+      return { plans: new Map(), at: "2027-01-01 10:00:00+00" };
     });
     const a = await w.opened("dm");
     const tab = new WaitingTab(a, (edit) => w.edits.receive(a.s, edit, 200));
@@ -769,6 +783,41 @@ describe("an edit in pieces on its account's time (OPUS-5)", () => {
     }
     assert.deepEqual(a.s.closes, [{ code: CLOSE.abuse, reason: "abuse" }]);
     assert.ok(w.clock.now >= 10_000, `cut at ${w.clock.now} ms`);
+    await w.rooms.stop();
+  });
+});
+
+describe("the planning's clock (SOCKET-ASTRA-03, OPUS-9, FABLE-7)", () => {
+  test("a planning past its clock answers invalid, and the account is charged the clock's time", async (t) => {
+    const cpu = spentBy(t);
+    const w = await wired(async (ask) =>
+      ask.clock.run(() => {
+        cpu.spend(6_000);
+        throw new ApplyPastClock();
+      }),
+    );
+    const a = await w.opened("dm");
+    w.edits.receive(a.s, letter(a), 100);
+    await until(() => of(a.s, "refused").length === 1);
+    assert.equal((of(a.s, "refused")[0] as Answer).why, "invalid");
+    assert.deepEqual(a.s.closes, []);
+    assert.ok(w.allowances.left("dm") <= 10_000 - 6_000, `${w.allowances.left("dm")} left`);
+    await w.rooms.stop();
+  });
+
+  test("a planning that fails after it spent time is charged that time all the same", async (t) => {
+    const cpu = spentBy(t);
+    const w = await wired(async (ask) =>
+      ask.clock.run(() => {
+        cpu.spend(3_000);
+        throw new PoolBusy("in_use", false, new Error("no connection"));
+      }),
+    );
+    const a = await w.opened("dm");
+    w.edits.receive(a.s, letter(a), 100);
+    await until(() => of(a.s, "refused").length === 1);
+    assert.equal((of(a.s, "refused")[0] as Answer).why, "busy");
+    assert.ok(w.allowances.left("dm") <= 10_000 - 3_000, `${w.allowances.left("dm")} left`);
     await w.rooms.stop();
   });
 });

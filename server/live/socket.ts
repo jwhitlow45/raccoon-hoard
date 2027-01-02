@@ -16,7 +16,6 @@ import type { Config } from "../config.ts";
 import type { PageDeps } from "../pages/pages.ts";
 import { contentTime } from "../pages/time.ts";
 import { Allowances, RateGate, ReceivedAcross, ReceivedBytes, type Clock } from "./budgets.ts";
-import { ApplyClock, APPLY_CPU_MS } from "./conflicts.ts";
 import { planCorrections } from "./corrections.ts";
 import type { HttpConnections } from "./connections.ts";
 import { cut, deliver, LatestAnswer, ping, pong, SendBuffers, shut, type OverloadLog, type SendLimits } from "./deliver.ts";
@@ -339,10 +338,9 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         pool,
         { account: ask.account, campaign: ask.campaign },
         async (tx) => {
-          const clock = new ApplyClock(APPLY_CPU_MS);
-          const plans = await planCorrections(tx, ask.campaign, ask.page, ask.owner, ask.changed, ask.links, ask.handles, clock);
+          const plans = await planCorrections(tx, ask.campaign, ask.page, ask.owner, ask.changed, ask.links, ask.handles, ask.clock);
           if (plans === "invalid") return "invalid";
-          return { plans, at: await contentTime(tx), ms: clock.used };
+          return { plans, at: await contentTime(tx) };
         },
         { readsOnly: true },
       ),
