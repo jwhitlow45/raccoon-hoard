@@ -3,8 +3,10 @@ import { EventEmitter } from "node:events";
 import { describe, test } from "node:test";
 import fc from "fast-check";
 import type { WebSocket } from "ws";
+import { initProseMirrorDoc, updateYFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
+import { editorSchema } from "#shared/editor/schema.ts";
 import { BUSY_RETRY_S, CLOSE, EDIT_BYTES_RATE } from "#shared/live/limits.ts";
 import { EDIT_SLICE_MAX, type EditMessage } from "#shared/live/messages.ts";
 import type { LiveAccess } from "../pages/project.ts";
@@ -78,13 +80,13 @@ const WRITES: LiveAccess = { edit: true, why: null, rev: 1, histories: { body: n
 const SECRET = "00000000-0000-4000-8000-0000000000c5";
 
 /** Everything an edit meets, the planner `plan` gives, with every account a writer of the page, which holds `SECRET` after its line where `secret`. */
-async function wired(plan: (ask: PlanAsk) => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00" }), opts: { secret?: boolean; blind?: string; reloads?: Array<"busy" | "gone" | "rebuild">; joins?: { server: number } } = {}) {
+async function wired(plan: (ask: PlanAsk) => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00" }), opts: { secret?: boolean; blind?: string; reloads?: Array<"busy" | "gone" | "rebuild">; joins?: { server: number }; body?: BodyJson } = {}) {
   const executors = new Executors();
   const log = { warn: () => undefined, error: () => undefined, info: () => undefined };
   let pages: LivePages | null = null;
   // The page as stored, which each load builds the same, so the access table can name its secret before any load.
   const built = () => {
-    const body = buildDocument({ type: "doc", content: [paragraph("Harbor lights"), paragraph("Dock")] } as BodyJson, 2 ** 28 + 1);
+    const body = buildDocument(opts.body ?? ({ type: "doc", content: [paragraph("Harbor lights"), paragraph("Dock")] } as BodyJson), 2 ** 28 + 1);
     const secrets = new Map<string, RoomSecret>();
     if (opts.secret === true) {
       const ydoc = buildDocument({ type: "doc", content: [paragraph("Vault")] } as BodyJson, 2 ** 28 + 2);
@@ -818,6 +820,127 @@ describe("the planning's clock (SOCKET-ASTRA-03, OPUS-9, FABLE-7)", () => {
     await until(() => of(a.s, "refused").length === 1);
     assert.equal((of(a.s, "refused")[0] as Answer).why, "busy");
     assert.ok(w.allowances.left("dm") <= 10_000 - 3_000, `${w.allowances.left("dm")} left`);
+    await w.rooms.stop();
+  });
+});
+
+/** What turning `tab`'s body into `next` writes, as the difference its tab sends, applied to `tab` too. */
+function rewritten(tab: Y.Doc, next: BodyJson): string {
+  const fragment = tab.getXmlFragment(BODY_FRAGMENT);
+  const { meta } = initProseMirrorDoc(fragment, editorSchema);
+  const sv = Y.encodeStateVector(tab);
+  updateYFragment(tab, fragment, editorSchema.nodeFromJSON(next), meta);
+  return Buffer.from(Y.encodeStateAsUpdate(tab, sv)).toString("base64");
+}
+
+type J = Record<string, unknown>;
+const words = (text: string): J => ({ type: "text", text });
+const p = (...content: J[]): J => ({ type: "paragraph", content });
+const li = (...content: J[]): J => ({ type: "listItem", content });
+const ul = (...content: J[]): J => ({ type: "bulletList", content });
+const doc = (...content: J[]): BodyJson => ({ type: "doc", content }) as BodyJson;
+const IMAGE = "5b0f7e2c-1d3a-4c8e-9f21-7a6b5c4d3e2f";
+const HANDLE = "00000000-0000-4000-8000-0000000000d1";
+
+describe("what the wiring decides of an edit (OPUS-6, FABLE-10)", () => {
+  test("an edit that changes nothing is relayed to nobody, and answers stored where nothing it names is unstored, whatever a secret its sender does not read holds", async () => {
+    const w = await wired(undefined, { secret: true, blind: "dm2" });
+    const a = await w.opened("dm");
+    const b = await w.opened("dm2");
+    const nothing = (t: { n: number; m: number; history: string }): EditMessage => ({ t: "edit", page: PAGE, n: ++t.n, m: t.m, seen: 0, parts: [{ doc: "body", history: t.history, update: "AAA=" }] });
+    w.edits.receive(b.s, nothing(b), 100);
+    await until(() => of(b.s, "accepted").length === 1);
+    assert.equal((of(b.s, "accepted")[0] as { stored?: boolean }).stored, true);
+    assert.deepEqual([of(a.s, "update"), of(b.s, "update")], [[], []], "nothing relayed");
+    // A letter in the secret leaves it unstored, which the body's reader may not learn.
+    const opened = of(a.s, "opened")[0] as { secrets: Array<{ history: string; state: string }> };
+    const secret = new Y.Doc({ gc: true });
+    secret.clientID = 201;
+    Y.applyUpdate(secret, Buffer.from(opened.secrets[0]!.state, "base64"));
+    const sv = Y.encodeStateVector(secret);
+    ((secret.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "x");
+    w.edits.receive(a.s, { t: "edit", page: PAGE, n: ++a.n, m: a.m, seen: 0, parts: [{ doc: SECRET, history: opened.secrets[0]!.history, update: Buffer.from(Y.encodeStateAsUpdate(secret, sv)).toString("base64") }] }, 100);
+    await until(() => of(a.s, "accepted").length === 1);
+    w.edits.receive(b.s, nothing(b), 100);
+    await until(() => of(b.s, "accepted").length === 2);
+    assert.equal((of(b.s, "accepted")[1] as { stored?: boolean }).stored, true, "the secret's state tells the body's reader nothing");
+    // Once the body holds a change no store took, the same answers without it.
+    w.edits.receive(b.s, letter(b), 100);
+    await until(() => of(b.s, "accepted").length === 3);
+    w.edits.receive(b.s, nothing(b), 100);
+    await until(() => of(b.s, "accepted").length === 4);
+    assert.equal((of(b.s, "accepted")[3] as { stored?: boolean }).stored, undefined);
+    await w.rooms.stop();
+  });
+
+  test("a subscription's count of a document moves with the relay it is sent", async () => {
+    const w = await wired();
+    const a = await w.opened("dm");
+    const b = await w.opened("dm2");
+    const room = w.rooms.get(CAMPAIGN, PAGE)!;
+    const before = b.s.pages.get(PAGE)!.sent.get("body")!.changes;
+    w.edits.receive(a.s, letter(a), 100);
+    await until(() => of(b.s, "update").length === 1);
+    const now = w.pages.countsOf(room, ["body"]).get("body");
+    assert.notEqual(now, before, "the letter moved the room's count");
+    for (const t of [a, b]) assert.equal(t.s.pages.get(PAGE)!.sent.get("body")!.changes, now);
+    await w.rooms.stop();
+  });
+
+  test("an edit that adds an image stores its document at once, and a letter does not", async (t) => {
+    const w = await wired(undefined, { body: doc(p(words("Harbor")), ul(li(p(words("one"))))) });
+    const accepted = t.mock.method(w.rooms, "accepted");
+    const a = await w.opened("dm");
+    w.edits.receive(a.s, letter(a), 100);
+    await until(() => of(a.s, "accepted").length === 1);
+    const imaged = doc(p(words("AHarbor")), ul(li(p(words("one")), { type: "image", attrs: { asset: IMAGE, alt: "" } })));
+    w.edits.receive(a.s, { t: "edit", page: PAGE, n: ++a.n, m: a.m, seen: 1, parts: [{ doc: "body", history: a.history, update: rewritten(a.tab, imaged) }] }, 100);
+    await until(() => of(a.s, "accepted").length === 2);
+    const urgent = accepted.mock.calls.map((c) => c.arguments[1].docs.get("body")?.urgent);
+    assert.deepEqual(urgent, [false, true]);
+    await w.rooms.stop();
+  });
+
+  test("what the corrections removed from the edit goes to its sender alone", async () => {
+    const w = await wired(async () => ({ plans: new Map([["body", { dropMentions: new Set([HANDLE]) }]]), at: "2027-01-01 10:00:00+00" }));
+    const a = await w.opened("dm");
+    const b = await w.opened("dm2");
+    const mentioned = doc(p(words("Harbor lights "), { type: "pageMention", attrs: { link: HANDLE, text: "Keep" } }), p(words("Dock")));
+    w.edits.receive(a.s, { t: "edit", page: PAGE, n: ++a.n, m: a.m, seen: 0, parts: [{ doc: "body", history: a.history, update: rewritten(a.tab, mentioned) }] }, 100);
+    await until(() => of(a.s, "accepted").length === 1 && of(b.s, "update").length === 1);
+    assert.deepEqual((of(a.s, "update")[0] as { removed?: unknown }).removed, { handles: [HANDLE], images: [] });
+    assert.equal((of(b.s, "update")[0] as { removed?: unknown }).removed, undefined);
+    await w.rooms.stop();
+  });
+
+  test("a copy's edit that deletes a line another typed into since its base is answered with that line, and its words reach every holder as unseen", async () => {
+    const w = await wired(undefined, { body: doc(p(words("head")), ul(li(p(words("one"))), li(p(words("two"))))) });
+    const a = await w.opened("dm");
+    const b = await w.opened("dm2");
+    const base = Buffer.from(Y.encodeSnapshot(Y.snapshot(a.tab))).toString("base64");
+    // Another's letter in the second item, which the copy never saw.
+    const typed = (b.tab.getXmlFragment(BODY_FRAGMENT).get(1) as Y.XmlElement).get(1) as Y.XmlElement;
+    const sv = Y.encodeStateVector(b.tab);
+    ((typed.get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(3, "X");
+    w.edits.receive(b.s, { t: "edit", page: PAGE, n: ++b.n, m: b.m, seen: 0, typed: true, parts: [{ doc: "body", history: b.history, update: Buffer.from(Y.encodeStateAsUpdate(b.tab, sv)).toString("base64") }] }, 100);
+    await until(() => of(a.s, "update").length === 1);
+    const removal = Buffer.from(rewritten(a.tab, doc(p(words("head")), ul(li(p(words("one")))))), "base64");
+    const own = Buffer.from(Y.encodeSnapshot(Y.createSnapshot(Y.decodeUpdate(removal).ds, new Map()))).toString("base64");
+    w.edits.receive(a.s, { t: "edit", page: PAGE, n: ++a.n, m: a.m, rev: 1, base: { body: base }, own: { body: own }, streams: [], parts: [{ doc: "body", history: a.history, update: removal.toString("base64") }] }, 100);
+    await until(() => of(a.s, "accepted").length === 1);
+    assert.deepEqual((of(a.s, "accepted")[0] as { blocks?: unknown }).blocks, { body: [p(words("twoX"))] });
+    for (const t of [a, b]) assert.ok("unseen" in (of(t.s, "update").at(-1) as object), "the words gone, to each holder");
+    await w.rooms.stop();
+  });
+
+  test("an account's edit rate holds across its sockets", async () => {
+    const w = await wired();
+    const a = await w.opened("dm");
+    const again = await w.opened("dm");
+    for (let i = 0; i < 60; i++) w.edits.receive(a.s, letter(a), 100);
+    await until(() => of(a.s, "accepted").length === 60);
+    w.edits.receive(again.s, letter(again), 100);
+    assert.deepEqual(of(again.s, "refused").map((m) => [m.why, m.retry]), [["busy", EDIT_RATE_RETRY_S]]);
     await w.rooms.stop();
   });
 });

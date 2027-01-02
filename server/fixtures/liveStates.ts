@@ -17,9 +17,14 @@ type SecretDoc = Doc & { id: string; anchor?: string };
 /** The documents a message carries, `body` or a secret's ID, as sent. */
 export function docsOf(msg: Message): Array<{ doc: string; d: Doc }> {
   if (msg.t === "opened") return [{ doc: "body", d: msg.body as Doc }, ...(msg.secrets as SecretDoc[]).map((s) => ({ doc: s.id, d: s }))];
-  if (msg.t === "update") return ((msg.secrets as { add?: SecretDoc[] }).add ?? []).map((s) => ({ doc: s.id, d: s }));
+  if (msg.t === "update") return ((msg.secrets as { add?: SecretDoc[] } | undefined)?.add ?? []).map((s) => ({ doc: s.id, d: s }));
   if (msg.t === "reset") return [{ doc: msg.doc as string, d: { history: msg.history as string, sv: "", state: msg.state as string } }];
   return [];
+}
+
+/** The updates a relay carries, each of a document the page holds, which decode as a state does. */
+function relayedOf(msg: Message): Array<{ doc: string; update: string }> {
+  return msg.t === "update" ? ((msg.parts as Array<{ doc: string; update: string }> | undefined) ?? []) : [];
 }
 
 /**
@@ -39,7 +44,8 @@ export function bytesOf(msg: Message): Buffer[] {
     add(d.storedSv);
     add((d as Partial<SecretDoc>).anchor);
   }
-  if (msg.t === "update") for (const a of Object.values((msg.secrets as { anchors?: Record<string, string> }).anchors ?? {})) add(a);
+  if (msg.t === "update") for (const a of Object.values((msg.secrets as { anchors?: Record<string, string> } | undefined)?.anchors ?? {})) add(a);
+  for (const part of relayedOf(msg)) add(part.update);
   for (const sv of storedVectors(msg)) add(sv);
   return out;
 }
@@ -167,15 +173,24 @@ export function comparableStream(messages: readonly Message[]): unknown[] {
       return { ...m, bytes, body: doc(body), secrets: (m.secrets as SecretDoc[]).map((s) => ({ id: s.id, anchor: anchorIn(page, s.anchor), ...doc(s) })) };
     }
     if (m.t === "update") {
-      const secrets = m.secrets as { add?: SecretDoc[]; anchors?: Record<string, string> };
+      // A relay's parts carry its edit's structs, which name the build's clients, and the body's change moves the anchors after it.
+      const parts = m.parts as Array<{ doc: string; update: string }> | undefined;
+      const held = bodies.get(page);
+      for (const part of parts ?? []) if (part.doc === "body" && held) Y.applyUpdate(held.doc, Buffer.from(part.update, "base64"));
+      const secrets = m.secrets as { add?: SecretDoc[]; anchors?: Record<string, string> } | undefined;
       return {
         ...m,
         bytes,
-        secrets: {
-          ...secrets,
-          ...(secrets.add ? { add: secrets.add.map((s) => ({ id: s.id, anchor: anchorIn(page, s.anchor), ...doc(s) })) } : {}),
-          ...(secrets.anchors ? { anchors: Object.fromEntries(Object.entries(secrets.anchors).map(([id, a]) => [id, anchorIn(page, a)])) } : {}),
-        },
+        ...(parts ? { parts: parts.map((part) => ({ doc: part.doc, update: structs(part.update) })) } : {}),
+        ...(secrets
+          ? {
+              secrets: {
+                ...secrets,
+                ...(secrets.add ? { add: secrets.add.map((s) => ({ id: s.id, anchor: anchorIn(page, s.anchor), ...doc(s) })) } : {}),
+                ...(secrets.anchors ? { anchors: Object.fromEntries(Object.entries(secrets.anchors).map(([id, a]) => [id, anchorIn(page, a)])) } : {}),
+              },
+            }
+          : {}),
       };
     }
     if (m.t === "reset") {
@@ -212,7 +227,15 @@ export function haveOf(messages: readonly Message[], page: string): Array<[strin
   const held = new Map<string, { history: string; sv: string }>();
   for (const m of messages) {
     if (m.page !== page) continue;
-    if (m.t === "update") for (const id of (m.secrets as { remove?: string[] }).remove ?? []) held.delete(id);
+    if (m.t === "update") for (const id of (m.secrets as { remove?: string[] } | undefined)?.remove ?? []) held.delete(id);
+    // A relay moves the document's state vector by what it carries, which follows what the tab held.
+    for (const part of relayedOf(m)) {
+      const had = held.get(part.doc);
+      if (had === undefined) continue;
+      const sv = Y.decodeStateVector(Buffer.from(had.sv, "base64"));
+      for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVectorFromUpdate(Buffer.from(part.update, "base64")))) sv.set(client, Math.max(sv.get(client) ?? 0, clock));
+      held.set(part.doc, { history: had.history, sv: Buffer.from(Y.encodeStateVector(sv)).toString("base64") });
+    }
     for (const { doc, d } of docsOf(m)) {
       if (d.history === null || d.state === null) {
         held.delete(doc);
@@ -241,7 +264,12 @@ export function clientsOf(msg: Message): number[] {
     for (const sv of [d.sv, d.storedSv]) if (sv) out.push(...Y.decodeStateVector(Buffer.from(sv, "base64")).keys());
   }
   for (const sv of storedVectors(msg)) out.push(...Y.decodeStateVector(Buffer.from(sv, "base64")).keys());
-  const anchors = [...docsOf(msg).map(({ d }) => (d as Partial<SecretDoc>).anchor), ...(msg.t === "update" ? Object.values((msg.secrets as { anchors?: Record<string, string> }).anchors ?? {}) : [])];
+  for (const part of relayedOf(msg)) {
+    const { structs, ds } = Y.decodeUpdate(Buffer.from(part.update, "base64"));
+    for (const x of structs) out.push(x.id.client);
+    out.push(...ds.clients.keys());
+  }
+  const anchors = [...docsOf(msg).map(({ d }) => (d as Partial<SecretDoc>).anchor), ...(msg.t === "update" ? Object.values((msg.secrets as { anchors?: Record<string, string> } | undefined)?.anchors ?? {}) : [])];
   for (const a of anchors) {
     if (a === undefined) continue;
     const pos = Y.decodeRelativePosition(Buffer.from(a, "base64"));

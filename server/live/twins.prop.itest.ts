@@ -16,7 +16,6 @@ import { insertPage, insertSecret, seedWorld, type SeedPage, type SeedWorld } fr
 import { BODY_FRAGMENT, buildAnchors } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { MESSAGE_CLASSES } from "./deliver.ts";
-import { SYSTEM } from "./executor.ts";
 import { liveOf } from "./socket.ts";
 
 /**
@@ -203,6 +202,40 @@ function pagesToOpen(c: TwinCase, twin: SeedWorld, rand: () => number): string[]
 }
 
 /** What the viewer's own writes may send to the trash and back: a page it writes, as a DM a DM page and as a Player its own, outside the trash. */
+/** The client the viewer's tab writes as, the same in both twins, which no build draws. */
+const TAB_CLIENT = 7_001;
+
+/**
+ * The viewer's tab of its own page on a twin's socket, its body as the open `o` gave it: each edit types at the end of
+ * the body's first text, within its line, so the room takes it without storing it first, as the room's own clients
+ * never write it.
+ */
+function ownTab(s: TestSocket, page: string, o: number): { typed: (n: number, history?: string) => Record<string, unknown> } {
+  const opened = s.messages.find((m) => m.t === "opened" && m.o === o) as unknown as { m: number; body: { history: string; state: string } };
+  const ydoc = new Y.Doc({ gc: true });
+  ydoc.clientID = TAB_CLIENT;
+  Y.applyUpdate(ydoc, Buffer.from(opened.body.state, "base64"));
+  const firstText = (node: Y.XmlFragment | Y.XmlElement): Y.XmlText | null => {
+    for (const child of node.toArray()) {
+      if (child instanceof Y.XmlText) return child;
+      const inner = child instanceof Y.XmlElement ? firstText(child) : null;
+      if (inner !== null) return inner;
+    }
+    return null;
+  };
+  return {
+    typed(n, history = opened.body.history) {
+      const text = firstText(ydoc.getXmlFragment(BODY_FRAGMENT));
+      assert.ok(text, "the viewer's own page holds a line to type in");
+      const sv = Y.encodeStateVector(ydoc);
+      text.insert(text.length, ` Tide ${n}`);
+      const update = Buffer.from(Y.encodeStateAsUpdate(ydoc, sv)).toString("base64");
+      const seen = Math.max(0, ...s.messages.filter((m) => m.t === "update" && m.page === page).map((m) => Number(m.no)));
+      return { t: "edit", page, n, m: opened.m, seen, typed: true, parts: [{ doc: "body", history, update }] };
+    },
+  };
+}
+
 function ownPage(c: TwinCase): SeedPage | undefined {
   const account = c.viewer.account;
   if (account === null || c.viewer.reads.preview !== undefined) return undefined;
@@ -250,7 +283,7 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
           clean(`${VIEWER_LABELS[name]} ${where}`, p.b.messages, canaries, c.campaign);
           // Every client the viewer meets is one a build drew, never a number from data, as a stored state with no history
           // built as the fixed client 1 would carry (ROOMS-FABLE-11).
-          for (const [s, t] of [[p.a, a], [p.b, b]] as const) for (const m of s.messages) for (const n of clientsOf(m)) assert.ok(t.drawn.has(n), `${VIEWER_LABELS[name]} ${where}: a ${String(m.t)} holds client ${n}, which no build drew`);
+          for (const [s, t] of [[p.a, a], [p.b, b]] as const) for (const m of s.messages) for (const n of clientsOf(m)) assert.ok(t.drawn.has(n) || n === TAB_CLIENT, `${VIEWER_LABELS[name]} ${where}: a ${String(m.t)} holds client ${n}, which no build drew`);
           for (const msg of p.a.messages) seen.add(String(msg.t));
         };
         try {
@@ -547,7 +580,7 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
               await settle(p);
               compare("after the shared secret moved");
               assert.ok(
-                onPage(p.a, beforeMove).some((m) => m.t === "update" && (m.secrets as { anchors?: Record<string, string> }).anchors?.[secret.id] !== undefined),
+                onPage(p.a, beforeMove).some((m) => m.t === "update" && (m.secrets as { anchors?: Record<string, string> } | undefined)?.anchors?.[secret.id] !== undefined),
                 "the moved secret's new anchor reached the viewer",
               );
 
@@ -635,9 +668,10 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
             await both((t) => call(t, mine, writer.ip, "DELETE", route(own.id)), "a trash of the viewer's own page");
             await both((t) => call(t, mine, writer.ip, "POST", `${route(own.id)}/restore`), "its restore");
 
-            // Opened again in edit mode, so a room holds it in each twin: an edit its room takes is stored, refused once its
-            // writers' budget is full in both, and stored on the room's retry once there is room, each told to the
-            // viewer alike (section 5.8, D-261222-140).
+            // Opened again in edit mode, so a room holds it in each twin: the viewer's edit its room takes is stored, refused
+            // once its writers' budget is full in both, and stored on the room's retry once there is room, each told to
+            // the viewer alike, and an edit under a history the page no longer holds is refused alike (section 5.8,
+            // D-261222-140, OPUS-6).
             for (const s of [p.a, p.b]) s.send({ t: "close", page: own.id });
             const o = p.a.open(own.id);
             assert.equal(p.b.open(own.id), o);
@@ -647,42 +681,27 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
               BigInt((await t.owner.query<{ bytes: string }>("select coalesce(sum(bytes), 0)::text as bytes from page_bytes where campaign_id = $1 and owner_id is not distinct from $2", [c.campaign, own.owner])).rows[0]!.bytes);
             const addBudget = (t: LiveTwin, by: bigint) =>
               t.owner.query("insert into page_bytes as b (campaign_id, owner_id, bytes) values ($1, $2, $3) on conflict (campaign_id, owner_id) do update set bytes = b.bytes + excluded.bytes", [c.campaign, own.owner, by.toString()]);
-            /** An edit of the room's body as the viewer's tab on that twin's socket, written as the room's own drawn client, which the room takes and stores at once. */
-            const take = async (t: LiveTwin, tab: string, n: number) => {
-              const live = liveOf(t.app);
-              const at = (await t.owner.query<{ at: string }>("select clock_timestamp()::text as at")).rows[0]!.at;
-              const ran = await live.executors.run(c.campaign, SYSTEM, 0, async () => {
-                const room = live.rooms.get(c.campaign, own.id);
-                assert.ok(room, "the viewer's open loaded its page's room");
-                const scratch = new Y.Doc();
-                Y.applyUpdate(scratch, Y.encodeStateAsUpdate(room.body.ydoc));
-                // Set after the apply: Yjs gives a document a new client, one no build drew, when an update writes as its own.
-                scratch.clientID = room.client;
-                const before = Y.encodeStateVector(room.body.ydoc);
-                const paragraph = new Y.XmlElement("paragraph");
-                paragraph.insert(0, [new Y.XmlText(`Tide ${n}`)]);
-                scratch.getXmlFragment(BODY_FRAGMENT).push([paragraph]);
-                Y.applyUpdate(room.body.ydoc, Y.encodeStateAsUpdate(scratch, before));
-                scratch.destroy();
-                return live.rooms.accepted(room, { account: c.viewer.account!, tab, n, at, docs: new Map([["body", { urgent: true }]]) });
-              });
-              assert.deepEqual(ran, { value: true });
+            const tabs = new Map([p.a, p.b].map((s) => [s, ownTab(s, own.id, o)] as const));
+            /** The viewer's edit `n` on each twin's socket, answered in both. */
+            const take = async (n: number, history?: string) => {
+              for (const s of [p.a, p.b]) s.send(tabs.get(s)!.typed(n, history));
+              await until("the edits' answers", () => [p.a, p.b].every((s) => s.messages.some((m) => (m.t === "accepted" || m.t === "refused") && m.page === own.id && m.n === n)), WAIT_MS);
             };
             const told = (s: TestSocket, t: string, count: number) => s.messages.filter((m) => m.t === t && m.page === own.id).length >= count;
             // Twin B's budget may differ in rows the viewer cannot read, so it takes twin A's for these stores.
             const over = (await budget(b)) - (await budget(a));
             await addBudget(b, -over);
             try {
-              await take(a, p.a.tab!, 1);
-              await take(b, p.b.tab!, 1);
+              await take(1);
               await until("the viewer's store", () => told(p.a, "stored", 1) && told(p.b, "stored", 1), WAIT_MS);
               const full = 2n ** 40n;
               for (const t of [a, b]) await addBudget(t, full);
-              await take(a, p.a.tab!, 2);
-              await take(b, p.b.tab!, 2);
+              await take(2);
               await until("the refused store", () => told(p.a, "unstored", 1) && told(p.b, "unstored", 1), WAIT_MS);
               for (const t of [a, b]) await addBudget(t, -full);
               await until("the store on the retry", () => told(p.a, "stored", 2) && told(p.b, "stored", 2), WAIT_MS);
+              await take(3, randomUUID());
+              for (const s of [p.a, p.b]) assert.ok(s.messages.some((m) => m.t === "refused" && m.n === 3 && m.why === "stale"), "an edit under another history refused stale");
             } finally {
               await addBudget(b, over);
             }
@@ -736,9 +755,7 @@ describe("the message catalog", () => {
       for (const t of ["welcome", "pong", "opened", "closed"]) assert.ok(got.has(t), `${VIEWER_LABELS[v]} received ${t}`);
     }
     const all = new Set([...received.values()].flatMap((s) => [...s]));
-    // An edit's answers go to its sender alone, and the twins send no edit: server/live/edits.itest.ts holds them.
-    const answers = new Set(["accepted", "refused"]);
-    for (const t of Object.keys(MESSAGE_CLASSES)) if (!answers.has(t)) assert.ok(all.has(t), `the twins sent ${t} (${MESSAGE_CLASSES[t as keyof typeof MESSAGE_CLASSES]})`);
+    for (const t of Object.keys(MESSAGE_CLASSES)) assert.ok(all.has(t), `the twins sent ${t} (${MESSAGE_CLASSES[t as keyof typeof MESSAGE_CLASSES]})`);
     for (const t of all) assert.ok(t in MESSAGE_CLASSES, `${t} has a class`);
     // A Player reads the changes a DM makes, and a writer meets a change of mode.
     for (const v of ["bree", "corin", "vale", "ashAsBree"] as const) assert.ok(received.get(v)?.has("update"), `${VIEWER_LABELS[v]} received update`);
