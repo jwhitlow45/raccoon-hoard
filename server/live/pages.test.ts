@@ -31,6 +31,13 @@ import { heldStructs } from "./scratch.ts";
  * database is server/live/access.itest.ts's.
  */
 
+/** A subscription's edit state as an open gives it, for the subscriptions a test sets up by hand. */
+let keys = 0;
+const editsOf = () => ({ key: ++keys, stream: null, m: 1, modeM: 1, retry: 0, no: 0, dropping: false });
+
+/** The edit door's guard, which these tests never ask. */
+const NO_DOOR = { meet: () => undefined, leave: () => undefined };
+
 class FakeWs extends EventEmitter {
   readonly OPEN = 1;
   readonly CLOSED = 3;
@@ -83,7 +90,7 @@ function socket(account = "a", tab: string | null = null): PageSocket & { ws: Fa
 
 /** A subscription the socket holds, as one that joined. */
 function held(s: PageSocket, page: string): void {
-  s.pages.set(page, { page, o: 0, preview: null, mode: "read", why: "role", secrets: [], anchors: new Map(), bodyState: false, docs: new Map([["body", null]]), sent: new Map(), facts: "" });
+  s.pages.set(page, { page, o: 0, preview: null, mode: "read", why: "role", secrets: [], anchors: new Map(), bodyState: false, docs: new Map([["body", null]]), sent: new Map(), facts: "", edits: editsOf() });
 }
 
 /**
@@ -96,6 +103,7 @@ function table(opts: { input?: WaitingInput } = {}) {
   const executors = new Executors({ limits: { tasks: 2, bytes: 1_000 }, ...(opts.input ? { input: opts.input } : {}) });
   const warns: string[] = [];
   const pages = new LivePages({
+    door: NO_DOOR,
     read: () => Promise.reject(new Error("no read here")),
     followed: () => false,
     executors,
@@ -202,6 +210,7 @@ describe("an open of a page a write still follows", () => {
   function following(readable: readonly string[], followed: string[], endsDuringRead = false) {
     const access: LiveAccess = { edit: false, why: "role", rev: null, secrets: [], histories: NO_HISTORIES };
     const pages = new LivePages({
+      door: NO_DOOR,
       read: async (_campaign, _viewer, ids, factsFor) => {
         if (endsDuringRead) followed.length = 0;
         const found = new Map(ids.filter((id) => readable.includes(id)).map((id) => [id, access] as const));
@@ -352,6 +361,7 @@ describe("an open's read", () => {
   function reading(err: Error) {
     const closedBy: number[] = [];
     const pages = new LivePages({
+      door: NO_DOOR,
       read: () => Promise.reject(err),
       followed: () => false,
       executors: new Executors(),
@@ -395,6 +405,7 @@ describe("a recheck", () => {
     let access: LiveAccess = { edit: false, why: "trashed", rev: 3, secrets: [], histories: NO_HISTORIES };
     let facts: LiveFacts = { links: {}, images: [], labels: {} };
     const pages = new LivePages({
+      door: NO_DOOR,
       read: async (_campaign, _viewer, ids, factsFor) => {
         const found = new Map(ids.map((id) => [id, access] as const));
         return { access: found, facts: new Map(factsFor(found).map((id) => [id, facts] as const)), docs: new Map() };
@@ -446,6 +457,7 @@ describe("a recheck of a room", () => {
     });
     const sockets = [socket("a1"), socket("a2")];
     const pages = new LivePages({
+      door: NO_DOOR,
       read: async (_campaign, viewer, ids, factsFor) => {
         const found = new Map(ids.map((id) => [id, accessOf(viewer.account)] as const));
         return { access: found, facts: new Map(factsFor(found).map((id) => [id, facts] as const)), docs: new Map() };
@@ -516,6 +528,7 @@ describe("a room's unload and its page's subscriptions", () => {
     });
     const sockets: Array<ReturnType<typeof socket>> = [];
     pages = new LivePages({
+      door: NO_DOOR,
       read: async (_campaign, viewer, ids, factsFor) => {
         const found = new Map<string, LiveAccess>();
         for (const id of ids) {
@@ -537,7 +550,7 @@ describe("a room's unload and its page's subscriptions", () => {
     /** A socket of `account`, in `tab`, holding the page with `docs`, in edit mode or read. */
     const holder = (account: string, docs: Record<string, string | null>, mode: "edit" | "read" = "read", tab: string | null = null) => {
       const s = socket(account, tab);
-      s.pages.set("p1", { page: "p1", o: 7, preview: null, mode, why: mode === "edit" ? null : "role", secrets: "s1" in docs ? ["s1"] : [], anchors: new Map(), bodyState: true, docs: new Map(Object.entries(docs)), sent: new Map(), facts: "" });
+      s.pages.set("p1", { page: "p1", o: 7, preview: null, mode, why: mode === "edit" ? null : "role", secrets: "s1" in docs ? ["s1"] : [], anchors: new Map(), bodyState: true, docs: new Map(Object.entries(docs)), sent: new Map(), facts: "", edits: editsOf() });
       sockets.push(s);
       return s;
     };
@@ -992,6 +1005,7 @@ describe("a subscription's count across its room's loads", () => {
       firstMs: 1,
     });
     pages = new LivePages({
+      door: NO_DOOR,
       read: async (_campaign, viewer, ids, factsFor) => {
         const histories = { body: disk.history, secrets: new Map() };
         const access: LiveAccess = opts.readers?.has(viewer.account) || opts.stateless?.has(viewer.account) ? { edit: false, why: "role", rev: null, secrets: [], histories } : { edit: true, why: null, rev: disk.rev, secrets: [], histories };
@@ -1177,6 +1191,7 @@ describe("a load's resets", () => {
     for (const s of others) held(s, "p1");
     const writer = socket("w");
     const pages = new LivePages({
+      door: NO_DOOR,
       read: async (_campaign, _viewer, ids, factsFor) => {
         const found = new Map(ids.map((id) => [id, { edit: true, why: null, rev: 1, secrets: [], histories } satisfies LiveAccess] as const));
         return { access: found, facts: new Map(factsFor(found).map((id) => [id, { links: {}, images: [] }] as const)), docs: new Map() };
@@ -1212,6 +1227,7 @@ describe("a recheck of anchors", () => {
     let stored: StoredDocuments | null = { rev: 1, ownerId: null, body: { state: Buffer.from([0, 0]), history: "h1", structs: 0, json: null, build: null }, secrets: new Map() };
     const facts: LiveFacts = { links: {}, images: [] };
     const pages = new LivePages({
+      door: NO_DOOR,
       read: async (_campaign, _viewer, ids, factsFor) => {
         const found = new Map(ids.map((id) => [id, access] as const));
         return { access: found, facts: new Map(factsFor(found).map((id) => [id, facts] as const)), docs: new Map(stored === null ? [] : ids.map((id) => [id, stored!] as const)) };
@@ -1396,6 +1412,7 @@ describe("random orders", () => {
       s.ws.sent.push({ t: "#followed", page, on });
     };
     const pages = new LivePages({
+      door: NO_DOOR,
       read,
       followed: (_campaign, page) => followed.has(page),
       executors,
