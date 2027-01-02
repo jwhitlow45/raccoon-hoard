@@ -55,7 +55,13 @@ export type LiveEditsDeps = {
 };
 
 /** A socket's edit rates, its join of an edit in pieces, and how many of its edits were accepted, for its close's line. */
-type SocketEdits = { gate: EditGate; join: EditJoin; accepted: number };
+type SocketEdits = { gate: EditGate; join: EditJoin; accepted: number; waiting: Waiting[] };
+
+/**
+ * An edit of the socket's on its way to its task, in the order they came, which owns a joined edit's bytes until its task
+ * starts or the edit goes: one place gives them back, whichever way the edit ends.
+ */
+type Waiting = { readonly msg: EditMessage; readonly release: () => void };
 
 /**
  * An edit the room does not take yet, which closes its socket `4003` as every edit did before, and answers nothing a tab
@@ -93,16 +99,18 @@ export class LiveEdits {
     this.#arrived(s, msg, bytes, bytes, null);
   }
 
-  /** The socket closed: its join gives back what it holds. Answers how many of its edits were accepted. */
+  /** The socket closed: its join and its waiting edits give back what they hold. Answers how many of its edits were accepted. */
   detach(s: PageSocket): number {
     const mine = this.#sockets.get(s);
-    mine?.join.abandon();
-    return mine?.accepted ?? 0;
+    if (mine === undefined) return 0;
+    mine.join.abandon();
+    for (const w of mine.waiting.splice(0)) w.release();
+    return mine.accepted;
   }
 
   #of(s: PageSocket): SocketEdits {
     let mine = this.#sockets.get(s);
-    if (mine === undefined) this.#sockets.set(s, (mine = { gate: new EditGate(this.#d.now()), join: new EditJoin(s.account, this.#d.joins), accepted: 0 }));
+    if (mine === undefined) this.#sockets.set(s, (mine = { gate: new EditGate(this.#d.now()), join: new EditJoin(s.account, this.#d.joins), accepted: 0, waiting: [] }));
     return mine;
   }
 
@@ -163,43 +171,51 @@ export class LiveEdits {
 
   /**
    * An edit whole, of `bytes`: its subscription, the edit rates and its account's allowance, then its task, which waits
-   * as `waiting` bytes of input. `release` gives back a joined edit's bytes as its task starts.
+   * as `waiting` bytes of input. `release` gives back a joined edit's bytes, once, as its task starts or the edit goes.
    */
   #arrived(s: PageSocket, msg: EditMessage, bytes: number, waiting: number, release: (() => void) | null): void {
+    const mine = this.#of(s);
+    const entry: Waiting = { msg, release: release ?? (() => undefined) };
+    mine.waiting.push(entry);
     const sub = this.#admitted(s, msg.page, msg.n, msg.m);
-    if (sub === null) {
-      release?.();
-      return;
-    }
+    if (sub === null || !this.#queued(s, mine, sub, entry, bytes, waiting)) this.#off(mine, entry);
+  }
+
+  /** Whether the edit's task was queued, past the edit rates and the allowance, else what its answer was. */
+  #queued(s: PageSocket, mine: SocketEdits, sub: Subscription, entry: Waiting, bytes: number, waiting: number): boolean {
+    const { msg } = entry;
     const now = this.#d.now();
     let account = this.#accounts.get(s.account);
     if (account === undefined) this.#accounts.set(s.account, (account = new EditGate(now)));
-    const bySocket = this.#of(s).gate.accept(now, bytes);
+    const bySocket = mine.gate.accept(now, bytes);
     const byAccount = account.accept(now, bytes);
     if (bySocket === "abuse" || byAccount === "abuse") {
-      release?.();
       this.#d.abuse(s, "edits");
-      return;
+      return false;
     }
     if (bySocket === "drop" || byAccount === "drop") {
-      release?.();
       this.#busy(s, sub, msg.n, EDIT_RATE_RETRY_S);
-      return;
+      return false;
     }
     // An account past its allowance is refused before anything is queued, so its waiting tasks never fill.
     if (this.#d.allowances.left(s.account) < 0) {
-      release?.();
       this.#busy(s, sub, msg.n, this.#d.allowances.retry(s.account));
-      return;
+      return false;
     }
     const queued = this.#d.pages.task(s, waiting, async () => {
-      release?.();
-      await this.#run(s, sub, msg);
+      if (this.#off(mine, entry)) await this.#run(s, sub, msg);
     });
-    if (!queued) {
-      release?.();
-      this.#busy(s, sub, msg.n, BUSY_RETRY_S);
-    }
+    if (!queued) this.#busy(s, sub, msg.n, BUSY_RETRY_S);
+    return queued;
+  }
+
+  /** Takes a waiting edit off its socket's list and gives back its bytes, answering whether it was still there. */
+  #off(mine: SocketEdits, entry: Waiting): boolean {
+    const at = mine.waiting.indexOf(entry);
+    if (at < 0) return false;
+    mine.waiting.splice(at, 1);
+    entry.release();
+    return true;
   }
 
   /** The edit's task: its subscription and its account's allowance read again, then the door. */

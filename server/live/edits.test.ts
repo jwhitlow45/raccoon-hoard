@@ -14,7 +14,7 @@ import { SendBuffers } from "./deliver.ts";
 import { EditDoor } from "./door.ts";
 import { JoinBytes } from "./editFrames.ts";
 import { LiveEdits, type Planned } from "./edits.ts";
-import { Executors } from "./executor.ts";
+import { Executors, SYSTEM } from "./executor.ts";
 import { LivePages, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
 import { Rooms, type Loaded, type Room } from "./rooms.ts";
@@ -163,6 +163,24 @@ describe("the edit's task", () => {
     assert.equal((of(a.s, "refused")[0] as { why: string }).why, "busy");
     assert.deepEqual(a.s.closes, [], "the socket stays open");
     assert.equal(w.door.held, 0, "no ticket left");
+    await w.rooms.stop();
+  });
+
+  test("a joined edit still waiting for its task when its socket closes gives its bytes back", async () => {
+    const w = await wired();
+    const a = await w.opened("dm");
+    let release: (() => void) | null = null;
+    w.executors.queue(CAMPAIGN, SYSTEM, 0, (done) => (release = done));
+    await until(() => release !== null);
+    const whole = JSON.stringify(letter(a, "word "));
+    const half = Math.ceil(whole.length / 2);
+    const slices = [whole.slice(0, half), whole.slice(half)];
+    for (const [i, slice] of slices.entries()) w.edits.receive(a.s, { t: "edit", page: PAGE, n: a.n, m: a.m, piece: { i, of: 2 }, ...(i === 0 ? { histories: { body: a.history } } : {}), slice }, 100);
+    assert.ok(w.joins.total > 0, "joined, its task waiting");
+    w.pages.detach(a.s);
+    w.edits.detach(a.s);
+    assert.equal(w.joins.total, 0, "its bytes back with the socket");
+    release!();
     await w.rooms.stop();
   });
 });
