@@ -196,10 +196,10 @@ function slowReader(i: number): Promise<net.Socket> {
   });
 }
 
-/** A whole text message as a client sends it, in one masked frame, of 126 bytes or more. */
-function textFrame(payload: Buffer): Buffer {
+/** A whole frame as a client sends it, masked, of a payload a 16-bit length can say. */
+function frame(opcode: number, payload: Buffer): Buffer {
   const mask = Buffer.from([0x5a, 0xa5, 0x3c, 0xc3]);
-  const head = Buffer.from([0x81, 0x80 | 126, payload.length >> 8, payload.length & 0xff]);
+  const head = payload.length < 126 ? Buffer.from([0x80 | opcode, 0x80 | payload.length]) : Buffer.from([0x80 | opcode, 0x80 | 126, payload.length >> 8, payload.length & 0xff]);
   const body = Buffer.from(payload);
   for (let i = 0; i < body.length; i++) body[i] = body[i]! ^ mask[i % 4]!;
   return Buffer.concat([head, mask, body]);
@@ -207,22 +207,27 @@ function textFrame(payload: Buffer): Buffer {
 
 /**
  * Has a socket hold the most received bytes it can short of its bound:
- * whole `ping` messages, about 60 KiB in one write so one network read
+ * whole `ping` messages and pongs, 60 KiB in one write so one network read
  * can carry them, ending in the first bytes of one more frame, which keep
  * the read they came in, then the rest of that frame but its end. ws
  * copies a message's fragments into buffers of their own, so only an
  * unfinished frame keeps a read (server/live/wsReads.test.ts). How much of
  * the 60 KiB one read carries is the kernel's to say, so a run holds less
- * than the row's worst.
+ * than the row's worst. But all that follows the last whole message counts
+ * however it arrives: 60 pongs nobody asked for, 7.7 KiB, and 63.8 KiB of
+ * the largest frame. So 400 sockets come to at least 24.8 MiB above their
+ * floors, past the cap across the server.
  */
 function holdReceived(ws: WebSocket): void {
   const raw = (ws as unknown as { _socket: net.Socket })._socket;
-  const ping = Buffer.from(`{"t":"ping"}${" ".repeat(20 * KIB - 12 - 8)}`);
-  const message = textFrame(ping);
+  const ping = frame(0x1, Buffer.from(`{"t":"ping"}${" ".repeat(26 * KIB - 12)}`));
+  const pong = frame(0xa, Buffer.alloc(125, "p"));
+  // The longest a 16-bit length can say, one byte short of the bound. It never ends, so nothing reads what it says.
+  const unfinished = frame(0x1, Buffer.alloc(MAX_FRAME_BYTES - 1, " "));
   const begun = 16;
-  raw.write(Buffer.concat([...Array.from({ length: Math.floor((60 * KIB) / ping.length) }, () => message), message.subarray(0, begun)]));
+  raw.write(Buffer.concat([ping, ping, ...Array.from({ length: 60 }, () => pong), unfinished.subarray(0, begun)]));
   // A margin stays for the answers to the server's pings meanwhile, which land in the frame as its payload.
-  raw.write(message.subarray(begun, message.length - 256));
+  raw.write(unfinished.subarray(begun, unfinished.length - 256));
 }
 
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] ?? 0;
@@ -378,7 +383,7 @@ try {
     await wait(5);
   }
   await wait(1_500);
-  const held = await stats(true);
+  const held = await settled();
   const cut = sockets.filter((s) => s.ws.readyState !== WebSocket.OPEN).length;
   const grew = held.arrayBuffers - beforeHeld.arrayBuffers;
   // A socket that closes gives back what it held at once.
@@ -389,10 +394,9 @@ try {
     await wait(500);
     freed = held.receivedAbove - (await stats(true)).receivedAbove;
   }
-  const capReached = SOCKETS * (RECEIVED_BYTES + 60 * KIB - RECEIVED_ACROSS.floor) > RECEIVED_ACROSS.cap;
   report.received = {
     arrayBuffersMiB: mib(grew),
-    aSocketKiB: kib(grew / SOCKETS),
+    aSocketKiB: cut === SOCKETS ? null : kib(grew / (SOCKETS - cut)),
     unreclaimableMiB: held.unreclaimable === null || beforeHeld.unreclaimable === null ? null : mib(held.unreclaimable - beforeHeld.unreclaimable),
     countedAboveFloorsMiB: mib(held.receivedAbove),
     rowMiB: mib(RECEIVED_GATE),
@@ -400,9 +404,13 @@ try {
     freedByOneKiB: freed === null ? null : kib(freed),
   };
   gate(held.receivedAbove <= RECEIVED_ACROSS.cap, `the sockets counted ${mib(held.receivedAbove)} MiB above their floors, past the cap's ${mib(RECEIVED_ACROSS.cap)} MiB`);
-  gate(capReached ? cut > 0 : cut === 0, capReached ? "no socket was cut at the cap across the server" : `${cut} sockets were cut holding received bytes under their bound`);
+  // At full load the sockets pass the cap. Each one it cuts gives back less than its own bound, and nobody else gives
+  // any back, so the count ends that close below the cap. Sockets cut for another reason would leave it far below. A run
+  // so small that no kernel's reads could pass the cap cuts nobody.
+  if (FULL) gate(cut > 0 && held.receivedAbove > RECEIVED_ACROSS.cap - RECEIVED_BYTES, `${cut} sockets were cut with ${mib(held.receivedAbove)} MiB counted above the floors, not at the cap's ${mib(RECEIVED_ACROSS.cap)} MiB`);
+  else if (SOCKETS * (MAX_FRAME_BYTES + 64 * KIB - RECEIVED_ACROSS.floor) <= RECEIVED_ACROSS.cap) gate(cut === 0, `${cut} sockets were cut below the cap across the server`);
   gate(grew <= RECEIVED_GATE, `the sockets' received bytes held ${mib(grew)} MiB, past the row's ${mib(RECEIVED_GATE)} MiB`);
-  gate(freed === null || freed > 0, "a socket that closed freed none of its counted bytes");
+  gate(freed !== null && freed > 0, "no socket was left open, or one that closed freed none of its counted bytes");
 
   const end = await stats(true);
   report.peaks = {
