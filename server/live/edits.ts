@@ -122,8 +122,12 @@ export class LiveEdits {
       return;
     }
     if ("first" in read) {
-      // The first piece meets its subscription at once, so nothing more of an edit it refuses is kept.
-      if (this.#admitted(s, read.first.page, read.first.n, read.first.m) === null) mine.join.refuse();
+      // The first piece meets its subscription at once, so nothing more of an edit it refuses is kept: its mode, then
+      // the history of each document it names that the subscription holds (Appendix L step 1).
+      const sub = this.#admitted(s, read.first.page, read.first.n, read.first.m);
+      const stale = sub !== null && Object.entries(read.first.histories).some(([doc, history]) => sub.docs.has(doc) && sub.docs.get(doc) !== history);
+      if (sub === null || stale) mine.join.refuse();
+      if (sub !== null && stale) this.#refused(s, sub, read.first.n, { why: "stale" });
       return;
     }
     if ("busy" in read) {

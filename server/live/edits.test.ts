@@ -251,4 +251,19 @@ describe("the edit's task", () => {
     assert.ok(w.allowances.left("dm") <= 10_000 - 12_000, `${w.allowances.left("dm")} left`);
     await w.rooms.stop();
   });
+
+  test("an edit in pieces whose first piece names another history than its subscription holds answers stale at once, and keeps nothing of it", async () => {
+    const w = await wired();
+    const a = await w.opened("dm");
+    const whole = JSON.stringify(letter(a, "word "));
+    const half = Math.ceil(whole.length / 2);
+    const other = "00000000-0000-4000-8000-0000000000e9";
+    w.edits.receive(a.s, { t: "edit", page: PAGE, n: a.n, m: a.m, piece: { i: 0, of: 2 }, histories: { body: other }, slice: whole.slice(0, half) }, 100);
+    assert.deepEqual(of(a.s, "refused").map((m) => m.why), ["stale"]);
+    assert.equal(w.joins.total, 0, "nothing kept");
+    w.edits.receive(a.s, { t: "edit", page: PAGE, n: a.n, m: a.m, piece: { i: 1, of: 2 }, slice: whole.slice(half) }, 100);
+    assert.equal(of(a.s, "refused").length, 1, "its later piece dropped, unanswered");
+    assert.deepEqual(a.s.closes, []);
+    await w.rooms.stop();
+  });
 });
