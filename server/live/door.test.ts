@@ -892,6 +892,16 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     await t.rooms.stop();
   });
 
+  test("keeps and answers only the server's own encoding of a moved anchor, whatever bytes come after the position (D-261222-135)", async () => {
+    const t = await opened([], false, { body: page(p(words("Ferry")), p(words("Dock"))) });
+    const anchor = anchorsIn(t.room.body.ydoc, [{ id: B, at: 2 }]).get(B)!;
+    const sent = Uint8Array.from([...anchor, ...Buffer.from("SECRET-NOTE")]);
+    const done = await taken(t, edit({ move: [{ id: B, anchor: sent, order: [B] }] }), [[1, 1]]);
+    assert.deepEqual(done.taken, { ok: true, emitted: [], moved: [{ id: B, anchor }] });
+    assert.deepEqual(t.room.secrets.get(B)!.anchor, anchor);
+    await t.rooms.stop();
+  });
+
   test("answers invalid for an edit whose collect runs past its clock, the room's documents untouched, and the room gone once it went", async () => {
     const t = await opened([], false, { body: page(ul(li(p(words("one"))), li(p(words("two"))))) });
     const before = Y.encodeStateAsUpdate(t.room.body.ydoc);

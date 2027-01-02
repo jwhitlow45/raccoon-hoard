@@ -14,7 +14,7 @@ import { cleanedUp, linesOf, wordsGone } from "./gone.ts";
 import { collect, deletedSince, heldStructs, makeScratch, sameAsRoom, type Scratch } from "./scratch.ts";
 import { placeAsSent, sentOrder } from "./secretOrder.ts";
 import { takeEdit } from "./take.ts";
-import { checkAnchor, walkPasses } from "./walk.ts";
+import { checkAnchor, walkPasses, type CheckedAnchor } from "./walk.ts";
 
 /*
  * The edit door (docs/design/m5-coediting.md, Appendix L): the one way
@@ -181,10 +181,12 @@ type Ticket = {
 };
 
 /**
- * Where the page's secrets stand after an edit, read once: every one the page then holds, in page order, and each move
- * that changed its secret's gap or its order there, with its new anchor.
+ * Where the page's secrets stand after an edit, read once: every one the page then holds, in page order, with its
+ * anchor, and each the edit moved to another gap or to another order at its own. An added secret's anchor and a moved
+ * one's are the server's own encoding of what the edit named, never the client's bytes, which can carry anything after
+ * the position and would reach the store and every reader of the secret (D-261222-135).
  */
-type Placement = { order: string[]; moved: Array<{ id: string; anchor: Uint8Array }> };
+type Placement = { order: Array<{ id: string; anchor: Uint8Array }>; moved: string[] };
 
 /** What `finish()` read of an edit it passed. */
 type Passed = {
@@ -282,7 +284,7 @@ export class EditDoor {
     }
     const id = ++this.#next;
     this.#tickets.set(id, ticket);
-    const order = ["body", ...ticket.placement!.order];
+    const order = ["body", ...ticket.placement!.order.map((s) => s.id)];
     const changed = order.flatMap((doc) => {
       const d = ticket.docs.get(doc);
       return d === undefined ? [] : [{ doc, json: d.json! }];
@@ -502,9 +504,10 @@ export class EditDoor {
       const count = countFor(held);
       READS.set(held, { of: count, changes: count?.changes ?? -1, json, facts, kinds: null });
     }
-    const { order, moved } = t.placement!;
-    for (const m of moved) room.secrets.get(m.id)!.anchor = m.anchor;
-    if (moved.length > 0) placeInOrder(room, order);
+    const { order } = t.placement!;
+    const moved = order.filter((s) => t.placement!.moved.includes(s.id));
+    for (const { id, anchor } of moved) room.secrets.get(id)!.anchor = anchor;
+    if (moved.length > 0) placeInOrder(room, order.map((s) => s.id));
     guard.records.record({ from: passed.roomWrote ? 0 : edit.from, numbers, changed: parts.map((p) => p.doc), took: tookDocs(passed.action) });
     mark();
     return { ok: true, emitted, moved };
@@ -547,7 +550,7 @@ export class EditDoor {
   /** Steps 2 to 5 of the check, into the ticket's documents and its placement. */
   #made(t: Ticket): void {
     const { room, edit, clock } = t;
-    const at = new Map<string, number>();
+    const at = new Map<string, CheckedAnchor>();
     const count = editCount();
     // The preflight stops at no count here: the workspace it bounds comes with the room's budgets (part D).
     const limit = Number.MAX_SAFE_INTEGER;
@@ -596,10 +599,10 @@ export class EditDoor {
       const checked = checkAnchor(body, anchored.anchor, clock);
       if (checked === null) refuse({ why: "invalid" });
       if (checked === "ahead") refuse({ why: "stale", waiting: true });
-      at.set(anchored.id, checked.at);
+      at.set(anchored.id, checked);
     }
     for (const a of edit.add) {
-      const why = this.#d.rooms.anchorRefused(room, a.anchor);
+      const why = this.#d.rooms.anchorRefused(room, at.get(a.id)!.anchor);
       if (why !== null) refuse({ why });
     }
     t.placement = clocked(clock, () => placementOf(t, body, at));
@@ -807,12 +810,12 @@ function gapOf(body: Y.Doc, anchor: Uint8Array): number {
 }
 
 /**
- * Where the page's secrets stand after the edit, `body` the body it leaves and `at` the gap there each of its anchors
- * names. The room's own order is by gap and place in its body as it stands, and by ID at a tie, as every viewer is
+ * Where the page's secrets stand after the edit, `body` the body it leaves and `at` each anchor of its own as checked
+ * there. The room's own order is by gap and place in its body as it stands, and by ID at a tie, as every viewer is
  * given it (server/live/pages.ts). A block the edit deletes joins two gaps, whose secrets keep that order. The
  * sender's order is read for the secrets it reads and those it adds alone.
  */
-function placementOf(t: Ticket, body: Y.Doc, at: ReadonlyMap<string, number>): Placement {
+function placementOf(t: Ticket, body: Y.Doc, at: ReadonlyMap<string, CheckedAnchor>): Placement {
   const { room, edit } = t;
   const deleted = new Set(edit.delete);
   const stood = [...room.secrets]
@@ -822,15 +825,15 @@ function placementOf(t: Ticket, body: Y.Doc, at: ReadonlyMap<string, number>): P
       return { id, was, place: s.place, at: body === room.body.ydoc ? was : gapOf(body, s.anchor) };
     })
     .sort((a, b) => a.was - b.was || a.place - b.place || (a.id < b.id ? -1 : 1));
-  const moves = edit.move.filter((m) => room.secrets.has(m.id));
   const adding = new Set(edit.add.map((a) => a.id));
-  const entries = [...edit.add, ...moves];
+  const entries = [...edit.add, ...edit.move.filter((m) => room.secrets.has(m.id))];
   const { order, placed } = placeAsSent(
     stood,
-    new Map(entries.map((e) => [e.id, at.get(e.id)!])),
+    new Map(entries.map((e) => [e.id, at.get(e.id)!.at])),
     sentOrder(entries, (id) => adding.has(id) || (edit.reads.has(id) && room.secrets.has(id) && !deleted.has(id))),
   );
-  return { order: order.map((s) => s.id), moved: moves.filter((m) => placed.has(m.id)).map((m) => ({ id: m.id, anchor: m.anchor })) };
+  // A move that changed nothing leaves its secret the anchor the room holds.
+  return { order: order.map(({ id }) => ({ id, anchor: placed.has(id) ? at.get(id)!.anchor : room.secrets.get(id)!.anchor })), moved: [...placed].filter((id) => !adding.has(id)) };
 }
 
 /** Whether the edit changes nothing the room holds: no struct or deletion new to it, no secret added or deleted, and no move that counted (Appendix L step 3). */
