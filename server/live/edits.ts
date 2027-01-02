@@ -16,12 +16,15 @@ import { markOf, type Room, type Rooms } from "./rooms.ts";
  * queued on the campaign's executor as a task of its account, taken through the edit door, relayed to every socket
  * holding a document it changed, each numbered for its subscription, and answered.
  *
- * No edit overtakes one that was told to wait. The first `busy` to a subscription raises its mode number, which the
- * answer carries, and every later edit under an older number answers `busy` too, with the same number and wait,
- * applying nothing, as does an edit queued behind it whose turn comes. The tab sends again what waits, oldest first,
- * under the new number. An edit under a number older than the subscription's last change of mode crossed that change
- * and answers `read_only`. Every refusal but `busy` drops the subscription's later edits, unanswered, until its tab
- * opens the page again.
+ * No edit overtakes one that was told to wait, and none is held back by one told to wait after it. Each `busy` to a
+ * subscription raises its mode number, which the answer carries, and every edit that arrives after it under an older
+ * number answers `busy` too, with the same number and wait, applying nothing. A `busy` given at an edit's turn also
+ * raises the number the queued edits meet at theirs, so those queued behind it answer the same, while a `busy` given
+ * as an edit arrives leaves the edits queued ahead of it to go on. The tab takes every edit it sent after the one told
+ * to wait under an older number for void, and sends again what waits, oldest first, under the new number. An edit
+ * under a number older than the subscription's last change of mode crossed that change and answers `read_only`. Every
+ * refusal but `busy` drops the subscription's later edits, unanswered, until its tab opens the page again: one given as
+ * an edit arrives drops those that arrive after it, and one given at a turn those queued too.
  *
  * Each edit's work on the thread is its synchronous stretches, read on one meter across the door's calls, and its
  * account's allowance takes that, accepted or refused. On its own socket the sender's relay goes before its
@@ -54,6 +57,12 @@ export type LiveEditsDeps = {
   abuse: (s: PageSocket) => void;
   now: Clock;
 };
+
+/**
+ * Where an edit's answer is given: as the edit arrives, before its task is queued, or at its turn, in its task. A
+ * subscription's numbers and its dropping are kept for each apart (`SubscriptionEdits`).
+ */
+type When = "arrival" | "turn";
 
 /** A socket's edit rates, its join of an edit in pieces, and how many of its edits were accepted, for its close's line. */
 type SocketEdits = { gate: EditGate; join: EditJoin; accepted: number; waiting: Waiting[] };
@@ -124,15 +133,16 @@ export class LiveEdits {
     if ("first" in read) {
       // The first piece meets its subscription at once, so nothing more of an edit it refuses is kept: its mode, then
       // the history of each document it names that the subscription holds (Appendix L step 1).
-      const sub = this.#admitted(s, msg.page, msg.n, msg.m);
+      // The answers to a piece are given as the edit arrives.
+      const sub = this.#admitted(s, msg.page, msg.n, msg.m, "arrival");
       const stale = sub !== null && Object.entries(msg.histories ?? {}).some(([doc, history]) => sub.docs.has(doc) && sub.docs.get(doc) !== history);
       if (sub === null || stale) mine.join.refuse();
-      if (sub !== null && stale) this.#refused(s, sub, msg.n, { why: "stale" });
+      if (sub !== null && stale) this.#refused(s, sub, msg.n, { why: "stale" }, "arrival");
       return;
     }
     if ("busy" in read) {
-      const sub = this.#admitted(s, msg.page, msg.n, msg.m);
-      if (sub !== null) this.#busy(s, sub, msg.n, BUSY_RETRY_S);
+      const sub = this.#admitted(s, msg.page, msg.n, msg.m, "arrival");
+      if (sub !== null) this.#busy(s, sub, msg.n, BUSY_RETRY_S, "arrival");
       return;
     }
     // A joined edit counts against the joins until its task runs, never against the waiting input.
@@ -140,13 +150,13 @@ export class LiveEdits {
   }
 
   /**
-   * The subscription an edit on `page` under mode number `m` goes to, or null once its answer is given: none for a page
-   * the socket no longer holds, whose `closed` the tab has, `4003` for a preview's, for an edit under a number never
-   * given and for one its viewer may never write that knew it, none after a refusal dropped its later edits,
-   * `read_only` for an edit that crossed a change of mode and for one read-only for a while, as in the trash, and
-   * `busy` for an edit under a number a `busy` raised past.
+   * The subscription an edit on `page` under mode number `m` goes to, read `when` it is, or null once its answer is
+   * given: none for a page the socket no longer holds, whose `closed` the tab has, `4003` for a preview's, for an edit
+   * under a number never given and for one its viewer may never write that knew it, none after a refusal dropped its
+   * later edits, `read_only` for an edit that crossed a change of mode and for one read-only for a while, as in the
+   * trash, and `busy` for an edit under a number a `busy` raised past.
    */
-  #admitted(s: PageSocket, page: string, n: number, m: number): Subscription | null {
+  #admitted(s: PageSocket, page: string, n: number, m: number, when: When): Subscription | null {
     const sub = s.pages.get(page);
     if (s.closing || sub === undefined) return null;
     const edited = sub;
@@ -162,13 +172,13 @@ export class LiveEdits {
       this.#d.close(s, CLOSE.violation, "edit on a page its viewer may never write");
       return null;
     }
-    if (sub.edits.dropping) return null;
+    if (sub.edits.dropping === "all" || (when === "arrival" && sub.edits.dropping === "later")) return null;
     if (sub.mode !== "edit" || m < sub.edits.modeM) {
-      this.#refused(s, edited, n, { why: "read_only" });
+      this.#refused(s, edited, n, { why: "read_only" }, when);
       return null;
     }
-    if (m < sub.edits.m) {
-      this.#waits(s, edited, n);
+    if (m < (when === "arrival" ? sub.edits.m : sub.edits.turnM)) {
+      this.#waits(s, edited, n, when);
       return null;
     }
     return edited;
@@ -182,7 +192,7 @@ export class LiveEdits {
     const mine = this.#of(s);
     const entry: Waiting = { msg, release: release ?? (() => undefined) };
     mine.waiting.push(entry);
-    const sub = this.#admitted(s, msg.page, msg.n, msg.m);
+    const sub = this.#admitted(s, msg.page, msg.n, msg.m, "arrival");
     if (sub === null || !this.#queued(s, mine, sub, entry, bytes, waiting)) this.#off(mine, entry);
   }
 
@@ -199,19 +209,19 @@ export class LiveEdits {
       return false;
     }
     if (bySocket === "drop" || byAccount === "drop") {
-      this.#busy(s, sub, msg.n, EDIT_RATE_RETRY_S);
+      this.#busy(s, sub, msg.n, EDIT_RATE_RETRY_S, "arrival");
       return false;
     }
     // An account past its allowance is refused before anything is queued, so its waiting tasks never fill.
     if (this.#d.allowances.left(s.account) < 0) {
-      this.#busy(s, sub, msg.n, this.#d.allowances.retry(s.account));
+      this.#busy(s, sub, msg.n, this.#d.allowances.retry(s.account), "arrival");
       return false;
     }
     const queued =
       this.#d.pages.task(s, waiting, async () => {
         if (this.#off(mine, entry)) await this.#run(s, sub, msg);
       }) !== null;
-    if (!queued) this.#busy(s, sub, msg.n, BUSY_RETRY_S);
+    if (!queued) this.#busy(s, sub, msg.n, BUSY_RETRY_S, "arrival");
     return queued;
   }
 
@@ -227,7 +237,7 @@ export class LiveEdits {
   /** The edit's task: its subscription and its account's allowance read again, then the door. */
   async #run(s: PageSocket, sub: Subscription, msg: EditMessage): Promise<void> {
     if (s.closing || s.pages.get(msg.page) !== sub) return;
-    if (this.#admitted(s, msg.page, msg.n, msg.m) === null) return;
+    if (this.#admitted(s, msg.page, msg.n, msg.m, "turn") === null) return;
     // A stamp names a relay the tab applied, so one past the last relay its subscription was sent names none, read here
     // at the edit's turn, where no relay moves the number.
     if (msg.seen !== undefined && msg.seen > sub.edits.no) {
@@ -235,7 +245,7 @@ export class LiveEdits {
       return;
     }
     if (this.#d.allowances.left(s.account) < 0) {
-      this.#busy(s, sub, msg.n, this.#d.allowances.retry(s.account));
+      this.#busy(s, sub, msg.n, this.#d.allowances.retry(s.account), "turn");
       return;
     }
     let room = this.#d.rooms.get(s.campaign, msg.page);
@@ -245,16 +255,16 @@ export class LiveEdits {
       const loaded = await this.#d.pages.roomForEdit(s, sub);
       if (loaded === null) return;
       if (loaded === "busy") {
-        this.#busy(s, sub, msg.n, BUSY_RETRY_S);
+        this.#busy(s, sub, msg.n, BUSY_RETRY_S, "turn");
         return;
       }
       if (loaded === "read_only") {
-        this.#refused(s, sub, msg.n, { why: "read_only" });
+        this.#refused(s, sub, msg.n, { why: "read_only" }, "turn");
         return;
       }
       room = loaded;
       // The load read the viewer's access again, which can change the subscription's mode.
-      if (this.#admitted(s, msg.page, msg.n, msg.m) === null) return;
+      if (this.#admitted(s, msg.page, msg.n, msg.m, "turn") === null) return;
     }
     const meter = new CpuMeter();
     try {
@@ -269,10 +279,10 @@ export class LiveEdits {
     const { campaign, page } = room;
     const checked = await meter.run(() => door.check(campaign, page, this.#editIn(s, sub, room, msg)));
     if (!checked.ok) {
-      if ("refused" in checked) this.#refused(s, sub, msg.n, checked.refused);
+      if ("refused" in checked) this.#refused(s, sub, msg.n, checked.refused, "turn");
       // A room's state past its bound or its clock: the tab sends its changes again as a copy's edit once the room builds
       // that document again from its JSON.
-      else if ("rebuild" in checked) this.#refused(s, sub, msg.n, { why: "stale", waiting: true });
+      else if ("rebuild" in checked) this.#refused(s, sub, msg.n, { why: "stale", waiting: true }, "turn");
       return;
     }
     try {
@@ -293,14 +303,14 @@ export class LiveEdits {
     } catch (err) {
       // No free connection is the server's to answer, as for an open: the tab sends the edit again after the wait.
       if (!(err instanceof PoolBusy)) throw err;
-      this.#busy(s, sub, msg.n, BUSY_RETRY_S);
+      this.#busy(s, sub, msg.n, BUSY_RETRY_S, "turn");
       return;
     }
     // The planning's stretches are the edit's work too, which its account's allowance takes as they end.
     if (planned !== "invalid") this.#d.allowances.charge(s.account, planned.ms);
     if (s.closing || this.#d.rooms.get(campaign, page) !== room) return;
     if (planned === "invalid") {
-      this.#refused(s, sub, msg.n, { why: "invalid" });
+      this.#refused(s, sub, msg.n, { why: "invalid" }, "turn");
       return;
     }
     // Any edit that asks the readers' question is a secret action, which `notTakenYet()` holds back, so every secret
@@ -310,7 +320,7 @@ export class LiveEdits {
     if (!finished.ok) {
       // A `rebuild` beside the refusal names a document for the room to build again, which is the wiring's alone: the
       // sender may not read it, and hears the waiting `stale`.
-      if ("refused" in finished) this.#refused(s, sub, msg.n, finished.refused);
+      if ("refused" in finished) this.#refused(s, sub, msg.n, finished.refused, "turn");
       return;
     }
     if (notTakenYet(finished.first, msg, planned.plans)) {
@@ -331,7 +341,7 @@ export class LiveEdits {
     const numbers = pages.numbered(room, docs, nothing);
     const taken = await meter.run(() => door.take(checked.ticket, numbers.relay, numbers.writers));
     if (!taken.ok) {
-      if ("refused" in taken) this.#refused(s, sub, msg.n, taken.refused);
+      if ("refused" in taken) this.#refused(s, sub, msg.n, taken.refused, "turn");
       return;
     }
     const emitted = new Map(taken.emitted.map((e) => [e.doc, e.updates] as const));
@@ -381,23 +391,39 @@ export class LiveEdits {
     return n;
   }
 
-  /** Answers `busy` to an edit under the subscription's mode number, raising the number, so no later edit overtakes this one. */
-  #busy(s: PageSocket, sub: Subscription, n: number, retry: number): void {
+  /**
+   * Answers `busy` to an edit under the subscription's mode number, raising the number, so no edit that arrives later
+   * overtakes this one, and at a turn the number the queued edits meet at theirs too, so none queued behind it does.
+   */
+  #busy(s: PageSocket, sub: Subscription, n: number, retry: number, when: When): void {
     if (s.closing || s.pages.get(sub.page) !== sub) return;
     sub.edits.m = ++s.modes;
     sub.edits.retry = retry;
-    this.#waits(s, sub, n);
+    if (when === "turn") {
+      sub.edits.turnM = sub.edits.m;
+      sub.edits.turnRetry = retry;
+    }
+    this.#waits(s, sub, n, when);
   }
 
-  /** Answers `busy` with the subscription's mode number and the wait of the `busy` that raised it, as to every edit under an older one. */
-  #waits(s: PageSocket, sub: Subscription, n: number): void {
-    deliverPage(s, { t: "refused", page: sub.page, n, why: "busy", retry: sub.edits.retry, m: sub.edits.m }, this.#d.buffers, this.#d.log);
+  /**
+   * Answers `busy` with the mode number an edit meets `when` it is answered, and the wait of the `busy` that raised it,
+   * as to every edit under an older one. At a turn that is the number a turn's `busy` raised, never a newer one an
+   * arrival raised since, since the tab takes every edit it sent after this one under an older number for void, and the
+   * edits queued ahead of that arrival are still taken (OPUS-12).
+   */
+  #waits(s: PageSocket, sub: Subscription, n: number, when: When): void {
+    const [m, retry] = when === "arrival" ? [sub.edits.m, sub.edits.retry] : [sub.edits.turnM, sub.edits.turnRetry];
+    deliverPage(s, { t: "refused", page: sub.page, n, why: "busy", retry, m }, this.#d.buffers, this.#d.log);
   }
 
-  /** Answers a refusal, dropping the subscription's later edits until its tab opens the page again. */
-  #refused(s: PageSocket, sub: Subscription, n: number, refusal: Refusal): void {
+  /**
+   * Answers a refusal, dropping the subscription's later edits until its tab opens the page again: at arrival those that
+   * arrive after it, at a turn those queued behind it too.
+   */
+  #refused(s: PageSocket, sub: Subscription, n: number, refusal: Refusal, when: When): void {
     if (s.closing || s.pages.get(sub.page) !== sub) return;
-    sub.edits.dropping = true;
+    sub.edits.dropping = when === "turn" || sub.edits.dropping === "all" ? "all" : "later";
     deliverPage(s, { t: "refused", page: sub.page, n, ...refusal }, this.#d.buffers, this.#d.log);
   }
 }

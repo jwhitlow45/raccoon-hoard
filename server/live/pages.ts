@@ -104,13 +104,16 @@ export type Subscription = {
 
 /**
  * What the edit's wiring keeps of a subscription (section 5.5, D-261225-36): the key the guard knows it by, the stream
- * its open named, an ID the tab's page object drew for itself, null where it named none, its mode
- * number, raised by each `mode` and by the first `busy` after one, and the number of its last change of mode, which
- * tells an edit that crossed a mode change from one that only crossed a `busy`, the seconds that `busy` asked its tab to
- * wait, the number of the last relay it was sent, 0 after its `opened`, and whether a refusal other than `busy` dropped
- * its later edits until its tab opens the page again.
+ * its open named, an ID the tab's page object drew for itself, null where it named none, and its two mode numbers. `m`
+ * is raised by each `mode` and each `busy`, and an edit is compared with it as it arrives. `turnM` is raised by each
+ * `mode` and each `busy` given at an edit's turn, and a queued edit is compared with it at its turn, so a `busy` given
+ * at arrival holds back only what arrives after it, while the edits queued ahead of it go on. Each keeps the seconds its
+ * last `busy` asked the tab to wait. `modeM` is the number of the last change of mode, which tells an edit that crossed
+ * a mode change from one that only crossed a `busy`. `no` is the number of the last relay it was sent, 0 after its
+ * `opened`. `dropping` says which of its edits a refusal other than `busy` drops until its tab opens the page again:
+ * `later` those that arrive after a refusal at arrival, `all` those queued too after a refusal at a turn.
  */
-export type SubscriptionEdits = { readonly key: number; readonly stream: string | null; m: number; modeM: number; retry: number; no: number; dropping: boolean };
+export type SubscriptionEdits = { readonly key: number; readonly stream: string | null; m: number; retry: number; turnM: number; turnRetry: number; modeM: number; no: number; dropping: "later" | "all" | null };
 
 /** Each subscription's key, once across the server. */
 let subscriptionKeys = 0;
@@ -611,7 +614,7 @@ export class LivePages {
     const given = secretsOf(room, this.#d.rooms.stored(s.campaign, page), this.#d.rooms.unwritten(s.campaign, page), access);
     const secrets: LiveSecretDoc[] = given.map((x) => ({ id: x.id, ...(anchored ? { anchor: x.anchor } : {}), ...docState(room, stored, x.id, have[x.id], writer) }));
     const m = ++s.modes;
-    const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: secrets.map((x) => x.id), anchors: new Map(), bodyState: anchored, docs: new Map(), sent: new Map(), facts: factsDigest(facts), edits: { key: ++subscriptionKeys, stream, m, modeM: m, retry: 0, no: 0, dropping: false } };
+    const sub: Subscription = { page, o, preview, mode: access.edit ? "edit" : "read", why: access.why, secrets: secrets.map((x) => x.id), anchors: new Map(), bodyState: anchored, docs: new Map(), sent: new Map(), facts: factsDigest(facts), edits: { key: ++subscriptionKeys, stream, m, retry: 0, turnM: m, turnRetry: 0, modeM: m, no: 0, dropping: null } };
     if (anchored) for (const x of given) sub.anchors.set(x.id, x.anchor);
     hold(sub, "body", body, room === null ? null : docOf(room, "body"));
     for (const x of secrets) hold(sub, x.id, x, room === null ? null : docOf(room, x.id));
@@ -817,7 +820,7 @@ export class LivePages {
         sub.why = access.why;
         sub.facts = factsDigest(facts);
         const m = ++s.modes;
-        sub.edits.m = sub.edits.modeM = m;
+        sub.edits.m = sub.edits.turnM = sub.edits.modeM = m;
         const msg: ModeMessage = { t: "mode", page: sub.page, mode: sub.mode, m, facts };
         if (access.why !== null) msg.why = access.why;
         if (access.rev !== null) msg.rev = access.rev;

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { describe, test } from "node:test";
+import fc from "fast-check";
 import type { WebSocket } from "ws";
 import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
-import { CLOSE } from "#shared/live/limits.ts";
+import { BUSY_RETRY_S, CLOSE } from "#shared/live/limits.ts";
 import type { EditMessage } from "#shared/live/messages.ts";
 import type { LiveAccess } from "../pages/project.ts";
 import { PoolBusy } from "../db.ts";
@@ -13,7 +14,7 @@ import { Allowances } from "./budgets.ts";
 import { SendBuffers } from "./deliver.ts";
 import { EditDoor } from "./door.ts";
 import { JoinBytes } from "./editFrames.ts";
-import { LiveEdits, type Planned } from "./edits.ts";
+import { EDIT_RATE_RETRY_S, LiveEdits, type Planned } from "./edits.ts";
 import { Executors, SYSTEM } from "./executor.ts";
 import { LivePages, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
@@ -91,6 +92,8 @@ async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Ma
     return { body, secrets };
   };
   const stored = built();
+  // The edit rates' and the allowance's clock, which a test moves by hand.
+  const clock = { now: 0 };
   let loads = 0;
   let bodyHistory = "00000000-0000-4000-8000-0000000000b0";
   const rooms = new Rooms({
@@ -143,9 +146,9 @@ async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Ma
     close: (s, code, reason) => (s as FakeSocket).closes.push({ code, reason }),
     now: () => 0,
   });
-  const allowances = new Allowances(() => 0);
+  const allowances = new Allowances(() => clock.now);
   const joins = new JoinBytes();
-  const edits = new LiveEdits({ rooms, door, pages, plan, allowances, joins, buffers, log, close: (s, code, reason) => (s as FakeSocket).closes.push({ code, reason }), abuse: (s) => (s as FakeSocket).closes.push({ code: CLOSE.abuse, reason: "abuse" }), now: () => 0 });
+  const edits = new LiveEdits({ rooms, door, pages, plan, allowances, joins, buffers, log, close: (s, code, reason) => (s as FakeSocket).closes.push({ code, reason }), abuse: (s) => (s as FakeSocket).closes.push({ code: CLOSE.abuse, reason: "abuse" }), now: () => clock.now });
   /** A socket of `account` with the page open in edit mode, and its tab's copy of the body. */
   const opened = async (account: string) => {
     const s = socket(account, sockets.length);
@@ -158,7 +161,7 @@ async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Ma
     Y.applyUpdate(tab, Buffer.from(msg.body.state, "base64"));
     return { s, tab, m: msg.m, history: msg.body.history, n: 0 };
   };
-  return { rooms, door, pages, edits, executors, allowances, joins, opened };
+  return { rooms, door, pages, edits, executors, allowances, joins, opened, clock };
 }
 
 async function until(check: () => boolean, ms = 2_000): Promise<void> {
@@ -346,5 +349,286 @@ describe("an edit to a page whose room went (section 5.8, OPUS-1)", () => {
     assert.deepEqual(of(a.s, "closed").map((m) => m.why), ["gone"]);
     assert.ok(!a.s.pages.has(PAGE));
     await w.rooms.stop();
+  });
+});
+
+/** Holds the campaign's executor with a task of its own, as a long recheck does, until the answer's call. */
+async function held(w: Awaited<ReturnType<typeof wired>>): Promise<() => void> {
+  let release: (() => void) | null = null;
+  w.executors.queue(CAMPAIGN, SYSTEM, 0, (done) => (release = done));
+  await until(() => release !== null);
+  return release!;
+}
+
+/** Lets every task that can run do so. */
+async function settle(turns = 40): Promise<void> {
+  for (let i = 0; i < turns; i++) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/** A letter typed at the end of the body's first line of `tab`, as the difference a tab sends for it. */
+function appended(tab: Y.Doc, words: string): string {
+  const sv = Y.encodeStateVector(tab);
+  const text = (tab.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+  text.insert(text.length, words);
+  return Buffer.from(Y.encodeStateAsUpdate(tab, sv)).toString("base64");
+}
+
+type Answer = { t: string; n?: number; why?: string; m?: number; retry?: number };
+
+/**
+ * The tab's side of an edit told to wait, as its page edits keep it: each change sent under a new number, a `busy`
+ * taking the edit it answers and every one sent after it under an older mode number for void, and nothing sent again
+ * until the wait is over and every edit sent before the first `busy` under a newer number is answered. It counts an
+ * edit the room took after the tab gave it up, and one taken after an edit it was sent after was told to wait under a
+ * newer number.
+ */
+class WaitingTab {
+  readonly works: Array<{ update: string; n: number | null; accepted: boolean }> = [];
+  readonly #sent = new Map<number, { work: WaitingTab["works"][number]; m: number }>();
+  readonly #busys: Array<{ n: number; m: number }> = [];
+  m: number;
+  n = 0;
+  sends = 0;
+  givenUp = 0;
+  overtook = 0;
+  #sentBefore = 0;
+  #until: number | null = null;
+  readonly #send: (edit: EditMessage) => void;
+  readonly #history: string;
+
+  constructor(opened: { m: number; history: string }, send: (edit: EditMessage) => void) {
+    this.m = opened.m;
+    this.#history = opened.history;
+    this.#send = send;
+  }
+
+  get drained(): boolean {
+    return this.works.every((w) => w.accepted);
+  }
+
+  type(update: string): void {
+    this.works.push({ update, n: null, accepted: false });
+    this.flush();
+  }
+
+  flush(): void {
+    while (this.#until === null) {
+      if (this.works.some((w) => w.n !== null && w.n <= this.#sentBefore && !w.accepted)) return;
+      const work = this.works.find((w) => w.n === null && !w.accepted);
+      if (work === undefined) return;
+      work.n = ++this.n;
+      this.#sent.set(work.n, { work, m: this.m });
+      this.sends++;
+      this.#send({ t: "edit", page: PAGE, n: work.n, m: this.m, seen: 0, typed: true, parts: [{ doc: "body", history: this.#history, update: work.update }] });
+    }
+  }
+
+  answer(msg: Answer, now: number): void {
+    if (msg.t === "accepted") {
+      const sent = this.#sent.get(msg.n!)!;
+      if (sent.work.n !== msg.n) this.givenUp++;
+      if (this.#busys.some((b) => b.m > sent.m && msg.n! > b.n)) this.overtook++;
+      sent.work.accepted = true;
+      this.flush();
+    } else if (msg.t === "refused" && msg.why === "busy") {
+      this.#busys.push({ n: msg.n!, m: msg.m! });
+      if (msg.m! > this.m) [this.m, this.#sentBefore] = [msg.m!, this.n];
+      const again = this.works.filter((w) => w.n === msg.n || (w.n !== null && w.n > msg.n! && this.#sent.get(w.n)!.m < msg.m!));
+      if (again.length === 0) return;
+      for (const work of again) work.n = null;
+      this.#until = now + msg.retry! * 1000;
+    }
+  }
+
+  tick(now: number): void {
+    if (this.#until !== null && now >= this.#until) {
+      this.#until = null;
+      this.flush();
+    }
+  }
+}
+
+describe("an edit told to wait, and the edits around it (OPUS-3, FABLE-3, OPUS-11, OPUS-12)", () => {
+  test("three edits in one read, the third past the edit rate: the two queued ahead of its busy are taken", async () => {
+    const w = await wired();
+    const a = await w.opened("dm");
+    for (let i = 0; i < 58; i++) w.edits.receive(a.s, letter(a), 100);
+    await until(() => of(a.s, "accepted").length === 58);
+    const release = await held(w);
+    for (let i = 0; i < 3; i++) w.edits.receive(a.s, letter(a), 100);
+    assert.deepEqual(of(a.s, "refused").map((m) => [m.n, m.why, m.retry]), [[61, "busy", EDIT_RATE_RETRY_S]]);
+    release();
+    await until(() => of(a.s, "accepted").length === 60);
+    assert.deepEqual(of(a.s, "accepted").slice(-2).map((m) => m.n), [59, 60]);
+    assert.equal(of(a.s, "refused").length, 1);
+    await w.rooms.stop();
+  });
+
+  test("two raises between an edit and its turn: the edits queued behind a turn's busy answer busy under its number and wait, and those sent again after it are taken in order", async () => {
+    let noConnection = 1;
+    const w = await wired(async () => {
+      if (noConnection-- > 0) throw new PoolBusy("in_use", false, new Error("no connection"));
+      return { plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 };
+    });
+    const a = await w.opened("dm");
+    const works = ["a", "b", "c"].map((c) => appended(a.tab, c));
+    const edit = (n: number, m: number, update: string): EditMessage => ({ t: "edit", page: PAGE, n, m, seen: 0, typed: true, parts: [{ doc: "body", history: a.history, update }] });
+    const releaseFirst = await held(w);
+    for (const [i, update] of works.entries()) w.edits.receive(a.s, edit(i + 1, a.m, update), 100);
+    // Another account's long task takes the turn after the first edit's, which meets no free connection.
+    let releaseSecond: (() => void) | null = null;
+    w.executors.queue(CAMPAIGN, SYSTEM, 0, (done) => (releaseSecond = done));
+    releaseFirst();
+    await until(() => releaseSecond !== null);
+    const raised = of(a.s, "refused")[0] as Answer;
+    assert.deepEqual([raised.n, raised.retry], [1, BUSY_RETRY_S]);
+    // The tab sends the first edit's change and the next again under the new number, and the third meets a busy as it
+    // arrives, which raises the number once more.
+    w.edits.receive(a.s, edit(4, raised.m!, works[0]!), 100);
+    w.edits.receive(a.s, edit(5, raised.m!, works[1]!), 100);
+    w.allowances.charge("dm", 20_000);
+    w.edits.receive(a.s, edit(6, raised.m!, works[2]!), 100);
+    w.allowances.charge("dm", -30_000);
+    const atArrival = of(a.s, "refused")[1] as Answer;
+    assert.equal(atArrival.n, 6);
+    assert.ok(atArrival.m! > raised.m!);
+    releaseSecond!();
+    await until(() => of(a.s, "accepted").length === 2);
+    const after = a.s.ws.sent.filter((m) => m.t === "accepted" || m.t === "refused").slice(2) as Answer[];
+    assert.deepEqual(
+      after.map((m) => [m.t, m.n, m.m, m.retry]),
+      [
+        ["refused", 2, raised.m, BUSY_RETRY_S],
+        ["refused", 3, raised.m, BUSY_RETRY_S],
+        ["accepted", 4, undefined, undefined],
+        ["accepted", 5, undefined, undefined],
+      ],
+      "the turn's number and wait, never the arrival's newer one, which would void the edits the tab sent again",
+    );
+    assert.match(w.rooms.get(CAMPAIGN, PAGE)!.body.ydoc.getXmlFragment(BODY_FRAGMENT).toJSON(), /Harbor lightsab</);
+    await w.rooms.stop();
+  });
+
+  test("a letter queued ahead of a first piece refused stale as it arrives is taken, and what arrives after the refusal is dropped", async () => {
+    const w = await wired();
+    const a = await w.opened("dm");
+    const release = await held(w);
+    w.edits.receive(a.s, letter(a), 100);
+    w.edits.receive(a.s, { t: "edit", page: PAGE, n: 2, m: a.m, piece: { i: 0, of: 2 }, histories: { body: "00000000-0000-4000-8000-0000000000e9" }, slice: "{" }, 100);
+    a.n = 2;
+    w.edits.receive(a.s, letter(a), 100);
+    release();
+    await until(() => of(a.s, "accepted").length === 1);
+    await settle();
+    assert.deepEqual(a.s.ws.sent.filter((m) => m.t === "accepted" || m.t === "refused").map((m) => [m.t, m.n, m.why]), [
+      ["refused", 2, "stale"],
+      ["accepted", 1, undefined],
+    ]);
+    await w.rooms.stop();
+  });
+
+  test("a refusal at an edit's turn drops the edits queued behind it, unanswered", async () => {
+    let first = true;
+    const w = await wired(async () => {
+      if (first) return ((first = false), "invalid");
+      return { plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 };
+    });
+    const a = await w.opened("dm");
+    const release = await held(w);
+    w.edits.receive(a.s, letter(a), 100);
+    w.edits.receive(a.s, letter(a), 100);
+    release();
+    await until(() => of(a.s, "refused").length === 1);
+    await settle();
+    assert.deepEqual(a.s.ws.sent.filter((m) => m.t === "accepted" || m.t === "refused").map((m) => [m.t, m.n, m.why]), [["refused", 1, "invalid"]]);
+    await w.rooms.stop();
+  });
+
+  test("200 edits typed through a stall, then one busy at the first edit's turn: every one goes in", async () => {
+    let noConnection = 1;
+    const w = await wired(async () => {
+      if (noConnection-- > 0) throw new PoolBusy("in_use", false, new Error("no connection"));
+      return { plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 };
+    });
+    const a = await w.opened("dm");
+    const tab = new WaitingTab(a, (edit) => w.edits.receive(a.s, edit, 200));
+    const release = await held(w);
+    // One letter each 100 ms, none answered while the executor stands.
+    for (let i = 0; i < 200; i++) {
+      tab.type(appended(a.tab, "x"));
+      w.clock.now += 100;
+    }
+    release();
+    let read = 0;
+    const began = w.clock.now;
+    while (!tab.drained && w.clock.now - began < 60_000 && a.s.closes.length === 0) {
+      await settle();
+      for (; read < a.s.ws.sent.length; read++) tab.answer(a.s.ws.sent[read] as Answer, w.clock.now);
+      w.clock.now += 100;
+      tab.tick(w.clock.now);
+    }
+    assert.deepEqual(a.s.closes, []);
+    assert.ok(tab.drained, `${tab.works.filter((x) => x.accepted).length} of 200 taken after 60 seconds`);
+    assert.deepEqual([tab.givenUp, tab.overtook], [0, 0]);
+    assert.equal(w.rooms.get(CAMPAIGN, PAGE)!.body.ydoc.getXmlFragment(BODY_FRAGMENT).toJSON(), a.tab.getXmlFragment(BODY_FRAGMENT).toJSON());
+    await w.rooms.stop();
+  });
+
+  test("property: a tab typing through stalls and busys of every kind drains, no edit taken after the tab gave it up or ahead of one told to wait", async () => {
+    // Each step is 100 ms, in which the tab types up to two letters. A turn meets no free connection, the allowance is
+    // overdrawn, a long task starts holding the executor, or the one holding it ends, each at random, so edits pile up
+    // past the edit rate's burst, and a turn's busy and an arrival's follow each other while edits wait.
+    const step = fc.record({ letters: fc.integer({ min: 0, max: 2 }), connection: fc.nat(19), allowance: fc.nat(19), stall: fc.nat(9), ends: fc.nat(24) });
+    await fc.assert(
+      fc.asyncProperty(fc.array(step, { minLength: 50, maxLength: 250 }), async (steps) => {
+        let noConnection = 0;
+        const w = await wired(async () => {
+          if (noConnection > 0) {
+            noConnection--;
+            throw new PoolBusy("in_use", false, new Error("no connection"));
+          }
+          return { plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 };
+        });
+        const a = await w.opened("dm");
+        const tab = new WaitingTab(a, (edit) => w.edits.receive(a.s, edit, 200));
+        let release: (() => void) | null = null;
+        let read = 0;
+        let others: Answer[] = [];
+        const pump = async () => {
+          await settle(8);
+          for (; read < a.s.ws.sent.length; read++) {
+            const msg = a.s.ws.sent[read] as Answer;
+            if (msg.t === "refused" && msg.why !== "busy") others.push(msg);
+            tab.answer(msg, w.clock.now);
+          }
+          w.clock.now += 100;
+          tab.tick(w.clock.now);
+        };
+        for (const [i, dice] of steps.entries()) {
+          if (dice.connection === 0) noConnection = 1;
+          // Overdrawn by 1 ms the allowance is whole again by the next step, so only what comes and runs in this one meets it.
+          if (dice.allowance === 0) w.allowances.charge("dm", w.allowances.left("dm") + 1);
+          if (dice.stall === 0 && release === null) release = await held(w);
+          else if (dice.ends === 0 && release !== null) {
+            const ends: () => void = release;
+            release = null;
+            ends();
+          }
+          for (let k = 0; k < dice.letters; k++) tab.type(appended(a.tab, String.fromCharCode(97 + ((i + k) % 26))));
+          await pump();
+        }
+        (release as (() => void) | null)?.();
+        const began = w.clock.now;
+        while (!tab.drained && w.clock.now - began < 120_000 && a.s.closes.length === 0) await pump();
+        const room = w.rooms.get(CAMPAIGN, PAGE)!.body.ydoc.getXmlFragment(BODY_FRAGMENT).toJSON();
+        await w.rooms.stop();
+        assert.deepEqual([a.s.closes, others], [[], []]);
+        assert.ok(tab.drained, "drained in 2 minutes");
+        assert.deepEqual([tab.givenUp, tab.overtook], [0, 0]);
+        assert.equal(room, a.tab.getXmlFragment(BODY_FRAGMENT).toJSON());
+        others = [];
+      }),
+      { numRuns: 40, seed: 256 },
+    );
   });
 });

@@ -33,7 +33,7 @@ import { heldStructs } from "./scratch.ts";
 
 /** A subscription's edit state as an open gives it, for the subscriptions a test sets up by hand. */
 let keys = 0;
-const editsOf = () => ({ key: ++keys, stream: null, m: 1, modeM: 1, retry: 0, no: 0, dropping: false });
+const editsOf = () => ({ key: ++keys, stream: null, m: 1, retry: 0, turnM: 1, turnRetry: 0, modeM: 1, no: 0, dropping: null });
 
 /** The edit door's guard, which these tests never ask. */
 const NO_DOOR = { meet: () => undefined, leave: () => undefined };
