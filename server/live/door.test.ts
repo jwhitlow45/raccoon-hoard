@@ -1306,15 +1306,17 @@ describe("a document's mark across its histories (D-261225-33)", () => {
     }
   });
 
-  test("passes the action of a copy opened after the compaction, and carries the mark over to the document's new history with its relay's numbers", async () => {
+  test("passes the action of a copy opened after the compaction, a label the room wrote since or not, and carries the mark over to the document's new history with its relay's numbers", async () => {
     const { t, copy } = await marked(true);
     const before = t.door.markOf(CAMPAIGN, PAGE, "body")!;
     assert.equal(before.history, "h-body");
-    const now = Y.decodeStateVector(Y.encodeStateVector(t.room.body.ydoc));
-    const { ticket, finished } = await through(t, copy());
+    const action = copy();
+    // A write of the room's own in another block, as a label's, which the copy does not hold.
+    Y.applyUpdate(t.room.body.ydoc, updateOf(t.room.body.ydoc, (f) => textAt(f, 1).insert(0, "R"), t.room.client));
+    const { ticket, finished } = await through(t, action);
     assert.ok(finished.ok, JSON.stringify(finished));
     assert.deepEqual(finished.action, { takes: ["body"], deletes: [] });
-    assert.deepEqual(t.door.markOf(CAMPAIGN, PAGE, "body"), { history: "h-body-2", sv: now, relay: before.relay });
+    assert.deepEqual(t.door.markOf(CAMPAIGN, PAGE, "body"), { history: "h-body-2", sv: new Map(), relay: before.relay });
     t.door.drop(ticket);
     await t.rooms.stop();
   });

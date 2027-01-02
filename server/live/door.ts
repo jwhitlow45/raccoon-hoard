@@ -535,7 +535,7 @@ export class EditDoor {
     const mark = () => {
       for (const doc of marking) {
         const held = docOf(room, doc);
-        if (held !== undefined) guard.marks.set(doc, { history: held.history, sv: vectorOf(held.ydoc), relay: new Map(numbers) });
+        if (held !== undefined) guard.marks.set(doc, { history: held.history, sv: Y.decodeStateVector(Y.encodeStateVector(held.ydoc)), relay: new Map(numbers) });
       }
     };
     if (passed.nothing) {
@@ -743,21 +743,18 @@ function actionOf(t: Ticket, parts: readonly EditDoc[], added: readonly string[]
 
 /**
  * A document's mark under the history it holds now. A mark under another history, from before a compaction or a
- * document built again, reads as the document's state before this edit with its relay numbers kept, and stands so from
- * here on. Its own state vector names clients no copy made since can hold, so every such copy's secret action would
+ * document built again, stands from here on with an empty state vector and its relay numbers kept: each copy under the
+ * new history began from a state that holds what the mark stood for. Its own vector names clients no such copy can hold,
+ * and the document's own by now can name what the room wrote since, so with either one a copy's secret action would
  * answer `stale` with no conflict. Dropped instead, the next paste would move no mark, and an action on one copy of the
  * words would leave the pasted one public with nobody told.
  */
 function markUnder(guard: Guard, doc: string, held: RoomDoc): HeldMark | null {
   const mark = guard.marks.get(doc);
   if (mark === undefined || mark.history === held.history) return mark ?? null;
-  const carried = { history: held.history, sv: vectorOf(held.ydoc), relay: mark.relay };
+  const carried = { history: held.history, sv: new Map<number, number>(), relay: mark.relay };
   guard.marks.set(doc, carried);
   return carried;
-}
-
-function vectorOf(ydoc: Y.Doc): Map<number, number> {
-  return Y.decodeStateVector(Y.encodeStateVector(ydoc));
 }
 
 /** Each part's mark, read before the apply (Appendix L step 6). */
