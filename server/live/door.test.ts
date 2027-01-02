@@ -300,6 +300,20 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
     await t.rooms.stop();
   });
 
+  test("reads no anchor of a move of a secret deleted already, so the letter typed beside it goes on and the removal is sent", async () => {
+    const t = await opened([A]);
+    const ahead = Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ item: { client: 99, clock: 5 }, assoc: -1 }));
+    for (const anchor of [ahead, Uint8Array.of(9, 9, 9)]) {
+      const sent = edit({ parts: [bodyPart(updateOf(t.room.body.ydoc, typing(0, "a")))], move: [{ id: A, anchor, order: [A, B] }], reads: new Set([A, B]) });
+      const checked = await t.door.check(CAMPAIGN, PAGE, sent);
+      assert.ok(checked.ok, JSON.stringify(checked));
+      assert.deepEqual([checked.removed, checked.changed], [[A], [{ doc: "body", json: doc("aFerry") }]]);
+      t.door.drop(checked.ticket);
+      assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, { ...sent, reads: new Set([B]) }), { ok: false, refused: { why: "gone", doc: A } }, "for a sender who does not read it");
+    }
+    await t.rooms.stop();
+  });
+
   test("answers the room gone, and keeps no ticket", async () => {
     const t = await opened();
     t.rooms.unload(CAMPAIGN, PAGE, "left");

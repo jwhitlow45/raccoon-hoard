@@ -257,7 +257,7 @@ export class EditDoor {
    *   not apply is `invalid`, a room's state past its bound or clock `rebuild`, read as `stale` of the waiting kind,
    *   and structs or deletions left waiting `stale` of the waiting kind. A scratch holding more structs than the
    *   preflight's bound is `invalid`, logged, since it means the preflight is wrong.
-   * - The walk of each scratch, then each anchor of an `add` and a `move` into the scratch's body: `invalid` for one
+   * - The walk of each scratch, then each anchor of an `add` and of a `move` of a secret the page holds into the scratch's body: `invalid` for one
    *   that resolves nowhere, `stale` of the waiting kind for one beside an item the body does not hold yet, and for
    *   an `add` beside a block the body's stored state lacks while the body's store is refused, that refusal
    *   (M5-ANCHOR-UNSTORED).
@@ -590,7 +590,8 @@ export class EditDoor {
     }
     for (const d of t.docs.values()) if (!walkPasses(d.scratch.ydoc, clock)) refuse({ why: "invalid" });
     const body = t.docs.get("body")?.scratch.ydoc ?? room.body.ydoc;
-    for (const anchored of [...edit.add, ...edit.move]) {
+    // A move of a secret deleted already is left out, so its anchor may name what the body never held.
+    for (const anchored of [...edit.add, ...edit.move.filter((m) => room.secrets.has(m.id))]) {
       const checked = checkAnchor(body, anchored.anchor, clock);
       if (checked === null) refuse({ why: "invalid" });
       if (checked === "ahead") refuse({ why: "stale", waiting: true });
