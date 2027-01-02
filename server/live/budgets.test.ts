@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import fc from "fast-check";
 import type { WebSocket } from "ws";
 import { CLOSE, EDIT_BYTES_RATE, EDIT_RATE, FRAME_RATE, MAX_FRAME_BYTES, OTHER_RATE, RECEIVED_BYTES, SEND_BUFFER, SOCKET_CAPS } from "#shared/live/limits.ts";
-import { ALLOWANCE, Allowances, EditGate, RateGate, ReceivedAcross, TokenBucket } from "./budgets.ts";
+import { ALLOWANCE, Allowances, EditGate, RateGate, ReceivedAcross, ReceivedBytes, TokenBucket } from "./budgets.ts";
 import { deliver, LatestAnswer, queue, SendBuffers, type Outlet } from "./deliver.ts";
 import { SeatRegistry, type Seat } from "./registry.ts";
 
@@ -512,6 +512,54 @@ describe("received bytes across the server", () => {
     assert.equal(across.total, 20, "its bytes come back");
     across.moved(18, 3);
     across.moved(18, 0);
+    assert.equal(across.total, 0);
+  });
+
+  test("a socket counts from its last whole message, and one with bytes behind it keeps their whole network read", () => {
+    const across = new ReceivedAcross({ floor: 0, cap: 1000 });
+    const r = new ReceivedBytes(across, 100, () => false);
+    r.read(30);
+    r.read(50);
+    assert.deepEqual([r.count, r.held, across.total], [80, 80, 80]);
+    r.message(20);
+    assert.deepEqual([r.count, r.held, across.total], [20, 50, 50], "20 bytes ahead, in the read of 50 they came in");
+    r.read(10);
+    assert.deepEqual([r.count, r.held], [30, 60]);
+    r.message(0);
+    assert.deepEqual([r.count, r.held, across.total], [0, 0, 0], "nothing ahead keeps nothing");
+    r.read(100);
+    assert.equal(r.past(), null, "at its bound, not past it");
+    r.read(1);
+    assert.equal(r.past(), "socket");
+  });
+
+  test("a pong that answers the server's ping comes off the count, never below nothing, and the read it kept stays kept", () => {
+    const across = new ReceivedAcross({ floor: 0, cap: 1000 });
+    const r = new ReceivedBytes(across, 100, () => false);
+    r.read(40);
+    r.message(10);
+    r.pong(14);
+    assert.deepEqual([r.count, r.held, across.total], [0, 30, 30]);
+    r.pong(14);
+    assert.deepEqual([r.count, r.held, across.total], [0, 30, 30]);
+  });
+
+  test("past the server's cap a socket keeping bytes above its floor is past, one at its floor never is, and a socket ending gives back all it kept", () => {
+    const across = new ReceivedAcross({ floor: 8, cap: 20 });
+    let closing = false;
+    const a = new ReceivedBytes(across, 1000, () => closing);
+    const b = new ReceivedBytes(across, 1000, () => false);
+    const c = new ReceivedBytes(across, 1000, () => false);
+    a.read(18);
+    b.read(18);
+    c.read(8);
+    assert.equal(b.past(), null, "at the cap, not past it");
+    b.read(1);
+    assert.deepEqual([b.past(), c.past()], ["server", null]);
+    closing = true;
+    a.read(5);
+    assert.deepEqual([a.count, a.held, across.total], [0, 0, 11], "a closing socket counts nothing, what it kept given back");
+    b.end();
     assert.equal(across.total, 0);
   });
 

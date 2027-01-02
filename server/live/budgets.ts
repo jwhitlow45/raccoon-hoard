@@ -199,3 +199,70 @@ export class ReceivedAcross {
     return this.#total > this.cap && held > this.floor;
   }
 }
+
+/**
+ * One socket's bytes received since its last whole message, which its own bound judges, and the bytes it keeps alive,
+ * which the server's cap judges and `ReceivedAcross` counts (section 7, D-261223-103, D-261225-60). An unfinished
+ * frame's first bytes keep the whole network read they came in, the whole messages before them in it included, so
+ * `held` counts that read until the next whole message. A closing socket counts nothing.
+ */
+export class ReceivedBytes {
+  readonly #across: ReceivedAcross;
+  readonly #max: number;
+  readonly #closing: () => boolean;
+  #count = 0;
+  #held = 0;
+  #lastRead = 0;
+
+  constructor(across: ReceivedAcross, max: number, closing: () => boolean) {
+    this.#across = across;
+    this.#max = max;
+    this.#closing = closing;
+  }
+
+  /** The bytes since the last whole message. */
+  get count(): number {
+    return this.#count;
+  }
+
+  /** The bytes the socket keeps alive, `count` among them. */
+  get held(): number {
+    return this.#held;
+  }
+
+  /** A network read of `bytes`, counted as it arrives, before ws reads it. */
+  read(bytes: number): void {
+    this.#lastRead = bytes;
+    this.#set(this.#count + bytes, this.#held + bytes);
+  }
+
+  /** A whole message, with `ahead` bytes ws holds behind it, which count toward the next one and keep their read alive. */
+  message(ahead: number): void {
+    this.#set(ahead, ahead > 0 ? Math.max(ahead, this.#lastRead) : 0);
+  }
+
+  /** A pong of `bytes` that answered the server's own ping, which comes off the count. */
+  pong(bytes: number): void {
+    const count = Math.max(0, this.#count - bytes);
+    this.#set(count, this.#held - (this.#count - count));
+  }
+
+  /** The socket was cut or closed: its bytes go back at once, before the next read of another socket is judged. */
+  end(): void {
+    this.#set(0, 0);
+  }
+
+  /** The bound the socket is past: its own, or the server's cap while it keeps some of the bytes above the floors. */
+  past(): "socket" | "server" | null {
+    if (this.#count > this.#max) return "socket";
+    return this.#across.past(this.#held) ? "server" : null;
+  }
+
+  #set(count: number, held: number): void {
+    const before = this.#held;
+    const closing = this.#closing();
+    this.#count = closing ? 0 : count;
+    this.#held = closing ? 0 : held;
+    this.#across.moved(before, this.#held);
+  }
+}
