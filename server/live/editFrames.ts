@@ -108,10 +108,10 @@ export class JoinBytes {
 export type Joined = { edit: EditMessage; bytes: number; release: () => void };
 
 /**
- * What a piece comes to: the first piece, whose subscription the caller checks before anything more is kept, a piece
- * kept, the edit whole once its last piece came, a piece past the join's bytes answering `busy`, a later piece of a
- * join refused, dropped without a word, or a violation, which closes the socket `4003`. The first piece and `busy`
- * name the page, number and histories of the piece the caller holds.
+ * What a piece comes to: the first piece kept, a first piece its subscription refused, which took nothing and which
+ * `admits` already answered, a later piece kept, the edit whole once its last piece came, a piece past the join's bytes,
+ * which the caller answers `busy`, a later piece of a join refused, dropped without a word, or a violation, which closes
+ * the socket `4003`. Each is about the page, number and histories of the piece the caller holds.
  */
 export type PieceRead =
   | { first: true }
