@@ -961,6 +961,33 @@ describe("what the wiring keeps goes when nothing needs it (OPUS-8, FABLE-11)", 
     await w.rooms.stop();
   });
 
+  test("an account's gate that counted pieces in the second under way stays as another's is made, so its sockets' pieces together past three times the byte rate are cut 4008 (SOCKET-ASTRA-04, FABLE-17)", async () => {
+    const w = await wired();
+    const a = await w.opened("dm");
+    const again = await w.opened("dm");
+    const b = await w.opened("dm2");
+    const piece = (t: { m: number; n: number; history: string }, slices: string[], i: number) => ({ t: "edit" as const, page: PAGE, n: t.n, m: t.m, piece: { i, of: slices.length }, ...(i === 0 ? { histories: { body: t.history } } : {}), slice: slices[i]! });
+    // Joins whose first piece a busy refuses, so none joins. Each of dm's sockets sends 40 pieces of 48 KiB a second,
+    // below three times the byte rate alone and past it together, and dm2 makes its gate anew between every two of them.
+    for (const account of ["dm", "dm2"]) w.allowances.charge(account, 30_000);
+    const slices = slicesOf(letter(a, PASTE));
+    const other = slicesOf(letter(b, PASTE));
+    const sent = (t: typeof a, bytes: number, parts: string[], step: number) => w.edits.receive(t.s, piece(t, parts, step % 2), bytes);
+    for (let step = 0; w.clock.now < 12_000 && a.s.closes.length + again.s.closes.length === 0; step++) {
+      w.clock.now = step * 25;
+      sent(a, EDIT_SLICE_MAX, slices, step);
+      sent(b, 100, other, 0);
+      w.clock.now += 12;
+      sent(again, EDIT_SLICE_MAX, slices, step);
+      sent(b, 100, other, 1);
+    }
+    const closes = [...a.s.closes, ...again.s.closes];
+    assert.ok(closes.length > 0 && closes.every((c) => c.code === CLOSE.abuse), JSON.stringify(closes));
+    assert.ok(w.clock.now >= 10_000, `cut at ${w.clock.now} ms`);
+    assert.deepEqual(b.s.closes, []);
+    await w.rooms.stop();
+  });
+
   test("a tab's number in a room is its socket's, and never drawn twice in the room, a tab that opens again on a new socket included", async (t) => {
     const w = await wired();
     const checks = t.mock.method(w.door, "check");

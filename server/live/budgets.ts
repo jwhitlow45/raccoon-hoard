@@ -136,9 +136,14 @@ export class RateGate {
     return this.#bucket.until(now, n);
   }
 
-  /** Whether the gate is as a new one at `now`: its bucket full and no streak running, so dropping it forgets nothing. */
+  /**
+   * Whether the gate is as a new one at `now`: its bucket full, nothing counted in the second under way and no streak
+   * running, so dropping it forgets nothing. A piece's bytes count and take no token, so a full bucket alone would drop
+   * what pieces counted this second (SOCKET-ASTRA-04, FABLE-17).
+   */
   idle(now: number): boolean {
-    return this.#bucket.full(now) && !this.#sustained.running(now);
+    const counting = Math.floor(now / 1000) <= this.#second && this.#count > 0;
+    return this.#bucket.full(now) && !counting && !this.#sustained.running(now);
   }
 }
 

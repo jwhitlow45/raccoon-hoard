@@ -246,8 +246,8 @@ export class LiveEdits {
 
   /**
    * The account's edit rates, made at its first edit since they were as new. Making one sweeps every gate that owes
-   * nothing, its buckets full and no streak running, so the map holds only accounts that edited lately, and a gate that
-   * comes back new forgets nothing it would have held (OPUS-8, FABLE-11).
+   * nothing, its buckets full, nothing counted in the second under way and no streak running, so the map holds only
+   * accounts that edited lately, and a gate that comes back new forgets nothing it would have held (OPUS-8, FABLE-11).
    */
   #accountGate(account: string, now: number): EditGate {
     let gate = this.#accounts.get(account);

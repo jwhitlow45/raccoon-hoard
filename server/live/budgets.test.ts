@@ -624,7 +624,7 @@ describe("the edit rates and the allowance", () => {
     assert.equal(allowances.spending, 1, "a, whole again, is gone");
   });
 
-  test("an edit gate is as new once its buckets are full and no streak of abuse runs (OPUS-8)", () => {
+  test("an edit gate is as new once its buckets are full, the second under way counts nothing and no streak of abuse runs (OPUS-8)", () => {
     const gate = new EditGate(0);
     assert.ok(gate.idle(0));
     gate.edit(0);
@@ -637,6 +637,10 @@ describe("the edit rates and the allowance", () => {
     for (let ms = 0; ms < 3_000; ms += 10) streak.pieceBytes(ms, EDIT_BYTES_RATE.perSec / 20);
     assert.ok(!streak.idle(3_500), "a streak past three times the rate still running, though no bucket was taken");
     assert.ok(streak.idle(5_000));
+    const pieces = new EditGate(0);
+    pieces.pieceBytes(100, EDIT_BYTES_RATE.perSec);
+    assert.ok(!pieces.idle(900), "a piece counted in the second under way, though no bucket was taken (SOCKET-ASTRA-04, FABLE-17)");
+    assert.ok(pieces.idle(1_000));
   });
 
   test("an account's allowance holds 10 seconds, takes what each edit cost, refills by 0.2 seconds a second, and names the seconds until it is at zero again", () => {
