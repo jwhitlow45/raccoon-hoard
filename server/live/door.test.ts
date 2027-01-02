@@ -573,7 +573,7 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
   test("finishes an edit the guard and the bounds pass, stored first only for an add, a secret action or a change of the body's blocks", async () => {
     const t = await opened();
     const typed = await through(t, edit({ parts: [bodyPart(updateOf(t.room.body.ydoc, typing(5, " boat")))] }));
-    assert.deepEqual(typed.finished, { ok: true, first: false, action: null, unseen: new Map(), blocks: new Map(), removed: { handles: [], images: [] }, imaged: [], roomWrote: false, nothing: false });
+    assert.deepEqual(typed.finished, { ok: true, first: false, action: null, unseen: new Map(), blocks: new Map(), removed: { handles: [], images: [] }, imaged: [], roomWrote: false, nothing: false, changed: ["body"] });
     assert.equal(t.door.held, 1, "the ticket waits for the take");
     t.door.drop(typed.ticket);
     const block = await through(t, edit({ parts: [bodyPart(written(t.room.body.ydoc, page(p(words("Ferry")), p(words("Dock")))))] }));
@@ -1003,6 +1003,25 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     const c = await taken(t, edit({ sub: 3, from: 3, parts: [bodyPart(Y.mergeUpdates([third, updateOf(body, typing(4, "!"), 84)]))] }), [[1, 2], [3, 1]]);
     assert.ok(c.taken.ok);
     assert.deepEqual(t.door.markOf(CAMPAIGN, PAGE, "body")?.relay, new Map([[1, 2], [3, 1]]));
+    await t.rooms.stop();
+  });
+
+  test("keeps in a mark a number for every writer, the relay's where it reaches one and else its last, and answers the documents the edit changed alone (OPUS-10, SOCKET-ASTRA-01)", async () => {
+    const t = await opened();
+    const body = t.room.body.ydoc;
+    const cut = (client: number) => updateOf(body, (f) => ((f.get(0) as Y.XmlElement).get(0) as Y.XmlText).delete(0, 1), client);
+    const first = cut(81);
+    const second = cut(82);
+    assert.ok((await taken(t, edit({ parts: [bodyPart(first)] }), [[1, 1]])).taken.ok);
+    // The same letter deleted again unseen beside a letter in the secret: the body changes nothing and marks.
+    const secret = t.room.secrets.get(B)!.ydoc;
+    const e = edit({ sub: 2, from: 2, reads: new Set([B]), parts: [bodyPart(second), { doc: B, history: "h-b", update: updateOf(secret, typing(0, "x"), 85) }] });
+    const { ticket, finished } = await through(t, e);
+    assert.ok(finished.ok && !finished.nothing);
+    assert.deepEqual(finished.changed, [B], "the body part changed nothing");
+    // The relay reaches a holder of the secret alone, and the body's other writer keeps its last number in the mark.
+    assert.ok((await t.door.take(ticket, [[2, 1]], [[1, 1], [2, 1]])).ok);
+    assert.deepEqual(t.door.markOf(CAMPAIGN, PAGE, "body")?.relay, new Map([[1, 1], [2, 1]]));
     await t.rooms.stop();
   });
 

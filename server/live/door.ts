@@ -143,6 +143,11 @@ export type Finished =
        * hold is news all the same.
        */
       nothing: boolean;
+      /**
+       * The documents the corrected edit really changes, those a renewal lands in among them, which alone are relayed,
+       * numbered, recorded and stored: a part that changes nothing names no document of the room.
+       */
+      changed: string[];
     }
   /**
    * A refusal. `rebuild` names a room's document past its conflict bound or its clock, which only a renewal's scratch
@@ -212,6 +217,8 @@ type Saw = { ydoc: Y.Doc; count: HistoryCount | null; changes: number };
 type Passed = {
   first: boolean;
   nothing: boolean;
+  /** The documents the corrected edit really changes (`Finished.changed`). */
+  changed: string[];
   roomWrote: boolean;
   action: SecretAction | null;
   /** The guard's reading of each part's mark, made before the apply (Appendix L step 6). */
@@ -400,7 +407,7 @@ export class EditDoor {
       const before = new Set(held === null ? [] : bodyImages(readOf(held, doc === "body").json));
       return bodyImages(json).some((id) => !before.has(id));
     });
-    t.passed = { first, nothing, roomWrote, action, marks, read };
+    t.passed = { first, nothing, changed: changed.map((d) => d.doc), roomWrote, action, marks, read };
     return {
       ok: true,
       first,
@@ -411,6 +418,7 @@ export class EditDoor {
       imaged: imaged.map(([doc]) => doc),
       roomWrote,
       nothing,
+      changed: t.passed.changed,
     };
   }
 
@@ -475,14 +483,15 @@ export class EditDoor {
    * Takes an edit `finish()` passed into its room (Appendix L step 8), one the room does not store first: each scratch
    * collected on the edit's clock, past which the edit answers `invalid`, each document's difference taken through
    * `takeEdit()`, each move that counted given its anchor and every secret its place in the order `check()` read, the
-   * relay's record kept with `numbers`, each writer subscription's number for it, and each document's mark set or
-   * moved as `markAfter()` read it (D-261225-33). An edit that changes nothing only marks, as of `numbers`, each
-   * subscription's last number then. Answers what each document emitted, which the relay sends, so nothing is read
+   * relay's record kept with `numbers`, each subscription's number for it that the relay reaches, of the documents the
+   * edit changed alone, and each document's mark set or moved as `markAfter()` read it, with `writers`, every writer
+   * subscription's number, the relay's or else its last (D-261225-33). An edit that changes nothing only marks, as of
+   * `writers`, each subscription's last number then. Answers what each document emitted, which the relay sends, so nothing is read
    * from a document between the take and the relay. A throw once the room's own apply began leaves the room half
    * taken, so it is logged, the room drops as after a throw of `storeFirst()`'s take, its holders told the same way,
    * and the edit answers that the room went. The ticket goes whichever way.
    */
-  async take(ticket: number, numbers: ReadonlyArray<readonly [sub: number, n: number]>): Promise<Taken> {
+  async take(ticket: number, numbers: ReadonlyArray<readonly [sub: number, n: number]>, writers: ReadonlyArray<readonly [sub: number, n: number]> = numbers): Promise<Taken> {
     const t = this.#tickets.get(ticket);
     if (t === undefined || t.passed === null) throw new Error("an edit taken before its finish");
     if (t.passed.first) {
@@ -498,7 +507,7 @@ export class EditDoor {
       });
       if ("ending" in collected) return { ok: false, refused: refusalIn(collected.ending) };
       try {
-        return this.#taken(t, numbers);
+        return this.#taken(t, numbers, writers);
       } catch (err) {
         // The room's documents may hold part of the edit, which no later edit may build on and no store may write.
         this.#d.log.error({ err, campaignId: t.room.campaign, pageId: t.room.page }, "edit half taken");
@@ -542,7 +551,7 @@ export class EditDoor {
   }
 
   /** The room's own apply of an edit whose scratches are collected, off every clock, with its moves, the relay's record and the marks. */
-  #taken(t: Ticket, numbers: ReadonlyArray<readonly [number, number]>): Taken {
+  #taken(t: Ticket, numbers: ReadonlyArray<readonly [number, number]>, writers: ReadonlyArray<readonly [number, number]>): Taken {
     const { room, edit } = t;
     const guard = this.#guardOf(room);
     const passed = t.passed!;
@@ -550,7 +559,7 @@ export class EditDoor {
     const mark = () => {
       for (const doc of marking) {
         const held = docOf(room, doc);
-        if (held !== undefined) guard.marks.set(doc, { history: held.history, sv: Y.decodeStateVector(Y.encodeStateVector(held.ydoc)), relay: new Map(numbers) });
+        if (held !== undefined) guard.marks.set(doc, { history: held.history, sv: Y.decodeStateVector(Y.encodeStateVector(held.ydoc)), relay: new Map(writers) });
       }
     };
     if (passed.nothing) {
@@ -571,7 +580,7 @@ export class EditDoor {
     const moved = order.filter((s) => t.placement!.moved.includes(s.id));
     for (const { id, anchor } of moved) room.secrets.get(id)!.anchor = anchor;
     if (moved.length > 0) placeInOrder(room, order.map((s) => s.id));
-    guard.records.record({ from: passed.roomWrote ? 0 : edit.from, numbers, changed: parts.map((p) => p.doc), took: tookDocs(passed.action) });
+    guard.records.record({ from: passed.roomWrote ? 0 : edit.from, numbers, changed: passed.changed, took: tookDocs(passed.action) });
     mark();
     return { ok: true, emitted, moved };
   }

@@ -302,7 +302,10 @@ export class LiveEdits {
       this.#d.close(s, CLOSE.violation, "edit the room does not take yet");
       return;
     }
-    const docs = [...new Set([...checked.changed.map((c) => c.doc), ...planned.plans.keys()])];
+    // Every document the edit names answers whether it is `stored`, and only those it changed are relayed, numbered,
+    // recorded and stored, so a part that changes nothing tells no reader of its document that something moved.
+    const named = [...new Set([...checked.changed.map((c) => c.doc), ...planned.plans.keys()])];
+    const docs = finished.changed;
     const { pages } = this.#d;
     const before = pages.countsOf(room, docs);
     // The door never sees the links: one that gives a handle a target the room does not hold is news all the same,
@@ -311,7 +314,7 @@ export class LiveEdits {
     // A subscription that ends while the door takes the edit keeps the number given here in the take's record, and
     // nobody asks for that number's mark once it is gone, while the relay after the take reaches only those still open.
     const numbers = pages.numbered(room, docs, nothing);
-    const taken = await meter.run(() => door.take(checked.ticket, numbers));
+    const taken = await meter.run(() => door.take(checked.ticket, numbers.relay, numbers.writers));
     if (!taken.ok) {
       if ("refused" in taken) this.#refused(s, sub, msg.n, taken.refused);
       return;
@@ -319,13 +322,13 @@ export class LiveEdits {
     const emitted = new Map(taken.emitted.map((e) => [e.doc, e.updates] as const));
     // New links or images store at once (section 5.8).
     const urgent = (doc: string) => Object.keys(msg.links ?? {}).length > 0 || finished.imaged.includes(doc);
-    const changedDocs = new Map([...emitted.keys()].map((doc) => [doc, { urgent: urgent(doc), moved: (msg.secrets?.move ?? []).some((mv) => mv.id === doc) }] as const));
+    const changedDocs = new Map(docs.map((doc) => [doc, { urgent: urgent(doc), moved: (msg.secrets?.move ?? []).some((mv) => mv.id === doc) }] as const));
     for (const mv of taken.moved) if (!changedDocs.has(mv.id)) changedDocs.set(mv.id, { urgent: false, moved: true });
     if (!this.#d.rooms.accepted(room, { account: s.account, tab: s.tab!, n: msg.n, at: planned.at, docs: changedDocs })) return;
     if (!nothing) pages.relay(room, { docs, before, emitted, unseen: finished.unseen, sender: { s, n: msg.n, removed: finished.removed } });
     if (s.closing || s.pages.get(page) !== sub) return;
     const blocks = Object.fromEntries([...finished.blocks].filter(([doc]) => holdsAsRoom(sub, room, doc)));
-    const stored = nothing && !docs.some((doc) => this.#d.rooms.unstoredOf(room).has(doc));
+    const stored = nothing && !named.some((doc) => this.#d.rooms.unstoredOf(room).has(doc));
     deliverPage(s, { t: "accepted", page, n: msg.n, ...(stored ? { stored: true as const } : {}), ...(Object.keys(blocks).length > 0 ? { blocks } : {}) }, this.#d.buffers, this.#d.log);
     this.#of(s).accepted++;
   }

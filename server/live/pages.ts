@@ -891,13 +891,18 @@ export class LivePages {
   }
 
   /**
-   * The numbers an edit's relay of `docs` takes on each subscription in edit mode that holds one of them as the room holds
-   * it, its next one, or for an edit that changes nothing, and so is relayed nowhere, each such subscription's last one.
+   * The numbers an edit's relay of `docs` takes on each subscription in edit mode: `relay` for each that holds one of
+   * them as the room holds it, its next one, which the guard's record keeps, none for an edit that changes nothing and
+   * so is relayed nowhere, and `writers` for every one, the relay's number where it gets one and else its last, which
+   * each mark keeps, since a mark with no number for a writer takes that writer for one who saw it.
    */
-  numbered(room: Room, docs: readonly string[], nothing: boolean): Array<readonly [number, number]> {
-    return this.#holders(room, nothing ? null : docs)
-      .filter(({ sub }) => sub.mode === "edit")
-      .map(({ sub }) => [sub.edits.key, sub.edits.no + (nothing ? 0 : 1)] as const);
+  numbered(room: Room, docs: readonly string[], nothing: boolean): { relay: Array<readonly [number, number]>; writers: Array<readonly [number, number]> } {
+    const reached = new Set(nothing ? [] : this.#holders(room, docs).map(({ sub }) => sub));
+    const writers = this.#holders(room, null).filter(({ sub }) => sub.mode === "edit");
+    return {
+      relay: writers.filter(({ sub }) => reached.has(sub)).map(({ sub }) => [sub.edits.key, sub.edits.no + 1] as const),
+      writers: writers.map(({ sub }) => [sub.edits.key, sub.edits.no + (reached.has(sub) ? 1 : 0)] as const),
+    };
   }
 
   /** The changes of each document's count now, from which its relay moves each subscription's count. */

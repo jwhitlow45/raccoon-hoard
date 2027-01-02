@@ -76,7 +76,7 @@ const WRITES: LiveAccess = { edit: true, why: null, rev: 1, histories: { body: n
 const SECRET = "00000000-0000-4000-8000-0000000000c5";
 
 /** Everything an edit meets, the planner `plan` gives, with every account a writer of the page, which holds `SECRET` after its line where `secret`. */
-async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 }), opts: { secret?: boolean } = {}) {
+async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 }), opts: { secret?: boolean; blind?: string } = {}) {
   const executors = new Executors();
   const log = { warn: () => undefined, error: () => undefined, info: () => undefined };
   let pages: LivePages | null = null;
@@ -115,9 +115,11 @@ async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Ma
   const buffers = new SendBuffers();
   pages = new LivePages({
     door,
-    read: async (_c, _viewer, ids, factsFor) => {
-      const secrets = [...stored.secrets].map(([id, x]) => ({ id, anchor: Buffer.from(x.anchor).toString("base64") }));
-      const histories = { body: "00000000-0000-4000-8000-0000000000b0", secrets: new Map([...stored.secrets].map(([id, x]) => [id, x.history] as const)) };
+    read: async (_c, viewer, ids, factsFor) => {
+      // The account `blind` names reads the body alone.
+      const reads = [...stored.secrets].filter(() => viewer.account !== opts.blind);
+      const secrets = reads.map(([id, x]) => ({ id, anchor: Buffer.from(x.anchor).toString("base64") }));
+      const histories = { body: "00000000-0000-4000-8000-0000000000b0", secrets: new Map(reads.map(([id, x]) => [id, x.history] as const)) };
       const access = new Map(ids.map((id) => [id, { ...WRITES, secrets, histories } as LiveAccess] as const));
       return { access, facts: new Map(factsFor(access).map((id) => [id, { links: {}, images: [] }] as const)), docs: new Map() };
     },
@@ -264,6 +266,32 @@ describe("the edit's task", () => {
     w.edits.receive(a.s, { t: "edit", page: PAGE, n: a.n, m: a.m, piece: { i: 1, of: 2 }, slice: whole.slice(half) }, 100);
     assert.equal(of(a.s, "refused").length, 1, "its later piece dropped, unanswered");
     assert.deepEqual(a.s.closes, []);
+    await w.rooms.stop();
+  });
+});
+
+describe("the documents an edit's relay names (SOCKET-ASTRA-01, OPUS-2, FABLE-2)", () => {
+  test("a part that changes nothing beside a letter in a secret tells a reader of the body alone nothing, numbers none of its relays, and stores no body", async () => {
+    const w = await wired(undefined, { secret: true, blind: "dm2" });
+    const a = await w.opened("dm");
+    const b = await w.opened("dm2");
+    const opened = of(a.s, "opened")[0] as { secrets: Array<{ id: string; history: string; state: string }> };
+    const secret = new Y.Doc({ gc: true });
+    secret.clientID = 201;
+    Y.applyUpdate(secret, Buffer.from(opened.secrets[0]!.state, "base64"));
+    const sv = Y.encodeStateVector(secret);
+    ((secret.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "x");
+    const letterInSecret = Buffer.from(Y.encodeStateAsUpdate(secret, sv)).toString("base64");
+    // The two bytes 0 and 0: a body part that holds nothing, as a tab's grouped edit can carry.
+    w.edits.receive(a.s, { t: "edit", page: PAGE, n: ++a.n, m: a.m, seen: 0, parts: [{ doc: "body", history: a.history, update: "AAA=" }, { doc: SECRET, history: opened.secrets[0]!.history, update: letterInSecret }] }, 100);
+    await until(() => of(a.s, "accepted").length === 1);
+    assert.deepEqual(of(b.s, "update"), [], "the body's reader hears nothing of the secret");
+    assert.deepEqual(of(a.s, "update").map((m) => (m as { parts: Array<{ doc: string }> }).parts.map((x) => x.doc)), [[SECRET]]);
+    const room = w.rooms.get(CAMPAIGN, PAGE)!;
+    assert.deepEqual([...w.rooms.unstoredOf(room)], [SECRET], "no store of a body that did not change");
+    w.edits.receive(a.s, { ...letter(a), seen: 1 }, 100);
+    await until(() => of(b.s, "update").length === 1);
+    assert.equal((of(b.s, "update")[0] as { no: number }).no, 1, "the body's reader's next relay is its first");
     await w.rooms.stop();
   });
 });
