@@ -128,7 +128,7 @@ export type Finished =
       unseen: Map<string, Uint8Array>;
       /** For a copy's edit, by document, the lines those words stood in, as the editor's JSON from the room's document before the apply. */
       blocks: Map<string, unknown[]>;
-      /** What the corrections removed, for the sender. */
+      /** What the corrections removed from the edit's own parts and the secrets it adds, for the sender. */
       removed: { handles: string[]; images: string[] };
       /** Whether the room wrote into a scratch, a correction or the conversion's own write, so the relay is news to its sender too. */
       roomWrote: boolean;
@@ -634,7 +634,11 @@ function wordsUnseen(t: Ticket, parts: readonly EditDoc[], since: ReadonlyMap<st
   return { unseen, blocks };
 }
 
-/** Writes the corrections the wiring planned into the scratches, a renewal in a part the edit left through a scratch of its own, and answers what they removed and whether they wrote. */
+/**
+ * Writes the corrections the wiring planned into the scratches, a renewal in a part the edit left through a scratch of
+ * its own, and answers whether they wrote and what they removed from the edit's own parts and the secrets it adds. What
+ * a renewal's part lost stays out of that answer, which goes to the edit's sender: they may not read that secret.
+ */
 function corrections(t: Ticket, input: FinishIn): { removed: { handles: string[]; images: string[] }; wrote: boolean } {
   const { room, clock } = t;
   const handles = new Set<string>();
@@ -655,8 +659,10 @@ function corrections(t: Ticket, input: FinishIn): { removed: { handles: string[]
       d.json = converted.json;
     }
     const corrected = correctJson(d.json!, plan, clock);
-    for (const h of corrected.removed.handles) handles.add(h);
-    for (const i of corrected.removed.images) images.add(i);
+    if (d.part || d.held === null) {
+      for (const h of corrected.removed.handles) handles.add(h);
+      for (const i of corrected.removed.images) images.add(i);
+    }
     if (!corrected.changed) continue;
     if (writeCorrected(d.scratch, d.json!, corrected, clock) > 0) wrote = true;
     d.json = corrected.json;

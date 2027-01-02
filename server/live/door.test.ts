@@ -542,7 +542,7 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
     await t.rooms.stop();
   });
 
-  test("writes the planned corrections into the scratches, a part the edit leaves unchanged through a scratch of its own, and names what they removed", async () => {
+  test("writes the planned corrections into the scratches, a part the edit leaves unchanged through a scratch of its own, and names what they removed from the edit's own parts and added secrets alone, since its sender may not read the other", async () => {
     const H1 = "00000000-0000-4000-8000-0000000000c1";
     const H2 = "00000000-0000-4000-8000-0000000000c2";
     const t = await opened([], false, { body: page(p(words("Ferry to "), mention(H1, "Harbor"))), b: page(p(words("Vault of "), mention(H2, "Keep"))) });
@@ -550,11 +550,22 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
       ["body", { dropMentions: new Set([H1]) }],
       [B, { dropMentions: new Set([H2]) }],
     ]);
-    const { ticket, finished } = await through(t, edit({ parts: [bodyPart(updateOf(t.room.body.ydoc, typing(0, "A ")))] }), { plans, readers: new Map() });
-    assert.ok(finished.ok, JSON.stringify(finished));
-    assert.deepEqual(finished.removed.handles.sort(), [H1, H2]);
-    assert.equal(finished.roomWrote, true, "the room wrote into the scratches, so the relay is news to its sender too");
-    t.door.drop(ticket);
+    const typed = bodyPart(updateOf(t.room.body.ydoc, typing(0, "A ")));
+    const H3 = "00000000-0000-4000-8000-0000000000c3";
+    const fresh = "00000000-0000-4000-8000-0000000000ff";
+    const named = buildDocument(page(p(words("New "), mention(H3, "Mill"))), 91);
+    const add = { id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [B, fresh], state: Y.encodeStateAsUpdate(named) };
+    for (const [what, sent, handles] of [
+      ["a renewal's part", edit({ parts: [typed], reads: new Set() }), [H1]],
+      ["both parts the edit's own", edit({ parts: [typed, { doc: B, history: "h-b", update: updateOf(t.room.secrets.get(B)!.ydoc, typing(0, "A ")) }] }), [H1, H2]],
+      ["an added secret", edit({ parts: [typed], add: [add] }), [H1, H3]],
+    ] as const) {
+      const { ticket, finished } = await through(t, sent, { plans: new Map([...plans, ...(sent.add.length > 0 ? [[fresh, { dropMentions: new Set([H3]) }] as const] : [])]), readers: new Map() });
+      assert.ok(finished.ok, JSON.stringify(finished));
+      assert.deepEqual(finished.removed.handles.sort(), handles, what);
+      assert.equal(finished.roomWrote, true, "the room wrote into the scratches, so the relay is news to its sender too");
+      t.door.drop(ticket);
+    }
     await t.rooms.stop();
   });
 
