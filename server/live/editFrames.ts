@@ -115,6 +115,7 @@ export type Joined = { edit: EditMessage; bytes: number; release: () => void };
  */
 export type PieceRead =
   | { first: true }
+  | { refused: true }
   | { kept: true }
   | { joined: Joined }
   | { busy: true }
@@ -132,17 +133,23 @@ export class EditJoin {
   readonly #bytes: JoinBytes;
   readonly #now: Clock;
   readonly #gaveWay: (gone: GaveWay) => void;
+  readonly #admits: (first: EditPieceMessage) => boolean;
   /** The open join as the bytes know it, one for the socket's whole life, since it holds one join at a time. */
   readonly #open: OpenJoin;
   #join: Join | null = null;
   /** The edit whose later pieces are dropped: a join refused `busy`, by its subscription at its first piece, or one that gave way. */
   #dropping: { page: string; n: number; of: number } | null = null;
 
-  constructor(account: string, bytes: JoinBytes, opts: { now?: Clock; gaveWay?: (gone: GaveWay) => void } = {}) {
+  /**
+   * `admits` asks a first piece's subscription, which answers an edit it refuses, and `gaveWay` answers the edit of a
+   * join that gave way to another's piece.
+   */
+  constructor(account: string, bytes: JoinBytes, opts: { now?: Clock; gaveWay?: (gone: GaveWay) => void; admits?: (first: EditPieceMessage) => boolean } = {}) {
     this.#account = account;
     this.#bytes = bytes;
     this.#now = opts.now ?? Date.now;
     this.#gaveWay = opts.gaveWay ?? (() => undefined);
+    this.#admits = opts.admits ?? (() => true);
     this.#open = { account, bytes: 0, last: 0, giveWay: () => this.#giveWay() };
   }
 
@@ -166,6 +173,11 @@ export class EditJoin {
     if (piece.i === 0) {
       if (this.#join !== null) return { violation: "edit pieces interleaved" };
       if (structure > STRUCTURE_MAX) return { violation: "joined edit past its structure" };
+      // Its subscription is asked before any byte is taken, so an edit it refuses makes no other join give way (FABLE-16).
+      if (!this.#admits(msg)) {
+        this.#drop(page, n, piece.of, 0);
+        return { refused: true };
+      }
       this.#open.bytes = 0;
       if (!this.#bytes.take(this.#open, bytes, this.#now())) return this.#busy(page, n, piece.of, 0);
       const histories = msg.histories ?? {};
@@ -192,14 +204,6 @@ export class EditJoin {
     return this.#whole(join);
   }
 
-  /** Drops the open join, its subscription having refused its first piece, and its later pieces with it. */
-  refuse(): void {
-    const join = this.#join;
-    if (join === null) return;
-    this.abandon();
-    this.#dropping = { page: join.page, n: join.n, of: join.of };
-  }
-
   /** Gives back what the open join holds, as when its socket closes. */
   abandon(): void {
     const join = this.#join;
@@ -220,8 +224,13 @@ export class EditJoin {
 
   /** `busy` for the piece at `at`, the edit's later pieces dropped. */
   #busy(page: string, n: number, of: number, at: number): PieceRead {
-    if (at < of - 1) this.#dropping = { page, n, of };
+    this.#drop(page, n, of, at);
     return { busy: true };
+  }
+
+  /** Drops the pieces of the edit after the one at `at`. */
+  #drop(page: string, n: number, of: number, at: number): void {
+    if (at < of - 1) this.#dropping = { page, n, of };
   }
 
   #whole(join: Join): PieceRead {

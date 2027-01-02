@@ -132,7 +132,7 @@ export class LiveEdits {
   #of(s: PageSocket): SocketEdits {
     let mine = this.#sockets.get(s);
     if (mine === undefined) {
-      const join = new EditJoin(s.account, this.#d.joins, { now: this.#d.now, gaveWay: (gone) => this.#gaveWay(s, gone) });
+      const join = new EditJoin(s.account, this.#d.joins, { now: this.#d.now, gaveWay: (gone) => this.#gaveWay(s, gone), admits: (first) => this.#admitsFirst(s, first) });
       this.#sockets.set(s, (mine = { gate: new EditGate(this.#d.now()), join, accepted: 0, waiting: [], tabs: new WeakMap() }));
     }
     return mine;
@@ -144,6 +144,26 @@ export class LiveEdits {
     if (sub !== null) this.#busy(s, sub, gone.n, BUSY_RETRY_S, "arrival");
   }
 
+  /**
+   * Whether a first piece's subscription admits its edit, asked before the join takes any of its bytes: its mode, then
+   * the history of each document it names that the subscription holds (Appendix L step 1), then the account's
+   * allowance, so an account past it keeps nothing of an edit and none of it is parsed on its time (OPUS-5). An edit it
+   * refuses is answered as it arrives.
+   */
+  #admitsFirst(s: PageSocket, msg: EditPieceMessage): boolean {
+    const sub = this.#admitted(s, msg.page, msg.n, msg.m, "arrival");
+    if (sub === null) return false;
+    if (Object.entries(msg.histories ?? {}).some(([doc, history]) => sub.docs.has(doc) && sub.docs.get(doc) !== history)) {
+      this.#refused(s, sub, msg.n, { why: "stale" }, "arrival");
+      return false;
+    }
+    if (this.#d.allowances.left(s.account) < 0) {
+      this.#busy(s, sub, msg.n, this.#d.allowances.retry(s.account), "arrival");
+      return false;
+    }
+    return true;
+  }
+
   #piece(s: PageSocket, mine: SocketEdits, msg: EditPieceMessage, bytes: number): void {
     // A piece's bytes count toward abuse as it comes, so a join that drips in counts as the bytes arrive, and its joined
     // edit's bytes take the byte rate's bucket alone (OPUS-5).
@@ -152,7 +172,8 @@ export class LiveEdits {
       this.#d.abuse(s);
       return;
     }
-    // The join's work, the last piece's parse above all, is the account's whether it joins an edit or not.
+    // The join's work, the last piece's parse above all, is the account's whether it joins an edit or not. A first
+    // piece meets its subscription in it, at once, so nothing more of an edit it refuses is kept.
     const meter = new CpuMeter();
     let read: PieceRead;
     try {
@@ -162,19 +183,6 @@ export class LiveEdits {
     }
     if ("violation" in read) {
       this.#d.close(s, CLOSE.violation, read.violation);
-      return;
-    }
-    if ("first" in read) {
-      // The first piece meets its subscription at once, so nothing more of an edit it refuses is kept: its mode, then
-      // the history of each document it names that the subscription holds (Appendix L step 1).
-      // The answers to a piece are given as the edit arrives.
-      const sub = this.#admitted(s, msg.page, msg.n, msg.m, "arrival");
-      const stale = sub !== null && Object.entries(msg.histories ?? {}).some(([doc, history]) => sub.docs.has(doc) && sub.docs.get(doc) !== history);
-      // An account past its allowance keeps nothing of an edit, so none of it is parsed on its time (OPUS-5).
-      const spent = sub !== null && !stale && this.#d.allowances.left(s.account) < 0;
-      if (sub === null || stale || spent) mine.join.refuse();
-      if (sub !== null && stale) this.#refused(s, sub, msg.n, { why: "stale" }, "arrival");
-      if (sub !== null && spent) this.#busy(s, sub, msg.n, this.#d.allowances.retry(s.account), "arrival");
       return;
     }
     if ("busy" in read) {

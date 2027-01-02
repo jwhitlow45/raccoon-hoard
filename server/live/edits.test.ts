@@ -743,6 +743,37 @@ describe("a join in the way (OPUS-4, OPUS-14)", () => {
     assert.equal(w.joins.total, 0);
     await w.rooms.stop();
   });
+
+  test("at the server's bound a first piece its subscription refuses takes nothing, so no other join gives way to it, while one it admits does (FABLE-16)", async () => {
+    const w = await wired(undefined, { joins: { server: 4 * EDIT_SLICE_MAX } });
+    const a = await w.opened("dm");
+    const piece = (t: { m: number; n: number; history: string }, slices: string[], i: number) => ({ t: "edit" as const, page: PAGE, n: t.n, m: t.m, piece: { i, of: slices.length }, ...(i === 0 ? { histories: { body: t.history } } : {}), slice: slices[i]! });
+    const long = slicesOf(letter(a, "word ".repeat(36_000)));
+    for (let i = 0; i < 4; i++) w.edits.receive(a.s, piece(a, long, i), 100);
+    assert.equal(w.joins.total, 4 * EDIT_SLICE_MAX, "the bound met");
+    const first = async (account: string) => {
+      const t = await w.opened(account);
+      return { t, msg: piece(t, slicesOf(letter(t, PASTE)), 0) };
+    };
+    const elsewhere = await first("dm2");
+    w.edits.receive(elsewhere.t.s, { ...elsewhere.msg, page: "00000000-0000-4000-8000-0000000000ab" }, 100);
+    const stale = await first("dm3");
+    w.edits.receive(stale.t.s, { ...stale.msg, histories: { body: "00000000-0000-4000-8000-0000000000bf" } }, 100);
+    const spent = await first("dm4");
+    w.allowances.charge("dm4", 11_000);
+    w.edits.receive(spent.t.s, spent.msg, 100);
+    assert.deepEqual(
+      [elsewhere, stale, spent].map(({ t }) => of(t.s, "refused").map((m) => m.why)),
+      [[], ["stale"], ["busy"]],
+      "a page the socket does not hold, another history, an allowance spent",
+    );
+    assert.deepEqual(of(a.s, "refused"), [], "dm's join kept");
+    assert.equal(w.joins.total, 4 * EDIT_SLICE_MAX);
+    const admitted = await first("dm5");
+    w.edits.receive(admitted.t.s, admitted.msg, 100);
+    assert.deepEqual(of(a.s, "refused").map((m) => m.why), ["busy"], "an admitted first piece makes it give way");
+    await w.rooms.stop();
+  });
 });
 
 describe("an edit in pieces on its account's time (OPUS-5)", () => {
@@ -753,8 +784,10 @@ describe("an edit in pieces on its account's time (OPUS-5)", () => {
     const a = await w.opened("dm");
     w.allowances.charge("dm", 11_000);
     const slices = slicesOf(letter(a, PASTE));
+    // The wait as the piece arrives, asked before any of its work, as a whole edit's is before its task.
+    const retry = w.allowances.retry("dm");
     w.edits.receive(a.s, piece(a, slices, 0), 100);
-    assert.deepEqual(of(a.s, "refused").map((m) => [m.n, m.why, m.retry]), [[a.n, "busy", w.allowances.retry("dm")]]);
+    assert.deepEqual(of(a.s, "refused").map((m) => [m.n, m.why, m.retry]), [[a.n, "busy", retry]]);
     assert.equal(w.joins.total, 0, "nothing kept");
     w.edits.receive(a.s, piece(a, slices, 1), 100);
     assert.equal(of(a.s, "refused").length, 1, "its later piece dropped, unanswered");

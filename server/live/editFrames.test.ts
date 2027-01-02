@@ -90,7 +90,7 @@ describe("the joins", () => {
     assert.ok(!reads.some((r) => "joined" in r));
   });
 
-  test("a first piece past the bytes answers busy at once, and a join its subscription refused drops its later pieces", () => {
+  test("a first piece past the bytes answers busy at once, and one its subscription refuses takes nothing, past the bytes or not, and drops its later pieces (FABLE-16)", () => {
     const e = edit(2, 2 * EDIT_SLICE_MAX);
     const pieces = piecesOf(e);
     const none = new EditJoin("a", new JoinBytes({ account: 10 }));
@@ -98,15 +98,14 @@ describe("the joins", () => {
       pieces.map((p) => Object.keys(none.piece(p))[0]),
       ["busy", "dropped", "dropped"],
     );
-    const bytes = new JoinBytes();
-    const join = new EditJoin("a", bytes);
-    assert.ok("first" in join.piece(pieces[0]!));
-    join.refuse();
-    assert.equal(bytes.total, 0);
+    // Bytes too few for the first piece: it is refused before they are asked.
+    const bytes = new JoinBytes({ account: 10 });
+    const join = new EditJoin("a", bytes, { admits: () => false });
     assert.deepEqual(
-      pieces.slice(1).map((p) => Object.keys(join.piece(p))[0]),
-      ["dropped", "dropped"],
+      pieces.map((p) => Object.keys(join.piece(p))[0]),
+      ["refused", "dropped", "dropped"],
     );
+    assert.equal(bytes.total, 0, "nothing taken");
   });
 
   test("pieces out of order, interleaved on one socket, or joined to something unlike their first piece close the socket", () => {
