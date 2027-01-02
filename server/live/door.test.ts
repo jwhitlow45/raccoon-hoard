@@ -1025,6 +1025,23 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     await t.rooms.stop();
   });
 
+  test("keeps in the relay's record the documents the edit changed alone, so a secret action from a document its part changed nothing in does not wait for that relay (OPUS-17)", async () => {
+    const t = await opened([], false, { b: page(p(words("Vault")), p(words("Key"))) });
+    t.door.meet(CAMPAIGN, PAGE, 3, 0);
+    // A letter in the body beside a part of the secret that holds nothing, whose relay reaches subscription 3.
+    const typed = await taken(t, edit({ sub: 2, from: 2, parts: [bodyPart(updateOf(t.room.body.ydoc, typing(0, "a"), 86)), { doc: B, history: "h-b", update: new Uint8Array([0, 0]) }] }), [[1, 1], [2, 1], [3, 1]]);
+    assert.ok(typed.taken.ok);
+    assert.deepEqual(typed.finished.ok && typed.finished.changed, ["body"]);
+    // Subscription 3, which has not seen that relay, moves the secret's last block into a new one: an action taking from the secret alone.
+    const fresh = "00000000-0000-4000-8000-0000000000ff";
+    const moved = edit({ sub: 3, from: 3, seen: 0, last: 1, order: [B, fresh], parts: [{ doc: B, history: "h-b", update: written(t.room.secrets.get(B)!.ydoc, page(p(words("Vault")))) }], add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, state: stateOf("Key") }] });
+    const { ticket, finished } = await through(t, moved, { plans: new Map(), readers: new Map([[B, "dm"], [fresh, "dm"]]) });
+    assert.ok(finished.ok, JSON.stringify(finished));
+    assert.deepEqual(finished.action, { takes: [B], deletes: [] });
+    t.door.drop(ticket);
+    await t.rooms.stop();
+  });
+
   test("sets no mark for an edit whose tab's drawing deleted a node the schema refuses, on the page with a list (LIVE-SONNET-1, EDIT-OPUS-59)", async () => {
     // A first item the list keeps, so the edit changes no top-level block and the room takes it with no store first.
     const start = page(p(words("head")), ul(li(p(words("zero"))), li(p(words("one")), p(words("two words")))));

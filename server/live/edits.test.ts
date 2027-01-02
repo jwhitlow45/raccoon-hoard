@@ -80,7 +80,7 @@ const WRITES: LiveAccess = { edit: true, why: null, rev: 1, histories: { body: n
 const SECRET = "00000000-0000-4000-8000-0000000000c5";
 
 /** Everything an edit meets, the planner `plan` gives, with every account a writer of the page, which holds `SECRET` after its line where `secret`. */
-async function wired(plan: (ask: PlanAsk) => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00" }), opts: { secret?: boolean; blind?: string; reloads?: Array<"busy" | "gone" | "rebuild">; joins?: { server: number }; body?: BodyJson; reads?: Array<{ rev?: number; edit?: boolean } | null>; loadRevs?: number[]; leftMs?: number } = {}) {
+async function wired(plan: (ask: PlanAsk) => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00" }), opts: { secret?: boolean; blind?: string; reloads?: Array<"busy" | "gone" | "rebuild">; joins?: { server: number }; body?: BodyJson; reads?: Array<Partial<Pick<LiveAccess, "rev" | "edit" | "why">> | null>; loadRevs?: number[]; leftMs?: number } = {}) {
   const executors = new Executors();
   const log = { warn: () => undefined, error: () => undefined, info: () => undefined };
   let pages: LivePages | null = null;
@@ -334,6 +334,35 @@ describe("the documents an edit's relay names (SOCKET-ASTRA-01, OPUS-2, FABLE-2)
     assert.equal((of(b.s, "update")[0] as { no: number }).no, 1, "the body's reader's next relay is its first");
     await w.rooms.stop();
   });
+
+  test("a part that deletes again what another deleted, beside a letter in a secret, sets the body's mark with a number for every writer, one that reads the body alone among them (OPUS-17)", async () => {
+    const w = await wired(undefined, { secret: true, blind: "dm3" });
+    const [a, b, c] = [await w.opened("dm"), await w.opened("dm2"), await w.opened("dm3")];
+    const cut = (t: typeof a) => {
+      const sv = Y.encodeStateVector(t.tab);
+      ((t.tab.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).delete(0, 1);
+      return Buffer.from(Y.encodeStateAsUpdate(t.tab, sv)).toString("base64");
+    };
+    w.edits.receive(a.s, { t: "edit", page: PAGE, n: ++a.n, m: a.m, seen: 0, parts: [{ doc: "body", history: a.history, update: cut(a) }] }, 100);
+    await until(() => of(a.s, "accepted").length === 1 && of(c.s, "update").length === 1);
+    // The second writer's tab has not taken that cut: it deletes the same letter again, beside a letter in the secret.
+    const opened = of(b.s, "opened")[0] as { secrets: Array<{ history: string; state: string }> };
+    const secret = new Y.Doc({ gc: true });
+    secret.clientID = 202;
+    Y.applyUpdate(secret, Buffer.from(opened.secrets[0]!.state, "base64"));
+    const sv = Y.encodeStateVector(secret);
+    ((secret.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "x");
+    const letterInSecret = Buffer.from(Y.encodeStateAsUpdate(secret, sv)).toString("base64");
+    w.edits.receive(b.s, { t: "edit", page: PAGE, n: ++b.n, m: b.m, seen: 0, parts: [{ doc: "body", history: b.history, update: cut(b) }, { doc: SECRET, history: opened.secrets[0]!.history, update: letterInSecret }] }, 100);
+    await until(() => of(b.s, "accepted").length === 1);
+    assert.equal(of(c.s, "update").length, 1, "the body's reader alone heard the first cut alone");
+    const mark = w.door.markOf(CAMPAIGN, PAGE, "body");
+    assert.ok(mark !== null, "the body's mark is set");
+    const key = (t: typeof a) => t.s.pages.get(PAGE)!.edits.key;
+    assert.deepEqual(new Set(mark.relay.keys()), new Set([a, b, c].map(key)), "a number for every writer");
+    assert.equal(mark.relay.get(key(c)), 1, "the reader of the body alone at its last relay");
+    await w.rooms.stop();
+  });
 });
 
 describe("an edit to a page whose room went (section 5.8, OPUS-1)", () => {
@@ -500,6 +529,32 @@ describe("a room's editors, counted once what a load lost has ended (OPUS-16, FA
     assert.deepEqual(of(a.s, "closed").map((m) => m.why), ["gone"]);
     assert.notEqual(w.rooms.get(CAMPAIGN, PAGE), null, "loaded");
     await until(() => w.rooms.get(CAMPAIGN, PAGE) === null);
+    await w.rooms.stop();
+  });
+});
+
+describe("an edit whose load reads that its viewer no longer writes the page (section 5.8, OPUS-17)", () => {
+  test("answers read_only at its turn, where the load found nothing to build", async () => {
+    const w = await wired(undefined, { reads: [{ rev: 1 }, { edit: false, why: "role" }] });
+    const a = await w.opened("dm");
+    w.rooms.unload(CAMPAIGN, PAGE, "idle");
+    w.edits.receive(a.s, letter(a), 100);
+    await until(() => of(a.s, "refused").length === 1);
+    assert.deepEqual(of(a.s, "refused").map((m) => m.why), ["read_only"]);
+    assert.deepEqual(of(a.s, "accepted"), []);
+    assert.equal(w.rooms.get(CAMPAIGN, PAGE), null, "no room loaded for a reader");
+    await w.rooms.stop();
+  });
+
+  test("answers read_only at its turn where the load built the body anew and its access, read again for that, turned the subscription to read mode, nothing taken", async () => {
+    const w = await wired(undefined, { reloads: ["rebuild"], reads: [{ rev: 1 }, { rev: 1 }, { edit: false, why: "role" }] });
+    const a = await w.opened("dm");
+    w.rooms.unload(CAMPAIGN, PAGE, "idle");
+    w.edits.receive(a.s, letter(a), 100);
+    await until(() => of(a.s, "refused").length === 1);
+    assert.deepEqual(of(a.s, "mode").map((m) => m.mode), ["read"]);
+    assert.deepEqual(of(a.s, "refused").map((m) => m.why), ["read_only"]);
+    assert.doesNotMatch(w.rooms.get(CAMPAIGN, PAGE)!.body.ydoc.getXmlFragment(BODY_FRAGMENT).toJSON(), /AHarbor/);
     await w.rooms.stop();
   });
 });

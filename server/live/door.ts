@@ -490,7 +490,7 @@ export class EditDoor {
    * taken, so it is logged, the room drops as after a throw of `storeFirst()`'s take, its holders told the same way,
    * and the edit answers that the room went. The ticket goes whichever way.
    */
-  async take(ticket: number, numbers: ReadonlyArray<readonly [sub: number, n: number]>, writers: ReadonlyArray<readonly [sub: number, n: number]> = numbers): Promise<Taken> {
+  async take(ticket: number, numbers: ReadonlyArray<readonly [sub: number, n: number]>, writers: ReadonlyArray<readonly [sub: number, n: number]>): Promise<Taken> {
     const t = this.#tickets.get(ticket);
     if (t === undefined || t.passed === null) throw new Error("an edit taken before its finish");
     if (t.passed.first) {
