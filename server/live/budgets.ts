@@ -37,6 +37,12 @@ export class TokenBucket {
     this.#tokens -= n;
     return true;
   }
+
+  /** The milliseconds from `now` until the bucket holds `n` tokens, 0 where it does. */
+  until(now: number, n: number): number {
+    const tokens = now > this.#last ? Math.min(this.burst, this.#tokens + ((now - this.#last) / 1000) * this.perSec) : this.#tokens;
+    return tokens >= n ? 0 : ((n - tokens) / this.perSec) * 1000;
+  }
 }
 
 /**
@@ -100,6 +106,11 @@ export class RateGate {
     if (this.#count > this.#abuseAt && this.#sustained.over(now)) return "abuse";
     return this.#bucket.take(now, n) ? "ok" : "drop";
   }
+
+  /** The milliseconds from `now` until the bucket holds `n`. */
+  until(now: number, n: number): number {
+    return this.#bucket.until(now, n);
+  }
 }
 
 /**
@@ -119,6 +130,11 @@ export class EditGate {
   /** Counts an edit's bytes. */
   bytes(now: number, bytes: number): Verdict {
     return this.#bytes.accept(now, bytes);
+  }
+
+  /** The milliseconds from `now` until the byte rate holds an edit of `bytes`, which is never past its burst. */
+  bytesUntil(now: number, bytes: number): number {
+    return this.#bytes.until(now, bytes);
   }
 
   /** Counts an edit. */

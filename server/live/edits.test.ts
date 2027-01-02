@@ -5,7 +5,7 @@ import fc from "fast-check";
 import type { WebSocket } from "ws";
 import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
-import { BUSY_RETRY_S, CLOSE } from "#shared/live/limits.ts";
+import { BUSY_RETRY_S, CLOSE, EDIT_BYTES_RATE } from "#shared/live/limits.ts";
 import type { EditMessage } from "#shared/live/messages.ts";
 import type { LiveAccess } from "../pages/project.ts";
 import { PoolBusy } from "../db.ts";
@@ -630,5 +630,67 @@ describe("an edit told to wait, and the edits around it (OPUS-3, FABLE-3, OPUS-1
       }),
       { numRuns: 40, seed: 256 },
     );
+  });
+});
+
+describe("an edit's bytes and its count against the edit rates (SOCKET-ASTRA-02, OPUS-13)", () => {
+  test("an edit past the byte rate answers busy with the seconds until the bucket holds it", async () => {
+    const w = await wired();
+    const a = await w.opened("dm");
+    // One at a time, since an account's waiting input holds 2 MiB: the burst of 8 MiB, spent.
+    for (let i = 1; i <= 8; i++) {
+      w.edits.receive(a.s, letter(a), EDIT_BYTES_RATE.perSec);
+      await until(() => of(a.s, "accepted").length === i);
+    }
+    w.edits.receive(a.s, letter(a), 1.9 * EDIT_BYTES_RATE.perSec);
+    await until(() => of(a.s, "refused").length === 1);
+    assert.deepEqual(of(a.s, "refused").map((m) => [m.n, m.why, m.retry]), [[9, "busy", 2]]);
+    await w.rooms.stop();
+  });
+
+  test("large edits under a number a busy raised past still count toward abuse, and their socket is cut 4008", async () => {
+    const w = await wired();
+    const a = await w.opened("dm");
+    w.allowances.charge("dm", 20_000);
+    w.edits.receive(a.s, letter(a), 100);
+    w.allowances.charge("dm", -30_000);
+    assert.equal((of(a.s, "refused")[0] as Answer).why, "busy");
+    // Four edits of 1 MiB a second under the old number, each answered busy with nothing queued: four times the byte rate.
+    for (let ms = 0; ms < 12_000 && a.s.closes.length === 0; ms += 250) {
+      w.clock.now = ms;
+      w.edits.receive(a.s, letter(a), EDIT_BYTES_RATE.perSec);
+    }
+    assert.deepEqual(a.s.closes, [{ code: CLOSE.abuse, reason: "abuse" }]);
+    assert.ok(w.clock.now >= 10_000, `cut at ${w.clock.now} ms, after 10 seconds past the rate`);
+    await w.rooms.stop();
+  });
+
+  test("200 edits typed through a stall with little allowance left, each costing 25 ms: every one goes in and the socket is not cut, since only an admitted edit counts toward the edit rate", async () => {
+    let noConnection = 1;
+    const w = await wired(async () => {
+      if (noConnection-- > 0) throw new PoolBusy("in_use", false, new Error("no connection"));
+      return { plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 25 };
+    });
+    const a = await w.opened("dm");
+    const tab = new WaitingTab(a, (edit) => w.edits.receive(a.s, edit, 200));
+    const release = await held(w);
+    for (let i = 0; i < 200; i++) {
+      tab.type(appended(a.tab, "x"));
+      w.clock.now += 100;
+    }
+    w.allowances.charge("dm", w.allowances.left("dm") - 200);
+    release();
+    let read = 0;
+    const began = w.clock.now;
+    while (!tab.drained && w.clock.now - began < 120_000 && a.s.closes.length === 0) {
+      await settle();
+      for (; read < a.s.ws.sent.length; read++) tab.answer(a.s.ws.sent[read] as Answer, w.clock.now);
+      w.clock.now += 100;
+      tab.tick(w.clock.now);
+    }
+    assert.deepEqual(a.s.closes, []);
+    assert.ok(tab.drained, `${tab.works.filter((x) => x.accepted).length} of 200 taken after 2 minutes`);
+    assert.deepEqual([tab.givenUp, tab.overtook], [0, 0]);
+    await w.rooms.stop();
   });
 });

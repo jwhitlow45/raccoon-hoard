@@ -31,7 +31,7 @@ import { markOf, type Room, type Rooms } from "./rooms.ts";
  * `accepted`, and any `stored` of it after both.
  */
 
-/** The seconds an edit past the edit rates asks its tab to wait. */
+/** The seconds an edit past the edit rate's count asks its tab to wait. An edit past the byte rate waits until it fits. */
 export const EDIT_RATE_RETRY_S = 1;
 
 /** An edit's changed parts, the page's handles and the link targets it names, which its corrections read under its sender's scope. */
@@ -197,23 +197,50 @@ export class LiveEdits {
     const mine = this.#of(s);
     const entry: Waiting = { msg, release: release ?? (() => undefined) };
     mine.waiting.push(entry);
+    // Every edit's bytes count against both byte rates before its subscription is asked, so edits under an older number,
+    // which only answer `busy`, still count toward abuse (SOCKET-ASTRA-02). Its count waits for its subscription: a
+    // tab sends again, about once a second, every edit a `busy` voided, and counting those would cut an honest tab
+    // that typed through a stall, while each costs a frame, which the frame rate counts (OPUS-13).
+    const sized = this.#sized(s, mine, bytes);
+    if (sized === "abuse") {
+      this.#d.abuse(s);
+      this.#off(mine, entry);
+      return;
+    }
     const sub = this.#admitted(s, msg.page, msg.n, msg.m, "arrival");
-    if (sub === null || !this.#queued(s, mine, sub, entry, bytes, waiting)) this.#off(mine, entry);
+    if (sub === null || !this.#queued(s, mine, sub, entry, sized, waiting)) this.#off(mine, entry);
+  }
+
+  /** The account's edit rates, made at its first edit. */
+  #accountGate(account: string, now: number): EditGate {
+    let gate = this.#accounts.get(account);
+    if (gate === undefined) this.#accounts.set(account, (gate = new EditGate(now)));
+    return gate;
+  }
+
+  /** An edit's bytes against the socket's and the account's byte rates: `ok`, `abuse`, or the whole seconds until both hold it. */
+  #sized(s: PageSocket, mine: SocketEdits, bytes: number): "ok" | "abuse" | { retry: number } {
+    const now = this.#d.now();
+    const account = this.#accountGate(s.account, now);
+    const verdict = worst(mine.gate.bytes(now, bytes), account.bytes(now, bytes));
+    if (verdict !== "drop") return verdict;
+    return { retry: Math.max(1, Math.ceil(Math.max(mine.gate.bytesUntil(now, bytes), account.bytesUntil(now, bytes)) / 1000)) };
   }
 
   /** Whether the edit's task was queued, past the edit rates and the allowance, else what its answer was. */
-  #queued(s: PageSocket, mine: SocketEdits, sub: Subscription, entry: Waiting, bytes: number, waiting: number): boolean {
+  #queued(s: PageSocket, mine: SocketEdits, sub: Subscription, entry: Waiting, sized: "ok" | { retry: number }, waiting: number): boolean {
     const { msg } = entry;
+    if (sized !== "ok") {
+      this.#busy(s, sub, msg.n, sized.retry, "arrival");
+      return false;
+    }
     const now = this.#d.now();
-    let account = this.#accounts.get(s.account);
-    if (account === undefined) this.#accounts.set(s.account, (account = new EditGate(now)));
-    const bySocket = worst(mine.gate.edit(now), mine.gate.bytes(now, bytes));
-    const byAccount = worst(account.edit(now), account.bytes(now, bytes));
-    if (bySocket === "abuse" || byAccount === "abuse") {
+    const counted = worst(mine.gate.edit(now), this.#accountGate(s.account, now).edit(now));
+    if (counted === "abuse") {
       this.#d.abuse(s);
       return false;
     }
-    if (bySocket === "drop" || byAccount === "drop") {
+    if (counted === "drop") {
       this.#busy(s, sub, msg.n, EDIT_RATE_RETRY_S, "arrival");
       return false;
     }
