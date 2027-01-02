@@ -141,10 +141,15 @@ export type Finished =
       roomWrote: boolean;
       nothing: boolean;
     }
-  | { ok: false; refused: Refusal }
+  /**
+   * A refusal. `rebuild` names a room's document past its conflict bound or its clock, which only a renewal's scratch
+   * meets here, for the room to build again from its JSON (D-261225-34). It is the wiring's alone and never goes out on
+   * the socket: the sender may not read that secret, and hears the waiting `stale` beside it.
+   */
+  | { ok: false; refused: Refusal; rebuild?: string }
   | { ok: false; gone: true };
 
-/** What `take()` answers: what each document emitted, in order, for the relay, and each secret moved, or a refusal, or the room gone. */
+/** What `take()` answers: what each document emitted, in order, for the relay, and each secret moved, or a refusal, or the room gone, dropped where its own apply threw part way. */
 export type Taken =
   | { ok: true; emitted: Array<{ doc: string; updates: Uint8Array[] }>; moved: Array<{ id: string; anchor: Uint8Array }> }
   | { ok: false; refused: Refusal }
@@ -289,14 +294,25 @@ export class EditDoor {
     const made = stepped(ticket, () => {
       this.#documents(room, once);
       this.#made(ticket);
+      return this.#checked(ticket);
     });
     if ("ending" in made) {
       destroy(ticket);
       return { ok: false, ...made.ending };
     }
-    ticket.saw = sawOf(room);
+    return { ok: true, ticket: this.#hold(ticket), ...made.value, removed };
+  }
+
+  /** Keeps a ticket whose check ended with nothing left that can throw, so none stays held that its caller never heard of. */
+  #hold(ticket: Ticket): number {
     const id = ++this.#next;
     this.#tickets.set(id, ticket);
+    return id;
+  }
+
+  /** What `check()` answers of an edit whose documents it made, and the room as it saw it. */
+  #checked(ticket: Ticket): Pick<Extract<Checked, { ok: true }>, "changed" | "order" | "unchanged" | "nothing"> {
+    const { room, edit } = ticket;
     const order = ["body", ...ticket.placement!.order.map((s) => s.id)];
     const changed = order.flatMap((doc) => {
       const d = ticket.docs.get(doc);
@@ -309,7 +325,8 @@ export class EditDoor {
     }
     // Only `check()` reads the links, which the corrections may change: `finish()` asks again without them.
     const nothing = changesNothing(ticket, changedDocs(ticket)) && Object.entries(edit.links).every(([handle, target]) => room.handles.get(handle)?.target === target);
-    return { ok: true, ticket: id, changed, order, unchanged, nothing, removed };
+    ticket.saw = sawOf(room);
+    return { changed, order, unchanged, nothing };
   }
 
   /**
@@ -347,7 +364,7 @@ export class EditDoor {
     try {
       asSeen(t);
       const made = stepped(t, () => this.#finished(t, input));
-      answer = "ending" in made ? { ok: false, refused: refusalIn(made.ending) } : made.value;
+      answer = "ending" in made ? { ok: false, refused: refusalIn(made.ending), ...("rebuild" in made.ending ? { rebuild: made.ending.rebuild } : {}) } : made.value;
     } catch (err) {
       this.drop(ticket);
       throw err;
@@ -453,18 +470,33 @@ export class EditDoor {
    * order `check()` read, the relay's record kept with `numbers`, each writer subscription's number for it, and each document's mark set or
    * moved as `markAfter()` read it (D-261225-33). An edit that changes nothing only marks, as of `numbers`, each
    * subscription's last number then. Answers what each document emitted, which the relay sends, so nothing is read from
-   * a document between the take and the relay. The ticket goes either way.
+   * a document between the take and the relay. A throw once the room's own apply began leaves the room half taken, so
+   * it is logged, the room drops as after a throw of `storeFirst()`'s take, its holders told the same way, and the edit
+   * answers that the room went. The ticket goes whichever way.
    */
   async take(ticket: number, numbers: ReadonlyArray<readonly [sub: number, n: number]>): Promise<Taken> {
     const t = this.#tickets.get(ticket);
     if (t === undefined || t.passed === null) throw new Error("an edit taken before its finish");
-    if (t.passed.first) throw new Error("an edit the room stores first is taken through its store");
+    if (t.passed.first) {
+      this.drop(ticket);
+      throw new Error("an edit the room stores first is taken through its store");
+    }
     this.#tickets.delete(ticket);
     try {
       if (this.#d.rooms.get(t.room.campaign, t.room.page) !== t.room) return { ok: false, gone: true };
       asSeen(t);
-      const made = stepped(t, () => this.#taken(t, numbers));
-      return "ending" in made ? { ok: false, refused: refusalIn(made.ending) } : made.value;
+      const collected = stepped(t, () => {
+        if (!t.passed!.nothing) for (const d of t.docs.values()) collect(d.scratch, t.clock);
+      });
+      if ("ending" in collected) return { ok: false, refused: refusalIn(collected.ending) };
+      try {
+        return this.#taken(t, numbers);
+      } catch (err) {
+        // The room's documents may hold part of the edit, which no later edit may build on and no store may write.
+        this.#d.log.error({ err, campaignId: t.room.campaign, pageId: t.room.page }, "edit half taken");
+        await this.#d.rooms.halfTaken(t.room, [...t.docs.keys(), ...t.placement!.moved]);
+        return { ok: false, gone: true };
+      }
     } finally {
       destroy(t);
     }
@@ -501,8 +533,9 @@ export class EditDoor {
     return room === null ? null : (this.#guards.get(room)?.marks.get(doc) ?? null);
   }
 
+  /** The room's own apply of an edit whose scratches are collected, off every clock, with its moves, the relay's record and the marks. */
   #taken(t: Ticket, numbers: ReadonlyArray<readonly [number, number]>): Taken {
-    const { room, edit, clock } = t;
+    const { room, edit } = t;
     const guard = this.#guardOf(room);
     const passed = t.passed!;
     const marking = [...passed.marks].filter(([, reading]) => markAfter(reading) !== null).map(([doc]) => doc);
@@ -516,7 +549,6 @@ export class EditDoor {
       mark();
       return { ok: true, emitted: [], moved: [] };
     }
-    for (const d of t.docs.values()) collect(d.scratch, clock);
     const parts = [...t.docs.values()].map((d) => ({ doc: d.doc, room: d.held!.ydoc, scratch: d.scratch, update: d.update }));
     const emitted = takeEdit(parts);
     // Each document now holds what its scratch held, so the JSON and facts the bounds read are its own, under its
@@ -606,18 +638,14 @@ export class EditDoor {
       // Whether it gains, read before the corrections: a label the room sets writes structs into a part whose edit only
       // deleted, and the secret action's test would read it as the part gaining the blocks another part lost.
       t.docs.set(p.doc, { doc: p.doc, held, update: p.update, scratch: made.scratch, json: null, deletes, own: own === undefined ? deletes : Y.decodeSnapshot(own).ds, copy: read, part: true, gains: gainsOver(held.ydoc, made.scratch.ydoc) });
-      // The preflight's bound: each incoming struct splits at most three, and each range two (Appendix L step 2).
-      const bound = heldStructs(held.ydoc) + 3 * counted.structs + 2 * counted.ranges;
-      if (heldStructs(made.scratch.ydoc) > bound) {
-        this.#d.log.error({ campaignId: room.campaign, pageId: room.page, doc: p.doc === "body" ? "body" : "secret" }, "scratch past the preflight's bound");
-        refuse({ why: "invalid" });
-      }
+      this.#withinPreflight(room, p.doc, made.scratch, heldStructs(held.ydoc), counted);
     }
     if (edit.delete.some((id) => deletedAlready(room, edit, id)) && partsOf(t).some((d) => d.gains)) refuse({ why: "stale" });
     for (const a of edit.add) {
       const made = makeScratch(null, a.state, room.client, { clock });
       if (!made.ok) refuse(made.why === "invalid" ? { why: "invalid" } : { why: "stale", waiting: true });
       t.docs.set(a.id, { doc: a.id, held: null, update: a.state, scratch: made.scratch, json: null, deletes: none, own: none, copy: null, part: false, gains: true });
+      this.#withinPreflight(room, a.id, made.scratch, 0, counts.get(a.id)!);
     }
     for (const d of t.docs.values()) if (!walkPasses(d.scratch.ydoc, clock)) refuse({ why: "invalid" });
     const body = t.docs.get("body")?.scratch.ydoc ?? room.body.ydoc;
@@ -645,6 +673,13 @@ export class EditDoor {
       if (weighed !== null) refuse(refusalOf(weighed));
       d.json = converted.json;
     }
+  }
+
+  /** The preflight's bound on a scratch of a document of `held` structs: each incoming struct splits at most three, and each range two (Appendix L step 2). Past it the preflight is wrong, so the edit is `invalid` and logged. */
+  #withinPreflight(room: Room, doc: string, scratch: Scratch, held: number, counted: { structs: number; ranges: number }): void {
+    if (heldStructs(scratch.ydoc) <= held + 3 * counted.structs + 2 * counted.ranges) return;
+    this.#d.log.error({ campaignId: room.campaign, pageId: room.page, doc: doc === "body" ? "body" : "secret" }, "scratch past the preflight's bound");
+    refuse({ why: "invalid" });
   }
 }
 
@@ -678,7 +713,7 @@ function corrections(t: Ticket, input: FinishIn): { removed: { handles: string[]
       if (held === undefined) continue;
       const update = Uint8Array.of(0, 0);
       const made = makeScratch(Y.encodeStateAsUpdate(held.ydoc), update, room.client, { clock, built: held.built === true && countFor(held)?.changes === 0 });
-      if (!made.ok) refuse({ why: "stale", waiting: true });
+      if (!made.ok) throw new Ended(made.why === "rebuild" ? { rebuild: doc } : { refused: { why: "stale", waiting: true } });
       const none = Y.createDeleteSet();
       t.docs.set(doc, (d = { doc, held, update, scratch: made.scratch, json: null, deletes: none, own: none, copy: null, part: false, gains: false }));
       const converted = convertPart(made.scratch, clock);

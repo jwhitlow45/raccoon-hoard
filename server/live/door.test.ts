@@ -34,9 +34,11 @@ const doc = (...texts: string[]): BodyJson => ({ type: "doc", content: texts.map
 /**
  * A room of body "Ferry" and secret B holding "Vault", or the documents `docs` gives, with `deleted` among the page's
  * deleted secrets, its store refused for room where `refused`, a DM page where no `owner` is given. `stand` gives other secrets beside B or in its place,
- * each ID with its gap, those at one gap in the order given.
+ * each ID with its gap, those at one gap in the order given. `told` is what each drop of the room told its holders they
+ * lost, and `errors` the door's error lines.
  */
 async function opened(deleted: readonly string[] = [], refused = false, docs: { body?: BodyJson; b?: BodyJson; clockMs?: number; owner?: string; stand?: ReadonlyArray<readonly [id: string, at: number]> } = {}) {
+  const told: string[][] = [];
   const rooms = new Rooms({
     load: async (_c, _a, page): Promise<Loaded> => {
       const body = buildDocument(docs.body ?? doc("Ferry"), 2 ** 28 + 1);
@@ -50,6 +52,10 @@ async function opened(deleted: readonly string[] = [], refused = false, docs: { 
     },
     executors: new Executors(),
     log: { warn: () => undefined, error: () => undefined },
+    told: {
+      ...{ stored: () => undefined, unstored: () => undefined, lost: () => 0, compacted: () => undefined, loaded: () => undefined },
+      changed: async (_room, lost) => void told.push([...lost].sort()),
+    },
     ...(refused ? { store: async () => ({ refused: "page_space" as const }) } : {}),
     quietMs: 1,
     firstMs: 1,
@@ -58,7 +64,7 @@ async function opened(deleted: readonly string[] = [], refused = false, docs: { 
   assert.ok("room" in loaded);
   const errors: string[] = [];
   const door = new EditDoor({ rooms, log: { error: (_f, msg) => errors.push(msg) }, ...(docs.clockMs === undefined ? {} : { clockMs: docs.clockMs }) });
-  return { rooms, room: loaded.room, door, errors };
+  return { rooms, room: loaded.room, door, errors, told };
 }
 
 /** The room takes a change of the body at once, and waits for its store, refused for room. */
@@ -415,6 +421,39 @@ describe("the door's scratches, walk, anchors and count (Appendix L steps 2 to 5
     await t.rooms.stop();
   });
 
+  test("keeps no ticket where the check throws for a fault of the room's own, as a secret the edit leaves that does not convert", async () => {
+    const t = await opened();
+    t.room.secrets.get(B)!.ydoc.getXmlFragment(BODY_FRAGMENT).insert(0, [new Y.XmlText("no block")]);
+    await assert.rejects(t.door.check(CAMPAIGN, PAGE, edit({ parts: [bodyPart(updateOf(t.room.body.ydoc, typing(0, "a")))] })), /did not convert/);
+    assert.equal(t.door.held, 0);
+    await t.rooms.stop();
+  });
+
+  test("answers invalid, logged, for a part's or an added secret's scratch of more structs than the preflight's count allows", async () => {
+    const t = await opened();
+    const fresh = "00000000-0000-4000-8000-0000000000ff";
+    const add = { id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [B, fresh], state: stateOf("New") };
+    // No update the preflight counts brings more, so the test plays a reader that is wrong: blocks no count saw come in
+    // beside the first words an edit's own apply integrates.
+    const integrate = Y.ContentString.prototype.integrate;
+    for (const [what, sent, words] of [
+      ["a part", edit({ parts: [bodyPart(updateOf(t.room.body.ydoc, typing(0, "xyz")))] }), "xyz"],
+      ["an added secret", edit({ add: [add] }), "New"],
+    ] as const) {
+      Y.ContentString.prototype.integrate = function (this: Y.ContentString, transaction: Y.Transaction, item: Y.Item): void {
+        integrate.call(this, transaction, item);
+        if (this.str === words) transaction.doc.getXmlFragment(BODY_FRAGMENT).insert(0, Array.from({ length: 40 }, () => new Y.XmlElement("paragraph")));
+      };
+      try {
+        assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, sent), { ok: false, refused: { why: "invalid" } }, what);
+      } finally {
+        Y.ContentString.prototype.integrate = integrate;
+      }
+      assert.deepEqual(t.errors.splice(0), ["scratch past the preflight's bound"], what);
+    }
+    await t.rooms.stop();
+  });
+
   test("keeps the scratches under a ticket, with the JSON of each part the edit changes in page order and the handle kinds of the rest, until it is dropped", async () => {
     const t = await opened();
     const fresh = "00000000-0000-4000-8000-0000000000ff";
@@ -566,6 +605,26 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
       assert.equal(finished.roomWrote, true, "the room wrote into the scratches, so the relay is news to its sender too");
       t.door.drop(ticket);
     }
+    await t.rooms.stop();
+  });
+
+  test("answers the waiting stale for a renewal in a document whose state passes its clock, and names the document to build again for the wiring alone", async () => {
+    const H1 = "00000000-0000-4000-8000-0000000000c1";
+    const t = await opened([], false, { b: page(p(words("Vault of "), mention(H1, "Keep"))) });
+    const secret = t.room.secrets.get(B)!.ydoc;
+    grow(secret, 700);
+    const checked = await t.door.check(CAMPAIGN, PAGE, edit({ parts: [bodyPart(updateOf(t.room.body.ydoc, typing(0, "a")))], reads: new Set() }));
+    assert.ok(checked.ok, JSON.stringify(checked));
+    // 10 ms at each reading, so a state of 700 structs passes a clock of 5 seconds and the edit's own few looks do not.
+    let now = 0;
+    useReadings({ cpu: () => (now += 10), wall: () => (now += 10) });
+    try {
+      const renewal = { plans: new Map([[B, { labels: new Map([[H1, "Keep"]]), renew: new Map([[H1, "00000000-0000-4000-8000-0000000000c2"]]) }]]), readers: new Map() };
+      assert.deepEqual(await t.door.finish(checked.ticket, renewal), { ok: false, refused: { why: "stale", waiting: true }, rebuild: B });
+    } finally {
+      useReadings(null);
+    }
+    assert.equal(t.door.held, 0);
     await t.rooms.stop();
   });
 
@@ -1013,7 +1072,26 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     const add = await through(t, edit({ add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [B, fresh], state: stateOf("New") }] }));
     await assert.rejects(t.door.take(add.ticket, []), /stores first/);
     t.door.drop(checked.ticket);
-    t.door.drop(add.ticket);
+    assert.equal(t.door.held, 0, "the edit stored first went with its throw");
+    await t.rooms.stop();
+  });
+
+  test("drops the room where its own apply throws part way, tells its holders, logs the throw and answers that the room went", async () => {
+    const t = await opened([], false, { stand: [[B, 1], [A, 1]] });
+    t.rooms.accepted(t.room, { account: "a1", tab: "t1", n: 1, at: "2026-12-31 10:00:00+00", docs: new Map([[A, { urgent: false }]]) });
+    const secret = t.room.secrets.get(B)!.ydoc;
+    const parts = [bodyPart(updateOf(t.room.body.ydoc, typing(0, "a"))), { doc: B, history: "h-b", update: updateOf(secret, typing(0, "b")) }];
+    const { ticket, finished } = await through(t, edit({ parts }));
+    assert.ok(finished.ok && !finished.first);
+    // The body takes its part, and the secret's document throws as it takes its own.
+    secret.on("beforeTransaction", () => {
+      throw new Error("a fault of the apply");
+    });
+    assert.deepEqual(await t.door.take(ticket, [[1, 1]]), { ok: false, gone: true });
+    assert.equal(t.rooms.get(CAMPAIGN, PAGE), null);
+    assert.deepEqual(t.told, [[A, B, "body"]], "the edit's documents and the one no store took");
+    assert.deepEqual(t.errors, ["edit half taken"]);
+    assert.equal(t.door.held, 0);
     await t.rooms.stop();
   });
 
