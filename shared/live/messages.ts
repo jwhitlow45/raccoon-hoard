@@ -42,11 +42,11 @@ export const LiveDoc = z.union([z.literal("body"), LiveId]);
 export const DOCS_A_PAGE = SECRETS_MAX + 1;
 
 /**
- * The most `{`, `[` and `,` a joined edit holds, counted over its slices as they come, before `JSON.parse` builds
- * anything, since what a parse builds follows them and not the bytes: 8 MiB of nested arrays parse to 232 MiB of heap,
+ * The most `{`, `[` and `,` a frame or a joined edit holds, counted over the frame, and over a join's slices as they
+ * come, before `JSON.parse` builds anything, since what a parse builds follows them and not the bytes: 8 MiB of nested arrays parse to 232 MiB of heap,
  * against 16 MiB for an honest edit of that size (FABLE-1, OPUS-5). No string the schema takes holds one, each being an
- * ID, `body`, a type or base64, so an honest edit counts only its own structure, 2,230 with every list at its bound,
- * and 4,096 leaves room for lists to come.
+ * ID, `body`, a type or base64, so an honest message counts only its own structure: an edit 2,230 with every list at
+ * its bound, an `open` with `have` for every document of a page 308, and 4,096 leaves room for lists to come.
  */
 export const STRUCTURE_MAX = 4096;
 

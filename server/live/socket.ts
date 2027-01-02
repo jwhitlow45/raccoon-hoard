@@ -7,7 +7,7 @@ import type { ApiErrorCode } from "#shared/apiErrors.ts";
 import type { Role } from "#shared/campaigns.ts";
 import { sha256 } from "#core/server/tokens.ts";
 import { CLOSE, CLOSE_GRACE_MS, FRAME_RATE, HELLO_MS, LIVE_VERSION, MAX_FRAME_BYTES, MEMBER_COLORS, OTHER_RATE, RECEIVED_BYTES, SERVER_PING_MS, type SocketCap } from "#shared/live/limits.ts";
-import { ClientMessage } from "#shared/live/messages.ts";
+import { ClientMessage, STRUCTURE_MAX, structureOf } from "#shared/live/messages.ts";
 import { clientIp } from "../auth/clientIp.ts";
 import { ipKey } from "../auth/ipKey.ts";
 import { onSessionsEnded, type SessionStore } from "../auth/sessions.ts";
@@ -599,6 +599,9 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         if (verdict === "drop" || s.closing) return;
         if (isBinary) return violation("binary frame");
         const text = textOf(data);
+        // Counted before the parse builds anything, and for every frame, since a repeated key hides what its first copy
+        // held from the schema: `{"t":[[[...]]],"t":"ping"}` reads as a ping (FABLE-12).
+        if (structureOf(text) > STRUCTURE_MAX) return violation("frame past its structure");
         let json: unknown;
         try {
           json = JSON.parse(text);

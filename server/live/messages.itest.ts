@@ -133,6 +133,13 @@ describe("violations close 4003", () => {
     ["an open before hello", (s) => s.send({ t: "open", page: randomUUID(), o: 1 })],
     ["a message before hello", (s) => s.send({ t: "ping" })],
     [
+      "a frame whose repeated key hides its structure from the schema",
+      async (s, dm) => {
+        await s.hello(dm);
+        s.send(`{"t":${"[".repeat(5_000)}${"]".repeat(5_000)},"t":"ping"}`);
+      },
+    ],
+    [
       "a second hello",
       async (s, dm) => {
         await s.hello(dm);
