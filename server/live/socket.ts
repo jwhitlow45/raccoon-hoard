@@ -14,11 +14,12 @@ import { onSessionsEnded, type SessionStore } from "../auth/sessions.ts";
 import { isUuid, withScope } from "../campaigns/scope.ts";
 import type { Config } from "../config.ts";
 import type { PageDeps } from "../pages/pages.ts";
+import { contentTime } from "../pages/time.ts";
 import { Allowances, RateGate, ReceivedAcross, type Clock } from "./budgets.ts";
 import { ApplyClock, APPLY_CPU_MS } from "./conflicts.ts";
 import { planCorrections } from "./corrections.ts";
 import type { HttpConnections } from "./connections.ts";
-import { cut, deliver, LatestAnswer, ping, pong, SendBuffers, shut, type SendLimits } from "./deliver.ts";
+import { cut, deliver, LatestAnswer, ping, pong, SendBuffers, shut, type OverloadLog, type SendLimits } from "./deliver.ts";
 import { EditDoor } from "./door.ts";
 import { JoinBytes } from "./editFrames.ts";
 import { LiveEdits } from "./edits.ts";
@@ -346,8 +347,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
           const clock = new ApplyClock(APPLY_CPU_MS);
           const plans = await planCorrections(tx, ask.campaign, ask.page, ask.owner, ask.changed, ask.links, ask.handles, clock);
           if (plans === "invalid") return "invalid";
-          const { rows } = await tx.query<{ at: string }>("select clock_timestamp()::text as at");
-          return { plans, at: rows[0]!.at, ms: clock.used };
+          return { plans, at: await contentTime(tx), ms: clock.used };
         },
         { readsOnly: true },
       ),
@@ -356,11 +356,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     buffers,
     log: app.log,
     close: (s, code, reason) => shut(s, code, reason, graceMs),
-    abuse: (s, rate) => {
-      if (s.closing) return;
-      app.log.warn({ campaignId: s.campaign, accountId: s.account, socketId: s.id, rate }, "socket abuse");
-      cut(s, CLOSE.abuse);
-    },
+    abuse: (s, rate) => abused(s, app.log, rate),
     now,
   });
   const live: Live = { registry, buffers, sockets, connections, executors, pages, rooms, rechecks: checks, holds, settler, received: across, door, edits, allowances, joins };
@@ -545,14 +541,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
 
     const close = (code: number, reason: string) => shut(s, code, reason, graceMs);
     const violation = (reason: string) => close(CLOSE.violation, reason);
-    // An abusive peer would not read a close frame either, and its frames go
-    // on arriving until it is gone, so it is ended at once and writes one
-    // line (D-261223-109).
-    const abuse = (rate: "frames" | "other") => {
-      if (s.closing) return;
-      log.warn({ ...ids(), rate }, "socket abuse");
-      cut(s, CLOSE.abuse);
-    };
+    const abuse = (rate: "frames" | "other") => abused(s, log, rate);
 
     seat.onEnded = () => close(CLOSE.ended, "ended");
 
@@ -732,6 +721,17 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   };
 
   return { route: () => void route(), holds };
+}
+
+/**
+ * An abusive peer would not read a close frame either, and its frames go
+ * on arriving until it is gone, so it is ended at once and writes one
+ * line (D-261223-109).
+ */
+function abused(s: PageSocket, log: OverloadLog, rate: "frames" | "other" | "edits"): void {
+  if (s.closing) return;
+  log.warn({ campaignId: s.campaign, accountId: s.account, socketId: s.id, rate }, "socket abuse");
+  cut(s, CLOSE.abuse);
 }
 
 /**

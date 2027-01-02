@@ -8,7 +8,7 @@ import { PoolBusy } from "../db.ts";
 import type { Checked, EditDoor, EditIn, Refusal } from "./door.ts";
 import { EditJoin, type JoinBytes } from "./editFrames.ts";
 import { holdsAsRoom, type LivePages, type PageSocket, type Subscription } from "./pages.ts";
-import type { Room, Rooms } from "./rooms.ts";
+import { markOf, type Room, type Rooms } from "./rooms.ts";
 
 /*
  * The edit's wiring (docs/design/m5-coediting.md, sections 5.5 and 5.6, Appendix L): an `edit` read off the socket,
@@ -207,9 +207,10 @@ export class LiveEdits {
       this.#busy(s, sub, msg.n, this.#d.allowances.retry(s.account));
       return false;
     }
-    const queued = this.#d.pages.task(s, waiting, async () => {
-      if (this.#off(mine, entry)) await this.#run(s, sub, msg);
-    });
+    const queued =
+      this.#d.pages.task(s, waiting, async () => {
+        if (this.#off(mine, entry)) await this.#run(s, sub, msg);
+      }) !== null;
     if (!queued) this.#busy(s, sub, msg.n, BUSY_RETRY_S);
     return queued;
   }
@@ -355,7 +356,8 @@ export class LiveEdits {
   #tabOf(room: Room, s: PageSocket): number {
     let tabs = this.#tabs.get(room);
     if (tabs === undefined) this.#tabs.set(room, (tabs = new Map()));
-    const key = `${s.account} ${s.tab ?? s.id}`;
+    // An edit comes only after `hello`, which names the tab.
+    const key = markOf(s.account, s.tab!);
     let n = tabs.get(key);
     if (n === undefined) tabs.set(key, (n = tabs.size + 1));
     return n;

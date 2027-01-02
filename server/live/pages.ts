@@ -231,7 +231,7 @@ export class LivePages {
     s.opening.get(page)?.leave();
     // Set before the task can start, since a task never starts inside the executor's `queue()`.
     let opening: Opening | null = null;
-    const leave = this.#task(s, bytes, async () => {
+    const leave = this.task(s, bytes, async () => {
       try {
         await this.#join(s, page, preview, o, have, () => s.opening.get(page) === opening, stream);
       } finally {
@@ -257,12 +257,10 @@ export class LivePages {
   close(s: PageSocket, page: string, bytes: number): void {
     s.opening.get(page)?.leave();
     s.opening.delete(page);
-    const held = s.pages.get(page);
-    const editing = held?.mode === "edit";
-    if (held !== undefined) this.#left(s, held);
-    s.pages.delete(page);
+    const editing = s.pages.get(page)?.mode === "edit";
+    this.#gone(s, page);
     if (editing) this.#editors(s.campaign, page, s);
-    this.#task(s, bytes, async () => {});
+    this.task(s, bytes, async () => {});
   }
 
   /**
@@ -405,16 +403,11 @@ export class LivePages {
     return dropped;
   }
 
-  /** An edit's task, queued as every task of the socket's account is (`#task()`). Answers whether it was queued. */
-  task(s: PageSocket, bytes: number, fn: () => Promise<void>): boolean {
-    return this.#task(s, bytes, fn) !== null;
-  }
-
   /**
    * Queues a task of the socket's account, answering how to take it out, or null past the account's bounds, which counts
    * toward `4011`, or past the server's cap, which does not.
    */
-  #task(s: PageSocket, bytes: number, fn: () => Promise<void>): (() => boolean) | null {
+  task(s: PageSocket, bytes: number, fn: () => Promise<void>): (() => boolean) | null {
     let leave: (() => boolean) | null = null;
     const queued = this.#d.executors.queue(s.campaign, s.account, bytes, (release) => {
       if (leave) s.waiting.delete(leave);
