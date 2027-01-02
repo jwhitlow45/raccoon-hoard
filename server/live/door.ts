@@ -17,41 +17,31 @@ import { takeEdit } from "./take.ts";
 import { checkAnchor, walkPasses, type CheckedAnchor } from "./walk.ts";
 
 /*
- * The edit door (docs/design/m5-coediting.md, Appendix L): the one way
- * the edit's wiring reaches a room's documents. The
- * wiring names a page and its documents, never holds one, and every value
- * that passes the door is bytes, a string, a number or plain JSON, so no
- * Yjs document or type leaks into the code that reads sockets and
- * subscriptions. Each call is awaited, and each may answer that the room
- * went, so the door's work can move out of the thread without a change
- * to its callers.
+ * The edit door (docs/design/m5-coediting.md, Appendix L): the one way the edit's wiring reaches a room's documents.
+ * The wiring names a page and its documents, never holds one, and every value that passes the door is bytes, a string,
+ * a number or plain JSON, so no Yjs document or type leaks into the code that reads sockets and subscriptions. Each
+ * call is awaited, and each may answer that the room went, so the door's work can move out of the thread without a
+ * change to its callers.
  *
- * One edit's calls, from `check()` to `take()`, are one task of the
- * campaign's executor, the wiring's reads of the database between them
- * included, so nothing else changes the room meanwhile. `finish()` and
- * `take()` throw where a document of the room is no longer as `check()`
- * saw it, which shows a caller that broke that rule. It is a diagnosis
+ * One edit's calls, from `check()` to `take()`, are one task of the campaign's executor, the wiring's reads of the
+ * database between them included, so nothing else changes the room meanwhile. `finish()` and `take()` throw where a
+ * document of the room is no longer as `check()` saw it, which shows a caller that broke that rule. It is a diagnosis
  * and no lock: a moved anchor or a relay's record in between passes it.
  *
- * `check()` runs the edit check's steps on the documents up to the
- * corrections: step 1's part that reads the page's documents, once the
- * wiring has checked the subscription's mode; the preflight of step 2;
- * the scratches of step 3; the walk and the anchors of step 4; and step
- * 5's conversion and count. It keeps what it made under a ticket, which
- * the later calls take, and answers the JSON of each part the edit
- * changes, which the wiring's corrections read under the editor's scope
- * between `check()` and the next call. `drop()` throws a ticket away.
+ * `check()` runs the edit check's steps on the documents up to the corrections: step 1's part that reads the page's
+ * documents, once the wiring has checked the subscription's mode, the preflight of step 2, the scratches of step 3, the
+ * walk, the anchors and the secrets' order of step 4, and step 5's conversion and count. It keeps what it made under a
+ * ticket, which the later calls take, and answers the JSON of each part the edit changes, which the wiring's
+ * corrections read under the editor's scope between `check()` and the next call. `drop()` throws a ticket away.
  *
  * `finish()` runs the rest of the check (Appendix L steps 5 to 7): D-261225-49's read of the words the edit's apply
  * deleted that its sender never saw, the corrections the wiring planned written into the scratches, the merge-loss
  * guard with the room's records and marks, and the bounds. It answers whether the edit is stored before the room takes
  * it, what each reader is told of the words gone, and what a correction removed.
  *
- * One clock covers everything one edit causes, its updates, its new
- * secrets' first states and the conversion among them. A
- * room's state applies on a clock of its own, answering `rebuild`, as
- * the scratch does, and a state built from JSON that has taken no edit
- * since applies on none.
+ * One clock covers everything one edit causes, its updates, its new secrets' first states and the conversion among
+ * them. A room's state applies on a clock of its own, answering `rebuild`, as the scratch does, and a state built from
+ * JSON that has taken no edit since applies on none.
  */
 
 /** A document's part of an edit, as the wire gives it: the history it was made under and its update. */
@@ -258,30 +248,31 @@ export class EditDoor {
   /**
    * The edit check up to the corrections (Appendix L steps 1 and 3 to 5, and step 2's preflight), in this order:
    *
-   * - The lists: two parts of one document, two adds or two moves of one secret, one secret in two of `add`,
-   *   `delete` and `move`, or a copy's edit without `base` and `own` for each of its parts answer `invalid`. A secret
-   *   `delete` names twice is deleted once. A copy's `delete` of a secret the page holds with no part of it is `invalid`
-   *   too, after every `gone`. An `add` on a page with an owner is `invalid`: such a page holds no secret (section 2).
-   * - Each `add`, right after the mode check and the lists, before anything else: one naming a deleted secret answers `gone` with
-   *   its ID, and one naming a secret the page holds answers `stale` of the waiting kind, or `gone` where the sender
-   *   does not read that secret (EDIT-OPUS-56, EDIT-FABLE-79, EDIT-FABLE-81). Nothing of such an edit applies.
-   * - Each part: of a secret the edit adds, `invalid`, since that secret comes with its first state alone; of a
-   *   document never on the page or of a secret the sender does not read, `gone` with its ID; of a deleted secret,
-   *   `stale`; under another history, `stale`. A `delete` or `move` of a secret the sender does not read or the page
-   *   never held answers `gone` with its ID, and one of a deleted secret is left out and its removal sent.
+   * - The lists: two parts of one document, two adds or two moves of one secret, one secret in two of `add`, `delete`
+   *   and `move`, or a copy's edit without `base` and `own` for each of its parts answer `invalid`. A secret `delete`
+   *   names twice is deleted once. A copy's `delete` of a secret the page holds with no part of it is `invalid` too,
+   *   after every `gone`. An `add` on a page with an owner is `invalid`: such a page holds no secret (section 2).
+   * - Each `add`, right after the mode check and the lists, before anything else: one naming a deleted secret answers
+   *   `gone` with its ID, and one naming a secret the page holds answers `stale` of the waiting kind, or `gone` where
+   *   the sender does not read that secret (EDIT-OPUS-56, EDIT-FABLE-79, EDIT-FABLE-81). Nothing of such an edit
+   *   applies.
+   * - Each part: one of a secret the edit adds answers `invalid`, since that secret comes with its first state alone,
+   *   one of a document never on the page or of a secret the sender does not read `gone` with its ID, and one of a
+   *   deleted secret or under another history `stale`. A `delete` or `move` of a secret the sender does not read or
+   *   the page never held answers `gone` with its ID, and one of a deleted secret is left out and its removal sent.
    * - A `delete` of a secret deleted already, as two people who delete one at once send it, or a copy sent again: its
    *   part is left out with it. Where the edit adds a secret or another part gains, it answers `stale` instead, the
    *   secret's part with it or not, since the words it moved out of that secret would come back.
    * - The preflight of each update, each added secret's state and each snapshot, `invalid` for bytes no honest tab
    *   sends, and `too_big` with `history` past the most structs or ranges one document takes.
-   * - Each scratch, the room's state and then the update, or a new secret's first state alone: an update that does
-   *   not apply is `invalid`, a room's state past its bound or clock `rebuild`, read as `stale` of the waiting kind,
-   *   and structs or deletions left waiting `stale` of the waiting kind. A scratch holding more structs than the
+   * - Each scratch, the room's state and then the update, or a new secret's first state alone: an update that does not
+   *   apply is `invalid`, a room's state past its bound or clock `rebuild`, read as `stale` of the waiting kind, and
+   *   structs or deletions left waiting `stale` of the waiting kind. A scratch holding more structs than the
    *   preflight's bound is `invalid`, logged, since it means the preflight is wrong.
-   * - The walk of each scratch, then each anchor of an `add` and of a `move` of a secret the page holds into the scratch's body: `invalid` for one
-   *   that resolves nowhere, `stale` of the waiting kind for one beside an item the body does not hold yet, and for
-   *   an `add` beside a block the body's stored state lacks while the body's store is refused, that refusal
-   *   (M5-ANCHOR-UNSTORED).
+   * - The walk of each scratch, then each anchor of an `add` and of a `move` of a secret the page holds into the
+   *   scratch's body: `invalid` for one that resolves nowhere, `stale` of the waiting kind for one beside an item the
+   *   body does not hold yet, and for an `add` beside a block the body's stored state lacks while the body's store is
+   *   refused, that refusal (M5-ANCHOR-UNSTORED).
    * - The conversion and count of each part (`weighPart()`).
    */
   async check(campaign: string, page: string, sent: EditIn): Promise<Checked> {

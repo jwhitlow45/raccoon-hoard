@@ -42,11 +42,11 @@ export type ActionPart = {
 export type SecretAction = { takes: Map<string, Y.Item[]>; deletes: string[] };
 
 /**
- * The secret action an edit is, or null for any other edit. `added` and
- * `deleted` are the IDs the edit's `secrets.add` and `secrets.delete` name
- * that its document set does not already settle: a resent add of a secret
- * the page holds adds nothing, and a delete of one already deleted
- * deletes nothing. `look` is called at each block and range it reads, as
+ * The secret action an edit is, or null for any other edit. `added` is
+ * every ID the edit's `secrets.add` names, none of which the page held or
+ * had deleted, since the server refuses such an edit whole. `deleted` is
+ * each its `secrets.delete` names that the page still holds: a delete of
+ * one already deleted deletes nothing. `look` is called at each block and range it reads, as
  * the server looks at an edit's clock (ruling 77).
  */
 export function secretAction(parts: readonly ActionPart[], added: readonly string[], deleted: readonly string[], look?: () => void): SecretAction | null {

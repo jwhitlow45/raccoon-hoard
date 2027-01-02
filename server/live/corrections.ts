@@ -256,7 +256,7 @@ export async function planCorrections(tx: Queryable, campaignId: string, pageId:
   });
 }
 
-/** Thrown when a scratch's types do not stand where the JSON it converted to says, which no honest edit meets, and the edit answers `invalid`. */
+/** Thrown when a scratch's types do not stand where the JSON it converted to says, and the edit answers `invalid`. The walk refuses each shape known to cause it. */
 export class ScratchMismatch extends Error {
   constructor() {
     super("the scratch does not hold the JSON it converted to");

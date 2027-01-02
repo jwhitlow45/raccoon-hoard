@@ -222,7 +222,7 @@ describe("the corrections' writer (EDIT-FABLE-30, EDIT-FABLE-32, ruling 86)", ()
     assert.ok(corrected(scratchOf(json), { labels: new Map([[MENTION, "Mira Vell"]]) }, 5_000).compared > 500);
   });
 
-  test("refuse a scratch whose types do not stand where its JSON says, which no honest edit meets", () => {
+  test("refuse a scratch whose types do not stand where its JSON says, which the walk lets no edit bring", () => {
     const scratch = scratchOf({ type: "doc", content: [p(mention(MENTION, "Mira typed"))] });
     const converted = convertPart(scratch, null)!;
     scratch.fragment.insert(0, [new Y.XmlElement("paragraph")]);

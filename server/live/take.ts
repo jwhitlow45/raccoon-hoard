@@ -39,8 +39,9 @@ const taken = new WeakMap<Y.Doc, WeakSet<Uint8Array>>();
  * emitted. The apply runs off every clock, an outer one too: a clock that
  * ran out inside Yjs's cleanup would leave the room's document half
  * applied, and silent from then on, with no relay and no store
- * (EDIT-FABLE-35). Nothing bounds it here but the scratch's clock before
- * it (Appendix M).
+ * (EDIT-FABLE-35). What bounds it stands before it: the most structs and
+ * ranges the preflight takes of one document into one scratch, which hold
+ * it near a second at worst, and the scratch's own clock (Appendix M).
  *
  * The edit is recorded by the identity of its update, before the apply,
  * so a reading of it after throws. The same bytes in another array, as a
