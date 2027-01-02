@@ -26,6 +26,13 @@ import { checkAnchor, walkPasses, type CheckedAnchor } from "./walk.ts";
  * went, so the door's work can move out of the thread without a change
  * to its callers.
  *
+ * One edit's calls, from `check()` to `take()`, are one task of the
+ * campaign's executor, the wiring's reads of the database between them
+ * included, so nothing else changes the room meanwhile. `finish()` and
+ * `take()` throw where a document of the room is no longer as `check()`
+ * saw it, which shows a caller that broke that rule. It is a diagnosis
+ * and no lock: a moved anchor or a relay's record in between passes it.
+ *
  * `check()` runs the edit check's steps on the documents up to the
  * corrections: step 1's part that reads the page's documents, once the
  * wiring has checked the subscription's mode; the preflight of step 2;
@@ -176,6 +183,8 @@ type Ticket = {
   placement: Placement | null;
   /** Whether the conversion wrote into a scratch. */
   converted: boolean;
+  /** The room's documents as `check()` left them, null before it ended. */
+  saw: ReadonlyMap<string, Saw> | null;
   /** What `finish()` read of an edit it passed, which `take()` acts on, null before. */
   passed: Passed | null;
 };
@@ -187,6 +196,9 @@ type Ticket = {
  * the position and would reach the store and every reader of the secret (D-261222-135).
  */
 type Placement = { order: Array<{ id: string; anchor: Uint8Array }>; moved: string[] };
+
+/** One state of a room's document: its Yjs document, its count, which names one history in one load of the room, and that count's changes. */
+type Saw = { ydoc: Y.Doc; count: HistoryCount | null; changes: number };
 
 /** What `finish()` read of an edit it passed. */
 type Passed = {
@@ -273,7 +285,7 @@ export class EditDoor {
     // `#documents()` reads the edit with the parts left out here, so a secret its sender does not read answers as ever.
     const edit: EditIn = { ...once, parts: once.parts.filter((p) => !deletedAlready(room, once, p.doc)) };
     const removed = [...edit.delete, ...edit.move.map((m) => m.id)].filter((id) => room.deleted.has(id));
-    const ticket: Ticket = { room, edit, clock: new ApplyClock(this.#d.clockMs ?? APPLY_CPU_MS), docs: new Map(), placement: null, converted: false, passed: null };
+    const ticket: Ticket = { room, edit, clock: new ApplyClock(this.#d.clockMs ?? APPLY_CPU_MS), docs: new Map(), placement: null, converted: false, saw: null, passed: null };
     const made = stepped(ticket, () => {
       this.#documents(room, once);
       this.#made(ticket);
@@ -282,6 +294,7 @@ export class EditDoor {
       destroy(ticket);
       return { ok: false, ...made.ending };
     }
+    ticket.saw = sawOf(room);
     const id = ++this.#next;
     this.#tickets.set(id, ticket);
     const order = ["body", ...ticket.placement!.order.map((s) => s.id)];
@@ -332,6 +345,7 @@ export class EditDoor {
     }
     let answer: Finished;
     try {
+      asSeen(t);
       const made = stepped(t, () => this.#finished(t, input));
       answer = "ending" in made ? { ok: false, refused: refusalIn(made.ending) } : made.value;
     } catch (err) {
@@ -448,6 +462,7 @@ export class EditDoor {
     this.#tickets.delete(ticket);
     try {
       if (this.#d.rooms.get(t.room.campaign, t.room.page) !== t.room) return { ok: false, gone: true };
+      asSeen(t);
       const made = stepped(t, () => this.#taken(t, numbers));
       return "ending" in made ? { ok: false, refused: refusalIn(made.ending) } : made.value;
     } finally {
@@ -793,6 +808,26 @@ function stepped<T>(t: Ticket, step: () => T): { value: T } | { ending: Ending }
     destroy(t);
     throw err;
   }
+}
+
+/** Each document of the room as it stands, each count made where the room held none yet, so a count made later reads as no change. */
+function sawOf(room: Room): Map<string, Saw> {
+  return new Map(
+    [["body", room.body] as const, ...room.secrets].map(([doc, held]) => {
+      const count = countFor(held);
+      return [doc, { ydoc: held.ydoc, count, changes: count?.changes ?? -1 }];
+    }),
+  );
+}
+
+/** Throws where the room's documents are not those `check()` left, each as it was: another task changed the room between two calls of one edit. */
+function asSeen(t: Ticket): void {
+  const now = sawOf(t.room);
+  const same = now.size === t.saw!.size && [...now].every(([doc, s]) => {
+    const was = t.saw!.get(doc);
+    return was !== undefined && was.ydoc === s.ydoc && was.count === s.count && was.changes === s.changes;
+  });
+  if (!same) throw new Error("a room's document changed between two calls of one edit");
 }
 
 /** Destroys a ticket's scratches. */

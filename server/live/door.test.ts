@@ -982,6 +982,28 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     await t.rooms.stop();
   });
 
+  test("throws for an edit whose room another edit or a compaction changed between its calls, and keeps nothing of it", async () => {
+    for (const between of ["check and finish", "finish and take"]) {
+      for (const change of ["an edit", "a compaction", "a secret's letter"]) {
+        const t = await opened([], false, { body: page(p(words("One"))) });
+        const body = t.room.body.ydoc;
+        const secret = t.room.secrets.get(B)!.ydoc;
+        const other = await through(t, edit({ sub: 2, from: 2, parts: [change === "a secret's letter" ? { doc: B, history: "h-b", update: updateOf(secret, typing(0, "b"), 82) } : bodyPart(updateOf(body, typing(3, " b"), 82))] }));
+        const checked = await t.door.check(CAMPAIGN, PAGE, edit({ parts: [bodyPart(updateOf(body, typing(3, " a")))] }));
+        assert.ok(checked.ok);
+        if (between === "finish and take") assert.ok((await t.door.finish(checked.ticket, NONE)).ok);
+        if (change === "a compaction") compacted(t.room, "h-body-2", 2 ** 28 + 77);
+        else assert.ok((await t.door.take(other.ticket, [[2, 1]])).ok);
+        const before = Y.encodeStateAsUpdate(t.room.body.ydoc);
+        await assert.rejects(between === "finish and take" ? t.door.take(checked.ticket, [[1, 1]]) : t.door.finish(checked.ticket, NONE), /changed between two calls of one edit/, `${change} between ${between}`);
+        assert.deepEqual(Y.encodeStateAsUpdate(t.room.body.ydoc), before);
+        t.door.drop(other.ticket);
+        assert.equal(t.door.held, 0);
+        await t.rooms.stop();
+      }
+    }
+  });
+
   test("throws for a take before the finish and for an edit the room stores first", async () => {
     const t = await opened();
     const checked = await t.door.check(CAMPAIGN, PAGE, edit({ parts: [bodyPart(updateOf(t.room.body.ydoc, typing(0, "a")))] }));
