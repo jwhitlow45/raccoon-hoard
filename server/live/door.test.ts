@@ -652,6 +652,34 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
     await t.rooms.stop();
   });
 
+  test("takes an edit that changes nothing of a document past twice its bound with its store refused, an edit sent again and an empty body part beside a secret's letter or move (D-261225-53)", async () => {
+    const t = await opened([], true, { body: page(p(words("Ferry")), p(words("Dock"))) });
+    const body = t.room.body.ydoc;
+    const typed = bodyPart(updateOf(body, typing(0, "a")));
+    assert.ok((await taken(t, edit({ parts: [typed] }), [[1, 1]])).taken.ok);
+    await bodyRefused(t);
+    grow(body, 2 * (2 * t.rooms.counted(t.room, "body")!.build + 128));
+    const empty = bodyPart(Uint8Array.of(0, 0));
+    const letter = { doc: B, history: "h-b", update: updateOf(t.room.secrets.get(B)!.ydoc, typing(0, "x")) };
+    const move = { id: B, anchor: anchorsIn(body, [{ id: B, at: 2 }]).get(B)!, order: [B] };
+    for (const [what, sent, nothing] of [
+      // The same bytes in another array, as a second frame gives them.
+      ["the letter sent again", edit({ parts: [bodyPart(Uint8Array.from(typed.update))] }), true],
+      ["an empty part alone", edit({ parts: [empty] }), true],
+      ["one beside a secret's letter", edit({ parts: [empty, letter] }), false],
+      ["one beside a secret's move", edit({ parts: [empty], move: [move] }), false],
+    ] as const) {
+      const { ticket, finished } = await through(t, sent);
+      assert.ok(finished.ok, `${what}: ${JSON.stringify(finished)}`);
+      assert.equal(finished.nothing, nothing, what);
+      t.door.drop(ticket);
+    }
+    const more = await t.door.check(CAMPAIGN, PAGE, edit({ parts: [bodyPart(updateOf(body, typing(0, "b"), 78)), letter] }));
+    assert.ok(more.ok);
+    assert.deepEqual(await t.door.finish(more.ticket, NONE), { ok: false, refused: { why: "page_space" } }, "a letter in the body itself");
+    await t.rooms.stop();
+  });
+
   test("weighs an edit's result after its corrections, so a letter cut in an edit that corrects many stale labels stays refused past twice the bound, while a word or a line cut passes (LHS-OPUS-11, HIST-FABLE-8)", async () => {
     const handles = Array.from({ length: 12 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
     const line = [words("Ferry"), ...handles.flatMap((h) => [words(" "), mention(h, "Old")])];

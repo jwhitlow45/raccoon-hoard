@@ -295,7 +295,7 @@ export class EditDoor {
       if (held !== undefined) unchanged.set(doc, kindsOf(held, doc === "body"));
     }
     // Only `check()` reads the links, which the corrections may change: `finish()` asks again without them.
-    const nothing = changesNothing(ticket) && Object.entries(edit.links).every(([handle, target]) => room.handles.get(handle)?.target === target);
+    const nothing = changesNothing(ticket, changedDocs(ticket)) && Object.entries(edit.links).every(([handle, target]) => room.handles.get(handle)?.target === target);
     return { ok: true, ticket: id, changed, order, unchanged, nothing, removed };
   }
 
@@ -317,8 +317,8 @@ export class EditDoor {
    *   records and a copy's edit `checkCopy()`. A copy's edit that changes nothing skips it, and a live one still asks
    *   its question, since a cut of words an unseen action took changes nothing.
    * - The bounds: each corrected part, then the whole page, against what the room's documents measured before.
-   * - A document of the edit whose store was refused for room and that is past twice its bound answers that refusal
-   *   (D-261225-53).
+   * - A document the edit changes whose store was refused for room and that is past twice its bound answers that
+   *   refusal (D-261225-53).
    * - Whether the room stores it first.
    *
    * A refusal here drops the ticket. A ticket that passed waits for `take()`.
@@ -354,12 +354,13 @@ export class EditDoor {
     const added = edit.add.map((a) => a.id);
     const deleted = edit.delete.filter((id) => room.secrets.has(id));
     const action = actionOf(t, parts, added, deleted);
-    const nothing = changesNothing(t);
+    const changed = changedDocs(t);
+    const nothing = changesNothing(t, changed);
     const guard = this.#guardOf(room);
     const marks = marksOf(t, parts, guard);
     if (!nothing || copyOf(edit) === null) guarded(t, parts, guard, action, added, input);
     const read = this.#bounds(t);
-    this.#grown(t, read);
+    this.#grown(t, read, changed);
     const first = action !== null || added.length > 0 || clocked(clock, () => blocksChange(room.body.ydoc, t.docs.get("body")?.scratch.ydoc));
     t.passed = { first, nothing, roomWrote, action, marks, read };
     return {
@@ -375,12 +376,13 @@ export class EditDoor {
   }
 
   /**
-   * Each document the edit writes into, a secret it adds or deletes left out, whose store was refused for room and that is
+   * Each document the edit changes, a secret it adds or deletes left out, whose store was refused for room and that is
    * past twice its bound, answers that refusal: the room's reach, read once for each change of its document, and the
-   * edit's result weighed after the corrections and before `collect()` (D-261225-58).
+   * edit's result weighed after the corrections and before `collect()` (D-261225-58). A part that leaves its document
+   * as it was, as one sent again or a body's beside a moved secret, makes no history longer.
    */
-  #grown(t: Ticket, read: ReadonlyMap<string, { facts: PartFacts }>): void {
-    const written = [...t.docs.values()].filter((d) => d.held !== null && !t.edit.delete.includes(d.doc));
+  #grown(t: Ticket, read: ReadonlyMap<string, { facts: PartFacts }>, changed: readonly EditDoc[]): void {
+    const written = changed.filter((d) => d.held !== null && !t.edit.delete.includes(d.doc));
     const grown = this.#d.rooms.grownRefused(
       t.room,
       written.map((d) => ({ doc: d.doc, reach: readOf(d.held!, d.doc === "body").facts.reach, edit: { reach: read.get(d.doc)!.facts.reach, structs: heldStructs(d.scratch.ydoc) } })),
@@ -846,10 +848,14 @@ function placementOf(t: Ticket, body: Y.Doc, at: ReadonlyMap<string, CheckedAnch
   return { order: order.map(({ id }) => ({ id, anchor: placed.has(id) ? at.get(id)!.anchor : room.secrets.get(id)!.anchor })), moved: [...placed].filter((id) => !adding.has(id)) };
 }
 
-/** Whether the edit changes nothing the room holds: no struct or deletion new to it, no secret added or deleted, and no move that counted (Appendix L step 3). */
-function changesNothing(t: Ticket): boolean {
-  const { room, edit } = t;
-  return edit.add.length === 0 && edit.delete.every((id) => room.deleted.has(id)) && [...t.docs.values()].every((d) => sameAsRoom(d.held!.ydoc, d.scratch)) && t.placement!.moved.length === 0;
+/** The edit's documents whose scratch holds a struct or a deletion the room's document does not, each secret it adds among them. */
+function changedDocs(t: Ticket): EditDoc[] {
+  return [...t.docs.values()].filter((d) => d.held === null || !sameAsRoom(d.held.ydoc, d.scratch));
+}
+
+/** Whether the edit changes nothing the room holds: none of its documents, no secret added or deleted, and no move that counted (Appendix L step 3). */
+function changesNothing(t: Ticket, changed: readonly EditDoc[]): boolean {
+  return changed.length === 0 && t.edit.delete.every((id) => t.room.deleted.has(id)) && t.placement!.moved.length === 0;
 }
 
 /** A room document's reading, once for each state of it, a part past its bound measured as the tests measure one. */
