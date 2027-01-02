@@ -8,7 +8,7 @@ import type { HistoryCount } from "./compact.ts";
 import { ApplyClock, APPLY_CPU_MS, ApplyPastClock, clocked, lookAtClock } from "./conflicts.ts";
 import { correctJson, handleKinds, ScratchMismatch, writeCorrected, type ChangedPart, type CorrectionPlan, type HandleKinds } from "./corrections.ts";
 import { actionDocs, checkCopy, GuardRecords, markAfter, readersKept, readMark, tookDocs, type DocMark, type MarkReading } from "./guard.ts";
-import { countSnapshot, countUpdate, deleteSetOf, SCRATCH_RANGES_MAX, SCRATCH_STRUCTS_MAX, type Counted } from "./preflight.ts";
+import { BASE_RANGES_MAX, countSnapshot, countUpdate, deleteSetOf, SCRATCH_RANGES_MAX, SCRATCH_STRUCTS_MAX, type Counted } from "./preflight.ts";
 import { countFor, docOf, type Room, type RoomDoc, type Rooms } from "./rooms.ts";
 import { cleanedUp, linesOf, wordsGone } from "./gone.ts";
 import { collect, deletedSince, heldStructs, makeScratch, sameAsRoom, type Scratch } from "./scratch.ts";
@@ -254,7 +254,7 @@ export class EditDoor {
    *   part is left out with it. Where the edit adds a secret or another part gains, it answers `stale` instead, the
    *   secret's part with it or not, since the words it moved out of that secret would come back.
    * - The preflight of each update, each added secret's state and each snapshot, `invalid` for bytes no honest tab
-   *   sends.
+   *   sends, and `too_big` with `history` past the most structs or ranges one document takes.
    * - Each scratch, the room's state and then the update, or a new secret's first state alone: an update that does
    *   not apply is `invalid`, a room's state past its bound or clock `rebuild`, read as `stale` of the waiting kind,
    *   and structs or deletions left waiting `stale` of the waiting kind. A scratch holding more structs than the
@@ -556,7 +556,11 @@ export class EditDoor {
     const limit = Number.MAX_SAFE_INTEGER;
     const live = liveOf(edit);
     const copy = copyOf(edit);
-    for (const bytes of copy === null ? live!.own.values() : [...copy.base.values(), ...copy.own.values()]) if (!countSnapshot(bytes, limit).ok) refuse({ why: "invalid" });
+    const snapshots = [...[...(copy ?? live!).own.values()].map((bytes) => [bytes, SCRATCH_RANGES_MAX] as const), ...[...(copy?.base.values() ?? [])].map((bytes) => [bytes, BASE_RANGES_MAX] as const)];
+    for (const [bytes, most] of snapshots) {
+      const counted = countSnapshot(bytes, most);
+      if (!counted.ok) refuse(counted.why === "past" ? { why: "too_big", part: "history" } : { why: "invalid" });
+    }
     // Each document's count before any scratch is made, a new secret's first state by itself, each held to the
     // structs and ranges one scratch may take, whose cuts the room's own apply repeats with no clock to stop it. A
     // socket's waiting updates for one document will sum here.

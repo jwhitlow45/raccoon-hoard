@@ -13,7 +13,7 @@ import { compactedAnchors } from "./compact.ts";
 import { ApplyPastClock, useReadings } from "./conflicts.ts";
 import { ScratchMismatch } from "./corrections.ts";
 import { Executors } from "./executor.ts";
-import { countUpdate, SCRATCH_RANGES_MAX, SCRATCH_STRUCTS_MAX } from "./preflight.ts";
+import { BASE_RANGES_MAX, countUpdate, SCRATCH_RANGES_MAX, SCRATCH_STRUCTS_MAX } from "./preflight.ts";
 import { Rooms, type Loaded, type Room, type RoomSecret } from "./rooms.ts";
 import { heldStructs } from "./scratch.ts";
 
@@ -1003,8 +1003,13 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
 });
 
 /** An update of no struct and a delete set of `n` ranges of one item each, of a client no room holds, as Yjs writes one. */
-function rangesOnly(n: number): Uint8Array {
-  const out: number[] = [0];
+const rangesOnly = (n: number) => Uint8Array.from([0, ...deletedRanges(n)]);
+
+/** An encoded snapshot of the same delete set and a state vector of no client. */
+const snapshotOfRanges = (n: number) => Uint8Array.from([...deletedRanges(n), 0]);
+
+function deletedRanges(n: number): number[] {
+  const out: number[] = [];
   const varuint = (value: number) => {
     let v = value;
     while (v > 127) {
@@ -1020,7 +1025,7 @@ function rangesOnly(n: number): Uint8Array {
     varuint(2 * i);
     varuint(1);
   }
-  return Uint8Array.from(out);
+  return out;
 }
 
 /** An update of one struct of `n` plain values in a root of its own, each counted as a struct, which the walk refuses. */
@@ -1294,6 +1299,30 @@ describe("the structs and ranges one document's updates bring into one scratch",
     const add = (state: Uint8Array) => edit({ add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [B, fresh], state }] });
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, add(valuesOnly(SCRATCH_STRUCTS_MAX + 1))), { ok: false, refused: { why: "too_big", part: "history" } });
     assert.equal(t.door.held, 0);
+    await t.rooms.stop();
+  });
+
+  test("holds a live edit's and a copy's `own` to the ranges of a scratch and a copy's `base` to more, each document by itself, and goes on at each limit", async () => {
+    const t = await opened();
+    const parts = [bodyPart(updateOf(t.room.body.ydoc, typing(0, "a"))), { doc: B, history: "h-b", update: updateOf(t.room.secrets.get(B)!.ydoc, typing(0, "b")) }];
+    const both = (bytes: Uint8Array, secret = bytes) => new Map([["body", bytes], [B, secret]]);
+    const few = snapshotOfRanges(1);
+    const [own, base] = [snapshotOfRanges(SCRATCH_RANGES_MAX), snapshotOfRanges(BASE_RANGES_MAX)];
+    const copy = (more: Partial<CopyBy>) => edit({ parts, copy: { rev: 1, base: both(few), own: both(few), ...more } });
+    for (const [what, sent] of [
+      ["a live edit's own", edit({ parts, own: both(few, snapshotOfRanges(SCRATCH_RANGES_MAX + 1)) })],
+      ["a copy's own", copy({ own: both(few, snapshotOfRanges(SCRATCH_RANGES_MAX + 1)) })],
+      ["a copy's base", copy({ base: both(few, snapshotOfRanges(BASE_RANGES_MAX + 1)) })],
+    ] as const) {
+      assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, sent), { ok: false, refused: { why: "too_big", part: "history" } }, what);
+    }
+    for (const sent of [edit({ parts, own: both(own) }), copy({ own: both(own), base: both(base) })]) {
+      const { ticket, finished } = await through(t, sent);
+      assert.ok(finished.ok, JSON.stringify(finished));
+      t.door.drop(ticket);
+    }
+    // The bound tells nothing of a secret its sender does not read.
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, { ...copy({ base: both(few, snapshotOfRanges(BASE_RANGES_MAX + 1)) }), reads: new Set() }), { ok: false, refused: { why: "gone", doc: B } });
     await t.rooms.stop();
   });
 

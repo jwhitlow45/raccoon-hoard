@@ -73,7 +73,8 @@ import { editorSchema } from "#shared/editor/schema.ts";
  * Its caller holds one document's updates in one scratch to 30,000 structs
  * and 25,000 ranges (`SCRATCH_STRUCTS_MAX`, `SCRATCH_RANGES_MAX`), so the
  * room's own apply, which nothing may break off, stays near a second at
- * most. The price: if the struct limit refuses an honest
+ * most, and a copy's `base` of one document to 60,000 ranges
+ * (`BASE_RANGES_MAX`). The price: if the struct limit refuses an honest
  * offline copy one day, its tab keeps the words as text.
  */
 
@@ -106,6 +107,19 @@ export type Counted = { ok: true; structs: number; ranges: number } | { ok: fals
  */
 export const SCRATCH_STRUCTS_MAX = 30_000;
 export const SCRATCH_RANGES_MAX = 25_000;
+
+/**
+ * The most ranges a copy's `base` of one document may name, the clients of its state vector among them. What a person
+ * deleted, a live edit's `own` or a copy's, is held to `SCRATCH_RANGES_MAX` as the deletions of an update are. A
+ * `base` names what stood deleted in the document before, whoever deleted it, so it follows the document's history and
+ * not the edit: 20,001 ranges for the densest document at its bound with every other letter deleted, 40,002 at twice
+ * the bound, which stands only while its store is refused for room, and about 55,000 once the edit that crossed twice
+ * the bound brought its 30,000 structs. One number for every document, never each one's own count: the longest offline
+ * session, landed in a short page, leaves 8,079 ranges there until it compacts, and the next copy's `base` holds them.
+ *
+ * Without the two bounds one edit of 8 MiB could name 1.47 million ranges, which took more than 250 MB of heap to read.
+ */
+export const BASE_RANGES_MAX = 60_000;
 
 // Thrown by the reader and caught at the top, so each read below follows
 // yjs's own order with no check after it.
