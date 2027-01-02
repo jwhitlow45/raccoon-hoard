@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { randomInt, randomUUID } from "node:crypto";
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
 import * as Y from "yjs";
 import { SECRETS_MAX } from "../editor/check.ts";
 import { MAX_FRAME_BYTES } from "./limits.ts";
 import type { z } from "zod";
-import { ClientMessage, DOCS_A_PAGE, EDIT_BOUNDS, EDIT_JOINED_MAX, EDIT_SLICE_MAX, EditMessage, EditPieceMessage, openMessage, STATE_VECTOR_MAX, STREAMS_MAX, type HeldDoc, type RefusedMessage } from "./messages.ts";
+import { ANCHOR_MAX_BYTES, ClientMessage, DOCS_A_PAGE, EDIT_BOUNDS, EDIT_JOINED_MAX, EDIT_SLICE_MAX, EditMessage, EditPieceMessage, openMessage, STATE_VECTOR_MAX, STREAMS_MAX, STRUCTURE_MAX, structureOf, type HeldDoc, type RefusedMessage } from "./messages.ts";
 
 /**
  * The `open` a tab sends fits one frame whatever the page holds (docs/design/m5-coediting.md, section 5.3,
@@ -277,5 +277,44 @@ describe("every list a client names, counted before any entry is read", () => {
     };
     visit(ClientMessage, "ClientMessage", false);
     assert.deepEqual(uncounted, []);
+  });
+});
+
+describe("a message's structure (FABLE-1, OPUS-5)", () => {
+  test("an edit with every list at its bound is an edit, counts well under the bound, and no string or key of it holds a brace, a bracket or a comma", () => {
+    const b64 = (n: number) => randomBytes(n).toString("base64");
+    const docs = ["body", ...Array.from({ length: SECRETS_MAX }, () => randomUUID())];
+    const full = {
+      t: "edit",
+      page: randomUUID(),
+      n: Number.MAX_SAFE_INTEGER,
+      m: Number.MAX_SAFE_INTEGER,
+      rev: Number.MAX_SAFE_INTEGER,
+      base: Object.fromEntries(docs.map((d) => [d, b64(30)])),
+      own: Object.fromEntries(docs.map((d) => [d, b64(30)])),
+      streams: Array.from({ length: STREAMS_MAX }, () => randomUUID()),
+      typed: true,
+      parts: docs.map((doc) => ({ doc, history: randomUUID(), update: b64(30) })),
+      links: Object.fromEntries(Array.from({ length: EDIT_BOUNDS.links }, () => [randomUUID(), randomUUID()])),
+      secrets: {
+        add: Array.from({ length: EDIT_BOUNDS.add }, () => ({ id: randomUUID(), anchor: b64(ANCHOR_MAX_BYTES), state: b64(30) })),
+        delete: Array.from({ length: EDIT_BOUNDS.delete }, () => randomUUID()),
+        move: Array.from({ length: EDIT_BOUNDS.move }, () => ({ id: randomUUID(), anchor: b64(ANCHOR_MAX_BYTES) })),
+        order: Array.from({ length: SECRETS_MAX + EDIT_BOUNDS.add }, () => randomUUID()),
+      },
+    };
+    assert.ok(EditMessage.safeParse(full).success, "an edit as the schema takes it");
+    const text = JSON.stringify(full);
+    assert.ok(structureOf(text) < STRUCTURE_MAX * 0.6, `${structureOf(text)} of the three`);
+    const strings: string[] = [];
+    JSON.parse(text, (key, value: unknown) => {
+      strings.push(key);
+      if (typeof value === "string") strings.push(value);
+      return value;
+    });
+    assert.deepEqual(strings.filter((x) => /[{[,]/.test(x)), []);
+    const open = { t: "open", page: randomUUID(), o: 1, stream: randomUUID(), have: Object.fromEntries(docs.map((d) => [d, { history: randomUUID(), sv: b64(300) }])) };
+    assert.ok(ClientMessage.safeParse(open).success);
+    assert.equal(structureOf(JSON.stringify(open)), 3 * DOCS_A_PAGE + 5, "an open with have for every document");
   });
 });

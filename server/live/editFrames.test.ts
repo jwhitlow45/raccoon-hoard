@@ -200,3 +200,21 @@ describe("joins in the way (OPUS-4, FABLE-6, OPUS-14)", () => {
     assert.ok("joined" in send(new EditJoin("a", bytes), piecesOf(e)));
   });
 });
+
+describe("a join's structure (FABLE-1, OPUS-5)", () => {
+  test("a joined text past the bound of braces, brackets and commas ends at the piece that passes it, with nothing parsed", (t) => {
+    const parse = t.mock.method(JSON, "parse");
+    for (const [name, slice, at] of [
+      ["nested arrays in one slice", "[".repeat(EDIT_SLICE_MAX), 0],
+      ["a little structure in each slice", ",".repeat(2_000).padEnd(EDIT_SLICE_MAX, " "), 2],
+    ] as const) {
+      const bytes = new JoinBytes();
+      const join = new EditJoin("a", bytes);
+      const pieces = Array.from({ length: 5 }, (_, i) => EditPieceMessage.parse({ t: "edit", page: PAGE, n: 1, m: 1, piece: { i, of: 5 }, ...(i === 0 ? { histories: { body: HISTORY } } : {}), slice }));
+      const reads = pieces.map((p) => join.piece(p));
+      assert.equal(reads.findIndex((r) => "violation" in r), at, name);
+      assert.equal(bytes.total, 0, `${name}: nothing held`);
+    }
+    assert.equal(parse.mock.callCount(), 0);
+  });
+});

@@ -596,6 +596,16 @@ describe("the edit rates and the allowance", () => {
     }
   });
 
+  test("a joined edit's bytes take the byte rate's bucket alone, since its pieces counted toward abuse as they came (OPUS-5)", () => {
+    const pieces = new EditGate(0);
+    let cut: number | null = null;
+    for (let ms = 0; ms < 12_000 && cut === null; ms += 250) if (pieces.pieceBytes(ms, EDIT_BYTES_RATE.perSec) === "abuse") cut = ms;
+    assert.ok(cut !== null && cut >= 10_000, `four times the byte rate in pieces, cut at ${cut}`);
+    const joined = new EditGate(0);
+    for (let ms = 0; ms < 12_000; ms += 250) assert.notEqual(joined.joinedBytes(ms, EDIT_BYTES_RATE.perSec), "abuse");
+    assert.equal(joined.joinedBytes(12_000, EDIT_BYTES_RATE.burst), "drop", "and the bucket still holds the rate");
+  });
+
   test("an account's allowance holds 10 seconds, takes what each edit cost, refills by 0.2 seconds a second, and names the seconds until it is at zero again", () => {
     let now = 0;
     const allowances = new Allowances(() => now);

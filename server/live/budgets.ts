@@ -97,13 +97,22 @@ export class RateGate {
 
   /** Counts `n` at `now`, one frame or an edit's bytes. */
   accept(now: number, n = 1): Verdict {
+    return this.count(now, n) === "abuse" ? "abuse" : this.take(now, n);
+  }
+
+  /** Counts `n` at `now` toward abuse alone, as each piece of a joined edit's bytes as it comes. */
+  count(now: number, n = 1): "ok" | "abuse" {
     const second = Math.floor(now / 1000);
     if (second > this.#second) {
       this.#second = second;
       this.#count = 0;
     }
     this.#count += n;
-    if (this.#count > this.#abuseAt && this.#sustained.over(now)) return "abuse";
+    return this.#count > this.#abuseAt && this.#sustained.over(now) ? "abuse" : "ok";
+  }
+
+  /** Takes `n` at `now` from the bucket alone, as a joined edit's bytes, whose pieces counted toward abuse. */
+  take(now: number, n = 1): "ok" | "drop" {
     return this.#bucket.take(now, n) ? "ok" : "drop";
   }
 
@@ -130,6 +139,16 @@ export class EditGate {
   /** Counts an edit's bytes. */
   bytes(now: number, bytes: number): Verdict {
     return this.#bytes.accept(now, bytes);
+  }
+
+  /** Counts a piece's bytes toward abuse as it comes, which its joined edit's bytes then do not again. */
+  pieceBytes(now: number, bytes: number): "ok" | "abuse" {
+    return this.#bytes.count(now, bytes);
+  }
+
+  /** Takes a joined edit's bytes from the byte rate's bucket, its pieces having counted toward abuse. */
+  joinedBytes(now: number, bytes: number): "ok" | "drop" {
+    return this.#bytes.take(now, bytes);
   }
 
   /** The milliseconds from `now` until the byte rate holds an edit of `bytes`, which is never past its burst. */

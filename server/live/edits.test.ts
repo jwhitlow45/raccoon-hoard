@@ -15,6 +15,7 @@ import { SendBuffers } from "./deliver.ts";
 import { EditDoor } from "./door.ts";
 import { JoinBytes } from "./editFrames.ts";
 import { EDIT_RATE_RETRY_S, LiveEdits, type Planned } from "./edits.ts";
+import { useReadings } from "./conflicts.ts";
 import { Executors, SYSTEM } from "./executor.ts";
 import { LivePages, type PageSocket } from "./pages.ts";
 import type { Seat } from "./registry.ts";
@@ -723,6 +724,51 @@ describe("a join in the way (OPUS-4, OPUS-14)", () => {
     assert.equal(of(a.s, "refused").length, 1, "its later pieces dropped, unanswered");
     assert.deepEqual([a.s.closes, b.s.closes], [[], []]);
     assert.equal(w.joins.total, 0);
+    await w.rooms.stop();
+  });
+});
+
+describe("an edit in pieces on its account's time (OPUS-5)", () => {
+  const piece = (t: { m: number; n: number; history: string }, slices: string[], i: number) => ({ t: "edit" as const, page: PAGE, n: t.n, m: t.m, piece: { i, of: slices.length }, ...(i === 0 ? { histories: { body: t.history } } : {}), slice: slices[i]! });
+
+  test("an account past its allowance is answered busy at the first piece, with the allowance's wait, and keeps nothing of the edit", async () => {
+    const w = await wired();
+    const a = await w.opened("dm");
+    w.allowances.charge("dm", 11_000);
+    const slices = slicesOf(letter(a, PASTE));
+    w.edits.receive(a.s, piece(a, slices, 0), 100);
+    assert.deepEqual(of(a.s, "refused").map((m) => [m.n, m.why, m.retry]), [[a.n, "busy", w.allowances.retry("dm")]]);
+    assert.equal(w.joins.total, 0, "nothing kept");
+    w.edits.receive(a.s, piece(a, slices, 1), 100);
+    assert.equal(of(a.s, "refused").length, 1, "its later piece dropped, unanswered");
+    await w.rooms.stop();
+  });
+
+  test("a joined text that is no edit is still charged to its account, and closes its socket 4003", async (t) => {
+    let now = 0;
+    useReadings({ cpu: () => (now += 5), wall: () => now });
+    t.after(() => useReadings(null));
+    const w = await wired();
+    const a = await w.opened("dm");
+    const slices = [`{"t":"edit"`.padEnd(EDIT_SLICE_MAX, " "), "}"];
+    for (const i of [0, 1]) w.edits.receive(a.s, { t: "edit", page: PAGE, n: 1, m: a.m, piece: { i, of: 2 }, ...(i === 0 ? { histories: { body: a.history } } : {}), slice: slices[i]! }, 100);
+    assert.deepEqual(a.s.closes.map((c) => c.code), [CLOSE.violation]);
+    assert.ok(w.allowances.left("dm") < 10_000, `left ${w.allowances.left("dm")}`);
+    await w.rooms.stop();
+  });
+
+  test("a join that drips in past three times the byte rate is cut 4008, its bytes counted as each piece comes", async () => {
+    const w = await wired();
+    const a = await w.opened("dm");
+    // Pieces of 48 KiB, 100 a second, 4.7 MiB, of joins whose first piece a busy refuses, so no edit joins.
+    w.allowances.charge("dm", 30_000);
+    const slices = slicesOf(letter(a, PASTE));
+    for (let ms = 0; ms < 12_000 && a.s.closes.length === 0; ms += 10) {
+      w.clock.now = ms;
+      w.edits.receive(a.s, piece(a, slices, (ms / 10) % 2), EDIT_SLICE_MAX);
+    }
+    assert.deepEqual(a.s.closes, [{ code: CLOSE.abuse, reason: "abuse" }]);
+    assert.ok(w.clock.now >= 10_000, `cut at ${w.clock.now} ms`);
     await w.rooms.stop();
   });
 });

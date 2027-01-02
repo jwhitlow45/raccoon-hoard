@@ -6,7 +6,7 @@ import { CpuMeter } from "./conflicts.ts";
 import { deliverPage, type OverloadLog, type SendBuffers } from "./deliver.ts";
 import { PoolBusy } from "../db.ts";
 import type { Checked, EditDoor, EditIn, Refusal } from "./door.ts";
-import { EditJoin, type GaveWay, type JoinBytes } from "./editFrames.ts";
+import { EditJoin, type GaveWay, type JoinBytes, type PieceRead } from "./editFrames.ts";
 import { holdsAsRoom, type LivePages, type PageSocket, type Subscription } from "./pages.ts";
 import { markOf, type Room, type Rooms } from "./rooms.ts";
 
@@ -104,14 +104,14 @@ export class LiveEdits {
   receive(s: PageSocket, msg: EditMessage | EditPieceMessage, bytes: number): void {
     const mine = this.#of(s);
     if ("piece" in msg) {
-      this.#piece(s, mine, msg);
+      this.#piece(s, mine, msg, bytes);
       return;
     }
     if (mine.join.open) {
       this.#d.close(s, CLOSE.violation, "edit pieces interleaved");
       return;
     }
-    this.#arrived(s, msg, bytes, bytes, null);
+    this.#arrived(s, msg, bytes, bytes, null, false);
   }
 
   /** The socket closed: its join and its waiting edits give back what they hold. Answers how many of its edits were accepted. */
@@ -138,8 +138,22 @@ export class LiveEdits {
     if (sub !== null) this.#busy(s, sub, gone.n, BUSY_RETRY_S, "arrival");
   }
 
-  #piece(s: PageSocket, mine: SocketEdits, msg: EditPieceMessage): void {
-    const read = mine.join.piece(msg);
+  #piece(s: PageSocket, mine: SocketEdits, msg: EditPieceMessage, bytes: number): void {
+    // A piece's bytes count toward abuse as it comes, so a join that drips in counts as the bytes arrive, and its joined
+    // edit's bytes take the byte rate's bucket alone (OPUS-5).
+    const now = this.#d.now();
+    if (worst(mine.gate.pieceBytes(now, bytes), this.#accountGate(s.account, now).pieceBytes(now, bytes)) === "abuse") {
+      this.#d.abuse(s);
+      return;
+    }
+    // The join's work, the last piece's parse above all, is the account's whether it joins an edit or not.
+    const meter = new CpuMeter();
+    let read: PieceRead;
+    try {
+      read = meter.run(() => mine.join.piece(msg));
+    } finally {
+      this.#d.allowances.charge(s.account, meter.used);
+    }
     if ("violation" in read) {
       this.#d.close(s, CLOSE.violation, read.violation);
       return;
@@ -150,8 +164,11 @@ export class LiveEdits {
       // The answers to a piece are given as the edit arrives.
       const sub = this.#admitted(s, msg.page, msg.n, msg.m, "arrival");
       const stale = sub !== null && Object.entries(msg.histories ?? {}).some(([doc, history]) => sub.docs.has(doc) && sub.docs.get(doc) !== history);
-      if (sub === null || stale) mine.join.refuse();
+      // An account past its allowance keeps nothing of an edit, so none of it is parsed on its time (OPUS-5).
+      const spent = sub !== null && !stale && this.#d.allowances.left(s.account) < 0;
+      if (sub === null || stale || spent) mine.join.refuse();
       if (sub !== null && stale) this.#refused(s, sub, msg.n, { why: "stale" }, "arrival");
+      if (sub !== null && spent) this.#busy(s, sub, msg.n, this.#d.allowances.retry(s.account), "arrival");
       return;
     }
     if ("busy" in read) {
@@ -160,7 +177,7 @@ export class LiveEdits {
       return;
     }
     // A joined edit counts against the joins until its task runs, never against the waiting input.
-    if ("joined" in read) this.#arrived(s, read.joined.edit, read.joined.bytes, 0, read.joined.release);
+    if ("joined" in read) this.#arrived(s, read.joined.edit, read.joined.bytes, 0, read.joined.release, true);
   }
 
   /**
@@ -201,8 +218,9 @@ export class LiveEdits {
   /**
    * An edit whole, of `bytes`: its subscription, the edit rates and its account's allowance, then its task, which waits
    * as `waiting` bytes of input. `release` gives back a joined edit's bytes, once, as its task starts or the edit goes.
+   * A `joined` edit's pieces counted its bytes toward abuse as they came.
    */
-  #arrived(s: PageSocket, msg: EditMessage, bytes: number, waiting: number, release: (() => void) | null): void {
+  #arrived(s: PageSocket, msg: EditMessage, bytes: number, waiting: number, release: (() => void) | null, joined: boolean): void {
     const mine = this.#of(s);
     const entry: Waiting = { msg, release: release ?? (() => undefined) };
     mine.waiting.push(entry);
@@ -210,7 +228,7 @@ export class LiveEdits {
     // which only answer `busy`, still count toward abuse (SOCKET-ASTRA-02). Its count waits for its subscription: a
     // tab sends again, about once a second, every edit a `busy` voided, and counting those would cut an honest tab
     // that typed through a stall, while each costs a frame, which the frame rate counts (OPUS-13).
-    const sized = this.#sized(s, mine, bytes);
+    const sized = this.#sized(s, mine, bytes, joined);
     if (sized === "abuse") {
       this.#d.abuse(s);
       this.#off(mine, entry);
@@ -228,10 +246,10 @@ export class LiveEdits {
   }
 
   /** An edit's bytes against the socket's and the account's byte rates: `ok`, `abuse`, or the whole seconds until both hold it. */
-  #sized(s: PageSocket, mine: SocketEdits, bytes: number): "ok" | "abuse" | { retry: number } {
+  #sized(s: PageSocket, mine: SocketEdits, bytes: number, joined: boolean): "ok" | "abuse" | { retry: number } {
     const now = this.#d.now();
     const account = this.#accountGate(s.account, now);
-    const verdict = worst(mine.gate.bytes(now, bytes), account.bytes(now, bytes));
+    const verdict = joined ? worst(mine.gate.joinedBytes(now, bytes), account.joinedBytes(now, bytes)) : worst(mine.gate.bytes(now, bytes), account.bytes(now, bytes));
     if (verdict !== "drop") return verdict;
     return { retry: Math.max(1, Math.ceil(Math.max(mine.gate.bytesUntil(now, bytes), account.bytesUntil(now, bytes)) / 1000)) };
   }

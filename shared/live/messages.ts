@@ -42,6 +42,25 @@ export const LiveDoc = z.union([z.literal("body"), LiveId]);
 export const DOCS_A_PAGE = SECRETS_MAX + 1;
 
 /**
+ * The most `{`, `[` and `,` a joined edit holds, counted over its slices as they come, before `JSON.parse` builds
+ * anything, since what a parse builds follows them and not the bytes: 8 MiB of nested arrays parse to 232 MiB of heap,
+ * against 16 MiB for an honest edit of that size (FABLE-1, OPUS-5). No string the schema takes holds one, each being an
+ * ID, `body`, a type or base64, so an honest edit counts only its own structure, 2,230 with every list at its bound,
+ * and 4,096 leaves room for lists to come.
+ */
+export const STRUCTURE_MAX = 4096;
+
+/** The `{`, `[` and `,` of `text`, in a plain loop, since no parse of it may run first. */
+export function structureOf(text: string): number {
+  let n = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 123 || c === 91 || c === 44) n++;
+  }
+  return n;
+}
+
+/**
  * A list of at most `max` entries, an array or a record, counted before zod reads any entry: zod reads every entry of a
  * list before it looks at its count, so a frame of thousands of one-letter keys would cost the thread a check and an
  * issue for each before the bound refused it. A value of another kind passes the count for `list` to refuse.

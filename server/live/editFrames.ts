@@ -1,9 +1,10 @@
-import { EDIT_JOINED_MAX, EDIT_SLICE_MAX, EditMessage, type EditPieceMessage } from "#shared/live/messages.ts";
+import { EDIT_JOINED_MAX, EDIT_SLICE_MAX, EditMessage, STRUCTURE_MAX, structureOf, type EditPieceMessage } from "#shared/live/messages.ts";
 import type { Clock } from "./budgets.ts";
 
 /**
- * An edit past one frame, joined from its pieces (docs/design/m5-coediting.md, section 5.6, Appendix A). Each list its
- * joined JSON names is counted by the schema before any entry is read (`counted()` in shared/live/messages.ts).
+ * An edit past one frame, joined from its pieces (docs/design/m5-coediting.md, section 5.6, Appendix A). Its `{`, `[`
+ * and `,` are counted as its slices come, and a join past `STRUCTURE_MAX` of them ends before anything is parsed. Each
+ * list its joined JSON names is counted by the schema before any entry is read (`counted()` in shared/live/messages.ts).
  *
  * A join holds the slices of one edit until its last piece: one join a socket, at most 8 MiB joined, 8 MiB joining an
  * account and 32 MiB across the server, past which the piece answers `busy`. An edit within one frame never joins, so
@@ -120,7 +121,7 @@ export type PieceRead =
   | { dropped: true }
   | { violation: string };
 
-type Join = { page: string; n: number; m: number; of: number; next: number; histories: Readonly<Record<string, string>>; slices: string[]; bytes: number };
+type Join = { page: string; n: number; m: number; of: number; next: number; histories: Readonly<Record<string, string>>; slices: string[]; bytes: number; structure: number };
 
 /** The edit of a join that gave way, which its socket answers `busy`. */
 export type GaveWay = { page: string; n: number; m: number };
@@ -161,16 +162,23 @@ export class EditJoin {
     }
     this.#dropping = null;
     const bytes = Buffer.byteLength(slice);
+    const structure = structureOf(slice);
     if (piece.i === 0) {
       if (this.#join !== null) return { violation: "edit pieces interleaved" };
+      if (structure > STRUCTURE_MAX) return { violation: "joined edit past its structure" };
       this.#open.bytes = 0;
       if (!this.#bytes.take(this.#open, bytes, this.#now())) return this.#busy(page, n, piece.of, 0);
       const histories = msg.histories ?? {};
-      this.#join = { page, n, m, of: piece.of, next: 1, histories, slices: [slice], bytes };
+      this.#join = { page, n, m, of: piece.of, next: 1, histories, slices: [slice], bytes, structure };
       return { first: true };
     }
     const join = this.#join;
     if (join === null || join.page !== page || join.n !== n || join.m !== m || join.of !== piece.of || join.next !== piece.i) return { violation: "edit piece out of order" };
+    join.structure += structure;
+    if (join.structure > STRUCTURE_MAX) {
+      this.abandon();
+      return { violation: "joined edit past its structure" };
+    }
     if (join.bytes + bytes > EDIT_JOINED_MAX || !this.#bytes.take(this.#open, bytes, this.#now())) {
       this.abandon();
       return this.#busy(page, n, piece.of, piece.i);
