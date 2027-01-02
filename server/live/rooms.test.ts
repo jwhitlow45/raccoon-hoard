@@ -314,6 +314,22 @@ describe("a room's stores", () => {
     await t.r.stop();
   });
 
+  test("an edit that changes nothing where nothing is unstored leaves no mark, and one while a document waits for a store does (SOCKET-ASTRA-05)", async () => {
+    const t = storing({ tabs: () => new Set(["a1 t-a1", "a2 t-a2", "a3 t-a3"]) });
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: false }));
+    await until("the first store", () => t.told.length === 1);
+    t.r.accepted(rm, edit("a2", 4, {}));
+    t.r.accepted(rm, edit("a1", 2, { body: false }));
+    t.r.accepted(rm, edit("a3", 7, {}));
+    await until("the second store", () => t.told.length === 2);
+    assert.deepEqual(
+      t.told.map((x) => x[3]),
+      [{ "a1 t-a1": 1 }, { "a1 t-a1": 2, "a3 t-a3": 7 }],
+    );
+    await t.r.stop();
+  });
+
   test("store at most 5 seconds after a document's first unstored edit, however often it changes", async () => {
     const t = storing();
     const rm = await opened(t.r);

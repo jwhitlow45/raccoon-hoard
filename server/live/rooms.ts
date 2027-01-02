@@ -504,8 +504,12 @@ export class Rooms {
     if (!held || held.room !== room) return false;
     const now = Date.now();
     const seq = ++this.#seq;
-    const mark = markOf(edit.account, edit.tab);
-    held.marks.set(mark, Math.max(held.marks.get(mark) ?? 0, edit.n));
+    // An edit that changes nothing where nothing is unstored was answered stored already, and its mark would wait for a
+    // store that drops it, which no such edit brings (SOCKET-ASTRA-05).
+    if (edit.docs.size > 0 || held.unstored.size > 0) {
+      const mark = markOf(edit.account, edit.tab);
+      held.marks.set(mark, Math.max(held.marks.get(mark) ?? 0, edit.n));
+    }
     this.#active(held);
     for (const [doc, { urgent, moved }] of edit.docs) {
       let u = held.unstored.get(doc);
