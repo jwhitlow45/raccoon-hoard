@@ -41,7 +41,8 @@ import { liveOf } from "./socket.ts";
  * that mentions pages put in before a shared one and moved past it, to
  * between two secrets the viewer reads, in twin B alone, the shared one's
  * text changed alone in both and then the hidden one's in twin B alone,
- * the shared one moved in both, a block put in before it and deleted in
+ * a DM's letter in the hidden one beside a body part that holds nothing,
+ * in twin B alone, the shared one moved in both, a block put in before it and deleted in
  * both, a name hidden that only the hidden secret mentions, and an alias
  * set with no room held, then a hidden secret saved alone in twin B and
  * another deleted in twin B alone,
@@ -205,6 +206,19 @@ function pagesToOpen(c: TwinCase, twin: SeedWorld, rand: () => number): string[]
 /** The client the viewer's tab writes as, the same in both twins, which no build draws. */
 const TAB_CLIENT = 7_001;
 
+/** The client a DM's tab writes as in a secret hidden from the viewer, which no message to the viewer may hold. */
+const DM_CLIENT = 7_002;
+
+/** The first text of a document's tree, the one a tab's letter goes in. */
+function firstText(node: Y.XmlFragment | Y.XmlElement): Y.XmlText | null {
+  for (const child of node.toArray()) {
+    if (child instanceof Y.XmlText) return child;
+    const inner = child instanceof Y.XmlElement ? firstText(child) : null;
+    if (inner !== null) return inner;
+  }
+  return null;
+}
+
 /**
  * The viewer's tab of its own page on a twin's socket, its body as the open `o` gave it: each edit types at the end of
  * the body's first text, within its line, so the room takes it without storing it first, as the room's own clients
@@ -215,14 +229,6 @@ function ownTab(s: TestSocket, page: string, o: number): { typed: (n: number, hi
   const ydoc = new Y.Doc({ gc: true });
   ydoc.clientID = TAB_CLIENT;
   Y.applyUpdate(ydoc, Buffer.from(opened.body.state, "base64"));
-  const firstText = (node: Y.XmlFragment | Y.XmlElement): Y.XmlText | null => {
-    for (const child of node.toArray()) {
-      if (child instanceof Y.XmlText) return child;
-      const inner = child instanceof Y.XmlElement ? firstText(child) : null;
-      if (inner !== null) return inner;
-    }
-    return null;
-  };
   return {
     typed(n, history = opened.body.history) {
       const text = firstText(ydoc.getXmlFragment(BODY_FRAGMENT));
@@ -467,9 +473,12 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
           // A DM's open of the page builds its documents, which no writer opened yet, and the viewer holding them takes
           // each it reads by `reset`, with the anchors the build moved (Appendix J).
           if (secret) {
+            /** Each twin's DM socket holding the page in edit mode. */
+            const dmSockets: TestSocket[] = [];
             for (const [side, t] of [a, b].entries()) {
               const s = await openSocket({ port: t.port, campaign: c.campaign, headers: { "cf-connecting-ip": "10.9.0.3" }, cookie: dms[side]!.cookie });
               builders.push(s);
+              dmSockets.push(s);
               await s.hello(dms[side]!);
               const o = s.open(secret.page);
               await until("the DM's open", () => s.messages.some((m) => m.t === "opened" && m.o === o), WAIT_MS);
@@ -566,6 +575,36 @@ describe("the socket answers alike in twins apart only in rows the viewer cannot
               await settle(p);
               compare("after a save of a hidden secret alone in twin B");
               assert.deepEqual(onPage(p.b, quietText), [], "nothing about the page reached the viewer");
+
+              // In twin B alone, a DM's letter in the hidden secret beside a body part that holds nothing, as one edit on
+              // the DM's socket: it changes the secret alone, so nothing about the page reaches the viewer, and no relay
+              // of the body is numbered for it (ruling 254, FABLE-18).
+              const quietLetter = p.b.messages.length;
+              const dm = dmSockets[1]!;
+              const room = liveOf(b.app).rooms.get(c.campaign, secret.page);
+              const hiddenDoc = room?.secrets.get(passer.attrs!.id!);
+              assert.ok(room && hiddenDoc, "twin B's room holds the hidden secret");
+              const dmTab = new Y.Doc({ gc: true });
+              dmTab.clientID = DM_CLIENT;
+              Y.applyUpdate(dmTab, Y.encodeStateAsUpdate(hiddenDoc.ydoc));
+              const dmSv = Y.encodeStateVector(dmTab);
+              const letterAt = firstText(dmTab.getXmlFragment(BODY_FRAGMENT));
+              assert.ok(letterAt, "the hidden secret holds a line to type in");
+              letterAt.insert(0, "A");
+              const letterUpdate = Buffer.from(Y.encodeStateAsUpdate(dmTab, dmSv)).toString("base64");
+              dmTab.destroy();
+              const onDm = (t: string) => dm.messages.filter((m) => m.page === secret.page && m.t === t);
+              const dmM = Math.max(...[...onDm("opened"), ...onDm("mode")].map((m) => Number(m.m)));
+              // An update with no number, as one of facts alone, is no relay.
+              const dmSeen = Math.max(0, ...onDm("update").flatMap((m) => (typeof m.no === "number" ? [m.no] : [])));
+              const storedBefore = onDm("stored").length;
+              dm.send({ t: "edit", page: secret.page, n: 1, m: dmM, seen: dmSeen, typed: true, parts: [{ doc: "body", history: room.body.history, update: "AAA=" }, { doc: passer.attrs!.id!, history: hiddenDoc.history, update: letterUpdate }] });
+              await until("the DM's letter answered", () => [...onDm("accepted"), ...onDm("refused")].some((m) => m.n === 1), WAIT_MS);
+              assert.deepEqual(onDm("refused"), [], "the DM's letter accepted");
+              await until("the DM's letter stored", () => onDm("stored").length > storedBefore, WAIT_MS);
+              await settle(p);
+              compare("after a DM's letter in a hidden secret beside a body part that holds nothing, in twin B");
+              assert.deepEqual(onPage(p.b, quietLetter), [], "nothing about the page reached the viewer");
 
               // In both, the shared secret moved to another index: its new anchor reaches the viewer, who reads it.
               const beforeMove = p.a.messages.length;
