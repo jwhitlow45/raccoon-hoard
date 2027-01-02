@@ -65,6 +65,14 @@ const withAttr = (node: string, key: string, value: unknown, deleted = false) =>
   if (deleted) f.delete(0, 1);
 };
 
+/** A change that adds an element at the top holding a text of `words`, and deletes that text again when `deleted`. */
+const withText = (node: string, words: string, deleted = false) => (f: Y.XmlFragment) => {
+  const el = new Y.XmlElement(node);
+  f.insert(0, [el]);
+  el.insert(0, [new Y.XmlText(words)]);
+  if (deleted) el.delete(0, 1);
+};
+
 describe("the structure walk", () => {
   test("passes every struct y-prosemirror writes for every node, attribute and mark, and the editor's changes over them, deleted ones included", () => {
     const room = roomDoc();
@@ -142,8 +150,17 @@ describe("the structure walk", () => {
     ["a cell's width that is a string", withAttr("tableCell", "colwidth", ["100"])],
     ["a cell's widths holding a list", withAttr("tableCell", "colwidth", [[100]])],
     ["a cell's span that is a string", withAttr("tableCell", "colspan", "2")],
+    ["an empty text at the top level", (f) => f.insert(0, [new Y.XmlText()])],
+    ["a text with words in a quote", withText("blockquote", "x")],
+    ["an empty text in a quote, deleted again", withText("blockquote", "", true)],
+    ...["blockquote", "bulletList", "listItem", "taskItem", "table", "tableRow", "tableCell", "image", "horizontalRule", "pageMention", "hardBreak"].map((node): [string, (fragment: Y.XmlFragment) => void] => [`an empty text under a ${node} node, which holds no inline content`, withText(node, "")]),
   ];
   for (const [name, change] of refused) test(`refuses ${name}`, () => assert.equal(passes(change), false));
+
+  test("passes an empty text in a line, beside another or alone, which converts to nothing and moves no block", () => {
+    for (const node of ["paragraph", "heading"]) assert.ok(passes(withText(node, "")), node);
+    assert.ok(passes((f) => firstParagraph(f).insert(0, [new Y.XmlText()])));
+  });
 
   test("holds each attribute and mark to the kind and the length the schema holds there, and passes values at those lengths (EDIT-OPUS-27)", () => {
     const keys = new Set<string>();

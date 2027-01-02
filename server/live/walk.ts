@@ -22,6 +22,13 @@ import { type ApplyClock, clocked, lookAtClock } from "./conflicts.ts";
  * open tabs then show the page otherwise than a tab that opens it later
  * (EDIT-OPUS-9).
  *
+ * A text stands only in an element whose schema node holds inline content.
+ * y-prosemirror converts an empty one anywhere else to nothing, so the
+ * document would hold a child its JSON lacks, and every later reading that
+ * finds a block by its place among its parent's children, the corrections'
+ * writer and the lines a copy's edit took, would miss by one or fail. No
+ * honest editor writes one: y-prosemirror makes a text for text nodes alone.
+ *
  * The walk also bounds how deep types nest, at the body's 20 levels
  * (`BODY_MAX_DEPTH`), deleted ones included. Anything deeper fails
  * `checkBody()` anyway, and y-prosemirror converts, and Yjs deletes and
@@ -48,6 +55,9 @@ const ELEMENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
     .filter(([name]) => name !== "doc" && name !== "text" && name !== "secret")
     .map(([name, type]) => [name, new Set(Object.keys(type.spec.attrs ?? {}))]),
 );
+
+/** The schema nodes whose element may hold a text: those with inline content, which no leaf has. */
+const HOLDS_TEXT: ReadonlySet<string> = new Set(Object.entries(editorSchema.nodes).flatMap(([name, type]) => (type.inlineContent ? [name] : [])));
 
 /**
  * Each schema mark, with the attributes it may hold, by the key a text's
@@ -110,11 +120,11 @@ function isMarkValue(mark: ReadonlySet<string>, value: unknown): boolean {
 
 /**
  * Whether every struct of a document passes the walk: the root holds the
- * fragment alone, the fragment and each element a list of elements and
- * texts, an element map entries keyed by its schema node's attributes
- * with values that fit them, a text strings and formats of the schema's
- * marks, and each element names a schema node other than the document,
- * text and a secret. A `GC` struct passes anywhere. A `Skip`, which no
+ * fragment alone, the fragment a list of elements, an element a list of
+ * elements, with texts too where its schema node holds inline content, and
+ * map entries keyed by its schema node's attributes with values that fit
+ * them, a text strings and formats of the schema's marks, and each element
+ * names a schema node other than the document, text and a secret. A `GC` struct passes anywhere. A `Skip`, which no
  * store should hold, does not. It runs on `clock`, as an apply does, and
  * looks at it for each struct (ruling 77), so it throws `ApplyPastClock`
  * once the clock is spent.
@@ -171,7 +181,7 @@ function itemPasses(item: Y.Item, fragment: Y.XmlFragment, depths: Map<AnyType, 
   const type = content.type;
   if (type.constructor === Y.XmlElement) {
     if (!ELEMENTS.has((type as Y.XmlElement).nodeName)) return false;
-  } else if (type.constructor !== Y.XmlText) return false;
+  } else if (type.constructor !== Y.XmlText || parent === fragment || !HOLDS_TEXT.has((parent as Y.XmlElement).nodeName)) return false;
   const depth = depthOf(type, fragment, depths);
   return depth !== null && depth <= BODY_MAX_DEPTH;
 }

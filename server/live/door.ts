@@ -706,7 +706,8 @@ function refusalIn(ending: Ending): Refusal {
 /**
  * What a throw inside a step of the door answers: the step's own ending, `invalid` past the edit's clock, as an update
  * past the scratch's clock is (Appendix L step 3), and `invalid` for a scratch that does not hold the JSON it converted
- * to, which no honest edit meets. Null for any other throw.
+ * to. The walk refuses every shape known to make the two differ, a text outside inline content, so neither an edit nor
+ * the room's document it lands on is known to bring one. Null for any other throw.
  */
 export function endingOf(err: unknown): Ending | null {
   if (err instanceof Ended) return err.ending;

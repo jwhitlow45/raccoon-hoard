@@ -65,6 +65,10 @@ export function cleanedUp(room: Y.Doc, scratch: Y.Doc, since: DeleteSet, update:
  * list, quote or table around it, whose other lines can stand on the page still (BROWSER-FABLE-4). Each text or
  * element the words stand in is found once, however many letters stand in it, so a copy's edit that took a long page
  * costs its blocks, not its letters times its blocks. It looks at the clock for each struct and each line.
+ *
+ * The walk holds a room's types to the places its JSON gives them (server/live/walk.ts). A path that leads to no line
+ * of the JSON all the same answers none for its words and never throws, since the person whose edit asks did nothing
+ * wrong.
  */
 export function linesOf(room: Y.Doc, json: BodyJson, words: DeleteSet): unknown[] {
   const root = room.getXmlFragment(BODY_FRAGMENT);
@@ -84,19 +88,19 @@ export function linesOf(room: Y.Doc, json: BodyJson, words: DeleteSet): unknown[
   const pathOf = (type: Y.XmlFragment): number[] => {
     if (type === root) return [];
     const parent = type._item!.parent as Y.XmlFragment;
-    // A mention stands in a text, and the line around that is met first.
-    return [...pathOf(parent), parent instanceof Y.XmlText ? 0 : parent.toArray().indexOf(type as Y.XmlElement)];
+    return [...pathOf(parent), parent.toArray().indexOf(type as Y.XmlElement)];
   };
   const lines = new Map<number, ProseMirrorNode>();
   for (const parent of parents) {
     lookAtClock();
     let [node, pos] = [page, 0];
     for (const at of pathOf(parent)) {
-      if (node.isTextblock) break;
+      const child = node.isTextblock ? null : node.maybeChild(at);
+      if (child === null) break;
       for (let before = 0; before < at; before++) pos += node.child(before).nodeSize;
-      [node, pos] = [node.child(at), pos + 1];
+      [node, pos] = [child, pos + 1];
     }
-    lines.set(pos, node);
+    if (node.isTextblock) lines.set(pos, node);
   }
   return [...lines].sort(([a], [b]) => a - b).map(([, line]) => line.toJSON() as unknown);
 }

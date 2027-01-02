@@ -239,6 +239,41 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
     await t.rooms.stop();
   });
 
+  test("answers invalid for an empty text planted in a quote, a list item, a cell or a leaf, so the next person's edit there meets each line where the page shows it", async () => {
+    const H = "00000000-0000-4000-8000-0000000000c1";
+    const asset = "00000000-0000-4000-8000-0000000000d1";
+    const quote = (...content: J[]): J => ({ type: "blockquote", content });
+    const cell = (...content: J[]): J => ({ type: "tableCell", content });
+    const t = await opened([], false, { body: page(quote(p(words("Quoted")), p(words("See "), mention(H, "Old"))), ul(li(p(words("one")))), { type: "table", content: [{ type: "tableRow", content: [cell(p(words("cell")))] }] }, { type: "image", attrs: { asset } }, p(words("Tail"))) });
+    const body = t.room.body.ydoc;
+    const plant = (path: number[]) => (f: Y.XmlFragment) => {
+      let at: Y.XmlFragment | Y.XmlElement = f;
+      for (const i of path) at = at.get(i) as Y.XmlElement;
+      at.insert(0, [new Y.XmlText()]);
+    };
+    for (const [what, path] of [
+      ["the page", []],
+      ["a quote", [0]],
+      ["a list", [1]],
+      ["a list item", [1, 0]],
+      ["a cell", [2, 0, 0]],
+      ["an image", [3]],
+    ] as const) {
+      assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ parts: [bodyPart(updateOf(body, plant([...path])))] })), { ok: false, refused: { why: "invalid" } }, what);
+    }
+    // What the planted text broke: the label of a mention in that quote corrected beside a letter of the next person,
+    // and a copy's edit that took the quote while another typed into its last line.
+    const base = Y.encodeSnapshot(Y.snapshot(body));
+    const removal = updateOf(body, (f) => f.delete(0, 1), 82);
+    const letter = await taken(t, edit({ sub: 2, from: 2, parts: [bodyPart(updateOf(body, typeAt([0, 1], 2, "X"), 81))] }), [[2, 1]], { plans: new Map([["body", { labels: new Map([[H, "New"]]) }]]), readers: new Map() });
+    assert.ok(letter.taken.ok, JSON.stringify(letter.taken));
+    const { ticket, finished } = await through(t, copyRemoving(base, removal));
+    assert.ok(finished.ok, JSON.stringify(finished));
+    assert.deepEqual(structuredClone(finished.blocks.get("body")), [p(words("SeXe "), mention(H, "New"))]);
+    t.door.drop(ticket);
+    await t.rooms.stop();
+  });
+
   test("answers the room gone, and keeps no ticket", async () => {
     const t = await opened();
     t.rooms.unload(CAMPAIGN, PAGE, "left");
