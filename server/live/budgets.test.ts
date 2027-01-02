@@ -575,13 +575,13 @@ describe("received bytes across the server", () => {
 describe("the edit rates and the allowance", () => {
   test("edits past 60 at once or 20 a second are dropped, and so are bytes past 8 MiB at once or 1 MiB a second, each counted once an edit", () => {
     const gate = new EditGate(0);
-    const verdicts = Array.from({ length: 61 }, () => gate.accept(0, 100));
+    const verdicts = Array.from({ length: 61 }, () => gate.edit(0));
     assert.deepEqual([verdicts.filter((v) => v === "ok").length, verdicts.at(-1)], [60, "drop"]);
-    assert.equal(gate.accept(50, 100), "ok", "a twentieth of a second gives one more");
+    assert.equal(gate.edit(50), "ok", "a twentieth of a second gives one more");
     const bytes = new EditGate(0);
-    assert.equal(bytes.accept(0, EDIT_BYTES_RATE.burst), "ok", "one joined edit of 8 MiB");
-    assert.equal(bytes.accept(0, 1), "drop");
-    assert.equal(bytes.accept(1_000, EDIT_BYTES_RATE.perSec), "ok", "a second later, a MiB more");
+    assert.equal(bytes.bytes(0, EDIT_BYTES_RATE.burst), "ok", "one joined edit of 8 MiB");
+    assert.equal(bytes.bytes(0, 1), "drop");
+    assert.equal(bytes.bytes(1_000, EDIT_BYTES_RATE.perSec), "ok", "a second later, a MiB more");
   });
 
   test("three times the edit rate for 10 seconds is abuse, and three times its bytes too", () => {
@@ -591,7 +591,7 @@ describe("the edit rates and the allowance", () => {
     ] as const) {
       const gate = new EditGate(0);
       let abusedAt: number | null = null;
-      for (let ms = 0; ms < 12_000 && abusedAt === null; ms += Math.floor(1000 / perSecond)) if (gate.accept(ms, size) === "abuse") abusedAt = ms;
+      for (let ms = 0; ms < 12_000 && abusedAt === null; ms += Math.floor(1000 / perSecond)) if (gate.edit(ms) === "abuse" || gate.bytes(ms, size) === "abuse") abusedAt = ms;
       assert.ok(abusedAt !== null && abusedAt >= 10_000 && abusedAt < 11_500, `${perSecond} edits a second of ${size} bytes: ${abusedAt}`);
     }
   });

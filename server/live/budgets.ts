@@ -104,7 +104,8 @@ export class RateGate {
 
 /**
  * The edit rates of one socket or one account: each edit counts once and its bytes as they are, and an edit past either
- * rate is dropped, which the edit answers `busy`, while three times either for 10 seconds is abuse (section 7).
+ * rate is dropped, which the edit answers `busy`, while three times either for 10 seconds is abuse (section 7). The
+ * bytes and the count are read apart, so the wiring can count each where it reads the edit.
  */
 export class EditGate {
   readonly #edits: RateGate;
@@ -115,10 +116,14 @@ export class EditGate {
     this.#bytes = new RateGate(EDIT_BYTES_RATE, now);
   }
 
-  accept(now: number, bytes: number): Verdict {
-    const edits = this.#edits.accept(now);
-    const sized = this.#bytes.accept(now, bytes);
-    return edits === "abuse" || sized === "abuse" ? "abuse" : edits === "drop" || sized === "drop" ? "drop" : "ok";
+  /** Counts an edit's bytes. */
+  bytes(now: number, bytes: number): Verdict {
+    return this.#bytes.accept(now, bytes);
+  }
+
+  /** Counts an edit. */
+  edit(now: number): Verdict {
+    return this.#edits.accept(now);
   }
 }
 

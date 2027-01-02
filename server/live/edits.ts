@@ -1,6 +1,6 @@
 import { BUSY_RETRY_S, CLOSE } from "#shared/live/limits.ts";
 import type { EditMessage, EditPieceMessage } from "#shared/live/messages.ts";
-import { type Allowances, EditGate, type Clock } from "./budgets.ts";
+import { type Allowances, EditGate, type Clock, type Verdict } from "./budgets.ts";
 import type { ChangedPart, CorrectionPlan, PageHandles } from "./corrections.ts";
 import { CpuMeter } from "./conflicts.ts";
 import { deliverPage, type OverloadLog, type SendBuffers } from "./deliver.ts";
@@ -72,6 +72,11 @@ type SocketEdits = { gate: EditGate; join: EditJoin; accepted: number; waiting: 
  * starts or the edit goes: one place gives them back, whichever way the edit ends.
  */
 type Waiting = { readonly msg: EditMessage; readonly release: () => void };
+
+/** The verdict that says the most of two. */
+function worst(a: Verdict, b: Verdict): Verdict {
+  return a === "abuse" || b === "abuse" ? "abuse" : a === "drop" || b === "drop" ? "drop" : "ok";
+}
 
 /**
  * An edit the room does not take yet, which closes its socket `4003` as every edit did before, and answers nothing a tab
@@ -202,8 +207,8 @@ export class LiveEdits {
     const now = this.#d.now();
     let account = this.#accounts.get(s.account);
     if (account === undefined) this.#accounts.set(s.account, (account = new EditGate(now)));
-    const bySocket = mine.gate.accept(now, bytes);
-    const byAccount = account.accept(now, bytes);
+    const bySocket = worst(mine.gate.edit(now), mine.gate.bytes(now, bytes));
+    const byAccount = worst(account.edit(now), account.bytes(now, bytes));
     if (bySocket === "abuse" || byAccount === "abuse") {
       this.#d.abuse(s);
       return false;
