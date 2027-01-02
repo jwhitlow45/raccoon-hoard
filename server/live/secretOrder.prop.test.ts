@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import fc from "fast-check";
 import { holds } from "#core/testing/property.ts";
-import { placeAsSent, sentOrder, type Ordered, type Stand } from "./secretOrder.ts";
+import { placeAsSent, sentOrder, type Stand } from "./secretOrder.ts";
 
 /**
  * Where an edit's moves and adds put their secrets among the page's (docs/design/m5-coediting.md, Appendix L step 4,
@@ -31,7 +31,7 @@ describe("where an edit's moves and adds put their secrets", () => {
         // A secret the page does not hold is one the edit adds.
         const goes = new Map(named.map((id, i) => [id, to[i]!] as const));
         const known = (id: string) => reads(id) && (goes.has(id) || stood.some((s) => s.id === id));
-        const sent = sentOrder(named.map((id) => ({ id, order })), known);
+        const sent = sentOrder(order, named, known);
         const whole = placeAsSent(stood, goes, sent);
         const without = placeAsSent(visible(stood), goes, sent);
         assert.deepEqual(visible(whole.order), without.order, "the order its sender sees");
@@ -55,8 +55,8 @@ describe("where an edit's moves and adds put their secrets", () => {
         const stand = before.map((s) => ({ id: s.id, at: gapOf.get(s.id)! })).sort((a, b) => a.at - b.at);
         const moves = wanted.filter((s, i) => before.find((b) => b.id === s.id)!.at !== s.at || stand[i]!.id !== s.id);
         // The edit lists its moves in no order that means anything.
-        const entries: Ordered[] = moves.map((m) => ({ id: m.id, order: wanted.map((s) => s.id) })).reverse();
-        const made = placeAsSent(stood, new Map(entries.map((e) => [e.id, gapOf.get(e.id)!])), sentOrder(entries, reads));
+        const goes = new Map(moves.map((m) => [m.id, m.at] as const).reverse());
+        const made = placeAsSent(stood, goes, sentOrder(wanted.map((s) => s.id), goes.keys(), reads));
         assert.deepEqual(visible(made.order), wanted);
         assert.equal(made.placed.size > 0, moves.length > 0);
       }),
@@ -64,27 +64,47 @@ describe("where an edit's moves and adds put their secrets", () => {
     );
   });
 
+  test("gives the sender the page it shows after any number of drags joined into one edit, which names each secret a drag moved with its newest gap and the newest order alone", () => {
+    const drags = fc.array(fc.record({ from: fc.nat(), to: fc.nat(), at: fc.nat(3) }), { minLength: 1, maxLength: 6 });
+    holds(
+      fc.property(pageArb, drags, (stood, made) => {
+        let shown = visible(stood).map((s) => ({ ...s }));
+        const goes = new Map<string, number>();
+        for (const drag of made) {
+          const before = shown;
+          const wanted = before.map((s) => ({ ...s }));
+          const [one] = wanted.splice(drag.from % wanted.length, 1);
+          wanted.splice(drag.to % (wanted.length + 1), 0, { id: one!.id, at: drag.at });
+          wanted.sort((a, b) => a.at - b.at);
+          // As the tab names them: each at another gap than before, and each whose position its anchor alone does not give.
+          const stand = before.map((s) => ({ id: s.id, at: wanted.find((w) => w.id === s.id)!.at })).sort((a, b) => a.at - b.at);
+          for (const [i, w] of wanted.entries()) if (before.find((b) => b.id === w.id)!.at !== w.at || stand[i]!.id !== w.id) goes.set(w.id, w.at);
+          shown = wanted;
+        }
+        const placed = placeAsSent(stood, goes, sentOrder(shown.map((s) => s.id), goes.keys(), reads));
+        assert.deepEqual(visible(placed.order), shown);
+      }),
+      2_000,
+    );
+  });
+
+  test("ends four drags joined into one edit as the tab shows them, where each secret's place in the order of its own drag put E above D (DOOR-ASTRA-04)", () => {
+    // D to gap 2, A to gap 3, B after A, then E after D.
+    const stood = [["A", 1], ["B", 1], ["D", 3], ["E", 4]].map(([id, at]) => ({ id: id as string, at: at as number }));
+    const goes = new Map([["D", 2], ["A", 3], ["B", 3], ["E", 2]]);
+    assert.deepEqual(placeAsSent(stood, goes, sentOrder(["D", "E", "A", "B"], goes.keys(), reads)).order.map((s) => s.id), ["D", "E", "A", "B"]);
+  });
+
   test("puts D above B from moves listed C, B, D, where one put back at a time ended A, D, C, B", () => {
     const order = ["A", "D", "B", "C"];
-    const entries = ["C", "B", "D"].map((id) => ({ id, order }));
+    const goes = new Map(["C", "B", "D"].map((id) => [id, 1]));
     const stood = ["A", "B", "C", "D"].map((id) => ({ id, at: 1 }));
-    assert.deepEqual(placeAsSent(stood, new Map(entries.map((e) => [e.id, 1])), sentOrder(entries, reads)).order.map((s) => s.id), order);
+    assert.deepEqual(placeAsSent(stood, goes, sentOrder(order, goes.keys(), reads)).order.map((s) => s.id), order);
   });
 });
 
-describe("the sender's order", () => {
-  test("has each secret where its own entry has it, in an edit that joins an older change of the order and a newer one", () => {
-    // Every secret moved as a block went in before them, then A and B changed places.
-    const entries = [
-      { id: "A", order: ["B", "A", "C"] },
-      { id: "B", order: ["B", "A", "C"] },
-      { id: "C", order: ["A", "B", "C"] },
-    ];
-    for (const listed of [entries, [...entries].reverse()]) assert.deepEqual(sentOrder(listed, reads), ["B", "A", "C"]);
-  });
-
-  test("names no secret its sender does not know, and has one its own entry leaves out last", () => {
-    assert.deepEqual(sentOrder([{ id: "A", order: ["h", "B", "A"] }], reads), ["B", "A"]);
-    assert.deepEqual(sentOrder([{ id: "A", order: ["C", "B"] }], reads), ["C", "B", "A"]);
-  });
+test("the sender's order names no secret its sender does not know, has one it leaves out last, and one named twice where it is named first", () => {
+  assert.deepEqual(sentOrder(["h", "B", "A"], ["A"], reads), ["B", "A"]);
+  assert.deepEqual(sentOrder(["C", "B"], ["A"], reads), ["C", "B", "A"]);
+  assert.deepEqual(sentOrder(["A", "B", "A"], ["A", "B"], reads), ["A", "B"]);
 });

@@ -104,9 +104,10 @@ const edits = fc.record({
   parts: fc.array(fc.oneof({ weight: 4, arbitrary: rightPart }, { weight: 1, arbitrary: anyPart }), { maxLength: 2 }),
   copy: fc.option(fc.record({ rev: fc.nat(3), base: fc.array(snapshotOf, { maxLength: 3 }), own: fc.array(snapshotOf, { maxLength: 3 }) }), { nil: null }),
   own: mostlyNone(fc.array(fc.tuple(fc.constantFrom(...DOCS), bytesArb), { maxLength: 2 })),
-  add: mostlyNone(fc.array(fc.record({ id: idArb, anchor: bytesArb, at: fc.nat(3), order: orderArb, state: bytesArb }), { maxLength: 2 })),
+  add: mostlyNone(fc.array(fc.record({ id: idArb, anchor: bytesArb, at: fc.nat(3), state: bytesArb }), { maxLength: 2 })),
   delete: mostlyNone(fc.array(idArb, { maxLength: 3 })),
-  move: mostlyNone(fc.array(fc.record({ id: idArb, anchor: bytesArb, at: fc.nat(3), order: orderArb }), { maxLength: 2 })),
+  move: mostlyNone(fc.array(fc.record({ id: idArb, anchor: bytesArb, at: fc.nat(3) }), { maxLength: 2 })),
+  order: orderArb,
   reads: fc.oneof(fc.constant([B]), fc.subarray([...IDS])),
   typed: fc.boolean(),
   seen: fc.nat(3),
@@ -135,9 +136,10 @@ const whole: fc.Arbitrary<Edit> = fc
       parts: rows === "delete" && !docs.includes(B) ? [...parts, { doc: B, history: HISTORIES[B]!, update: { kind: "empty", of: B, garbage: new Uint8Array() } }] : parts,
       copy: copy ? { rev: 1, base: [snapshotIn("body"), snapshotIn(B)], own: [snapshotIn("body"), snapshotIn(B)] } : null,
       own: [],
-      add: rows === "add" ? [{ id: F, anchor, at, order: [B, F], state: { kind: "state", of: F, garbage: new Uint8Array() } }] : [],
+      add: rows === "add" ? [{ id: F, anchor, at, state: { kind: "state", of: F, garbage: new Uint8Array() } }] : [],
       delete: rows === "delete" ? [B] : [],
-      move: rows === "move" ? [{ id: B, anchor, at, order: [B] }] : [],
+      move: rows === "move" ? [{ id: B, anchor, at }] : [],
+      order: rows === "add" ? [B, F] : rows === "move" ? [B] : [],
       reads: [B],
       typed,
       seen: 0,
@@ -146,7 +148,7 @@ const whole: fc.Arbitrary<Edit> = fc
   });
 
 /** A whole edit with one of its fields as anything at all. */
-const crossed = fc.tuple(whole, edits, fc.constantFrom("parts", "copy", "own", "add", "delete", "move", "reads", "seen")).map(([e, any, field]): Edit => ({ ...e, [field]: any[field as keyof Edit] }));
+const crossed = fc.tuple(whole, edits, fc.constantFrom("parts", "copy", "own", "add", "delete", "move", "order", "reads", "seen")).map(([e, any, field]): Edit => ({ ...e, [field]: any[field as keyof Edit] }));
 
 /** An anchor from `b`: a real one into the body at `at` where it asks for a snapshot, else its bytes. */
 function anchorOf(room: Room, id: string, b: Bytes, at: number): Uint8Array {
@@ -170,9 +172,10 @@ test("no edit a tab can send makes the door throw, whatever is left out, doubled
               : { copy: { rev: e.copy.rev, base: new Map(e.copy.base.map(([d, b]) => [d, bytesOf(room, b, 81)])), own: new Map(e.copy.own.map(([d, b]) => [d, bytesOf(room, b, 82)])) } },
           typed: e.typed,
           parts: e.parts.map((p, i) => ({ doc: p.doc, history: p.history, update: bytesOf(room, p.update, 70 + i) })),
-          add: e.add.map((a, i) => ({ id: a.id, anchor: anchorOf(room, a.id, a.anchor, a.at), order: a.order, state: bytesOf(room, a.state, 60 + i) })),
+          add: e.add.map((a, i) => ({ id: a.id, anchor: anchorOf(room, a.id, a.anchor, a.at), state: bytesOf(room, a.state, 60 + i) })),
           delete: e.delete,
-          move: e.move.map((m) => ({ id: m.id, anchor: anchorOf(room, m.id, m.anchor, m.at), order: m.order })),
+          move: e.move.map((m) => ({ id: m.id, anchor: anchorOf(room, m.id, m.anchor, m.at) })),
+          order: e.order,
           reads: new Set(e.reads),
         };
         t.door.meet(CAMPAIGN, PAGE, 1, 0);

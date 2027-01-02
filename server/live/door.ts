@@ -47,11 +47,8 @@ import { checkAnchor, walkPasses, type CheckedAnchor } from "./walk.ts";
 /** A document's part of an edit, as the wire gives it: the history it was made under and its update. */
 export type PartIn = { doc: string; history: string; update: Uint8Array };
 
-/**
- * A secret an edit moves: its ID, its new anchor into the body, and the sender's order of the secrets it holds, which
- * places this secret among those at its gap and no other (STORE-FABLE-9, server/live/secretOrder.ts).
- */
-export type MoveIn = { id: string; anchor: Uint8Array; order: readonly string[] };
+/** A secret an edit moves: its ID and its new anchor into the body. */
+export type MoveIn = { id: string; anchor: Uint8Array };
 
 /** A secret an edit adds: placed as a moved one is, with its first state. */
 export type AddIn = MoveIn & { state: Uint8Array };
@@ -74,6 +71,11 @@ export type EditIn = {
   add: readonly AddIn[];
   delete: readonly string[];
   move: readonly MoveIn[];
+  /**
+   * The sender's order of the secrets it holds, as the edit leaves them, which places the secrets it moves and adds among
+   * those at their gaps and no other (STORE-FABLE-9, server/live/secretOrder.ts). Empty for an edit that does neither.
+   */
+  order: readonly string[];
   /**
    * The secrets the sender's subscription reads, a deleted one among them until its tab heard the removal: every answer
    * naming a secret it does not read is the answer for one the page never held.
@@ -901,15 +903,16 @@ function placementOf(t: Ticket, body: Y.Doc, at: ReadonlyMap<string, CheckedAnch
     .map(([id, s]) => ({ id, anchor: s.anchor, place: s.place, was: gapOf(room.body.ydoc, s.anchor) }))
     .sort((a, b) => a.was - b.was || a.place - b.place || (a.id < b.id ? -1 : 1));
   const entries = [...edit.add, ...edit.move.filter((m) => room.secrets.has(m.id))];
-  // Most edits place no secret, and no change of the blocks turns the order of two round, so each letter typed on a page
-  // of 100 secrets finds their gaps in one body and not in two.
+  // Most edits place no secret, so each letter typed on a page of 100 secrets finds their gaps in one body and not in
+  // two. This order is then the body's before the edit, which the corrections alone read: a block written between two
+  // secrets that stood at one gap, on two sides of a deleted block, can show them the other way round.
   if (entries.length === 0) return { order: stood.map(({ id, anchor }) => ({ id, anchor })), moved: [] };
   const adding = new Set(edit.add.map((a) => a.id));
   const reads = new Set(stood.flatMap(({ id }) => (edit.reads.has(id) ? [id] : [])));
   const { order, placed } = placeAsSent(
     stood.map(({ id, anchor, was }) => ({ id, at: body === room.body.ydoc ? was : gapOf(body, anchor) })),
     new Map(entries.map((e) => [e.id, at.get(e.id)!.at])),
-    sentOrder(entries, (id) => adding.has(id) || reads.has(id)),
+    sentOrder(edit.order, entries.map((e) => e.id), (id) => adding.has(id) || reads.has(id)),
   );
   // A move that changed nothing leaves its secret the anchor the room holds.
   return { order: order.map(({ id }) => ({ id, anchor: placed.has(id) ? at.get(id)!.anchor : room.secrets.get(id)!.anchor })), moved: [...placed].filter((id) => !adding.has(id)) };

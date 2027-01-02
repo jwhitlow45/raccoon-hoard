@@ -283,7 +283,7 @@ class Session {
 
   /** One edit through the door, with the labels the server has of some of the page's handles, answering how it ended. */
   async send(draw: Draw, tab: Tab, sent: Partial<EditIn> & Pick<EditIn, "by">): Promise<{ how: string; moved?: string[] }> {
-    const e: EditIn = { sub: tab.sub, from: tab.from, typed: draw(2) === 0, parts: [], add: [], delete: [], move: [], reads: tab.reads, ...sent };
+    const e: EditIn = { sub: tab.sub, from: tab.from, typed: draw(2) === 0, parts: [], add: [], delete: [], move: [], order: [], reads: tab.reads, ...sent };
     tally.sent++;
     const checked = await this.door.check(CAMPAIGN, PAGE, e);
     if (!checked.ok) return { how: "refused" in checked ? `${checked.refused.why}${"waiting" in checked.refused ? " waiting" : ""}` : "rebuild" in checked ? "rebuild" : "gone" };
@@ -487,8 +487,9 @@ async function move(s: Session, tab: Tab, draw: Draw, by: EditIn["by"], ended: (
   const named = wanted.filter((w, i) => view.find((v) => v.id === w.id)!.at !== w.at || stand[i]!.id !== w.id);
   const anchors = anchorsIn(s.room.body.ydoc, wanted.map((w) => ({ id: w.id, at: w.at })));
   const unread = s.view(new Set([U])).filter(() => !tab.reads.has(U));
-  const moves: MoveIn[] = named.map(({ id }) => ({ id, anchor: Uint8Array.from([...anchors.get(id)!, ...(draw(2) === 0 ? [7, 7, 7] : [])]), order: [...(draw(2) === 0 && !tab.reads.has(U) ? [U] : []), ...wanted.map((w) => w.id)] }));
-  const { how, moved } = await s.send(draw, tab, { by, move: moves });
+  const moves: MoveIn[] = named.map(({ id }) => ({ id, anchor: Uint8Array.from([...anchors.get(id)!, ...(draw(2) === 0 ? [7, 7, 7] : [])]) }));
+  const order = [...(draw(2) === 0 && !tab.reads.has(U) ? [U] : []), ...wanted.map((w) => w.id)];
+  const { how, moved } = await s.send(draw, tab, { by, move: moves, order });
   if (how === "taken") {
     if (!tab.reads.has(U)) assert.deepEqual(s.view(tab.reads), wanted, "the page the tab arranged");
     assert.equal(moved!.length > 0, named.length > 0);

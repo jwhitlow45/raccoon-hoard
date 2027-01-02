@@ -83,10 +83,15 @@ describe("an edit", () => {
   test("its bounds: one part a document, the lists' caps, an anchor's 64 bytes, and nothing it does not name", () => {
     const secret = randomUUID();
     assert.ok(!EditMessage.safeParse({ ...live, parts: [live.parts[0], live.parts[0]] }).success, "two parts of one document");
-    const add = [{ id: secret, anchor: b64(new Uint8Array(64)), order: [secret], state: update }];
-    assert.ok(EditMessage.safeParse({ ...live, secrets: { add } }).success, "a secret added with its first state alone");
-    assert.ok(!EditMessage.safeParse({ ...live, parts: [...live.parts, { doc: secret, update }], secrets: { add } }).success, "a part with no history");
-    assert.ok(!EditMessage.safeParse({ ...live, secrets: { move: [{ id: secret, anchor: b64(new Uint8Array(65)), order: [secret] }] } }).success, "an anchor past 64 bytes");
+    const add = [{ id: secret, anchor: b64(new Uint8Array(64)), state: update }];
+    assert.ok(EditMessage.safeParse({ ...live, secrets: { add, order: [secret] } }).success, "a secret added with its first state alone");
+    assert.ok(!EditMessage.safeParse({ ...live, parts: [...live.parts, { doc: secret, update }], secrets: { add, order: [secret] } }).success, "a part with no history");
+    const move = [{ id: secret, anchor: b64(new Uint8Array(64)) }];
+    assert.ok(EditMessage.safeParse({ ...live, secrets: { move, order: [secret] } }).success, "a secret moved, with the one order the edit leaves");
+    for (const lists of [{ add }, { move }]) assert.ok(!EditMessage.safeParse({ ...live, secrets: lists }).success, "no order with an add or a move");
+    assert.ok(!EditMessage.safeParse({ ...live, secrets: { move: [{ ...move[0]!, order: [secret] }], order: [secret] } }).success, "an order of its own in an entry");
+    assert.ok(EditMessage.safeParse({ ...live, secrets: { delete: [secret] } }).success, "no order with a delete alone");
+    assert.ok(!EditMessage.safeParse({ ...live, secrets: { move: [{ id: secret, anchor: b64(new Uint8Array(65)) }], order: [secret] } }).success, "an anchor past 64 bytes");
     assert.ok(!EditMessage.safeParse({ ...live, secrets: { delete: Array.from({ length: EDIT_BOUNDS.delete + 1 }, () => randomUUID()) } }).success, "201 deletes");
     const links = Object.fromEntries(Array.from({ length: EDIT_BOUNDS.links + 1 }, () => [randomUUID(), randomUUID()]));
     assert.ok(!EditMessage.safeParse({ ...live, links }).success, "501 links");

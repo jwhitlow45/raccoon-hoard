@@ -113,7 +113,7 @@ type EditMore = Partial<Omit<EditIn, "by">> & {
 function edit(more: EditMore = {}): EditIn {
   const { n: _n, seen, last = 0, own = new Map(), copy = null, ...rest } = more;
   const by = copy === null ? { live: { seen: seen ?? 0, last, own } } : { copy };
-  return { sub: 1, from: 1, by, typed: false, parts: [], add: [], delete: [], move: [], reads: new Set([B]), ...rest };
+  return { sub: 1, from: 1, by, typed: false, parts: [], add: [], delete: [], move: [], order: [], reads: new Set([B]), ...rest };
 }
 
 /** A new secret's first state holding `words`, with a letter typed and deleted after them where `typo`, as a corrected typo leaves. */
@@ -131,20 +131,20 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
     const before = Y.encodeStateAsUpdate(t.room.body.ydoc);
     const body = updateOf(t.room.body.ydoc, typing(0, "Harbor "));
     // The add of A, whose state holds a deletion, beside the body's gain.
-    const moved = await t.door.check(CAMPAIGN, PAGE, edit({ add: [{ id: A, anchor: anchorsIn(t.room.body.ydoc, [{ id: A, at: 0 }]).get(A)!, order: [A, B], state: stateOf("Harbor", true) }], parts: [{ doc: "body", history: "h-body", update: body }] }));
+    const moved = await t.door.check(CAMPAIGN, PAGE, edit({ order: [A, B], add: [{ id: A, anchor: anchorsIn(t.room.body.ydoc, [{ id: A, at: 0 }]).get(A)!, state: stateOf("Harbor", true) }], parts: [{ doc: "body", history: "h-body", update: body }] }));
     assert.deepEqual(moved, { ok: false, refused: { why: "gone", doc: A } });
     // The adds come right after the mode, before any part's history (EDIT-FABLE-79).
-    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ add: [{ id: A, anchor: anchorsIn(t.room.body.ydoc, [{ id: A, at: 0 }]).get(A)!, order: [A, B], state: stateOf("Harbor") }], parts: [{ doc: "body", history: "h-old", update: body }] })), { ok: false, refused: { why: "gone", doc: A } });
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ order: [A, B], add: [{ id: A, anchor: anchorsIn(t.room.body.ydoc, [{ id: A, at: 0 }]).get(A)!, state: stateOf("Harbor") }], parts: [{ doc: "body", history: "h-old", update: body }] })), { ok: false, refused: { why: "gone", doc: A } });
     // The add of A with a corrected typo beside a letter typed in the body, and the body alone after.
     const q = updateOf(t.room.body.ydoc, typing(5, "q"));
-    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ add: [{ id: A, anchor: anchorsIn(t.room.body.ydoc, [{ id: A, at: 0 }]).get(A)!, order: [A, B], state: stateOf("Harbxr") }], parts: [{ doc: "body", history: "h-body", update: q }] })), { ok: false, refused: { why: "gone", doc: A } });
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ order: [A, B], add: [{ id: A, anchor: anchorsIn(t.room.body.ydoc, [{ id: A, at: 0 }]).get(A)!, state: stateOf("Harbxr") }], parts: [{ doc: "body", history: "h-body", update: q }] })), { ok: false, refused: { why: "gone", doc: A } });
     const alone = await t.door.check(CAMPAIGN, PAGE, edit({ parts: [{ doc: "body", history: "h-body", update: q }] }));
     assert.ok(alone.ok, JSON.stringify(alone));
     assert.deepEqual(alone.changed, [{ doc: "body", json: doc("Ferryq") }], "the letter typed in the body goes on");
     t.door.drop(alone.ticket);
     // A block dragged into a deleted secret leaves the body as it was.
     const dock = updateOf(t.room.body.ydoc, (f) => f.delete(0, 1));
-    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ add: [{ id: A, anchor: anchorsIn(t.room.body.ydoc, [{ id: A, at: 0 }]).get(A)!, order: [A, B], state: stateOf("Ferry") }], parts: [{ doc: "body", history: "h-body", update: dock }] })), { ok: false, refused: { why: "gone", doc: A } });
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ order: [A, B], add: [{ id: A, anchor: anchorsIn(t.room.body.ydoc, [{ id: A, at: 0 }]).get(A)!, state: stateOf("Ferry") }], parts: [{ doc: "body", history: "h-body", update: dock }] })), { ok: false, refused: { why: "gone", doc: A } });
     assert.deepEqual(Y.encodeStateAsUpdate(t.room.body.ydoc), before, "nothing applied");
     assert.equal(t.door.held, 0, "no ticket kept for a refusal");
     await t.rooms.stop();
@@ -153,12 +153,12 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
   test("applies nothing of an edit whose `add` names a secret the page holds, `stale` of the waiting kind for one the sender reads and `gone` for one it does not, in every order found (EDIT-FABLE-81)", async () => {
     const t = await opened();
     const body = updateOf(t.room.body.ydoc, typing(0, "Harbor "));
-    const add = { id: B, anchor: t.room.secrets.get(B)!.anchor, order: [B], state: stateOf("Vault words") };
+    const add = { id: B, anchor: t.room.secrets.get(B)!.anchor, state: stateOf("Vault words") };
     // Two tabs with different words both bring B back as an add after a restart.
-    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ add: [add], parts: [{ doc: "body", history: "h-body", update: body }] })), { ok: false, refused: { why: "stale", waiting: true } });
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ order: [B], add: [add], parts: [{ doc: "body", history: "h-body", update: body }] })), { ok: false, refused: { why: "stale", waiting: true } });
     // A secret that landed: an add alone of one the page holds.
-    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ add: [add] })), { ok: false, refused: { why: "stale", waiting: true } });
-    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ add: [add], reads: new Set() })), { ok: false, refused: { why: "gone", doc: B } }, "nothing tells a Player the secret exists");
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ order: [B], add: [add] })), { ok: false, refused: { why: "stale", waiting: true } });
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ order: [B], add: [add], reads: new Set() })), { ok: false, refused: { why: "gone", doc: B } }, "nothing tells a Player the secret exists");
     await t.rooms.stop();
   });
 
@@ -167,14 +167,14 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
     const secret = updateOf(t.room.secrets.get(B)!.ydoc, typing(0, "x"));
     const fresh = "00000000-0000-4000-8000-0000000000ff";
     const anchor = anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 0 }]).get(fresh)!;
-    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ add: [{ id: fresh, anchor, order: [fresh, B], state: stateOf("New") }], parts: [{ doc: fresh, history: "h", update: secret }] })), { ok: false, refused: { why: "invalid" } });
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ order: [fresh, B], add: [{ id: fresh, anchor, state: stateOf("New") }], parts: [{ doc: fresh, history: "h", update: secret }] })), { ok: false, refused: { why: "invalid" } });
     const never = "00000000-0000-4000-8000-0000000000ee";
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ parts: [{ doc: never, history: "h", update: secret }] })), { ok: false, refused: { why: "gone", doc: never } });
     // A part of the deleted A, stored, from a tab that read it.
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ parts: [{ doc: A, history: "h-a", update: secret }], reads: new Set([A, B]) })), { ok: false, refused: { why: "stale" } });
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ parts: [{ doc: B, history: "h-other", update: secret }] })), { ok: false, refused: { why: "stale" } });
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ delete: [never] })), { ok: false, refused: { why: "gone", doc: never } });
-    for (const named of [{ delete: [A] }, { move: [{ id: A, anchor, order: [A, B] }] }]) {
+    for (const named of [{ delete: [A] }, { order: [A, B], move: [{ id: A, anchor }] }]) {
       const gone = await t.door.check(CAMPAIGN, PAGE, edit({ ...named, reads: new Set([A, B]) }));
       assert.ok(gone.ok, JSON.stringify(gone));
       assert.deepEqual(gone.removed, [A], "a delete or move of a deleted secret is left out, its removal sent");
@@ -189,8 +189,8 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
     const t = await opened();
     const fresh = "00000000-0000-4000-8000-0000000000ff";
     const anchor = anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!;
-    const add = { id: fresh, anchor, order: [B, fresh], state: stateOf("New") };
-    const move = { id: B, anchor, order: [B] };
+    const add = { id: fresh, anchor, state: stateOf("New") };
+    const move = { id: B, anchor };
     const typed = bodyPart(updateOf(t.room.body.ydoc, typing(0, "a")));
     for (const [what, twice] of [
       ["two adds of one secret", { add: [add, add] }],
@@ -219,7 +219,7 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
       Promise.all([
         t.door.check(CAMPAIGN, PAGE, edit({ parts: [{ doc: id, history: "h", update: secret }], reads: new Set() })),
         t.door.check(CAMPAIGN, PAGE, edit({ delete: [id], reads: new Set() })),
-        t.door.check(CAMPAIGN, PAGE, edit({ move: [{ id, anchor, order: [id] }], reads: new Set() })),
+        t.door.check(CAMPAIGN, PAGE, edit({ order: [id], move: [{ id, anchor }], reads: new Set() })),
       ]);
     const unknown = await answers(never);
     assert.deepEqual(unknown, [never, never, never].map((doc) => ({ ok: false, refused: { why: "gone", doc } })));
@@ -311,8 +311,8 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
     const t = await opened([], false, { owner: "a1", stand: [] });
     const fresh = "00000000-0000-4000-8000-0000000000ff";
     const typed = bodyPart(updateOf(t.room.body.ydoc, typing(0, "a")));
-    const add = { id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [fresh], state: stateOf("New") };
-    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ parts: [typed], add: [add], reads: new Set() })), { ok: false, refused: { why: "invalid" } });
+    const add = { id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, state: stateOf("New") };
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ parts: [typed], order: [fresh], add: [add], reads: new Set() })), { ok: false, refused: { why: "invalid" } });
     assert.ok((await taken(t, edit({ parts: [typed], reads: new Set() }), [[1, 1]])).taken.ok);
     await t.rooms.stop();
   });
@@ -321,7 +321,7 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
     const t = await opened([A]);
     const ahead = Y.encodeRelativePosition(Y.createRelativePositionFromJSON({ item: { client: 99, clock: 5 }, assoc: -1 }));
     for (const anchor of [ahead, Uint8Array.of(9, 9, 9)]) {
-      const sent = edit({ parts: [bodyPart(updateOf(t.room.body.ydoc, typing(0, "a")))], move: [{ id: A, anchor, order: [A, B] }], reads: new Set([A, B]) });
+      const sent = edit({ order: [A, B], parts: [bodyPart(updateOf(t.room.body.ydoc, typing(0, "a")))], move: [{ id: A, anchor }], reads: new Set([A, B]) });
       const checked = await t.door.check(CAMPAIGN, PAGE, sent);
       assert.ok(checked.ok, JSON.stringify(checked));
       assert.deepEqual([checked.removed, checked.changed], [[A], [{ doc: "body", json: doc("aFerry") }]]);
@@ -366,7 +366,7 @@ describe("the door's scratches, walk, anchors and count (Appendix L steps 2 to 5
   test("answers `invalid` for an anchor that resolves nowhere, `stale` of the waiting kind for one beside a block the body does not hold yet, and the body's refusal for one beside a block its stored state lacks", async () => {
     const t = await opened([], true);
     const fresh = "00000000-0000-4000-8000-0000000000ff";
-    const add = (anchor: Uint8Array) => edit({ add: [{ id: fresh, anchor, order: [fresh, B], state: stateOf("New") }] });
+    const add = (anchor: Uint8Array) => edit({ order: [fresh, B], add: [{ id: fresh, anchor, state: stateOf("New") }] });
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, add(Uint8Array.of(9, 9, 9))), { ok: false, refused: { why: "invalid" } });
     // A block a tab wrote that the room has not taken yet.
     const tab = tabOf(t.room.body.ydoc, 56);
@@ -433,13 +433,13 @@ describe("the door's scratches, walk, anchors and count (Appendix L steps 2 to 5
   test("answers invalid, logged, for a part's or an added secret's scratch of more structs than the preflight's count allows", async () => {
     const t = await opened();
     const fresh = "00000000-0000-4000-8000-0000000000ff";
-    const add = { id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [B, fresh], state: stateOf("New") };
+    const add = { id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, state: stateOf("New") };
     // No update the preflight counts brings more, so the test plays a reader that is wrong: blocks no count saw come in
     // beside the first words an edit's own apply integrates.
     const integrate = Y.ContentString.prototype.integrate;
     for (const [what, sent, words] of [
       ["a part", edit({ parts: [bodyPart(updateOf(t.room.body.ydoc, typing(0, "xyz")))] }), "xyz"],
-      ["an added secret", edit({ add: [add] }), "New"],
+      ["an added secret", edit({ order: [B, fresh], add: [add] }), "New"],
     ] as const) {
       Y.ContentString.prototype.integrate = function (this: Y.ContentString, transaction: Y.Transaction, item: Y.Item): void {
         integrate.call(this, transaction, item);
@@ -461,7 +461,7 @@ describe("the door's scratches, walk, anchors and count (Appendix L steps 2 to 5
     const checked = await t.door.check(
       CAMPAIGN,
       PAGE,
-      edit({ parts: [{ doc: "body", history: "h-body", update: updateOf(t.room.body.ydoc, typing(5, " boat")) }], add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 0 }]).get(fresh)!, order: [fresh, B], state: stateOf("New") }] }),
+      edit({ order: [fresh, B], parts: [{ doc: "body", history: "h-body", update: updateOf(t.room.body.ydoc, typing(5, " boat")) }], add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 0 }]).get(fresh)!, state: stateOf("New") }] }),
     );
     assert.ok(checked.ok, JSON.stringify(checked));
     assert.deepEqual(checked, {
@@ -580,7 +580,7 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
     assert.ok(block.finished.ok && block.finished.first, "a block added to the body");
     t.door.drop(block.ticket);
     const fresh = "00000000-0000-4000-8000-0000000000ff";
-    const added = await through(t, edit({ add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [B, fresh], state: stateOf("New") }] }));
+    const added = await through(t, edit({ order: [B, fresh], add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, state: stateOf("New") }] }));
     assert.ok(added.finished.ok && added.finished.first && added.finished.action === null, "an add");
     t.door.drop(added.ticket);
     await assert.rejects(t.door.finish(added.ticket, NONE), /finished twice or never checked/);
@@ -599,11 +599,11 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
     const H3 = "00000000-0000-4000-8000-0000000000c3";
     const fresh = "00000000-0000-4000-8000-0000000000ff";
     const named = buildDocument(page(p(words("New "), mention(H3, "Mill"))), 91);
-    const add = { id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [B, fresh], state: Y.encodeStateAsUpdate(named) };
+    const add = { id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, state: Y.encodeStateAsUpdate(named) };
     for (const [what, sent, handles] of [
       ["a renewal's part", edit({ parts: [typed], reads: new Set() }), [H1]],
       ["both parts the edit's own", edit({ parts: [typed, { doc: B, history: "h-b", update: updateOf(t.room.secrets.get(B)!.ydoc, typing(0, "A ")) }] }), [H1, H2]],
-      ["an added secret", edit({ parts: [typed], add: [add] }), [H1, H3]],
+      ["an added secret", edit({ order: [B, fresh], parts: [typed], add: [add] }), [H1, H3]],
     ] as const) {
       const { ticket, finished } = await through(t, sent, { plans: new Map([...plans, ...(sent.add.length > 0 ? [[fresh, { dropMentions: new Set([H3]) }] as const] : [])]), readers: new Map() });
       assert.ok(finished.ok, JSON.stringify(finished));
@@ -646,7 +646,7 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
   test("answers stale for a whole block moved between secrets whose readers differ, and takes it between secrets read alike as a secret action (D-261222-37)", async () => {
     const t = await opened([], false, { b: page(p(words("Vault")), p(words("Key"))) });
     const fresh = "00000000-0000-4000-8000-0000000000ff";
-    const moved = () => edit({ parts: [{ doc: B, history: "h-b", update: written(t.room.secrets.get(B)!.ydoc, page(p(words("Vault")))) }], add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [B, fresh], state: stateOf("Key") }] });
+    const moved = () => edit({ order: [B, fresh], parts: [{ doc: B, history: "h-b", update: written(t.room.secrets.get(B)!.ydoc, page(p(words("Vault")))) }], add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, state: stateOf("Key") }] });
     const apart = await t.door.check(CAMPAIGN, PAGE, moved());
     assert.ok(apart.ok);
     assert.deepEqual(await t.door.finish(apart.ticket, { plans: new Map(), readers: new Map([[B, "dm"], [fresh, "dm p1"]]) }), { ok: false, refused: { why: "stale" } });
@@ -677,7 +677,7 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
     const t = await opened([], false, { body: page(p(words("Ferry")), p(words("Dock"))) });
     const fresh = "00000000-0000-4000-8000-0000000000ff";
     const nothingOwn = new Map([["body", Y.encodeSnapshot(Y.createSnapshot(Y.createDeleteSet(), new Map()))]]);
-    const made = await through(t, edit({ own: nothingOwn, parts: [bodyPart(written(t.room.body.ydoc, page(p(words("Ferry")))))], add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [B, fresh], state: stateOf("Dock") }] }));
+    const made = await through(t, edit({ order: [B, fresh], own: nothingOwn, parts: [bodyPart(written(t.room.body.ydoc, page(p(words("Ferry")))))], add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, state: stateOf("Dock") }] }));
     assert.ok(made.finished.ok, JSON.stringify(made.finished));
     assert.deepEqual(made.finished.action, { takes: ["body"], deletes: [] }, "the block the edit took is taken, whoever drew its deletion");
     t.door.drop(made.ticket);
@@ -741,13 +741,13 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
     grow(body, 2 * (2 * t.rooms.counted(t.room, "body")!.build + 128));
     const empty = bodyPart(Uint8Array.of(0, 0));
     const letter = { doc: B, history: "h-b", update: updateOf(t.room.secrets.get(B)!.ydoc, typing(0, "x")) };
-    const move = { id: B, anchor: anchorsIn(body, [{ id: B, at: 2 }]).get(B)!, order: [B] };
+    const move = { id: B, anchor: anchorsIn(body, [{ id: B, at: 2 }]).get(B)! };
     for (const [what, sent, nothing] of [
       // The same bytes in another array, as a second frame gives them.
       ["the letter sent again", edit({ parts: [bodyPart(Uint8Array.from(typed.update))] }), true],
       ["an empty part alone", edit({ parts: [empty] }), true],
       ["one beside a secret's letter", edit({ parts: [empty, letter] }), false],
-      ["one beside a secret's move", edit({ parts: [empty], move: [move] }), false],
+      ["one beside a secret's move", edit({ parts: [empty], order: [B], move: [move] }), false],
     ] as const) {
       const { ticket, finished } = await through(t, sent);
       assert.ok(finished.ok, `${what}: ${JSON.stringify(finished)}`);
@@ -1003,7 +1003,7 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
   test("moves a secret to its new anchor with its place from the room's order, and answers it moved (STORE-FABLE-9)", async () => {
     const t = await opened([], false, { body: page(p(words("Ferry")), p(words("Dock"))) });
     const anchor = anchorsIn(t.room.body.ydoc, [{ id: B, at: 2 }]).get(B)!;
-    const done = await taken(t, edit({ move: [{ id: B, anchor, order: [B] }] }), [[1, 1]]);
+    const done = await taken(t, edit({ order: [B], move: [{ id: B, anchor }] }), [[1, 1]]);
     assert.ok(done.finished.ok && !done.finished.first, "a move alone is no store first");
     assert.deepEqual(done.taken, { ok: true, emitted: [], moved: [{ id: B, anchor }] });
     assert.deepEqual(t.room.secrets.get(B)!.anchor, anchor);
@@ -1015,7 +1015,7 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     const t = await opened([], false, { body: page(p(words("Ferry")), p(words("Dock"))) });
     const anchor = anchorsIn(t.room.body.ydoc, [{ id: B, at: 2 }]).get(B)!;
     const sent = Uint8Array.from([...anchor, ...Buffer.from("SECRET-NOTE")]);
-    const done = await taken(t, edit({ move: [{ id: B, anchor: sent, order: [B] }] }), [[1, 1]]);
+    const done = await taken(t, edit({ order: [B], move: [{ id: B, anchor: sent }] }), [[1, 1]]);
     assert.deepEqual(done.taken, { ok: true, emitted: [], moved: [{ id: B, anchor }] });
     assert.deepEqual(t.room.secrets.get(B)!.anchor, anchor);
     await t.rooms.stop();
@@ -1075,7 +1075,7 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     assert.ok(checked.ok);
     await assert.rejects(t.door.take(checked.ticket, []), /taken before its finish/);
     const fresh = "00000000-0000-4000-8000-0000000000ff";
-    const add = await through(t, edit({ add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [B, fresh], state: stateOf("New") }] }));
+    const add = await through(t, edit({ order: [B, fresh], add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, state: stateOf("New") }] }));
     await assert.rejects(t.door.take(add.ticket, []), /stores first/);
     t.door.drop(checked.ticket);
     assert.equal(t.door.held, 0, "the edit stored first went with its throw");
@@ -1231,12 +1231,12 @@ describe("a delete of a secret deleted already (D-261222-160)", () => {
     const fresh = "00000000-0000-4000-8000-0000000000ff";
     deletedB(t.room);
     const unwrapped = bodyPart(written(t.room.body.ydoc, page(p(words("Ferry")), p(words("Vault")), p(words("Dock")))));
-    const add = { id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [fresh], state: stateOf("Vault") };
+    const add = { id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, state: stateOf("Vault") };
     for (const [what, sent] of [
       ["the unwrap with its part", edit({ delete: [B], parts: [unwrapped, lone] })],
       ["the unwrap with no part", edit({ delete: [B], parts: [unwrapped] })],
-      ["its words in a new secret, with its part", edit({ delete: [B], add: [add], parts: [lone] })],
-      ["its words in a new secret, with no part", edit({ delete: [B], add: [add] })],
+      ["its words in a new secret, with its part", edit({ delete: [B], order: [fresh], add: [add], parts: [lone] })],
+      ["its words in a new secret, with no part", edit({ delete: [B], order: [fresh], add: [add] })],
       ["a part of it with no delete", edit({ parts: [lone] })],
     ] as const) assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, sent), { ok: false, refused: { why: "stale" } }, what);
     assert.equal(t.door.held, 0);
@@ -1339,7 +1339,7 @@ describe("the order of the secrets at one gap (Appendix L step 4, STORE-FABLE-9)
   async function told(stand: ReadonlyArray<readonly [string, number]>, moves: ReadonlyArray<readonly [id: string, at: number]>, order: readonly string[]) {
     const t = await opened([], false, { body: BODY, stand });
     const at = new Map(anchorsIn(t.room.body.ydoc, moves.map(([id, to]) => ({ id, at: to }))));
-    const done = await taken(t, edit({ reads: READS, move: moves.map(([id]) => ({ id, anchor: at.get(id)!, order })) }), [[1, 1]]);
+    const done = await taken(t, edit({ reads: READS, move: moves.map(([id]) => ({ id, anchor: at.get(id)! })), order }), [[1, 1]]);
     assert.ok(done.taken.ok && done.finished.ok);
     const out = { finished: done.finished, taken: done.taken, order: spell(seenBy(t.room, READS)), whole: spell(seenBy(t.room, new Set(names.keys()))) };
     await t.rooms.stop();
@@ -1369,7 +1369,7 @@ describe("the order of the secrets at one gap (Appendix L step 4, STORE-FABLE-9)
     const fresh = C;
     for (const [order, expected] of [[[fresh, A, B], "C A B"], [[A, fresh, B], "A C B"], [[A, B, fresh], "A B C"]] as const) {
       const t = await opened([], false, { body: BODY, stand: [[A, 1], [B, 1]] });
-      const checked = await t.door.check(CAMPAIGN, PAGE, edit({ reads: READS, add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order, state: stateOf("New") }] }));
+      const checked = await t.door.check(CAMPAIGN, PAGE, edit({ reads: READS, add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, state: stateOf("New") }], order }));
       assert.ok(checked.ok, JSON.stringify(checked));
       assert.equal(spell(checked.order.slice(1)), expected);
       t.door.drop(checked.ticket);
@@ -1383,7 +1383,7 @@ describe("the order of the secrets at one gap (Appendix L step 4, STORE-FABLE-9)
     // The gap named from the block after it, which the room's own anchor names from the block before.
     const other = Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(t.room.body.ydoc.getXmlFragment(BODY_FRAGMENT), 1, 0));
     for (const anchor of [held, other]) {
-      const done = await taken(t, edit({ reads: READS, move: [{ id: A, anchor, order: [A, B] }] }), [[1, 1]]);
+      const done = await taken(t, edit({ order: [A, B], reads: READS, move: [{ id: A, anchor }] }), [[1, 1]]);
       assert.ok(done.finished.ok && done.finished.nothing);
       assert.deepEqual(done.taken, { ok: true, emitted: [], moved: [] });
     }
@@ -1414,7 +1414,7 @@ describe("the order of the secrets at one gap (Appendix L step 4, STORE-FABLE-9)
     const t = await opened([], false, { body: BODY, stand: [[A, 1], [B, 1]] });
     const body = t.room.body.ydoc;
     const above = written(body, page(p(words("Top")), p(words("Ferry")), p(words("Dock"))));
-    const first = await t.door.check(CAMPAIGN, PAGE, edit({ reads: READS, parts: [bodyPart(above)], move: [{ id: A, anchor: t.room.secrets.get(A)!.anchor, order: [A, B] }] }));
+    const first = await t.door.check(CAMPAIGN, PAGE, edit({ order: [A, B], reads: READS, parts: [bodyPart(above)], move: [{ id: A, anchor: t.room.secrets.get(A)!.anchor }] }));
     assert.ok(first.ok);
     assert.deepEqual(spell(first.order.slice(1)), "A B");
     t.door.drop(first.ticket);
@@ -1427,7 +1427,7 @@ describe("the order of the secrets at one gap (Appendix L step 4, STORE-FABLE-9)
     const enter = Y.encodeStateAsUpdate(tab, sv);
     const after = anchorsIn(tab, [{ id: A, at: 2 }]).get(A)!;
     tab.destroy();
-    const second = await t.door.check(CAMPAIGN, PAGE, edit({ reads: READS, parts: [bodyPart(enter)], move: [{ id: A, anchor: after, order: [B, A] }] }));
+    const second = await t.door.check(CAMPAIGN, PAGE, edit({ order: [B, A], reads: READS, parts: [bodyPart(enter)], move: [{ id: A, anchor: after }] }));
     assert.ok(second.ok, JSON.stringify(second));
     assert.equal(spell(second.order.slice(1)), "B A");
     t.door.drop(second.ticket);
@@ -1445,7 +1445,7 @@ describe("the structs and ranges one document's updates bring into one scratch",
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, part(valuesOnly(SCRATCH_STRUCTS_MAX))), { ok: false, refused: { why: "invalid" } }, "at the limit the walk meets the root of its own");
     // A new secret's first state is counted by itself.
     const fresh = "00000000-0000-4000-8000-0000000000ff";
-    const add = (state: Uint8Array) => edit({ add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [B, fresh], state }] });
+    const add = (state: Uint8Array) => edit({ order: [B, fresh], add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, state }] });
     assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, add(valuesOnly(SCRATCH_STRUCTS_MAX + 1))), { ok: false, refused: { why: "too_big", part: "history" } });
     assert.equal(t.door.held, 0);
     await t.rooms.stop();

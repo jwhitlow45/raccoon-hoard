@@ -16,25 +16,13 @@
 /** A secret and the gap it stands at, a top-level index of the body. */
 export type Stand = { id: string; at: number };
 
-/** An `add` or a `move` as the sender's order is read from it: the secret, and the whole order its tab showed after that change. */
-export type Ordered = { id: string; order: readonly string[] };
-
 /**
  * The sender's order of the secrets `known` names, those it reads that stand on the page and those the edit adds, so an
- * ID a changed tab puts in it tells nothing. Every entry carries the whole order as it stood at its own change, and an
- * edit that joins several changes can carry an older one beside a newer, with nothing that says which is which: a tab
- * names each secret whose position a change moved, so a secret stands where its own entry has it. One its own entry
- * leaves out, as no honest tab sends, goes last.
+ * ID a changed tab puts in it tells nothing. A secret the edit moves or adds (`goes`) that its order leaves out, as no
+ * honest tab sends, goes last, and one named twice stands where it is named first.
  */
-export function sentOrder(entries: readonly Ordered[], known: (id: string) => boolean): string[] {
-  const at = new Map<string, number>();
-  const orders = entries.map((e) => ({ id: e.id, order: e.order.filter(known) }));
-  for (const { order } of orders) for (const [i, id] of order.entries()) at.set(id, i);
-  for (const { id, order } of orders) {
-    const own = order.indexOf(id);
-    at.set(id, own < 0 ? Number.MAX_SAFE_INTEGER : own);
-  }
-  return [...at].sort(([, a], [, b]) => a - b).map(([id]) => id);
+export function sentOrder(order: readonly string[], goes: Iterable<string>, known: (id: string) => boolean): string[] {
+  return [...new Set([...order.filter(known), ...goes])];
 }
 
 /**

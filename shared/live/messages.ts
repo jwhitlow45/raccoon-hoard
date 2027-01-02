@@ -135,19 +135,25 @@ const Anchor = z
  */
 export const EditPart = z.strictObject({ doc: LiveDoc, history: LiveId, update: YBytes });
 
-/** The IDs of the secrets the sender holds, in its order, after the change. */
+/** The IDs of the secrets the sender holds, in its order, as the edit leaves them. */
 const SecretOrder = z.array(LiveId).max(SECRETS_MAX);
 
 /**
  * The row changes an edit makes with its updates (section 5.5): each new
- * secret with its anchor, the order after it and its first state, each
- * secret deleted by **Delete secret**, and each moved anchor.
+ * secret with its anchor and its first state, each secret deleted by
+ * **Delete secret**, each moved anchor, and with an `add` or a `move` the
+ * order all of them leave. An edit that joins several changes names the
+ * newest order alone, since places out of orders of different ages say
+ * nothing of each other.
  */
-export const EditSecrets = z.strictObject({
-  add: z.array(z.strictObject({ id: LiveId, anchor: Anchor, order: SecretOrder, state: YBytes })).max(EDIT_BOUNDS.add).optional(),
-  delete: z.array(LiveId).max(EDIT_BOUNDS.delete).optional(),
-  move: z.array(z.strictObject({ id: LiveId, anchor: Anchor, order: SecretOrder })).max(EDIT_BOUNDS.move).optional(),
-});
+export const EditSecrets = z
+  .strictObject({
+    add: z.array(z.strictObject({ id: LiveId, anchor: Anchor, state: YBytes })).max(EDIT_BOUNDS.add).optional(),
+    delete: z.array(LiveId).max(EDIT_BOUNDS.delete).optional(),
+    move: z.array(z.strictObject({ id: LiveId, anchor: Anchor })).max(EDIT_BOUNDS.move).optional(),
+    order: SecretOrder.optional(),
+  })
+  .refine((s) => s.order !== undefined || ((s.add ?? []).length === 0 && (s.move ?? []).length === 0), "an order with an add or a move");
 
 /**
  * An edit (sections 5.5 and 5.6, Appendix A): the tab's number for it, the
