@@ -13,7 +13,10 @@ import { Rooms, type Loaded, type Room, type RoomSecret } from "./rooms.ts";
  * No edit a tab can send makes the edit door throw (docs/design/m5-coediting.md, Appendix L): edits with their
  * fields left out, doubled and crossed, updates and snapshots of the wrong document or of no document, anchors and
  * states of bytes no tab makes, a copy's `base` and `own` for some parts and not others, each answered and never
- * thrown, through `check()`, `finish()` and `take()`, with no ticket left behind.
+ * thrown, through `check()`, `finish()` and `take()`, with no ticket left behind. Three in four are whole edits as a
+ * tab sends one, some with one thing crossed, since an edit refused by its lists never reaches the steps behind them:
+ * a count holds that most runs pass the check and that each kind of edit does (doorSession.prop.test.ts plays several
+ * in one room).
  */
 
 const { seed, runs } = runSettings(process.env);
@@ -82,10 +85,12 @@ function bytesOf(room: Room, b: Bytes, client: number): Uint8Array {
   return update;
 }
 
+type Part = { doc: string; history: string; update: Bytes };
+
 /** A part most often as a tab sends one, its document's own history and a change to it, else anything at all. */
 const HISTORIES = { body: "h-body", [B]: "h-b" } as Record<string, string>;
-const rightPart = fc.constantFrom("body", B).chain((d) => fc.record({ doc: fc.constant(d), history: fc.constant(HISTORIES[d]!), update: fc.record({ kind: fc.constantFrom("typed" as const, "cut" as const), of: fc.constant(d), garbage: fc.constant(new Uint8Array()) }) }));
-const anyPart = fc.record({ doc: fc.constantFrom(...DOCS), history: fc.constantFrom("h-body", "h-b", "h-a", "h-x"), update: bytesArb });
+const rightPart: fc.Arbitrary<Part> = fc.constantFrom("body", B).chain((d) => fc.record({ doc: fc.constant(d), history: fc.constant(HISTORIES[d]!), update: fc.record({ kind: fc.constantFrom("typed" as const, "cut" as const), of: fc.constant(d), garbage: fc.constant(new Uint8Array()) }) }));
+const anyPart: fc.Arbitrary<Part> = fc.record({ doc: fc.constantFrom(...DOCS), history: fc.constantFrom("h-body", "h-b", "h-a", "h-x"), update: bytesArb });
 /** A copy's `base` or `own` entry, most often a snapshot of a document the page holds. */
 const snapshotOf = fc.oneof(
   { weight: 3, arbitrary: fc.constantFrom("body", B).map((d): [string, Bytes] => [d, { kind: "snapshot", of: d, garbage: new Uint8Array() }]) },
@@ -108,6 +113,41 @@ const edits = fc.record({
   last: fc.nat(3),
 });
 
+type Edit = typeof edits extends fc.Arbitrary<infer T> ? T : never;
+
+/** A snapshot of document `d`, as a copy's `base` or `own` names one. */
+const snapshotIn = (d: (typeof DOCS)[number]): [string, Bytes] => [d, { kind: "snapshot", of: d, garbage: new Uint8Array() }];
+
+/** An edit as a tab sends it: its parts apart, a copy's `base` and `own` for each, a secret added, moved or deleted now and then, each where its sender reads it. */
+const whole: fc.Arbitrary<Edit> = fc
+  .record({
+    docs: fc.subarray(["body", B] as const, { minLength: 1 }),
+    kind: fc.constantFrom("typed" as const, "typed" as const, "cut" as const),
+    copy: fc.boolean(),
+    rows: fc.constantFrom("none", "none", "none", "add", "move", "delete"),
+    at: fc.nat(2),
+    typed: fc.boolean(),
+  })
+  .map(({ docs, kind, copy, rows, at, typed }): Edit => {
+    const anchor: Bytes = { kind: "snapshot", of: "body", garbage: new Uint8Array() };
+    const parts = docs.map((d): Part => ({ doc: d, history: HISTORIES[d]!, update: { kind, of: d, garbage: new Uint8Array() } }));
+    return {
+      parts: rows === "delete" && !docs.includes(B) ? [...parts, { doc: B, history: HISTORIES[B]!, update: { kind: "empty", of: B, garbage: new Uint8Array() } }] : parts,
+      copy: copy ? { rev: 1, base: [snapshotIn("body"), snapshotIn(B)], own: [snapshotIn("body"), snapshotIn(B)] } : null,
+      own: [],
+      add: rows === "add" ? [{ id: F, anchor, at, order: [B, F], state: { kind: "state", of: F, garbage: new Uint8Array() } }] : [],
+      delete: rows === "delete" ? [B] : [],
+      move: rows === "move" ? [{ id: B, anchor, at, order: [B] }] : [],
+      reads: [B],
+      typed,
+      seen: 0,
+      last: 0,
+    };
+  });
+
+/** A whole edit with one of its fields as anything at all. */
+const crossed = fc.tuple(whole, edits, fc.constantFrom("parts", "copy", "own", "add", "delete", "move", "reads", "seen")).map(([e, any, field]): Edit => ({ ...e, [field]: any[field as keyof Edit] }));
+
 /** An anchor from `b`: a real one into the body at `at` where it asks for a snapshot, else its bytes. */
 function anchorOf(room: Room, id: string, b: Bytes, at: number): Uint8Array {
   if (b.kind === "snapshot") return anchorsIn(room.body.ydoc, [{ id, at }]).get(id)!;
@@ -115,8 +155,9 @@ function anchorOf(room: Room, id: string, b: Bytes, at: number): Uint8Array {
 }
 
 test("no edit a tab can send makes the door throw, whatever is left out, doubled or crossed", async () => {
+  const met = { runs: 0, checked: 0, finished: 0, taken: 0, copies: 0, rows: 0 };
   await fc.assert(
-    fc.asyncProperty(edits, async (e) => {
+    fc.asyncProperty(fc.oneof({ weight: 4, arbitrary: whole }, { weight: 2, arbitrary: crossed }, { weight: 2, arbitrary: edits }), async (e) => {
       const t = await opened();
       try {
         const room = t.room;
@@ -136,10 +177,19 @@ test("no edit a tab can send makes the door throw, whatever is left out, doubled
         };
         t.door.meet(CAMPAIGN, PAGE, 1, 0);
         const checked = await t.door.check(CAMPAIGN, PAGE, sent);
+        met.runs++;
         if (checked.ok) {
+          met.checked++;
           const finished = await t.door.finish(checked.ticket, { plans: new Map(), readers: new Map() });
-          if (finished.ok && !finished.first) await t.door.take(checked.ticket, [[1, 1]]);
-          else t.door.drop(checked.ticket);
+          if (finished.ok) {
+            met.finished++;
+            if (e.copy !== null) met.copies++;
+            if (e.add.length + e.move.length + e.delete.length > 0) met.rows++;
+          }
+          if (finished.ok && !finished.first) {
+            assert.ok((await t.door.take(checked.ticket, [[1, 1]])).ok);
+            met.taken++;
+          } else t.door.drop(checked.ticket);
         }
         assert.equal(t.door.held, 0, "no ticket left");
       } finally {
@@ -148,4 +198,6 @@ test("no edit a tab can send makes the door throw, whatever is left out, doubled
     }),
     { seed, numRuns: runs ?? 300 },
   );
+  assert.ok(met.checked * 2 > met.runs, `most pass the check: ${JSON.stringify(met)}`);
+  if (runs === undefined) assert.ok(met.finished > 100 && met.taken > 50 && met.copies > 30 && met.rows > 30, JSON.stringify(met));
 });
