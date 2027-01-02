@@ -1,7 +1,8 @@
 // From raccoon-vtt 3b699273d0c4 client/components/markdown.test.ts. The SRD
 // data is not in core yet, so an invented stat block in the SRD's layout
-// stands in for the goblin, the dragon and the SRD's texts. Paths in its
-// comments are RaccoonVTT's.
+// stands in for the goblin, the dragon and the SRD's texts. The test of a
+// link to another doc is core's own, since RaccoonVTT tests that in its
+// renderer's test. Paths in its comments are RaccoonVTT's.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -364,6 +365,20 @@ describe("the DM guide's Markdown (docs/dm-guide.md)", () => {
     assert.ok(!JSON.stringify(parseInline("[click](javascript:alert(1))", guide)).includes('"link"'));
     // The journal still takes only https.
     assert.deepEqual(parseInline("[Areas](#areas)", { journal: true }), [{ kind: "text", text: "[Areas](#areas)" }]);
+  });
+
+  test("a link to another doc the app serves goes to that doc's page, with its heading, and any other file's link keeps only its text", () => {
+    const docs = new Map([["dm-guide.md", "/docs/dm-guide"]]);
+    const linked = (href: string) => parseInline(`[Fog](${href})`, { guide: true, docs });
+    const text = [{ kind: "text", text: "Fog" }];
+    assert.deepEqual(linked("dm-guide.md"), [{ kind: "link", href: "/docs/dm-guide", children: text }]);
+    assert.deepEqual(linked("dm-guide.md#fog-of-war"), [{ kind: "link", href: "/docs/dm-guide#fog-of-war", children: text }]);
+    for (const href of ["self-hosting.md", "../dm-guide.md", "./dm-guide.md", "DM-guide.md", "dm-guide.md?x", "dm-guide.md#", "dm-guide.md#a/b", "/docs/dm-guide", "http:dm-guide.md"]) {
+      assert.deepEqual(linked(href), text, href);
+    }
+    // A guide without the option links to no doc, and a journal never does.
+    assert.deepEqual(parseInline("[Fog](dm-guide.md)", guide), text);
+    assert.deepEqual(parseInline("[Fog](dm-guide.md)", { journal: true, docs }), [{ kind: "text", text: "[Fog](dm-guide.md)" }]);
   });
 
   test("an image alone on its line is an image, with its path as written", () => {

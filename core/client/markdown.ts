@@ -1,4 +1,4 @@
-// From raccoon-vtt 3b699273d0c4 client/components/markdown.ts. Paths in its
+// From raccoon-vtt 53ba18b01fe1 client/components/markdown.ts. Paths in its
 // comments are RaccoonVTT's.
 
 /**
@@ -22,8 +22,9 @@
  * with ids spelled the way GitHub spells them, bullets one level under a
  * list item, and GitHub's alerts: a quote whose first line is `[!TIP]` or
  * `[!NOTE]` alone, which GitHub draws as a callout and so does the app. A
- * link to any other relative address keeps only its text, since the files
- * it names are not part of the app.
+ * link to another doc the app serves (`[Fog](dm-guide.md#fog)`, the `docs`
+ * option) goes to that doc's page. A link to any other relative address
+ * keeps only its text, since the files it names are not part of the app.
  *
  * It produces a tree, never HTML, so Markdown.tsx renders it as React
  * elements and nothing in the text can become markup. Anything outside the
@@ -36,7 +37,7 @@ export type Inline =
   | { kind: "italic"; children: Inline[] }
   /** A single line break inside a paragraph (journal only). */
   | { kind: "break" }
-  /** An https link (journal only), or `#id` to a heading on the page (guide only). Its text never holds another link. */
+  /** An https link (journal only), or `#id` to a heading on the page or the path of another doc's page (guide only). Its text never holds another link. */
   | { kind: "link"; href: string; children: Inline[] }
   /** A key, a formula or anything else typed as it is (guide only). */
   | { kind: "code"; text: string };
@@ -65,6 +66,8 @@ export type MarkdownOptions = {
   journal?: boolean;
   /** The DM guide's additions (see above), which take in the journal's. */
   guide?: boolean;
+  /** The page of each doc the app serves, by its file's name, for a guide's links between docs. */
+  docs?: ReadonlyMap<string, string>;
 };
 
 const ESCAPABLE = new Set(["*", "_", "`", "\\"]);
@@ -96,6 +99,9 @@ const GUIDE_LINK = /^\[([^[\]\n]{1,300})\]\(([^\s()<>"'`]{1,2000})\)/;
 /** A heading's anchor on the same page, as headingSlug spells one. */
 const ANCHOR = /^#[\p{L}\p{M}\p{N}_-]{1,200}$/u;
 
+/** Another doc beside this one, alone or with one of its headings. A path, a scheme or a query never reads as one. */
+const DOC = /^([a-z0-9-]{1,80}\.md)(#[\p{L}\p{M}\p{N}_-]{1,200})?$/u;
+
 /** An image on its own line. The path is relative, with no scheme and no query, so it can only name a file the page bundles. */
 const IMAGE = /^!\[([^[\]\n]{0,300})\]\(([A-Za-z0-9_./-]{1,300})\)$/;
 
@@ -109,9 +115,12 @@ const ALERT = /^\[!(TIP|NOTE)\]$/i;
 /** A bullet under a list item, indented two spaces or more (guide only). */
 const NESTED = /^ {2,}- (.*)$/;
 
-/** Where a guide link may go: a heading on the page, or an https address. Null keeps only the text. */
-function guideHref(raw: string): string | null {
-  return ANCHOR.test(raw) ? raw : safeLinkHref(raw);
+/** Where a guide link may go: a heading on the page, another doc's page, or an https address. Null keeps only the text. */
+function guideHref(raw: string, docs: MarkdownOptions["docs"]): string | null {
+  if (ANCHOR.test(raw)) return raw;
+  const doc = DOC.exec(raw);
+  const page = doc ? docs?.get(doc[1]!) : undefined;
+  return page === undefined ? safeLinkHref(raw) : page + (doc![2] ?? "");
 }
 
 /**
@@ -156,7 +165,8 @@ type Token =
   | { kind: "link"; href: string; text: string }
   | { kind: "code"; text: string };
 
-function tokenize(s: string, journal: boolean, links: boolean, guide: boolean): Token[] {
+/** `docs` is for a text that may hold links: a link's own text never does. */
+function tokenize(s: string, journal: boolean, links: boolean, guide: boolean, docs?: MarkdownOptions["docs"]): Token[] {
   const out: Token[] = [];
   const escapable = journal ? JOURNAL_ESCAPABLE : ESCAPABLE;
   let text = "";
@@ -187,7 +197,7 @@ function tokenize(s: string, journal: boolean, links: boolean, guide: boolean): 
       i = end;
     } else if (c === "[" && links) {
       const m = (guide ? GUIDE_LINK : LINK).exec(s.slice(i, i + 2_400));
-      const href = m ? (guide ? guideHref(m[2]!) : safeLinkHref(m[2]!)) : null;
+      const href = m ? (guide ? guideHref(m[2]!, docs) : safeLinkHref(m[2]!)) : null;
       if (m && href) {
         flush();
         out.push({ kind: "link", href, text: m[1]! });
@@ -224,7 +234,7 @@ function pushText(list: Inline[], text: string): void {
 export function parseInline(s: string, options: MarkdownOptions = {}): Inline[] {
   const guide = options.guide === true;
   const journal = options.journal === true || guide;
-  return parseTokens(tokenize(s, journal, journal, guide), journal, guide, 0);
+  return parseTokens(tokenize(s, journal, journal, guide, options.docs), journal, guide, 0);
 }
 
 /** `outer` is how many emphasis levels already enclose these tokens, which is nonzero for a link's text. */

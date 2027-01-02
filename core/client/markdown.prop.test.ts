@@ -1,5 +1,6 @@
-// From raccoon-vtt 3b699273d0c4 client/components/markdown.prop.test.ts,
-// with core's path to the property test helpers. Paths in its comments are
+// From raccoon-vtt 53ba18b01fe1 client/components/markdown.prop.test.ts,
+// with core's path to the property test helpers, and the comment on where a
+// link goes naming another doc's page too. Paths in its comments are
 // RaccoonVTT's.
 
 import assert from "node:assert/strict";
@@ -12,14 +13,17 @@ import { MAX_EMPHASIS_DEPTH, inlineText, parseInline, parseMarkdown, safeLinkHre
  * Property tests of the Markdown subset (markdown.ts). Journal pages are
  * typed by the DM and shown to players, so the parser meets any text, and
  * its tree is all Markdown.tsx renders: whatever the text, every node must
- * be one its option set allows, every link must open only an https address
- * or a heading on the page, and no text may be lost or invented.
+ * be one its option set allows, every link must open only an https address,
+ * a heading on the page or the page of another doc the app serves, and no
+ * text may be lost or invented.
  * markdown.test.ts pins the cases by hand.
  */
 
 const STAT_BLOCK: MarkdownOptions = {};
 const JOURNAL: MarkdownOptions = { journal: true };
-const GUIDE: MarkdownOptions = { guide: true };
+/** With one doc the app serves and one file it does not, among the links below. */
+const DOC_PAGES = new Map([["dm-guide.md", "/docs/dm-guide"]]);
+const GUIDE: MarkdownOptions = { guide: true, docs: DOC_PAGES };
 const options = fc.constantFrom(STAT_BLOCK, JOURNAL, GUIDE);
 
 /** The anchor a guide link may name, as markdown.ts's ANCHOR spells it. */
@@ -39,6 +43,9 @@ const links = fc.constantFrom(
   "[x](#areas)",
   "[x](#)",
   "[x](dm-guide.md)",
+  "[x](dm-guide.md#areas)",
+  "[x](self-hosting.md)",
+  "[x](/docs/dm-guide)",
   "[x](https:example.com)",
   "[x](https://)",
   "[x](https://a.example/\"onclick)",
@@ -90,6 +97,11 @@ function checkInline(nodes: Inline[], opts: MarkdownOptions, inLink: boolean): v
         assert.ok(journal, "links are the journal's");
         assert.ok(!inLink, "a link's text never holds another link");
         if (guide && ANCHOR.test(node.href)) assert.ok(node.href.startsWith("#"));
+        else if (guide && !node.href.startsWith("https:")) {
+          const [path = "", heading] = node.href.split("#");
+          assert.ok([...DOC_PAGES.values()].includes(path), `${node.href} is a page of the app`);
+          assert.ok(heading === undefined || ANCHOR.test(`#${heading}`), node.href);
+        }
         else assertHttps(node.href);
         checkInline(node.children, opts, true);
         break;
