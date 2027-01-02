@@ -370,9 +370,10 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     // reader's own would let its size tell what it holds, and each socket's
     // compressor would cost memory the budget does not hold.
     //
-    // ws keeps each fragment of an unfinished message as a view into the
-    // network read it came in, so a message may come in one fragment only,
-    // and a frame in at most 64 reads. The byte bound in `open` is the
+    // ws keeps the network reads an unfinished frame came in, whole, so a
+    // frame may come in at most 64 of them. It keeps the fragments of an
+    // unfinished message too, copied, and raises no event for one, so a
+    // message may come in one fragment only. The byte bound in `open` is the
     // first line, these the second (D-261223-103).
     //
     // The received bytes are judged as ws reads each network read, so its

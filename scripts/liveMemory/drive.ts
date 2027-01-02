@@ -15,8 +15,8 @@ import { CLOSE, LIVE_VERSION, livePath, MAX_FRAME_BYTES, RECEIVED_BYTES, SOCKET_
  * readers, and fills the heap's rows with the dense shapes, then with the
  * text shapes. It fills the same queued bytes with the smallest message
  * and checks they hold no more than they were counted. Last, every socket holds the most received bytes it can
- * short of its bound, a network read of whole messages that ends in a
- * message's first fragment, then pongs. It prints its numbers as JSON,
+ * short of its bound, a network read of whole messages that ends in the
+ * start of a frame, then more of that frame. It prints its numbers as JSON,
  * writes a summary for the CI run's page, and exits 1 when a gate fails.
  *
  * `SOCKETS` below 400 is for the small run on a laptop that checks the
@@ -37,7 +37,7 @@ const LINUX = process.env.REQUIRE_LINUX === "1";
 /** The gates, from Appendix F: 85 percent of `--max-old-space-size=704`, and the resident table's 1,023.6 MiB. */
 const HEAP_GATE = 0.85 * 704 * MIB;
 const RESIDENT_GATE = 1_023.6 * MIB;
-/** Appendix F's row for received bytes: each socket's bound and the one network read of up to 64 KiB a fragment can keep. */
+/** Appendix F's row for received bytes: each socket's bound and the one network read of up to 64 KiB an unfinished frame can keep. */
 const RECEIVED_GATE = SOCKETS * (RECEIVED_BYTES + 64 * KIB);
 /** A stalled socket's bytes in the kernel, both ends: 64 KiB to send, 64 KiB to receive, with room for the kernel's rounding. */
 const KERNEL_GATE = 256 * KIB;
@@ -72,6 +72,18 @@ type Stats = {
 };
 
 const stats = (gc = false) => control<Stats>("/stats", { gc });
+
+/** The server's numbers once its buffers stop shrinking, so memory an earlier round leaves is not counted as the next one's baseline. */
+async function settled(): Promise<Stats> {
+  let last = await stats(true);
+  for (let i = 0; i < 25; i++) {
+    await wait(200);
+    const next = await stats(true);
+    if (next.arrayBuffers >= last.arrayBuffers - 64 * KIB) return next;
+    last = next;
+  }
+  return last;
+}
 
 /** The numbers a step reports, in MiB. */
 function brief(s: Stats): Record<string, unknown> {
@@ -178,10 +190,10 @@ function slowReader(i: number): Promise<net.Socket> {
   });
 }
 
-/** A frame as a client sends it, masked, whole or with `fin` false a message's first fragment. */
-function frame(opcode: number, payload: Buffer, fin = true): Buffer {
+/** A whole text message as a client sends it, in one masked frame, of 126 bytes or more. */
+function textFrame(payload: Buffer): Buffer {
   const mask = Buffer.from([0x5a, 0xa5, 0x3c, 0xc3]);
-  const head = payload.length < 126 ? Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | payload.length]) : Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | 126, payload.length >> 8, payload.length & 0xff]);
+  const head = Buffer.from([0x81, 0x80 | 126, payload.length >> 8, payload.length & 0xff]);
   const body = Buffer.from(payload);
   for (let i = 0; i < body.length; i++) body[i] = body[i]! ^ mask[i % 4]!;
   return Buffer.concat([head, mask, body]);
@@ -190,18 +202,21 @@ function frame(opcode: number, payload: Buffer, fin = true): Buffer {
 /**
  * Has a socket hold the most received bytes it can short of its bound:
  * whole `ping` messages padded to the frame's bound, about 60 KiB in one
- * write so one network read can carry them, ending in a message's first
- * fragment, which keeps the read it came in, then pongs up to the bound.
+ * write so one network read can carry them, ending in the first bytes of
+ * one more frame, which keep the read they came in, then the rest of that
+ * frame but its end. ws copies a message's fragments into buffers of their
+ * own, so only an unfinished frame keeps a read
+ * (server/live/wsReads.test.ts). How much of the 60 KiB one read carries
+ * is the kernel's to say, so a run holds less than the row's worst.
  */
 function holdReceived(ws: WebSocket): void {
   const raw = (ws as unknown as { _socket: net.Socket })._socket;
   const ping = Buffer.from(`{"t":"ping"}${" ".repeat(MAX_FRAME_BYTES - 12 - 8)}`);
-  const first = Buffer.concat([...Array.from({ length: Math.floor((60 * KIB) / ping.length) }, () => frame(0x1, ping)), frame(0x1, Buffer.from("{"), false)]);
-  const pong = frame(0xa, Buffer.alloc(125, 0x70));
-  // The fragment's own bytes count too, and a margin stays for the server's pings answered meanwhile.
-  const pongs = Math.floor((RECEIVED_BYTES - 256) / pong.length);
-  raw.write(first);
-  raw.write(Buffer.concat(Array.from({ length: pongs }, () => pong)));
+  const message = textFrame(ping);
+  const begun = 16;
+  raw.write(Buffer.concat([...Array.from({ length: Math.floor((60 * KIB) / ping.length) }, () => message), message.subarray(0, begun)]));
+  // A margin stays for the answers to the server's pings meanwhile, which land in the frame as its payload.
+  raw.write(message.subarray(begun, message.length - 256));
 }
 
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] ?? 0;
@@ -350,7 +365,7 @@ try {
   gate(closedEarly === 0, `${closedEarly} sockets closed during the run`);
 
   // Received bytes (D-261223-103): every socket at once holds what it can short of its bound.
-  const beforeHeld = await stats(true);
+  const beforeHeld = await settled();
   for (const s of sockets) holdReceived(s.ws);
   await wait(1_500);
   const held = await stats(true);
