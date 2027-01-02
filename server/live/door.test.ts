@@ -593,6 +593,21 @@ describe("the door's finish of an edit (Appendix L steps 5 to 7)", () => {
     await t.rooms.stop();
   });
 
+  test("holds the part of a secret the same edit deletes to no bound, as an unwrap leaves it with no block, and still reads it for the secret action and the guard", async () => {
+    const t = await opened();
+    const secret = t.room.secrets.get(B)!.ydoc;
+    const gain = bodyPart(written(t.room.body.ydoc, page(p(words("Ferry")), p(words("Vault")))));
+    const emptied = { doc: B, history: "h-b", update: updateOf(secret, (f) => f.delete(0, 1)) };
+    const { ticket, finished } = await through(t, edit({ delete: [B], parts: [gain, emptied] }));
+    assert.ok(finished.ok, JSON.stringify(finished));
+    assert.deepEqual(finished.action, { takes: [B], deletes: [B] });
+    t.door.drop(ticket);
+    const alone = await t.door.check(CAMPAIGN, PAGE, edit({ parts: [emptied] }));
+    assert.ok(alone.ok);
+    assert.deepEqual(await t.door.finish(alone.ticket, NONE), { ok: false, refused: { why: "invalid" } }, "a secret the page keeps needs a block, which its corrections give it");
+    await t.rooms.stop();
+  });
+
   test("reads a live edit's whole delete set for the secret action, where its `own` leaves out what its tab drew (LIVE-SONNET-1, EDIT-OPUS-59)", async () => {
     const t = await opened([], false, { body: page(p(words("Ferry")), p(words("Dock"))) });
     const fresh = "00000000-0000-4000-8000-0000000000ff";

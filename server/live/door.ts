@@ -390,12 +390,18 @@ export class EditDoor {
     if (grown !== null) refuse({ why: grown });
   }
 
-  /** The bounds (Appendix L step 7): each document the edit changes, then the whole page, against what the room measured before. Answers each one's canonical JSON and facts. */
+  /**
+   * The bounds (Appendix L step 7): each document of the edit, then the whole page, against what the room measured before.
+   * Answers each one's canonical JSON and facts. A secret the edit deletes goes with its document, so its part, which the
+   * guard and the secret action read, is held to none: no correction gives it the empty paragraph an unwrap leaves it
+   * without.
+   */
   #bounds(t: Ticket): Map<string, { json: BodyJson; facts: PartFacts }> {
     const { room, edit, clock } = t;
     const read = new Map<string, { json: BodyJson; facts: PartFacts }>();
     const facts = new Map<string, PartFacts>();
     for (const { doc, held, json } of t.docs.values()) {
+      if (edit.delete.includes(doc)) continue;
       const before = held === null ? null : readOf(held, doc === "body").facts;
       const checked = checkPart(json!, doc === "body", before, clock);
       if (!checked.ok) refuse(refusalOf(checked));
