@@ -113,7 +113,7 @@ type EditMore = Partial<Omit<EditIn, "by">> & {
 function edit(more: EditMore = {}): EditIn {
   const { n: _n, seen, last = 0, own = new Map(), copy = null, ...rest } = more;
   const by = copy === null ? { live: { seen: seen ?? 0, last, own } } : { copy };
-  return { sub: 1, from: 1, by, typed: false, parts: [], links: {}, add: [], delete: [], move: [], reads: new Set([B]), ...rest };
+  return { sub: 1, from: 1, by, typed: false, parts: [], add: [], delete: [], move: [], reads: new Set([B]), ...rest };
 }
 
 /** A new secret's first state holding `words`, with a letter typed and deleted after them where `typo`, as a corrected typo leaves. */
@@ -178,7 +178,8 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
       const gone = await t.door.check(CAMPAIGN, PAGE, edit({ ...named, reads: new Set([A, B]) }));
       assert.ok(gone.ok, JSON.stringify(gone));
       assert.deepEqual(gone.removed, [A], "a delete or move of a deleted secret is left out, its removal sent");
-      assert.equal(gone.nothing, true);
+      const finished = await t.door.finish(gone.ticket, NONE);
+      assert.equal(finished.ok && finished.nothing, true);
       t.door.drop(gone.ticket);
     }
     await t.rooms.stop();
@@ -463,18 +464,23 @@ describe("the door's scratches, walk, anchors and count (Appendix L steps 2 to 5
       edit({ parts: [{ doc: "body", history: "h-body", update: updateOf(t.room.body.ydoc, typing(5, " boat")) }], add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 0 }]).get(fresh)!, order: [fresh, B], state: stateOf("New") }] }),
     );
     assert.ok(checked.ok, JSON.stringify(checked));
-    assert.deepEqual(checked.changed, [
-      { doc: "body", json: doc("Ferry boat") },
-      { doc: fresh, json: doc("New") },
-    ]);
-    assert.deepEqual(checked.order, ["body", fresh, B], "the added secret before B, at the index its anchor names");
-    assert.deepEqual([...checked.unchanged.keys()], [B]);
-    assert.equal(checked.nothing, false);
+    assert.deepEqual(checked, {
+      ok: true,
+      ticket: checked.ticket,
+      changed: [
+        { doc: "body", json: doc("Ferry boat") },
+        { doc: fresh, json: doc("New") },
+      ],
+      // The added secret before B, at the index its anchor names.
+      order: ["body", fresh, B],
+      unchanged: new Map([[B, new Map()]]),
+      removed: [],
+    });
     assert.equal(t.door.held, 1);
     t.door.drop(checked.ticket);
     assert.equal(t.door.held, 0);
-    const same = await t.door.check(CAMPAIGN, PAGE, edit({ parts: [{ doc: "body", history: "h-body", update: Uint8Array.of(0, 0) }] }));
-    assert.ok(same.ok && same.nothing, "an edit that changes nothing says so");
+    const same = await through(t, edit({ parts: [{ doc: "body", history: "h-body", update: Uint8Array.of(0, 0) }] }));
+    assert.ok(same.finished.ok && same.finished.nothing, "an edit that changes nothing says so");
     t.door.drop(same.ticket);
     await t.rooms.stop();
   });

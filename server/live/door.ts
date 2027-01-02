@@ -81,7 +81,6 @@ export type EditIn = {
   by: { live: LiveBy } | { copy: CopyBy };
   typed: boolean;
   parts: readonly PartIn[];
-  links: Readonly<Record<string, string>>;
   add: readonly AddIn[];
   delete: readonly string[];
   move: readonly MoveIn[];
@@ -106,8 +105,6 @@ export type Checked =
       order: string[];
       /** The handle kinds of each document the edit leaves unchanged. */
       unchanged: Map<string, HandleKinds>;
-      /** Whether the edit adds no struct and no deletion new to the room and no row change (Appendix L step 3). */
-      nothing: boolean;
       /** Each secret a `delete` or `move` names that is deleted already, whose removal the wiring sends. */
       removed: string[];
     }
@@ -139,6 +136,11 @@ export type Finished =
       removed: { handles: string[]; images: string[] };
       /** Whether the room wrote into a scratch, a correction or the conversion's own write, so the relay is news to its sender too. */
       roomWrote: boolean;
+      /**
+       * Whether the edit changes nothing of the room's documents and secrets (Appendix L step 3). The door never sees
+       * the edit's `links`, so the wiring reads them beside this: one that gives a handle a target the room does not
+       * hold is news all the same.
+       */
       nothing: boolean;
     }
   /**
@@ -311,8 +313,8 @@ export class EditDoor {
   }
 
   /** What `check()` answers of an edit whose documents it made, and the room as it saw it. */
-  #checked(ticket: Ticket): Pick<Extract<Checked, { ok: true }>, "changed" | "order" | "unchanged" | "nothing"> {
-    const { room, edit } = ticket;
+  #checked(ticket: Ticket): Pick<Extract<Checked, { ok: true }>, "changed" | "order" | "unchanged"> {
+    const { room } = ticket;
     const order = ["body", ...ticket.placement!.order.map((s) => s.id)];
     const changed = order.flatMap((doc) => {
       const d = ticket.docs.get(doc);
@@ -323,10 +325,8 @@ export class EditDoor {
       const held = ticket.docs.has(doc) ? undefined : docOf(room, doc);
       if (held !== undefined) unchanged.set(doc, kindsOf(held, doc === "body"));
     }
-    // Only `check()` reads the links, which the corrections may change: `finish()` asks again without them.
-    const nothing = changesNothing(ticket, changedDocs(ticket)) && Object.entries(edit.links).every(([handle, target]) => room.handles.get(handle)?.target === target);
     ticket.saw = sawOf(room);
-    return { changed, order, unchanged, nothing };
+    return { changed, order, unchanged };
   }
 
   /**
