@@ -1,9 +1,8 @@
 import * as Y from "yjs";
 import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { editorSchema } from "#shared/editor/schema.ts";
-import { DRAWN_CLIENT_MIN, drawClient } from "../live/rooms.ts";
 import { heldStructs } from "../live/scratch.ts";
-import { BODY_FRAGMENT } from "../pages/secrets.ts";
+import { BODY_FRAGMENT, DRAWN_CLIENT_MIN, drawClient } from "../pages/secrets.ts";
 
 /**
  * What tests read of the documents a live message carries

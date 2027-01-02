@@ -13,12 +13,12 @@ import { until } from "../fixtures/live.ts";
 import { grow } from "../fixtures/liveStates.ts";
 import { insertAccount, insertImage, insertPage, insertSecret, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
 import type { PageDeps } from "../pages/pages.ts";
-import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds, indexIn } from "../pages/secrets.ts";
+import { anchorsIn, BODY_FRAGMENT, buildDocument, documentHolds, drawClient, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
 import { buildAgain, compactedAnchors, exactCount } from "./compact.ts";
 import { Executors, SYSTEM } from "./executor.ts";
-import { drawClient, loadRoom, Rooms, type Compactions, type Room, type RoomLog, type RoomStore, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
+import { loadRoom, Rooms, type Compactions, type Room, type RoomLog, type RoomStore, type StoreAsk, type StoreFirst, type StoreOutcome } from "./rooms.ts";
 import { heldStructs } from "./scratch.ts";
 import { roomStore, type StoresDeps } from "./stores.ts";
 

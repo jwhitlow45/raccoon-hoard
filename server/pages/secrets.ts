@@ -267,6 +267,18 @@ export function buildAnchors(body: BodyJson, secrets: ReadonlyArray<{ id: string
 export type StoredAnchor = { at: number; anchor: Uint8Array };
 
 /**
+ * The least client a build draws. Every drawn client takes five bytes, so a state's size never varies with its draw,
+ * and a test can tell a drawn client from a number that came from data, as one carrying a hidden byte count would
+ * (ROOMS-FABLE-6).
+ */
+export const DRAWN_CLIENT_MIN = 2 ** 28;
+
+/** A build's client, drawn at random from `DRAWN_CLIENT_MIN` up (D-261222-152). */
+export function drawClient(): number {
+  return randomInt(DRAWN_CLIENT_MIN, 2 ** 32);
+}
+
+/**
  * A document built from its JSON as `clientId`, with garbage collection on
  * (docs/design/m5-coediting.md, section 1): a room's under a client drawn
  * at random for that build (Appendix J, D-261222-152), and the anchors'
@@ -285,7 +297,7 @@ export function buildDocument(json: BodyJson, clientId: number): Y.Doc {
     throw err;
   }
   let fresh = clientId;
-  while (fresh === clientId) fresh = randomInt(2 ** 28, 2 ** 32);
+  while (fresh === clientId) fresh = drawClient();
   ydoc.clientID = fresh;
   return ydoc;
 }

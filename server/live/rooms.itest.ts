@@ -15,13 +15,13 @@ import { seedCampaign } from "../campaigns/fixtures.ts";
 import { liveConfig, openSocket, signedIn, until, type TestSession, type TestSocket } from "../fixtures/live.ts";
 import { clientsOf, contentOf, decoded, grow, recordedDraw } from "../fixtures/liveStates.ts";
 import { freshIp, insertPage, insertSecret, insertTrueValue, ownerPool, prepareTestDatabase, scratchDatabase, testPool } from "../itesting.ts";
-import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
+import { anchorsIn, BODY_FRAGMENT, buildDocument, drawClient } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { LogCapture } from "../testing.ts";
 import { asOneRequest, workDoneInRequest } from "../auth/tx.ts";
 import { SYSTEM } from "./executor.ts";
 import { liveOf } from "./socket.ts";
-import { drawClient, loadRoom, type RoomDoc, type RoomLog, type StoreFirst } from "./rooms.ts";
+import { loadRoom, type RoomDoc, type RoomLog, type StoreFirst } from "./rooms.ts";
 import { boundedApply, ConflictsPastBound } from "./conflicts.ts";
 
 /**

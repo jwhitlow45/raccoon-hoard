@@ -1,4 +1,3 @@
-import { randomInt } from "node:crypto";
 import type pg from "pg";
 import * as Y from "yjs";
 import { liveDoc } from "#shared/live/liveDoc.ts";
@@ -7,7 +6,7 @@ import { asOneRequest, CheckoutTimeout, CommitOutcomeUnknown } from "../auth/tx.
 import { lockCampaignShared, withScope } from "../campaigns/scope.ts";
 import { PoolBusy } from "../db.ts";
 import { projectDocuments, type StoredDocument } from "../pages/project.ts";
-import { anchorsIn, BODY_FRAGMENT, documentHolds, indexIn } from "../pages/secrets.ts";
+import { anchorsIn, BODY_FRAGMENT, documentHolds, drawClient, indexIn } from "../pages/secrets.ts";
 import { structCount } from "../pages/structs.ts";
 import { convertPart } from "./bounds.ts";
 import { buildAgain, compactedAnchors, countHistory, exactCount, jsonBytesOf, pastBound, shrinks, type Compacted, type HistoryCount, type HistoryRead, type Weighed } from "./compact.ts";
@@ -340,18 +339,6 @@ export const STORE_QUIET_MS = 1_000;
 export const STORE_FIRST_MS = 5_000;
 export const STORE_RETRY_MS = 5_000;
 export const STORE_RETRY_MAX_MS = 60_000;
-
-/**
- * The least client a build draws. Every drawn client takes five bytes, so a state's size never varies with its draw,
- * and a test can tell a drawn client from a number that came from data, as one carrying a hidden byte count would
- * (ROOMS-FABLE-6).
- */
-export const DRAWN_CLIENT_MIN = 2 ** 28;
-
-/** A build's client, drawn at random from `DRAWN_CLIENT_MIN` up (D-261222-152). */
-export function drawClient(): number {
-  return randomInt(DRAWN_CLIENT_MIN, 2 ** 32);
-}
 
 /** How often a page whose JSON cannot be built writes its error line again, while its tabs retry the open. */
 export const UNBUILDABLE_LOG_MS = 600_000;

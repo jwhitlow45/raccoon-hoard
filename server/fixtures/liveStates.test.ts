@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
-import { DRAWN_CLIENT_MIN } from "../live/rooms.ts";
-import { anchorsIn, buildDocument } from "../pages/secrets.ts";
+import { anchorsIn, buildDocument, DRAWN_CLIENT_MIN } from "../pages/secrets.ts";
 import { comparableStream } from "./liveStates.ts";
 
 /** The test fixture that compares the twins' streams, where a wrong normalizer would hide a difference or make one. */
