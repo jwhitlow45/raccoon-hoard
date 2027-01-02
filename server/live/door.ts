@@ -455,15 +455,15 @@ export class EditDoor {
   }
 
   /**
-   * Takes an edit `finish()` passed into its room (Appendix L step 8), one the room does not store
-   * first: each scratch collected on the edit's clock, past which the edit answers `invalid`, each document's
-   * difference taken through `takeEdit()`, each move that counted given its anchor and every secret its place in the
-   * order `check()` read, the relay's record kept with `numbers`, each writer subscription's number for it, and each document's mark set or
+   * Takes an edit `finish()` passed into its room (Appendix L step 8), one the room does not store first: each scratch
+   * collected on the edit's clock, past which the edit answers `invalid`, each document's difference taken through
+   * `takeEdit()`, each move that counted given its anchor and every secret its place in the order `check()` read, the
+   * relay's record kept with `numbers`, each writer subscription's number for it, and each document's mark set or
    * moved as `markAfter()` read it (D-261225-33). An edit that changes nothing only marks, as of `numbers`, each
-   * subscription's last number then. Answers what each document emitted, which the relay sends, so nothing is read from
-   * a document between the take and the relay. A throw once the room's own apply began leaves the room half taken, so
-   * it is logged, the room drops as after a throw of `storeFirst()`'s take, its holders told the same way, and the edit
-   * answers that the room went. The ticket goes whichever way.
+   * subscription's last number then. Answers what each document emitted, which the relay sends, so nothing is read
+   * from a document between the take and the relay. A throw once the room's own apply began leaves the room half
+   * taken, so it is logged, the room drops as after a throw of `storeFirst()`'s take, its holders told the same way,
+   * and the edit answers that the room went. The ticket goes whichever way.
    */
   async take(ticket: number, numbers: ReadonlyArray<readonly [sub: number, n: number]>): Promise<Taken> {
     const t = this.#tickets.get(ticket);
@@ -896,20 +896,20 @@ function gapOf(body: Y.Doc, anchor: Uint8Array): number {
  */
 function placementOf(t: Ticket, body: Y.Doc, at: ReadonlyMap<string, CheckedAnchor>): Placement {
   const { room, edit } = t;
-  const deleted = new Set(edit.delete);
   const stood = [...room.secrets]
-    .filter(([id]) => !deleted.has(id))
-    .map(([id, s]) => {
-      const was = gapOf(room.body.ydoc, s.anchor);
-      return { id, was, place: s.place, at: body === room.body.ydoc ? was : gapOf(body, s.anchor) };
-    })
+    .filter(([id]) => !edit.delete.includes(id))
+    .map(([id, s]) => ({ id, anchor: s.anchor, place: s.place, was: gapOf(room.body.ydoc, s.anchor) }))
     .sort((a, b) => a.was - b.was || a.place - b.place || (a.id < b.id ? -1 : 1));
-  const adding = new Set(edit.add.map((a) => a.id));
   const entries = [...edit.add, ...edit.move.filter((m) => room.secrets.has(m.id))];
+  // Most edits place no secret, and no change of the blocks turns the order of two round, so each letter typed on a page
+  // of 100 secrets finds their gaps in one body and not in two.
+  if (entries.length === 0) return { order: stood.map(({ id, anchor }) => ({ id, anchor })), moved: [] };
+  const adding = new Set(edit.add.map((a) => a.id));
+  const reads = new Set(stood.flatMap(({ id }) => (edit.reads.has(id) ? [id] : [])));
   const { order, placed } = placeAsSent(
-    stood,
+    stood.map(({ id, anchor, was }) => ({ id, at: body === room.body.ydoc ? was : gapOf(body, anchor) })),
     new Map(entries.map((e) => [e.id, at.get(e.id)!.at])),
-    sentOrder(entries, (id) => adding.has(id) || (edit.reads.has(id) && room.secrets.has(id) && !deleted.has(id))),
+    sentOrder(entries, (id) => adding.has(id) || reads.has(id)),
   );
   // A move that changed nothing leaves its secret the anchor the room holds.
   return { order: order.map(({ id }) => ({ id, anchor: placed.has(id) ? at.get(id)!.anchor : room.secrets.get(id)!.anchor })), moved: [...placed].filter((id) => !adding.has(id)) };
