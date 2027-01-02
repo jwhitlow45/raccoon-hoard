@@ -43,8 +43,10 @@ export const RECEIVED_BYTES = 2 * MAX_FRAME_BYTES;
  * The received bytes across the server: each socket's first 8 KiB are its
  * floor, and what the sockets hold above their floors is at most 24 MiB.
  * A network read that takes the server past it cuts the socket that read
- * it, logged `1013`. One account's 32 sockets hold at most 3.8 MiB above
- * their floors, so no one member fills it (D-261225-60).
+ * it, logged `1013`. A socket keeps at most its bound and the network read
+ * an unfinished frame keeps, 192 KiB, so one account's 32 sockets keep at
+ * most 5.75 MiB above their floors, and no one member fills it, while 134
+ * sockets of several do (D-261225-60, FABLE-9).
  */
 export const RECEIVED_ACROSS = { floor: 8 * 1024, cap: 24 * 1024 * 1024 } as const;
 

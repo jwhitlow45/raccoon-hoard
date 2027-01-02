@@ -1,9 +1,11 @@
 import { ABUSE_MS, ABUSE_TIMES, EDIT_BYTES_RATE, EDIT_RATE, RECEIVED_ACROSS, type Rate } from "#shared/live/limits.ts";
 
 /**
- * The counters behind the socket's rates (docs/design/m5-coediting.md,
- * section 7): token buckets, and the tracker that turns a socket sending
- * three times a rate for 10 seconds into a `4008` close. Each takes a
+ * The counters behind the socket's rates and bounds (docs/design/m5-coediting.md,
+ * section 7): token buckets, the tracker that turns a socket sending
+ * three times a rate for 10 seconds into a `4008` close, the edit rates,
+ * each account's allowance of the thread's time, and the bytes received
+ * between whole messages, by socket and across the server. Each takes a
  * clock, so a test drives time by hand, and none keeps a timer: time is
  * read when a frame comes.
  *
@@ -40,8 +42,16 @@ export class TokenBucket {
 
   /** The milliseconds from `now` until the bucket holds `n` tokens, 0 where it does. */
   until(now: number, n: number): number {
-    const tokens = now > this.#last ? Math.min(this.burst, this.#tokens + ((now - this.#last) / 1000) * this.perSec) : this.#tokens;
-    return tokens >= n ? 0 : ((n - tokens) / this.perSec) * 1000;
+    return Math.max(0, ((n - this.#at(now)) / this.perSec) * 1000);
+  }
+
+  /** Whether the bucket holds its whole burst at `now`, as a new one does. */
+  full(now: number): boolean {
+    return this.#at(now) >= this.burst;
+  }
+
+  #at(now: number): number {
+    return now > this.#last ? Math.min(this.burst, this.#tokens + ((now - this.#last) / 1000) * this.perSec) : this.#tokens;
   }
 }
 
@@ -67,6 +77,11 @@ export class SustainedViolation {
     if (this.#since === null || now - this.#last > this.gapMs) this.#since = now;
     this.#last = Math.max(this.#last, now);
     return now - this.#since >= this.holdMs;
+  }
+
+  /** Whether a streak still runs at `now`, one more violation extending it. */
+  running(now: number): boolean {
+    return this.#since !== null && now - this.#last <= this.gapMs;
   }
 }
 
@@ -120,6 +135,11 @@ export class RateGate {
   until(now: number, n: number): number {
     return this.#bucket.until(now, n);
   }
+
+  /** Whether the gate is as a new one at `now`: its bucket full and no streak running, so dropping it forgets nothing. */
+  idle(now: number): boolean {
+    return this.#bucket.full(now) && !this.#sustained.running(now);
+  }
 }
 
 /**
@@ -149,6 +169,11 @@ export class EditGate {
   /** Takes a joined edit's bytes from the byte rate's bucket, its pieces having counted toward abuse. */
   joinedBytes(now: number, bytes: number): "ok" | "drop" {
     return this.#bytes.take(now, bytes);
+  }
+
+  /** Whether both rates are as new ones at `now`, so an account's gate may go and come back new, owing nothing. */
+  idle(now: number): boolean {
+    return this.#edits.idle(now) && this.#bytes.idle(now);
   }
 
   /** The milliseconds from `now` until the byte rate holds an edit of `bytes`, which is never past its burst. */
@@ -195,11 +220,24 @@ export class Allowances {
     return this.limits.ms;
   }
 
-  /** Takes `ms` of the account's allowance, below zero where it overdraws. */
+  /**
+   * Takes `ms` of the account's allowance, below zero where it overdraws. An account that spends for the first time
+   * since it was whole sweeps every account whole again, so an account that never edits again keeps nothing here
+   * (OPUS-8, FABLE-11).
+   */
   charge(account: string, ms: number): void {
     const left = this.left(account) - ms;
-    if (left >= this.limits.ms) this.#spent.delete(account);
-    else this.#spent.set(account, { left, at: this.#now() });
+    if (left >= this.limits.ms) {
+      this.#spent.delete(account);
+      return;
+    }
+    if (!this.#spent.has(account)) for (const other of [...this.#spent.keys()]) this.left(other);
+    this.#spent.set(account, { left, at: this.#now() });
+  }
+
+  /** How many accounts hold some of their allowance spent. */
+  get spending(): number {
+    return this.#spent.size;
   }
 
   /** The whole seconds until the account's allowance is at zero again, 0 while it is not below zero. */

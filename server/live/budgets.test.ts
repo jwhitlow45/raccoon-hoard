@@ -567,8 +567,16 @@ describe("received bytes across the server", () => {
     const across = new ReceivedAcross();
     assert.ok((SOCKET_CAPS.total * across.floor + across.cap) / (1024 * 1024) <= 28.1);
     assert.equal(RECEIVED_BYTES, 2 * MAX_FRAME_BYTES);
-    // One account's 32 sockets, each at its bound, hold this much above their floors: far under the cap.
-    assert.ok(SOCKET_CAPS.perAccount * (RECEIVED_BYTES - across.floor) < across.cap / 6);
+    // One account's 32 sockets, each at its bound and keeping the network read of an unfinished frame, hold this much
+    // above their floors: under a quarter of the cap.
+    const kept = RECEIVED_BYTES + MAX_FRAME_BYTES - 1;
+    const bytes = new ReceivedBytes(across, RECEIVED_BYTES, () => false);
+    bytes.read(MAX_FRAME_BYTES);
+    bytes.message(1);
+    bytes.read(RECEIVED_BYTES - 1);
+    assert.deepEqual([bytes.past(), bytes.held], [null, kept], "a socket at its bound keeps its bound and one read more");
+    bytes.end();
+    assert.ok(SOCKET_CAPS.perAccount * (kept - across.floor) < across.cap / 4);
   });
 });
 
@@ -604,6 +612,31 @@ describe("the edit rates and the allowance", () => {
     const joined = new EditGate(0);
     for (let ms = 0; ms < 12_000; ms += 250) assert.notEqual(joined.joinedBytes(ms, EDIT_BYTES_RATE.perSec), "abuse");
     assert.equal(joined.joinedBytes(12_000, EDIT_BYTES_RATE.burst), "drop", "and the bucket still holds the rate");
+  });
+
+  test("an account's spent allowance goes once it is whole again, swept as another account first spends (OPUS-8)", () => {
+    let now = 0;
+    const allowances = new Allowances(() => now);
+    allowances.charge("a", 100);
+    assert.equal(allowances.spending, 1);
+    now = 1_000;
+    allowances.charge("b", 100);
+    assert.equal(allowances.spending, 1, "a, whole again, is gone");
+  });
+
+  test("an edit gate is as new once its buckets are full and no streak of abuse runs (OPUS-8)", () => {
+    const gate = new EditGate(0);
+    assert.ok(gate.idle(0));
+    gate.edit(0);
+    assert.ok(!gate.idle(0), "an edit it still counts");
+    assert.ok(gate.idle(1_000), "its bucket full again");
+    for (let ms = 1_000; ms < 2_000; ms += 10) gate.bytes(ms, EDIT_BYTES_RATE.perSec);
+    assert.ok(!gate.idle(5_000), "its bytes' bucket still filling");
+    assert.ok(gate.idle(12_000));
+    const streak = new EditGate(0);
+    for (let ms = 0; ms < 3_000; ms += 10) streak.pieceBytes(ms, EDIT_BYTES_RATE.perSec / 20);
+    assert.ok(!streak.idle(3_500), "a streak past three times the rate still running, though no bucket was taken");
+    assert.ok(streak.idle(5_000));
   });
 
   test("an account's allowance holds 10 seconds, takes what each edit cost, refills by 0.2 seconds a second, and names the seconds until it is at zero again", () => {

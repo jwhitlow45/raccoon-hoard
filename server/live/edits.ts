@@ -8,7 +8,7 @@ import { PoolBusy } from "../db.ts";
 import type { Checked, EditDoor, EditIn, Refusal } from "./door.ts";
 import { EditJoin, type GaveWay, type JoinBytes, type PieceRead } from "./editFrames.ts";
 import { holdsAsRoom, type LivePages, type PageSocket, type Subscription } from "./pages.ts";
-import { markOf, type Room, type Rooms } from "./rooms.ts";
+import type { Room, Rooms } from "./rooms.ts";
 
 /*
  * The edit's wiring (docs/design/m5-coediting.md, sections 5.5 and 5.6, Appendix L): an `edit` read off the socket,
@@ -64,8 +64,11 @@ export type LiveEditsDeps = {
  */
 type When = "arrival" | "turn";
 
-/** A socket's edit rates, its join of an edit in pieces, and how many of its edits were accepted, for its close's line. */
-type SocketEdits = { gate: EditGate; join: EditJoin; accepted: number; waiting: Waiting[] };
+/**
+ * A socket's edit rates, its join of an edit in pieces, how many of its edits were accepted, for its close's line, and
+ * its tab's number in each room it edited, which goes with the socket (FABLE-11).
+ */
+type SocketEdits = { gate: EditGate; join: EditJoin; accepted: number; waiting: Waiting[]; tabs: WeakMap<Room, number> };
 
 /**
  * An edit of the socket's on its way to its task, in the order they came, which owns a joined edit's bytes until its task
@@ -91,10 +94,13 @@ function notTakenYet(first: boolean, edit: EditMessage, plans: ReadonlyMap<strin
 export class LiveEdits {
   readonly #d: LiveEditsDeps;
   readonly #sockets = new WeakMap<PageSocket, SocketEdits>();
-  /** Each account's edit rates, across its sockets and campaigns. */
+  /** Each account's edit rates, across its sockets and campaigns, while they owe anything. */
   readonly #accounts = new Map<string, EditGate>();
-  /** Each tab's number in a room, 1 or more, since 0 names the room's own relays (`GuardRecords`). */
-  readonly #tabs = new WeakMap<Room, Map<string, number>>();
+  /**
+   * Each room's last tab number drawn, 1 or more, since 0 names the room's own relays (`GuardRecords`). A number is
+   * never drawn twice in a room, since its records still name numbers of sockets that went.
+   */
+  readonly #tabsDrawn = new WeakMap<Room, number>();
 
   constructor(deps: LiveEditsDeps) {
     this.#d = deps;
@@ -127,7 +133,7 @@ export class LiveEdits {
     let mine = this.#sockets.get(s);
     if (mine === undefined) {
       const join = new EditJoin(s.account, this.#d.joins, { now: this.#d.now, gaveWay: (gone) => this.#gaveWay(s, gone) });
-      this.#sockets.set(s, (mine = { gate: new EditGate(this.#d.now()), join, accepted: 0, waiting: [] }));
+      this.#sockets.set(s, (mine = { gate: new EditGate(this.#d.now()), join, accepted: 0, waiting: [], tabs: new WeakMap() }));
     }
     return mine;
   }
@@ -238,11 +244,22 @@ export class LiveEdits {
     if (sub === null || !this.#queued(s, mine, sub, entry, sized, waiting)) this.#off(mine, entry);
   }
 
-  /** The account's edit rates, made at its first edit. */
+  /**
+   * The account's edit rates, made at its first edit since they were as new. Making one sweeps every gate that owes
+   * nothing, its buckets full and no streak running, so the map holds only accounts that edited lately, and a gate that
+   * comes back new forgets nothing it would have held (OPUS-8, FABLE-11).
+   */
   #accountGate(account: string, now: number): EditGate {
     let gate = this.#accounts.get(account);
-    if (gate === undefined) this.#accounts.set(account, (gate = new EditGate(now)));
+    if (gate !== undefined) return gate;
+    for (const [other, idle] of [...this.#accounts]) if (idle.idle(now)) this.#accounts.delete(other);
+    this.#accounts.set(account, (gate = new EditGate(now)));
     return gate;
+  }
+
+  /** How many accounts' edit rates are kept. */
+  get accountGates(): number {
+    return this.#accounts.size;
   }
 
   /** An edit's bytes against the socket's and the account's byte rates: `ok`, `abuse`, or the whole seconds until both hold it. */
@@ -339,8 +356,9 @@ export class LiveEdits {
     const checked = await meter.run(() => door.check(campaign, page, this.#editIn(s, sub, room, msg)));
     if (!checked.ok) {
       if ("refused" in checked) this.#refused(s, sub, msg.n, checked.refused, "turn");
-      // A room's state past its bound or its clock: the tab sends its changes again as a copy's edit once the room builds
-      // that document again from its JSON.
+      // A room's state past its bound or its clock: the tab opens the page again and sends its changes as a copy's edit,
+      // which meets the same until the room builds that document again from its JSON, which comes with the stores before
+      // relays.
       else if ("rebuild" in checked) this.#refused(s, sub, msg.n, { why: "stale", waiting: true }, "turn");
       return;
     }
@@ -444,14 +462,15 @@ export class LiveEdits {
     };
   }
 
-  /** The tab's number in the room, given at its first edit there. */
+  /** The socket's number in the room, drawn at its first edit there. */
   #tabOf(room: Room, s: PageSocket): number {
-    let tabs = this.#tabs.get(room);
-    if (tabs === undefined) this.#tabs.set(room, (tabs = new Map()));
-    // An edit comes only after `hello`, which names the tab.
-    const key = markOf(s.account, s.tab!);
-    let n = tabs.get(key);
-    if (n === undefined) tabs.set(key, (n = tabs.size + 1));
+    const { tabs } = this.#of(s);
+    let n = tabs.get(room);
+    if (n === undefined) {
+      n = (this.#tabsDrawn.get(room) ?? 0) + 1;
+      this.#tabsDrawn.set(room, n);
+      tabs.set(room, n);
+    }
     return n;
   }
 

@@ -153,8 +153,9 @@ async function wired(plan: (ask: PlanAsk) => Promise<Planned> = async () => ({ p
   const joins = new JoinBytes(opts.joins);
   const edits = new LiveEdits({ rooms, door, pages, plan, allowances, joins, buffers, log, close: (s, code, reason) => (s as FakeSocket).closes.push({ code, reason }), abuse: (s) => (s as FakeSocket).closes.push({ code: CLOSE.abuse, reason: "abuse" }), now: () => clock.now });
   /** A socket of `account` with the page open in edit mode, and its tab's copy of the body. */
-  const opened = async (account: string) => {
+  const opened = async (account: string, tabId?: string) => {
     const s = socket(account, sockets.length);
+    if (tabId !== undefined) Object.assign(s, { tab: tabId });
     sockets.push(s);
     pages!.open(s, PAGE, null, 1, 10);
     await until(() => s.ws.sent.some((m) => m.t === "opened"));
@@ -941,6 +942,36 @@ describe("what the wiring decides of an edit (OPUS-6, FABLE-10)", () => {
     await until(() => of(a.s, "accepted").length === 60);
     w.edits.receive(again.s, letter(again), 100);
     assert.deepEqual(of(again.s, "refused").map((m) => [m.why, m.retry]), [["busy", EDIT_RATE_RETRY_S]]);
+    await w.rooms.stop();
+  });
+});
+
+describe("what the wiring keeps goes when nothing needs it (OPUS-8, FABLE-11)", () => {
+  test("an account's edit rates go once they owe nothing, swept as a new account's are made", async () => {
+    const w = await wired();
+    const a = await w.opened("dm");
+    const b = await w.opened("dm2");
+    w.edits.receive(a.s, letter(a), 100);
+    await until(() => of(a.s, "accepted").length === 1);
+    assert.equal(w.edits.accountGates, 1);
+    w.clock.now = 10_000;
+    w.edits.receive(b.s, letter(b), 100);
+    await until(() => of(b.s, "accepted").length === 1);
+    assert.equal(w.edits.accountGates, 1, "the first account's, owing nothing, went");
+    await w.rooms.stop();
+  });
+
+  test("a tab's number in a room is its socket's, and never drawn twice in the room, a tab that opens again on a new socket included", async (t) => {
+    const w = await wired();
+    const checks = t.mock.method(w.door, "check");
+    const a = await w.opened("dm");
+    const b = await w.opened("dm2");
+    const again = await w.opened("dm", a.s.tab!);
+    for (const [i, x] of [a, b, a, again].entries()) {
+      w.edits.receive(x.s, letter(x), 100);
+      await until(() => checks.mock.callCount() === i + 1);
+    }
+    assert.deepEqual(checks.mock.calls.map((c) => (c.arguments[2] as { from: number }).from), [1, 2, 1, 3]);
     await w.rooms.stop();
   });
 });
