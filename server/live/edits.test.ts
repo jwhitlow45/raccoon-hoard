@@ -80,7 +80,7 @@ const WRITES: LiveAccess = { edit: true, why: null, rev: 1, histories: { body: n
 const SECRET = "00000000-0000-4000-8000-0000000000c5";
 
 /** Everything an edit meets, the planner `plan` gives, with every account a writer of the page, which holds `SECRET` after its line where `secret`. */
-async function wired(plan: (ask: PlanAsk) => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00" }), opts: { secret?: boolean; blind?: string; reloads?: Array<"busy" | "gone" | "rebuild">; joins?: { server: number }; body?: BodyJson } = {}) {
+async function wired(plan: (ask: PlanAsk) => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00" }), opts: { secret?: boolean; blind?: string; reloads?: Array<"busy" | "gone" | "rebuild">; joins?: { server: number }; body?: BodyJson; reads?: Array<{ rev?: number; edit?: boolean } | null>; loadRevs?: number[]; leftMs?: number } = {}) {
   const executors = new Executors();
   const log = { warn: () => undefined, error: () => undefined, info: () => undefined };
   let pages: LivePages | null = null;
@@ -111,7 +111,7 @@ async function wired(plan: (ask: PlanAsk) => Promise<Planned> = async () => ({ p
         return { room, changed: new Set(["body"]), rev: 1 };
       }
       const room: Room = { campaign, page, loader: account, client: 2 ** 28 + 9, owner: null, body: { ydoc: body, history: "00000000-0000-4000-8000-0000000000b0", storedSv: Y.encodeStateVector(body) }, secrets, handles: new Map(), deleted: new Set() };
-      return { room, changed: new Set(), rev: 1 };
+      return { room, changed: new Set(), rev: opts.loadRevs?.shift() ?? 1 };
     },
     executors,
     log,
@@ -125,6 +125,7 @@ async function wired(plan: (ask: PlanAsk) => Promise<Planned> = async () => ({ p
     },
     quietMs: 60_000,
     firstMs: 60_000,
+    ...(opts.leftMs === undefined ? {} : { leftMs: opts.leftMs }),
   });
   const door = new EditDoor({ rooms, log });
   const sockets: FakeSocket[] = [];
@@ -132,11 +133,12 @@ async function wired(plan: (ask: PlanAsk) => Promise<Planned> = async () => ({ p
   pages = new LivePages({
     door,
     read: async (_c, viewer, ids, factsFor) => {
-      // The account `blind` names reads the body alone.
+      // The account `blind` names reads the body alone. Each read takes the next of `reads`, null where the page is gone.
       const reads = [...stored.secrets].filter(() => viewer.account !== opts.blind);
       const secrets = reads.map(([id, x]) => ({ id, anchor: Buffer.from(x.anchor).toString("base64") }));
       const histories = { body: bodyHistory, secrets: new Map(reads.map(([id, x]) => [id, x.history] as const)) };
-      const access = new Map(ids.map((id) => [id, { ...WRITES, secrets, histories } as LiveAccess] as const));
+      const next = opts.reads?.shift();
+      const access = new Map(next === null ? [] : ids.map((id) => [id, { ...WRITES, ...next, secrets, histories } as LiveAccess] as const));
       return { access, facts: new Map(factsFor(access).map((id) => [id, { links: {}, images: [] }] as const)), docs: new Map() };
     },
     followed: () => false,
@@ -472,6 +474,35 @@ class WaitingTab {
     }
   }
 }
+
+describe("a room's editors, counted once what a load lost has ended (OPUS-16, FABLE-15)", () => {
+  // The first open reads and loads revision 1, and the room goes. The next load takes a save's revision 2, and the
+  // access read again after it a third revision, or the page gone.
+  test("a socket that held the page in edit mode and opens it again at a revision that moved twice leaves the room it loaded to unload after its leaving time", async () => {
+    const w = await wired(undefined, { leftMs: 200, reads: [{ rev: 1 }, { rev: 1 }, { rev: 3 }], loadRevs: [1, 2] });
+    const a = await w.opened("dm");
+    w.rooms.unload(CAMPAIGN, PAGE, "idle");
+    w.pages.open(a.s, PAGE, null, 2, 10);
+    await until(() => of(a.s, "closed").length === 1);
+    assert.deepEqual(of(a.s, "closed").map((m) => m.why), ["busy"]);
+    assert.ok(!a.s.pages.has(PAGE));
+    assert.notEqual(w.rooms.get(CAMPAIGN, PAGE), null, "loaded");
+    await until(() => w.rooms.get(CAMPAIGN, PAGE) === null);
+    await w.rooms.stop();
+  });
+
+  test("an edit whose load reads the page gone after its revision moved leaves the room it loaded to unload after its leaving time", async () => {
+    const w = await wired(undefined, { leftMs: 200, reads: [{ rev: 1 }, { rev: 1 }, null], loadRevs: [1, 2] });
+    const a = await w.opened("dm");
+    w.rooms.unload(CAMPAIGN, PAGE, "idle");
+    w.edits.receive(a.s, letter(a), 100);
+    await until(() => of(a.s, "closed").length === 1);
+    assert.deepEqual(of(a.s, "closed").map((m) => m.why), ["gone"]);
+    assert.notEqual(w.rooms.get(CAMPAIGN, PAGE), null, "loaded");
+    await until(() => w.rooms.get(CAMPAIGN, PAGE) === null);
+    await w.rooms.stop();
+  });
+});
 
 describe("an edit told to wait, and the edits around it (OPUS-3, FABLE-3, OPUS-11, OPUS-12)", () => {
   test("three edits in one read, the third past the edit rate: the two queued ahead of its busy are taken", async () => {

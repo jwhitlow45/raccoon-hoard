@@ -462,9 +462,10 @@ export class LivePages {
     const got = await this.#roomFor(s, sub.page, sub.preview, latest, true);
     if (got === null || !latest()) return null;
     if ("lost" in got) {
-      if (got.lost === "busy") return "busy";
-      this.#lost(s, sub.page, sub.o, got.lost, got.retry);
-      return null;
+      if (got.lost !== "busy") this.#lost(s, sub.page, sub.o, got.lost, got.retry);
+      // Counted once the subscription ended, so a room whose only editor it was unloads after its time (OPUS-16, FABLE-15).
+      this.#editors(s.campaign, sub.page, null);
+      return got.lost === "busy" ? "busy" : null;
     }
     if (got.room === null) return "read_only";
     this.#editors(s.campaign, sub.page, null);
@@ -573,11 +574,12 @@ export class LivePages {
         }
         const now = again?.access.get(page);
         const nowFacts = again?.facts.get(page);
-        if (s.closing || s.seat.ended || !latest() || !now?.edit || !nowFacts || now.rev !== loaded.rev) {
+        if (s.closing || s.seat.ended || !latest()) {
           this.#editors(s.campaign, page, s.closing || s.seat.ended ? s : null);
-          if (s.closing || s.seat.ended || !latest()) return null;
-          return again !== null && !now ? { lost: "gone" } : { lost: "busy", retry: BUSY_RETRY_S };
+          return null;
         }
+        // The caller counts the editors once it has ended what its subscription lost (OPUS-16, FABLE-15).
+        if (!now?.edit || !nowFacts || now.rev !== loaded.rev) return again !== null && !now ? { lost: "gone" } : { lost: "busy", retry: BUSY_RETRY_S };
         access = now;
         facts = nowFacts;
       }
@@ -602,6 +604,9 @@ export class LivePages {
     if (got === null) return;
     if ("lost" in got) {
       this.#lost(s, page, o, got.lost, got.retry);
+      // Counted once the subscription ended, as a socket that held the page in edit mode and opened it again lost it, so
+      // a room whose only editor it was unloads after its time (OPUS-16, FABLE-15).
+      this.#editors(s.campaign, page, null);
       return;
     }
     const { read, access, facts, room } = got;
