@@ -432,11 +432,12 @@ function appended(tab: Y.Doc, words: string): string {
 type Answer = { t: string; n?: number; why?: string; m?: number; retry?: number };
 
 /**
- * The tab's side of an edit told to wait, as its page edits keep it: each change sent under a new number, a `busy`
- * taking the edit it answers and every one sent after it under an older mode number for void, and nothing sent again
- * until the wait is over and every edit sent before the first `busy` under a newer number is answered. It counts an
- * edit the room took after the tab gave it up, and one taken after an edit it was sent after was told to wait under a
- * newer number.
+ * A model of the tab's side of an edit told to wait, by a rule of its own: each change sent under a new number, a
+ * `busy` taking the edit it answers and every one sent after it under an older mode number than the `busy`'s for void,
+ * and nothing sent again until the wait is over and every edit sent before the first `busy` under a newer number is
+ * answered. The tab voids every later edit, and only for a `busy` under a number newer than its own, which under the
+ * server's numbers comes to the same (FABLE-19). It counts an edit the room took after the tab gave it up, and one
+ * taken after an edit it was sent after was told to wait under a newer number.
  */
 class WaitingTab {
   readonly works: Array<{ update: string; n: number | null; accepted: boolean }> = [];

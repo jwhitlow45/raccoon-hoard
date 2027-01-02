@@ -478,8 +478,9 @@ export class LivePages {
    * the read, a room loaded before whose stored page a write moved is rechecked and answers `busy`, the load runs under
    * the viewer's scope, each other holder of a document the load built takes it, the caller's own subscription too
    * where `self`, since no `opened` carries it there, and a revision that moved between the read and the load is read
-   * again once. Answers the read, the access and facts and the room, null for a reader's, which loads none; what the
-   * caller's subscription loses, with its wait; or null where the caller is no longer the page's latest.
+   * again once. Answers the read, the access and facts and the room, for a reader the one loaded and null where none
+   * is, since a reader loads none; what the caller's subscription loses, with its wait; or null where the caller is no
+   * longer the page's latest.
    */
   async #roomFor(s: PageSocket, page: string, preview: string | null, latest: () => boolean, self: boolean): Promise<{ read: AccessFound; access: LiveAccess; facts: LiveFacts; room: Room | null } | { lost: ClosedWhy; retry?: number } | null> {
     // Asked before the read: a follow that ends during it leaves `busy`, which a retry corrects, never a stale join.

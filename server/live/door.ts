@@ -836,15 +836,10 @@ function refusalIn(ending: Ending): Refusal {
 }
 
 /**
- * What a throw inside a step of the door answers: the step's own ending, `invalid` past the edit's clock, as an update
- * past the scratch's clock is (Appendix L step 3), and `invalid` for a scratch that does not hold the JSON it converted
- * to. The walk refuses every shape known to make the two differ, a text outside inline content, so neither an edit nor
- * the room's document it lands on is known to bring one. Null for any other throw.
- */
-/**
  * Whether a part's JSON holds an image its room document did not, which stores the document at once (section 5.8).
- * Each walk runs only where its own count says an image stands, the part's before the room's, and looks at the running
- * clock for each node, so a letter typed in a page of many images walks none of them (FABLE-8, OPUS's note on 265).
+ * Only a zero count skips a walk, the part's before the room's: a part with no image walks neither, and a part and a
+ * room document that both hold images are both walked, each looking at the running clock for each node (FABLE-8,
+ * OPUS's note on 265, SOCKET-ASTRA-06).
  */
 export function gainsImage(part: { json: BodyJson; facts: PartFacts }, room: { json: BodyJson; facts: PartFacts } | null): boolean {
   if (part.facts.images === 0) return false;
@@ -852,6 +847,12 @@ export function gainsImage(part: { json: BodyJson; facts: PartFacts }, room: { j
   return bodyImages(part.json, lookAtClock).some((id) => !before.has(id));
 }
 
+/**
+ * What a throw inside a step of the door answers: the step's own ending, `invalid` past the edit's clock, as an update
+ * past the scratch's clock is (Appendix L step 3), and `invalid` for a scratch that does not hold the JSON it converted
+ * to. The walk refuses every shape known to make the two differ, a text outside inline content, so neither an edit nor
+ * the room's document it lands on is known to bring one. Null for any other throw.
+ */
 export function endingOf(err: unknown): Ending | null {
   if (err instanceof Ended) return err.ending;
   if (err instanceof ApplyPastClock || err instanceof ScratchMismatch) return { refused: { why: "invalid" } };

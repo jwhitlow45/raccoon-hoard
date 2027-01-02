@@ -202,7 +202,6 @@ function pagesToOpen(c: TwinCase, twin: SeedWorld, rand: () => number): string[]
   return all;
 }
 
-/** What the viewer's own writes may send to the trash and back: a page it writes, as a DM a DM page and as a Player its own, outside the trash. */
 /** The client the viewer's tab writes as, the same in both twins, which no build draws. */
 const TAB_CLIENT = 7_001;
 
@@ -242,6 +241,7 @@ function ownTab(s: TestSocket, page: string, o: number): { typed: (n: number, hi
   };
 }
 
+/** What the viewer's own writes may send to the trash and back: a page it writes, as a DM a DM page and as a Player its own, outside the trash. */
 function ownPage(c: TwinCase): SeedPage | undefined {
   const account = c.viewer.account;
   if (account === null || c.viewer.reads.preview !== undefined) return undefined;
