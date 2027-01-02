@@ -198,8 +198,11 @@ type Passed = {
   read: Map<string, { json: BodyJson; facts: PartFacts }>;
 };
 
+/** A document's mark with the history its state vector names, which a compaction or a document built again replaces. */
+type HeldMark = DocMark & { history: string };
+
 /** A room's guard, on the door's side with its documents, since `finish()` reads it: the relays' records and each document's mark. */
-type Guard = { records: GuardRecords; marks: Map<string, DocMark> };
+type Guard = { records: GuardRecords; marks: Map<string, HeldMark> };
 
 /**
  * A room document as the door reads it, its canonical JSON, facts and handle kinds, the kinds read from the JSON once
@@ -461,8 +464,8 @@ export class EditDoor {
     return kept !== undefined && kept.of === count && kept.changes === (count?.changes ?? -1) ? kept.json : null;
   }
 
-  /** A document's mark, for the tests. */
-  markOf(campaign: string, page: string, doc: string): DocMark | null {
+  /** A document's mark as last kept, for the tests. */
+  markOf(campaign: string, page: string, doc: string): HeldMark | null {
     const room = this.#d.rooms.get(campaign, page);
     return room === null ? null : (this.#guards.get(room)?.marks.get(doc) ?? null);
   }
@@ -475,7 +478,7 @@ export class EditDoor {
     const mark = () => {
       for (const doc of marking) {
         const held = docOf(room, doc);
-        if (held !== undefined) guard.marks.set(doc, { sv: Y.decodeStateVector(Y.encodeStateVector(held.ydoc)), relay: new Map(numbers) });
+        if (held !== undefined) guard.marks.set(doc, { history: held.history, sv: vectorOf(held.ydoc), relay: new Map(numbers) });
       }
     };
     if (passed.nothing) {
@@ -659,12 +662,31 @@ function actionOf(t: Ticket, parts: readonly EditDoc[], added: readonly string[]
   );
 }
 
+/**
+ * A document's mark under the history it holds now. A mark under another history, from before a compaction or a
+ * document built again, reads as the document's state before this edit with its relay numbers kept, and stands so from
+ * here on. Its own state vector names clients no copy made since can hold, so every such copy's secret action would
+ * answer `stale` with no conflict. Dropped instead, the next paste would move no mark, and an action on one copy of the
+ * words would leave the pasted one public with nobody told.
+ */
+function markUnder(guard: Guard, doc: string, held: RoomDoc): HeldMark | null {
+  const mark = guard.marks.get(doc);
+  if (mark === undefined || mark.history === held.history) return mark ?? null;
+  const carried = { history: held.history, sv: vectorOf(held.ydoc), relay: mark.relay };
+  guard.marks.set(doc, carried);
+  return carried;
+}
+
+function vectorOf(ydoc: Y.Doc): Map<number, number> {
+  return Y.decodeStateVector(Y.encodeStateVector(ydoc));
+}
+
 /** Each part's mark, read before the apply (Appendix L step 6). */
 function marksOf(t: Ticket, parts: readonly EditDoc[], guard: Guard): Map<string, MarkReading> {
   const { edit } = t;
   const marks = new Map<string, MarkReading>();
   for (const d of parts) {
-    const mark = guard.marks.get(d.doc) ?? null;
+    const mark = markUnder(guard, d.doc, d.held!);
     marks.set(d.doc, readMark({ room: d.held!.ydoc, deletions: d.own, sawMark: mark === null || guard.records.saw(edit.sub, edit.from, liveOf(edit)?.seen ?? 0, mark.relay.get(edit.sub) ?? 0), update: d.update, base: d.copy?.base ?? null, mark, typed: edit.typed }, t.clock));
   }
   return marks;
@@ -679,7 +701,7 @@ function guarded(t: Ticket, parts: readonly EditDoc[], guard: Guard, action: Sec
     live !== null
       ? guard.records.checkLive({ sub: edit.sub, seen: live.seen, last: live.last, from: edit.from, docs: parts.map((d) => d.doc), took: tookDocs(action) })
       : checkCopy(
-          parts.map((d) => ({ doc: d.doc, room: d.held!.ydoc, update: d.update, base: d.copy!.base, own: d.own, mine: d.copy!.mine, secretRev: d.held!.secretRev ?? 0, mark: guard.marks.get(d.doc) ?? null, gains: d.gains, typed: edit.typed })),
+          parts.map((d) => ({ doc: d.doc, room: d.held!.ydoc, update: d.update, base: d.copy!.base, own: d.own, mine: d.copy!.mine, secretRev: d.held!.secretRev ?? 0, mark: markUnder(guard, d.doc, d.held!), gains: d.gains, typed: edit.typed })),
           copyOf(edit)!.rev,
           action === null ? null : actionDocs(action),
           t.clock,

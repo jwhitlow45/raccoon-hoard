@@ -9,6 +9,7 @@ import { grow } from "../fixtures/liveStates.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument, indexIn } from "../pages/secrets.ts";
 import { EditDoor, endingOf, type CopyBy, type EditIn, type FinishIn } from "./door.ts";
 import { checkPart, convertPart } from "./bounds.ts";
+import { compactedAnchors } from "./compact.ts";
 import { ApplyPastClock, useReadings } from "./conflicts.ts";
 import { ScratchMismatch } from "./corrections.ts";
 import { Executors } from "./executor.ts";
@@ -355,8 +356,8 @@ describe("the door's scratches, walk, anchors and count (Appendix L steps 2 to 5
     assert.ok(before.ok);
     assert.ok(before.unchanged.get("body")?.has(H1));
     t.door.drop(before.ticket);
-    // The compaction's swap, by hand: the body built again without the mention, under a new history and a count of its
-    // own, which starts at 0 changes as the old one stood.
+    // The compaction's swap, by hand, to a body without the mention, under a new history and a count of its own, which
+    // starts at 0 changes as the old one stood.
     t.room.body.ydoc = buildDocument(page(p(words("Dock"))), 2 ** 28 + 3);
     t.room.body.history = "h-body-2";
     delete t.room.body.count;
@@ -813,7 +814,7 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     const b = await taken(t, edit({ sub: 2, from: 2, parts: [bodyPart(second)] }), [[1, 1], [2, 0]]);
     assert.equal(b.finished.ok && b.finished.nothing, true);
     assert.deepEqual(b.taken, { ok: true, emitted: [], moved: [] });
-    assert.deepEqual(t.door.markOf(CAMPAIGN, PAGE, "body"), { sv: Y.decodeStateVector(Y.encodeStateVector(body)), relay: new Map([[1, 1], [2, 0]]) });
+    assert.deepEqual(t.door.markOf(CAMPAIGN, PAGE, "body"), { history: "h-body", sv: Y.decodeStateVector(Y.encodeStateVector(body)), relay: new Map([[1, 1], [2, 0]]) });
     // With a letter typed beside it, the edit changes the room and sets the mark as of its relay.
     const c = await taken(t, edit({ sub: 3, from: 3, parts: [bodyPart(Y.mergeUpdates([third, updateOf(body, typing(4, "!"), 84)]))] }), [[1, 2], [3, 1]]);
     assert.ok(c.taken.ok);
@@ -963,6 +964,71 @@ function valuesOnly(n: number): Uint8Array {
   ydoc.destroy();
   return update;
 }
+
+/** The swap a compaction's store makes in the room, by hand: the body built again from its own JSON under `history`, each secret's anchor with it. */
+function compacted(room: Room, history: string, client: number): void {
+  const old = room.body.ydoc;
+  const built = buildDocument(convertPart({ ydoc: old, fragment: old.getXmlFragment(BODY_FRAGMENT) }, null)!.json, client);
+  for (const [id, anchor] of compactedAnchors(old, built, new Map([...room.secrets].map(([id, s]) => [id, s.anchor])))) room.secrets.get(id)!.anchor = anchor;
+  Object.assign(room.body, { ydoc: built, history, built: true });
+  delete room.body.count;
+}
+
+describe("a document's mark across its histories (D-261225-33)", () => {
+  const LINES = page(p(words("Head Keep me")), p(words("Mid")), p(words("Keep me")), p(words("Tail")));
+  const textAt = (f: Y.XmlFragment, i: number) => (f.get(i) as Y.XmlElement).get(0) as Y.XmlText;
+
+  /** A room whose body two people cut the same words of unseen, which sets its mark, and then compacted where `compact`. */
+  async function marked(compact: boolean) {
+    const t = await opened([], false, { body: LINES });
+    const body = () => t.room.body.ydoc;
+    const cuts = [81, 82].map((client) => updateOf(body(), (f) => textAt(f, 0).delete(4, 8), client));
+    for (const [i, cut] of cuts.entries()) assert.ok((await taken(t, edit({ sub: i + 1, from: i + 1, parts: [bodyPart(cut)] }), [[1, 1], [2, 1]])).taken.ok);
+    assert.notEqual(t.door.markOf(CAMPAIGN, PAGE, "body"), null);
+    if (compact) compacted(t.room, "h-body-2", 2 ** 28 + 77);
+    const part = (update: Uint8Array) => ({ doc: "body", history: t.room.body.history, update });
+    /** DM 1's copy as it stands now, whose **Make secret** of the body's third block, its own paste, goes as a copy's edit. */
+    const copy = () => {
+      const secret = t.room.secrets.get(B)!.ydoc;
+      const [mine, hers] = [tabOf(body(), 60), tabOf(secret, 61)];
+      const base = new Map([["body", Y.encodeSnapshot(Y.snapshot(mine))], [B, Y.encodeSnapshot(Y.snapshot(hers))]]);
+      const removal = updateOf(mine, (f) => f.delete(2, 1), 62);
+      const gain = written(hers, page(p(words("Vault")), p(words("Keep me"))), 63);
+      const own = new Map([["body", Y.encodeSnapshot(Y.createSnapshot(Y.decodeUpdate(removal).ds, new Map([[62, 0]])))], [B, Y.encodeSnapshot(Y.createSnapshot(Y.createDeleteSet(), new Map([[63, 0]])))]]);
+      return edit({ sub: 9, from: 9, copy: { rev: 1, base, own }, parts: [part(removal), { doc: B, history: "h-b", update: gain }] });
+    };
+    return { t, part, copy };
+  }
+
+  test("answers stale for an action on one copy of the words two people moved, with a compaction between the cuts and the second paste as without one", async () => {
+    for (const compact of [false, true]) {
+      const { t, part, copy } = await marked(compact);
+      const action = copy();
+      // DM 2 pastes the words they cut into another block, which DM 1's copy never saw.
+      const paste = updateOf(t.room.body.ydoc, (f) => textAt(f, 1).insert(3, " Keep me"), 70);
+      assert.ok((await taken(t, edit({ sub: 2, from: 2, seen: 1, last: 1, parts: [part(paste)] }), [[1, 2], [2, 2]])).taken.ok);
+      const mark = t.door.markOf(CAMPAIGN, PAGE, "body")!;
+      assert.deepEqual([mark.history, mark.relay], [t.room.body.history, new Map([[1, 2], [2, 2]])], "the paste moved the mark");
+      const checked = await t.door.check(CAMPAIGN, PAGE, action);
+      assert.ok(checked.ok, JSON.stringify(checked));
+      assert.deepEqual(await t.door.finish(checked.ticket, NONE), { ok: false, refused: { why: "stale" } }, compact ? "compacted" : "not compacted");
+      await t.rooms.stop();
+    }
+  });
+
+  test("passes the action of a copy opened after the compaction, and carries the mark over to the document's new history with its relay's numbers", async () => {
+    const { t, copy } = await marked(true);
+    const before = t.door.markOf(CAMPAIGN, PAGE, "body")!;
+    assert.equal(before.history, "h-body");
+    const now = Y.decodeStateVector(Y.encodeStateVector(t.room.body.ydoc));
+    const { ticket, finished } = await through(t, copy());
+    assert.ok(finished.ok, JSON.stringify(finished));
+    assert.deepEqual(finished.action, { takes: ["body"], deletes: [] });
+    assert.deepEqual(t.door.markOf(CAMPAIGN, PAGE, "body"), { history: "h-body-2", sv: now, relay: before.relay });
+    t.door.drop(ticket);
+    await t.rooms.stop();
+  });
+});
 
 /** The page's secrets among `reads`, in the order the room gives every viewer, by their gap in its body and their place there. */
 function seenBy(room: Room, reads: ReadonlySet<string>): string[] {
