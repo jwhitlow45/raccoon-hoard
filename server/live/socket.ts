@@ -299,6 +299,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
       changed: (room, docs) => pages.changed(room, docs),
       compacted: (room, was) => pages.compacted(room, was),
       loaded: (room) => pages.loaded(room),
+      tabs: (room) => pages.tabs(room),
     },
   });
   const door = new EditDoor({ rooms, log: app.log });

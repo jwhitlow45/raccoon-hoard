@@ -212,7 +212,7 @@ describe("a document as a subscription takes it", () => {
 describe("a room's stores", () => {
   type Told = Array<[string, ...unknown[]]>;
 
-  function storing(opts: { outcome?: (ask: StoreAsk) => StoreOutcome; secrets?: string[]; json?: Record<string, BodyJson>; leftMs?: number; idleMs?: number; retryMs?: number; quietMs?: number; firstMs?: number; closed?: number; changed?: () => Promise<void> } = {}) {
+  function storing(opts: { outcome?: (ask: StoreAsk) => StoreOutcome; secrets?: string[]; json?: Record<string, BodyJson>; leftMs?: number; idleMs?: number; retryMs?: number; quietMs?: number; firstMs?: number; closed?: number; changed?: () => Promise<void>; tabs?: () => ReadonlySet<string> } = {}) {
     const asks: StoreAsk[] = [];
     const told: Told = [];
     const lines: Array<[string, Record<string, unknown>]> = [];
@@ -237,6 +237,7 @@ describe("a room's stores", () => {
       },
       compacted: (_room, was) => told.push(["compacted", [...was.keys()]]),
       loaded: () => undefined,
+      ...(opts.tabs ? { tabs: opts.tabs } : {}),
     };
     const executors = new Executors();
     const r = new Rooms({
@@ -283,6 +284,33 @@ describe("a room's stores", () => {
     t.r.accepted(rm, edit("a1", 3, { body: false }));
     await wait(60);
     assert.equal(t.asks[1]!.rev, 2, "the next store guards the revision the last one wrote");
+    await t.r.stop();
+  });
+
+  test("a tab's mark goes once nothing is unstored and no socket of it holds the page, and stays while an edit of the room waits for a store (FABLE-14)", async () => {
+    const holding = new Set(["a1 t-a1", "a2 t-a2"]);
+    const t = storing({ tabs: () => holding, secrets: ["s1"] });
+    const rm = await opened(t.r);
+    t.r.accepted(rm, edit("a1", 1, { body: false }));
+    t.r.accepted(rm, edit("a2", 1, { body: false }));
+    await wait(60);
+    holding.delete("a2 t-a2");
+    t.r.accepted(rm, edit("a1", 2, { body: false }));
+    await wait(60);
+    assert.deepEqual(t.told.map((x) => x[3]), [{ "a1 t-a1": 1, "a2 t-a2": 1 }, { "a1 t-a1": 2 }], "the departed tab's mark gone at the store that left nothing unstored");
+    // A tab on no socket whose edit stored while the body still waits keeps its mark until nothing waits.
+    const before = t.told.length;
+    t.r.accepted(rm, edit("a3", 1, { s1: false }));
+    await wait(25);
+    t.r.accepted(rm, edit("a1", 3, { body: false }));
+    while (t.told.length < before + 2) await wait(2);
+    assert.deepEqual(
+      t.told.slice(before).map((x) => x.slice(2)),
+      [
+        [["s1"], { "a1 t-a1": 3, "a3 t-a3": 1 }],
+        [["body"], { "a1 t-a1": 3 }],
+      ],
+    );
     await t.r.stop();
   });
 

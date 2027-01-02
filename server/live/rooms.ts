@@ -303,6 +303,8 @@ export type RoomTold = {
   compacted(room: Room, was: ReadonlyMap<string, { history: string; count: HistoryCount | null }>): void;
   /** A load registered the page's room, in the load's own task, before any open or edit meets it. */
   loaded(room: Room): void;
+  /** The tabs, by `markOf()`, with a socket that holds the page, whose marks a room keeps while nothing is unstored. */
+  tabs?: (room: Room) => ReadonlySet<string>;
 };
 
 /**
@@ -465,6 +467,19 @@ export class Rooms {
     this.#rooms.set(key(campaign, page), fresh);
     this.#d.told?.loaded(loaded.room);
     return loaded;
+  }
+
+  /**
+   * Drops the mark of each tab no socket holds the page with, once a store leaves nothing unstored, before its `stored`,
+   * which reaches only the sockets on the page, and a tab that opens the page again learns what is stored from its
+   * `opened`. So the marks, which each store copies whole, hold only the tabs on the page and those with edits no store
+   * took yet (FABLE-14).
+   */
+  #forgetTabs(held: Held): void {
+    if (held.unstored.size > 0) return;
+    const holding = this.#d.told?.tabs?.(held.room);
+    if (holding === undefined) return;
+    for (const mark of [...held.marks.keys()]) if (!holding.has(mark)) held.marks.delete(mark);
   }
 
   /**
@@ -673,6 +688,7 @@ export class Rooms {
       for (const id of first.histories.keys()) room.deleted.delete(id);
       this.#wrote(held, written.keys(), deleted, outcome.places);
       // Read in the edit's own task, so the marks name no edit after it.
+      this.#forgetTabs(held);
       this.#d.told?.stored(room, outcome.stored, written, new Map(held.marks));
       // A secret that waited for a deleted one waits for no store now, and the deleted one's timer that would have
       // started it is gone with it (STORE-OPUS-15, STORE-FABLE-16).
@@ -1349,6 +1365,7 @@ export class Rooms {
       // The marks are read after the store, so they name only edits it took, because the store runs as a task on the
       // campaign's executor and no edit was accepted between its start and here. Marks read anywhere else would name
       // edits the store never took.
+      this.#forgetTabs(held);
       this.#d.told?.stored(held.room, tried.stored, written, new Map(held.marks));
       for (const ydoc of old) ydoc.destroy();
       if (written.size > 0) this.#storeWaiting(held);

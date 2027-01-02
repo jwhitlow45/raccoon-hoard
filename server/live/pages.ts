@@ -650,6 +650,13 @@ export class LivePages {
     }
   }
 
+  /** The tabs, by `markOf()`, with a socket that holds the room's page, in any mode. */
+  tabs(room: Room): Set<string> {
+    const out = new Set<string>();
+    for (const s of this.#d.socketsOf(room.campaign)) if (s.tab !== null && s.pages.has(room.page)) out.add(markOf(s.account, s.tab));
+    return out;
+  }
+
   /** A document's store was refused: each edit-mode subscription holding it hears `unstored` with the reason (section 5.8, D-261222-140). */
   unstored(room: Room, doc: string, why: UnstoredWhy): void {
     for (const s of this.#d.socketsOf(room.campaign)) {
