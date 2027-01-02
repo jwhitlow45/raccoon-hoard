@@ -76,7 +76,7 @@ const WRITES: LiveAccess = { edit: true, why: null, rev: 1, histories: { body: n
 const SECRET = "00000000-0000-4000-8000-0000000000c5";
 
 /** Everything an edit meets, the planner `plan` gives, with every account a writer of the page, which holds `SECRET` after its line where `secret`. */
-async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00" }), opts: { secret?: boolean } = {}) {
+async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 0 }), opts: { secret?: boolean } = {}) {
   const executors = new Executors();
   const log = { warn: () => undefined, error: () => undefined, info: () => undefined };
   let pages: LivePages | null = null;
@@ -240,6 +240,15 @@ describe("the edit's task", () => {
     await until(() => a.s.closes.length > 0 || of(a.s, "accepted").length > 0);
     assert.deepEqual(a.s.closes.map((c) => c.code), [CLOSE.violation]);
     assert.doesNotMatch(w.rooms.get(CAMPAIGN, PAGE)!.body.ydoc.getXmlFragment(BODY_FRAGMENT).toJSON(), /AHarbor/);
+    await w.rooms.stop();
+  });
+
+  test("the account is charged the planning's thread time with the rest of the edit's work", async () => {
+    const w = await wired(async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00", ms: 12_000 }));
+    const a = await w.opened("dm");
+    w.edits.receive(a.s, letter(a), 100);
+    await until(() => of(a.s, "accepted").length === 1);
+    assert.ok(w.allowances.left("dm") <= 10_000 - 12_000, `${w.allowances.left("dm")} left`);
     await w.rooms.stop();
   });
 });

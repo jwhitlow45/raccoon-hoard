@@ -34,8 +34,11 @@ export const EDIT_RATE_RETRY_S = 1;
 /** An edit's changed parts, the page's handles and the link targets it names, which its corrections read under its sender's scope. */
 export type PlanAsk = { campaign: string; page: string; account: string; owner: string | null; changed: readonly ChangedPart[]; links: Readonly<Record<string, string>>; handles: PageHandles };
 
-/** The corrections of each part, and the time of the edit's task by the database, `clock_timestamp()`, which the room's store moves the page's time toward. */
-export type Planned = { plans: Map<string, CorrectionPlan>; at: string } | "invalid";
+/**
+ * The corrections of each part, the time of the edit's task by the database, `clock_timestamp()`, which the room's store
+ * moves the page's time toward, and the milliseconds of the thread's CPU time the planning's own stretches took.
+ */
+export type Planned = { plans: Map<string, CorrectionPlan>; at: string; ms: number } | "invalid";
 
 export type LiveEditsDeps = {
   rooms: Rooms;
@@ -273,6 +276,8 @@ export class LiveEdits {
       this.#busy(s, sub, msg.n, BUSY_RETRY_S);
       return;
     }
+    // The planning's stretches are the edit's work too, which its account's allowance takes as they end.
+    if (planned !== "invalid") this.#d.allowances.charge(s.account, planned.ms);
     if (s.closing || this.#d.rooms.get(campaign, page) !== room) return;
     if (planned === "invalid") {
       this.#refused(s, sub, msg.n, { why: "invalid" });
