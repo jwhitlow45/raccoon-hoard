@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { describe, test } from "node:test";
+import type { WebSocket } from "ws";
+import * as Y from "yjs";
+import type { BodyJson } from "#shared/editor/check.ts";
+import { CLOSE } from "#shared/live/limits.ts";
+import type { EditMessage } from "#shared/live/messages.ts";
+import type { LiveAccess } from "../pages/project.ts";
+import { PoolBusy } from "../db.ts";
+import { BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
+import { Allowances } from "./budgets.ts";
+import { SendBuffers } from "./deliver.ts";
+import { EditDoor } from "./door.ts";
+import { JoinBytes } from "./editFrames.ts";
+import { LiveEdits, type Planned } from "./edits.ts";
+import { Executors } from "./executor.ts";
+import { LivePages, type PageSocket } from "./pages.ts";
+import type { Seat } from "./registry.ts";
+import { Rooms, type Loaded, type Room } from "./rooms.ts";
+
+/**
+ * The edit's wiring with a real door, rooms and access table, and sockets, a planner and a clock of the test's own
+ * (docs/design/m5-coediting.md, section 5.5): what each path of an edit's task answers and leaves behind.
+ */
+
+const CAMPAIGN = "c1";
+const PAGE = "00000000-0000-4000-8000-0000000000aa";
+
+class FakeWs extends EventEmitter {
+  readonly OPEN = 1;
+  readonly CLOSED = 3;
+  readyState = 1;
+  readonly sent: Array<Record<string, unknown>> = [];
+  send(data: Buffer, _opts: unknown, cb: () => void): void {
+    this.sent.push(JSON.parse(data.toString("utf8")) as Record<string, unknown>);
+    cb();
+  }
+  terminate(): void {
+    this.readyState = 3;
+  }
+}
+
+type FakeSocket = PageSocket & { ws: FakeWs & WebSocket; closes: Array<{ code: number; reason: string }> };
+
+function socket(account: string, n: number): FakeSocket {
+  const seat = { session: `s-${account}`, account, campaign: CAMPAIGN, address: "x", ended: false, onEnded: null, role: "dm" } as unknown as Seat;
+  return {
+    id: `o-${account}-${n}`,
+    account,
+    session: seat.session,
+    address: "x",
+    campaign: CAMPAIGN,
+    seat,
+    tab: `00000000-0000-4000-8000-0000000000${String(10 + n).padStart(2, "0")}`,
+    ws: new FakeWs() as unknown as FakeWs & WebSocket,
+    queued: 0,
+    settled: false,
+    closing: false,
+    closedWith: null,
+    pages: new Map(),
+    opening: new Map(),
+    waiting: new Set(),
+    modes: 0,
+    busySince: null,
+    busyLast: null,
+    mostPages: 0,
+    closes: [],
+  };
+}
+
+const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+
+const WRITES: LiveAccess = { edit: true, why: null, rev: 1, histories: { body: null, secrets: new Map() }, secrets: [] } as unknown as LiveAccess;
+
+/** Everything an edit meets, the planner `plan` gives, with every account a writer of the page. */
+async function wired(plan: () => Promise<Planned> = async () => ({ plans: new Map(), at: "2027-01-01 10:00:00+00" })) {
+  const executors = new Executors();
+  const log = { warn: () => undefined, error: () => undefined, info: () => undefined };
+  let pages: LivePages | null = null;
+  const rooms = new Rooms({
+    load: async (campaign, account, page): Promise<Loaded> => {
+      const body = buildDocument({ type: "doc", content: [paragraph("Harbor lights")] } as BodyJson, 2 ** 28 + 1);
+      const room: Room = { campaign, page, loader: account, client: 2 ** 28 + 9, owner: null, body: { ydoc: body, history: "00000000-0000-4000-8000-0000000000b0", storedSv: Y.encodeStateVector(body) }, secrets: new Map(), handles: new Map(), deleted: new Set() };
+      return { room, changed: new Set(), rev: 1 };
+    },
+    executors,
+    log,
+    told: {
+      stored: (room, rev, docs, marks) => pages!.stored(room, rev, docs, marks),
+      unstored: (room, doc, why) => pages!.unstored(room, doc, why),
+      lost: (room, docs) => pages!.lost(room, docs),
+      changed: (room, docs) => pages!.changed(room, docs),
+      compacted: (room, was) => pages!.compacted(room, was),
+      loaded: (room) => pages!.loaded(room),
+    },
+    quietMs: 60_000,
+    firstMs: 60_000,
+  });
+  const door = new EditDoor({ rooms, log });
+  const sockets: FakeSocket[] = [];
+  const buffers = new SendBuffers();
+  pages = new LivePages({
+    door,
+    read: async (_c, _viewer, ids, factsFor) => {
+      const access = new Map(ids.map((id) => [id, { ...WRITES, histories: { body: rooms.get(CAMPAIGN, PAGE)?.body.history ?? null, secrets: new Map() } } as LiveAccess] as const));
+      return { access, facts: new Map(factsFor(access).map((id) => [id, { links: {}, images: [] }] as const)), docs: new Map() };
+    },
+    followed: () => false,
+    executors,
+    rooms,
+    socketsOf: () => sockets,
+    dms: async () => [],
+    buffers,
+    log,
+    close: (s, code, reason) => (s as FakeSocket).closes.push({ code, reason }),
+    now: () => 0,
+  });
+  const allowances = new Allowances(() => 0);
+  const joins = new JoinBytes();
+  const edits = new LiveEdits({ rooms, door, pages, socketsOf: () => sockets, plan, allowances, joins, buffers, log, close: (s, code, reason) => (s as FakeSocket).closes.push({ code, reason }), abuse: (s) => (s as FakeSocket).closes.push({ code: CLOSE.abuse, reason: "abuse" }), now: () => 0 });
+  /** A socket of `account` with the page open in edit mode, and its tab's copy of the body. */
+  const opened = async (account: string) => {
+    const s = socket(account, sockets.length);
+    sockets.push(s);
+    pages!.open(s, PAGE, null, 1, 10);
+    await until(() => s.ws.sent.some((m) => m.t === "opened"));
+    const msg = s.ws.sent.find((m) => m.t === "opened")! as { m: number; body: { history: string; state: string } };
+    const tab = new Y.Doc({ gc: true });
+    tab.clientID = 100 + sockets.length;
+    Y.applyUpdate(tab, Buffer.from(msg.body.state, "base64"));
+    return { s, tab, m: msg.m, history: msg.body.history, n: 0 };
+  };
+  return { rooms, door, pages, edits, executors, allowances, joins, opened };
+}
+
+async function until(check: () => boolean, ms = 2_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out");
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+/** A letter typed at the start of the body of `tab`, as the edit its socket sends. */
+function letter(t: { tab: Y.Doc; m: number; history: string; n: number }, words = "A"): EditMessage {
+  const sv = Y.encodeStateVector(t.tab);
+  ((t.tab.getXmlFragment(BODY_FRAGMENT).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, words);
+  const update = Buffer.from(Y.encodeStateAsUpdate(t.tab, sv)).toString("base64");
+  return { t: "edit", page: PAGE, n: ++t.n, m: t.m, seen: 0, typed: true, parts: [{ doc: "body", history: t.history, update }] };
+}
+
+const of = (s: FakeSocket, t: string) => s.ws.sent.filter((m) => m.t === t);
+
+describe("the edit's task", () => {
+  test("a planner with no free connection answers busy, as an open does there, and leaves no ticket in the door", async () => {
+    const w = await wired(async () => {
+      throw new PoolBusy("in_use", false, new Error("no connection"));
+    });
+    const a = await w.opened("dm");
+    w.edits.receive(a.s, letter(a), 100);
+    await until(() => of(a.s, "refused").length === 1);
+    assert.equal((of(a.s, "refused")[0] as { why: string }).why, "busy");
+    assert.deepEqual(a.s.closes, [], "the socket stays open");
+    assert.equal(w.door.held, 0, "no ticket left");
+    await w.rooms.stop();
+  });
+});

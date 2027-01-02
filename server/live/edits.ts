@@ -4,7 +4,8 @@ import { type Allowances, EditGate, type Clock } from "./budgets.ts";
 import type { ChangedPart, CorrectionPlan, PageHandles } from "./corrections.ts";
 import { CpuMeter } from "./conflicts.ts";
 import { deliverPage, type OverloadLog, type SendBuffers } from "./deliver.ts";
-import type { EditDoor, EditIn, Refusal } from "./door.ts";
+import { PoolBusy } from "../db.ts";
+import type { Checked, EditDoor, EditIn, Refusal } from "./door.ts";
 import { EditJoin, type JoinBytes } from "./editFrames.ts";
 import type { LivePages, PageSocket, Subscription } from "./pages.ts";
 import { countFor, docOf, type Room, type Rooms } from "./rooms.ts";
@@ -132,7 +133,7 @@ export class LiveEdits {
    * `read_only` for an edit that crossed a change of mode and for one read-only for a while, as in the trash, and
    * `busy` for an edit under a number a `busy` raised past.
    */
-  #admitted(s: PageSocket, page: string, n: number, m: number): (Subscription) | null {
+  #admitted(s: PageSocket, page: string, n: number, m: number): Subscription | null {
     const sub = s.pages.get(page);
     if (s.closing || sub === undefined) return null;
     const edited = sub;
@@ -231,13 +232,29 @@ export class LiveEdits {
       else if ("rebuild" in checked) this.#refused(s, sub, msg.n, { why: "stale", waiting: true });
       return;
     }
-    const planned = await this.#d.plan({ campaign, page, account: s.account, owner: room.owner, changed: checked.changed, links: msg.links ?? {}, handles: { order: checked.order, unchanged: checked.unchanged, unstored: room.handles } });
-    if (s.closing || this.#d.rooms.get(campaign, page) !== room) {
+    try {
+      await this.#checked(s, sub, room, msg, meter, checked);
+    } finally {
+      // Every way out after the check passes here, so no ticket outlives its edit's task.
       door.drop(checked.ticket);
+    }
+  }
+
+  /** The rest of an edit's task once the door checked it: its corrections, the door's finish and take, the relay and the answer. */
+  async #checked(s: PageSocket, sub: Subscription, room: Room, msg: EditMessage, meter: CpuMeter, checked: Extract<Checked, { ok: true }>): Promise<void> {
+    const { door } = this.#d;
+    const { campaign, page } = room;
+    let planned: Planned;
+    try {
+      planned = await this.#d.plan({ campaign, page, account: s.account, owner: room.owner, changed: checked.changed, links: msg.links ?? {}, handles: { order: checked.order, unchanged: checked.unchanged, unstored: room.handles } });
+    } catch (err) {
+      // No free connection is the server's to answer, as for an open: the tab sends the edit again after the wait.
+      if (!(err instanceof PoolBusy)) throw err;
+      this.#busy(s, sub, msg.n, BUSY_RETRY_S);
       return;
     }
+    if (s.closing || this.#d.rooms.get(campaign, page) !== room) return;
     if (planned === "invalid") {
-      door.drop(checked.ticket);
       this.#refused(s, sub, msg.n, { why: "invalid" });
       return;
     }
@@ -252,7 +269,6 @@ export class LiveEdits {
       return;
     }
     if (notTakenYet(finished.first, msg, planned.plans)) {
-      door.drop(checked.ticket);
       this.#d.close(s, CLOSE.violation, "edit the room does not take yet");
       return;
     }
