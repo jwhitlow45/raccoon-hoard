@@ -728,9 +728,9 @@ export class Rooms {
 
   /**
    * The room's own apply of an edit it did not store first threw part way, so the room may hold some of the edit and not
-   * the rest, with no timer that stores it: the room drops, its unstored documents and `docs`, the edit's, are told lost,
-   * and the page loads again from what is stored, as after a `take` of `storeFirst()` that throws. The caller logs the
-   * throw and answers the edit as one whose room went.
+   * the rest, with no timer that stores it: the room drops, its unstored documents and `docs`, those the edit changed or
+   * moved, are told lost, and the page loads again from what is stored, as after a `take` of `storeFirst()` that throws.
+   * The caller logs the throw and answers the edit as one whose room went.
    */
   async halfTaken(room: Room, docs: Iterable<string>): Promise<void> {
     const held = this.#rooms.get(key(room.campaign, room.page));

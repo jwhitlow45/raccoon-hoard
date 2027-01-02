@@ -1155,6 +1155,22 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     await t.rooms.stop();
   });
 
+  test("tells of a room its apply left half taken the holders of what the edit changed alone, never of a part that changed nothing (OPUS-18)", async () => {
+    const t = await opened();
+    const secret = t.room.secrets.get(B)!.ydoc;
+    // The two bytes 0 and 0: a body part that holds nothing, beside a letter in the secret.
+    const parts = [bodyPart(new Uint8Array([0, 0])), { doc: B, history: "h-b", update: updateOf(secret, typing(0, "b")) }];
+    const { ticket, finished } = await through(t, edit({ parts }));
+    assert.ok(finished.ok && !finished.first);
+    assert.deepEqual(finished.changed, [B]);
+    secret.on("beforeTransaction", () => {
+      throw new Error("a fault of the apply");
+    });
+    assert.deepEqual(await t.door.take(ticket, [[1, 1]], [[1, 1]]), { ok: false, gone: true });
+    assert.deepEqual(t.told, [[B]], "the body's readers hear nothing");
+    await t.rooms.stop();
+  });
+
   test("builds a document that takes a fresh client once built, and no conversion of a room's document or a scratch writes a text as their own client (EDIT-FABLE-47)", async () => {
     const built = buildDocument(page(p(words("Ferry")), ul(li(p(words("one")), p(words("two"))))), 2 ** 28 + 5);
     assert.notEqual(built.clientID, 2 ** 28 + 5);

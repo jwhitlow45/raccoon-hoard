@@ -487,8 +487,8 @@ export class EditDoor {
    * subscription's number, the relay's or else its last (D-261225-33). An edit that changes nothing only marks, as of
    * `writers`, each subscription's last number then. Answers what each document emitted, which the relay sends, so nothing is read
    * from a document between the take and the relay. A throw once the room's own apply began leaves the room half
-   * taken, so it is logged, the room drops as after a throw of `storeFirst()`'s take, its holders told the same way,
-   * and the edit answers that the room went. The ticket goes whichever way.
+   * taken, so it is logged, the room drops as after a throw of `storeFirst()`'s take, the holders of what the edit
+   * changed or moved told the same way, and the edit answers that the room went. The ticket goes whichever way.
    */
   async take(ticket: number, numbers: ReadonlyArray<readonly [sub: number, n: number]>, writers: ReadonlyArray<readonly [sub: number, n: number]>): Promise<Taken> {
     const t = this.#tickets.get(ticket);
@@ -510,7 +510,8 @@ export class EditDoor {
       } catch (err) {
         // The room's documents may hold part of the edit, which no later edit may build on and no store may write.
         this.#d.log.error({ err, campaignId: t.room.campaign, pageId: t.room.page }, "edit half taken");
-        await this.#d.rooms.halfTaken(t.room, [...t.docs.keys(), ...t.placement!.moved]);
+        // Only what the edit changed or moved: a part that changed nothing tells its readers nothing (OPUS-18).
+        await this.#d.rooms.halfTaken(t.room, [...t.passed!.changed, ...t.placement!.moved]);
         return { ok: false, gone: true };
       }
     } finally {
