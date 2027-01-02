@@ -190,7 +190,7 @@ test("no edit a tab can send makes the door throw, whatever is left out, doubled
             if (e.add.length + e.move.length + e.delete.length > 0) met.rows++;
           }
           if (finished.ok && !finished.first) {
-            assert.ok((await t.door.take(checked.ticket, [[1, 1]])).ok);
+            assert.ok((await t.door.take(checked.ticket, [[1, 1]], [[1, 1]])).ok);
             met.taken++;
           } else t.door.drop(checked.ticket);
         }

@@ -961,7 +961,7 @@ describe("the words an edit's apply deleted that its sender never saw (D-261225-
 async function taken(t: Awaited<ReturnType<typeof opened>>, e: EditIn, numbers: ReadonlyArray<readonly [number, number]>, input: FinishIn = NONE) {
   const { ticket, finished } = await through(t, e, input);
   assert.ok(finished.ok, JSON.stringify(finished));
-  return { finished, taken: await t.door.take(ticket, numbers) };
+  return { finished, taken: await t.door.take(ticket, numbers, numbers) };
 }
 
 describe("the door's take of an edit (Appendix L step 8)", () => {
@@ -1071,7 +1071,7 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
       const { ticket, finished } = await through(t, edit({ parts: [bodyPart(written(t.room.body.ydoc, page(ul(li(p(words("one")))))))] }));
       assert.ok(finished.ok, JSON.stringify(finished));
       step = 10_000;
-      assert.deepEqual(await t.door.take(ticket, [[1, 1]]), { ok: false, refused: { why: "invalid" } });
+      assert.deepEqual(await t.door.take(ticket, [[1, 1]], [[1, 1]]), { ok: false, refused: { why: "invalid" } });
     } finally {
       useReadings(null);
     }
@@ -1079,7 +1079,7 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     assert.equal(t.door.held, 0);
     const { ticket } = await through(t, edit({ parts: [bodyPart(written(t.room.body.ydoc, page(ul(li(p(words("one!"))), li(p(words("two")))))))] }));
     t.rooms.unload(CAMPAIGN, PAGE, "left");
-    assert.deepEqual(await t.door.take(ticket, [[1, 1]]), { ok: false, gone: true });
+    assert.deepEqual(await t.door.take(ticket, [[1, 1]], [[1, 1]]), { ok: false, gone: true });
     assert.equal(t.door.held, 0);
     await t.rooms.stop();
   });
@@ -1095,9 +1095,9 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
         assert.ok(checked.ok);
         if (between === "finish and take") assert.ok((await t.door.finish(checked.ticket, NONE)).ok);
         if (change === "a compaction") compacted(t.room, "h-body-2", 2 ** 28 + 77);
-        else assert.ok((await t.door.take(other.ticket, [[2, 1]])).ok);
+        else assert.ok((await t.door.take(other.ticket, [[2, 1]], [[2, 1]])).ok);
         const before = Y.encodeStateAsUpdate(t.room.body.ydoc);
-        await assert.rejects(between === "finish and take" ? t.door.take(checked.ticket, [[1, 1]]) : t.door.finish(checked.ticket, NONE), /changed between two calls of one edit/, `${change} between ${between}`);
+        await assert.rejects(between === "finish and take" ? t.door.take(checked.ticket, [[1, 1]], [[1, 1]]) : t.door.finish(checked.ticket, NONE), /changed between two calls of one edit/, `${change} between ${between}`);
         assert.deepEqual(Y.encodeStateAsUpdate(t.room.body.ydoc), before);
         t.door.drop(other.ticket);
         assert.equal(t.door.held, 0);
@@ -1110,10 +1110,10 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     const t = await opened();
     const checked = await t.door.check(CAMPAIGN, PAGE, edit({ parts: [bodyPart(updateOf(t.room.body.ydoc, typing(0, "a")))] }));
     assert.ok(checked.ok);
-    await assert.rejects(t.door.take(checked.ticket, []), /taken before its finish/);
+    await assert.rejects(t.door.take(checked.ticket, [], []), /taken before its finish/);
     const fresh = "00000000-0000-4000-8000-0000000000ff";
     const add = await through(t, edit({ order: [B, fresh], add: [{ id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, state: stateOf("New") }] }));
-    await assert.rejects(t.door.take(add.ticket, []), /stores first/);
+    await assert.rejects(t.door.take(add.ticket, [], []), /stores first/);
     t.door.drop(checked.ticket);
     assert.equal(t.door.held, 0, "the edit stored first went with its throw");
     await t.rooms.stop();
@@ -1130,7 +1130,7 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     secret.on("beforeTransaction", () => {
       throw new Error("a fault of the apply");
     });
-    assert.deepEqual(await t.door.take(ticket, [[1, 1]]), { ok: false, gone: true });
+    assert.deepEqual(await t.door.take(ticket, [[1, 1]], [[1, 1]]), { ok: false, gone: true });
     assert.equal(t.rooms.get(CAMPAIGN, PAGE), null);
     assert.deepEqual(t.told, [[A, B, "body"]], "the edit's documents and the one no store took");
     assert.deepEqual(t.errors, ["edit half taken"]);
@@ -1182,7 +1182,7 @@ describe("the door's take of an edit (Appendix L step 8)", () => {
     assert.ok(checked.ok);
     const finished = await t.door.finish(checked.ticket, NONE);
     assert.deepEqual(structuredClone(finished), finished);
-    const done = await t.door.take(checked.ticket, [[1, 1]]);
+    const done = await t.door.take(checked.ticket, [[1, 1]], [[1, 1]]);
     assert.deepEqual(structuredClone(done), done);
     await t.rooms.stop();
   });

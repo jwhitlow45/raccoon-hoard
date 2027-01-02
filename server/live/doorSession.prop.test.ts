@@ -308,7 +308,8 @@ class Session {
       return { how: "deleted" };
     }
     const docs = [...new Set([...plans.keys(), ...(e.move.length > 0 ? ["body"] : [])])];
-    const taken = await this.door.take(checked.ticket, this.#numbers(docs, finished.nothing));
+    const numbers = this.#numbers(docs, finished.nothing);
+    const taken = await this.door.take(checked.ticket, numbers, numbers);
     if (!taken.ok) return { how: "refused" in taken ? taken.refused.why : "gone" };
     if (!finished.nothing) this.#tell(taken.emitted.map(({ doc, updates }) => ({ doc, history: historyOf(this.room, doc), updates, whole: false })));
     return { how: "taken", moved: taken.moved.map((m) => m.id) };

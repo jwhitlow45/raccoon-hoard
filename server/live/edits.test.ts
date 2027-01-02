@@ -244,11 +244,11 @@ describe("the edit's task", () => {
     const c = await w.opened("dm3");
     // A take that waits a real turn of the event loop, as a door out of the thread would, with a close in that turn.
     const take = w.door.take.bind(w.door);
-    w.door.take = async (ticket, numbers) => {
+    w.door.take = async (ticket, numbers, writers) => {
       await new Promise((resolve) => setImmediate(resolve));
       w.pages.close(b.s, PAGE, 10);
       await new Promise((resolve) => setImmediate(resolve));
-      return take(ticket, numbers);
+      return take(ticket, numbers, writers);
     };
     w.edits.receive(a.s, letter(a), 100);
     await until(() => of(a.s, "accepted").length === 1 || a.s.closes.length > 0);
