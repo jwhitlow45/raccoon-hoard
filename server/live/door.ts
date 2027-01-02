@@ -247,6 +247,9 @@ export class EditDoor {
    *   document never on the page or of a secret the sender does not read, `gone` with its ID; of a deleted secret,
    *   `stale`; under another history, `stale`. A `delete` or `move` of a secret the sender does not read or the page
    *   never held answers `gone` with its ID, and one of a deleted secret is left out and its removal sent.
+   * - A `delete` of a secret deleted already, as two people who delete one at once send it, or a copy sent again: its
+   *   part is left out with it. Where the edit adds a secret or another part gains, it answers `stale` instead, the
+   *   secret's part with it or not, since the words it moved out of that secret would come back.
    * - The preflight of each update, each added secret's state and each snapshot, `invalid` for bytes no honest tab
    *   sends.
    * - Each scratch, the room's state and then the update, or a new secret's first state alone: an update that does
@@ -263,11 +266,13 @@ export class EditDoor {
     const room = this.#d.rooms.get(campaign, page);
     if (room === null) return { ok: false, gone: true };
     // A secret deleted twice in one edit is deleted once, as a tab that recorded its deletion twice sends it.
-    const edit: EditIn = { ...sent, delete: [...new Set(sent.delete)] };
+    const once: EditIn = { ...sent, delete: [...new Set(sent.delete)] };
+    // `#documents()` reads the edit with the parts left out here, so a secret its sender does not read answers as ever.
+    const edit: EditIn = { ...once, parts: once.parts.filter((p) => !deletedAlready(room, once, p.doc)) };
     const removed = [...edit.delete, ...edit.move.map((m) => m.id)].filter((id) => room.deleted.has(id));
     const ticket: Ticket = { room, edit, clock: new ApplyClock(this.#d.clockMs ?? APPLY_CPU_MS), docs: new Map(), placement: null, converted: false, passed: null };
     const made = stepped(ticket, () => {
-      this.#documents(room, edit);
+      this.#documents(room, once);
       this.#made(ticket);
     });
     if ("ending" in made) {
@@ -525,10 +530,12 @@ export class EditDoor {
       if (adding.has(p.doc)) refuse({ why: "invalid" });
       if (unread(p.doc)) refuse({ why: "gone", doc: p.doc });
       const held = docOf(room, p.doc);
+      if (held === undefined && deletedAlready(room, edit, p.doc)) continue;
       if (held === undefined) refuse(room.deleted.has(p.doc) ? { why: "stale" } : { why: "gone", doc: p.doc });
       if (held.history !== p.history) refuse({ why: "stale" });
     }
     for (const id of [...edit.delete, ...edit.move.map((m) => m.id)]) if (unread(id) || (!room.secrets.has(id) && !room.deleted.has(id))) refuse({ why: "gone", doc: id });
+    if (edit.add.length > 0 && edit.delete.some((id) => deletedAlready(room, edit, id))) refuse({ why: "stale" });
   }
 
   /** Steps 2 to 5 of the check, into the ticket's documents and its placement. */
@@ -570,6 +577,7 @@ export class EditDoor {
         refuse({ why: "invalid" });
       }
     }
+    if (edit.delete.some((id) => deletedAlready(room, edit, id)) && partsOf(t).some((d) => d.gains)) refuse({ why: "stale" });
     for (const a of edit.add) {
       const made = makeScratch(null, a.state, room.client, { clock });
       if (!made.ok) refuse(made.why === "invalid" ? { why: "invalid" } : { why: "stale", waiting: true });
@@ -773,6 +781,11 @@ function liveOf(edit: EditIn): LiveBy | null {
 /** A copy's edit's own fields, null for a live edit. */
 function copyOf(edit: EditIn): CopyBy | null {
   return "copy" in edit.by ? edit.by.copy : null;
+}
+
+/** Whether the edit deletes a secret that is deleted already, whose part is then left out with the delete. */
+function deletedAlready(room: Room, edit: EditIn, id: string): boolean {
+  return room.deleted.has(id) && edit.delete.includes(id);
 }
 
 /** The ticket's documents that are parts of the edit, in the edit's order. */

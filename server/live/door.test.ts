@@ -965,6 +965,74 @@ function valuesOnly(n: number): Uint8Array {
   return update;
 }
 
+describe("a delete of a secret deleted already (D-261222-160)", () => {
+  /** What the store of another person's **Delete secret** of B leaves in the room. */
+  function deletedB(room: Room): void {
+    room.secrets.delete(B);
+    room.deleted.add(B);
+  }
+  const NOTHING = Uint8Array.of(0, 0);
+  const lone = { doc: B, history: "h-b", update: NOTHING };
+  const snapshotOf = (ydoc: Y.Doc) => Y.encodeSnapshot(Y.snapshot(ydoc));
+
+  test("leaves it out with the part its tab sends beside it, and answers its removal, for two people who delete one secret at once and for a copy's delete sent again", async () => {
+    const t = await opened([], false, { body: page(p(words("Ferry")), p(words("Dock"))) });
+    const secret = t.room.secrets.get(B)!.ydoc;
+    const copy = edit({ copy: { rev: 1, base: new Map([[B, snapshotOf(secret)]]), own: new Map([[B, Y.encodeSnapshot(Y.emptySnapshot)]]) }, delete: [B], parts: [lone] });
+    const typed = updateOf(secret, typing(0, "x"));
+    const first = await through(t, copy);
+    assert.ok(first.finished.ok, JSON.stringify(first.finished));
+    assert.deepEqual(first.finished.action, { takes: [], deletes: [B] });
+    t.door.drop(first.ticket);
+    deletedB(t.room);
+    const cut = bodyPart(updateOf(t.room.body.ydoc, (f) => ((f.get(0) as Y.XmlElement).get(0) as Y.XmlText).delete(0, 1)));
+    for (const [what, sent, nothing] of [
+      ["the second person's", edit({ delete: [B], parts: [lone] }), true],
+      ["one that typed in the secret first", edit({ delete: [B], parts: [{ ...lone, update: typed }] }), true],
+      ["the copy's again", copy, true],
+      ["one with no part", edit({ delete: [B] }), true],
+      ["one beside a part that only deletes", edit({ delete: [B], parts: [cut, lone] }), false],
+    ] as const) {
+      const checked = await t.door.check(CAMPAIGN, PAGE, sent);
+      assert.ok(checked.ok, `${what}: ${JSON.stringify(checked)}`);
+      assert.deepEqual(checked.removed, [B], what);
+      const finished = await t.door.finish(checked.ticket, NONE);
+      assert.ok(finished.ok, `${what}: ${JSON.stringify(finished)}`);
+      assert.deepEqual([finished.nothing, finished.action], [nothing, null], what);
+      t.door.drop(checked.ticket);
+    }
+    await t.rooms.stop();
+  });
+
+  test("answers stale where another part gains or the edit adds a secret, the deleted secret's part with it or not, so its words never come back in public", async () => {
+    const t = await opened([], false, { body: page(p(words("Ferry")), p(words("Dock"))) });
+    const fresh = "00000000-0000-4000-8000-0000000000ff";
+    deletedB(t.room);
+    const unwrapped = bodyPart(written(t.room.body.ydoc, page(p(words("Ferry")), p(words("Vault")), p(words("Dock")))));
+    const add = { id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [fresh], state: stateOf("Vault") };
+    for (const [what, sent] of [
+      ["the unwrap with its part", edit({ delete: [B], parts: [unwrapped, lone] })],
+      ["the unwrap with no part", edit({ delete: [B], parts: [unwrapped] })],
+      ["its words in a new secret, with its part", edit({ delete: [B], add: [add], parts: [lone] })],
+      ["its words in a new secret, with no part", edit({ delete: [B], add: [add] })],
+      ["a part of it with no delete", edit({ parts: [lone] })],
+    ] as const) assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, sent), { ok: false, refused: { why: "stale" } }, what);
+    assert.equal(t.door.held, 0);
+    await t.rooms.stop();
+  });
+
+  test("answers one its sender does not read as one the page never held, with its part and beside another's", async () => {
+    const t = await opened([A]);
+    const never = "00000000-0000-4000-8000-0000000000ee";
+    const other = { ...bodyPart(updateOf(t.room.body.ydoc, typing(0, "a"))), history: "h-old" };
+    for (const parts of [(id: string) => [{ ...lone, doc: id }], (id: string) => [{ ...lone, doc: id }, other], (id: string) => [other, { ...lone, doc: id }]]) {
+      const [held, unknown] = await Promise.all([A, never].map(async (id) => JSON.stringify(await t.door.check(CAMPAIGN, PAGE, edit({ delete: [id], parts: parts(id) }))).replaceAll(id, "ID")));
+      assert.equal(held, unknown);
+    }
+    await t.rooms.stop();
+  });
+});
+
 /** The swap a compaction's store makes in the room, by hand: the body built again from its own JSON under `history`, each secret's anchor with it. */
 function compacted(room: Room, history: string, client: number): void {
   const old = room.body.ydoc;
