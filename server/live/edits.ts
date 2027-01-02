@@ -6,7 +6,7 @@ import { CpuMeter } from "./conflicts.ts";
 import { deliverPage, type OverloadLog, type SendBuffers } from "./deliver.ts";
 import type { EditDoor, EditIn, Refusal } from "./door.ts";
 import { EditJoin, type JoinBytes } from "./editFrames.ts";
-import type { LivePages, PageSocket, Subscription, SubscriptionEdits } from "./pages.ts";
+import type { LivePages, PageSocket, Subscription } from "./pages.ts";
 import { countFor, docOf, type Room, type Rooms } from "./rooms.ts";
 
 /*
@@ -132,10 +132,10 @@ export class LiveEdits {
    * `read_only` for an edit that crossed a change of mode and for one read-only for a while, as in the trash, and
    * `busy` for an edit under a number a `busy` raised past.
    */
-  #admitted(s: PageSocket, page: string, n: number, m: number): (Subscription & { edits: SubscriptionEdits }) | null {
+  #admitted(s: PageSocket, page: string, n: number, m: number): (Subscription) | null {
     const sub = s.pages.get(page);
-    if (s.closing || sub === undefined || sub.edits === undefined) return null;
-    const edited = sub as Subscription & { edits: SubscriptionEdits };
+    if (s.closing || sub === undefined) return null;
+    const edited = sub;
     if (sub.preview !== null) {
       this.#d.close(s, CLOSE.violation, "edit on a preview");
       return null;
@@ -202,7 +202,7 @@ export class LiveEdits {
   }
 
   /** The edit's task: its subscription and its account's allowance read again, then the door. */
-  async #run(s: PageSocket, sub: Subscription & { edits: SubscriptionEdits }, msg: EditMessage): Promise<void> {
+  async #run(s: PageSocket, sub: Subscription, msg: EditMessage): Promise<void> {
     if (s.closing || s.pages.get(msg.page) !== sub) return;
     if (this.#admitted(s, msg.page, msg.n, msg.m) === null) return;
     if (this.#d.allowances.left(s.account) < 0) {
@@ -220,7 +220,7 @@ export class LiveEdits {
     }
   }
 
-  async #door(s: PageSocket, sub: Subscription & { edits: SubscriptionEdits }, room: Room, msg: EditMessage, meter: CpuMeter): Promise<void> {
+  async #door(s: PageSocket, sub: Subscription, room: Room, msg: EditMessage, meter: CpuMeter): Promise<void> {
     const { door } = this.#d;
     const { campaign, page } = room;
     const checked = await meter.run(() => door.check(campaign, page, this.#editIn(s, sub, room, msg)));
@@ -297,7 +297,7 @@ export class LiveEdits {
   }
 
   /** The door's reading of the edit: its fields decoded, who sent it, and the secrets its subscription reads. */
-  #editIn(s: PageSocket, sub: Subscription & { edits: SubscriptionEdits }, room: Room, msg: EditMessage): EditIn {
+  #editIn(s: PageSocket, sub: Subscription, room: Room, msg: EditMessage): EditIn {
     const bytes = (b64: string) => new Uint8Array(Buffer.from(b64, "base64"));
     const byDoc = (record: Readonly<Record<string, string>> | undefined) => new Map(Object.entries(record ?? {}).map(([doc, b64]) => [doc, bytes(b64)] as const));
     const by: EditIn["by"] =
@@ -329,18 +329,18 @@ export class LiveEdits {
   }
 
   /** Each subscription on the room's page that holds one of `docs` as the room holds it, or every subscription there for null. */
-  #holders(room: Room, docs: readonly string[] | null): Array<{ s: PageSocket; sub: Subscription & { edits: SubscriptionEdits } }> {
-    const out: Array<{ s: PageSocket; sub: Subscription & { edits: SubscriptionEdits } }> = [];
+  #holders(room: Room, docs: readonly string[] | null): Array<{ s: PageSocket; sub: Subscription }> {
+    const out: Array<{ s: PageSocket; sub: Subscription }> = [];
     for (const x of this.#d.socketsOf(room.campaign)) {
       const sub = x.pages.get(room.page);
-      if (x.closing || sub?.edits === undefined) continue;
-      if (docs === null || docs.some((doc) => readsAs(sub, room, doc))) out.push({ s: x, sub: sub as Subscription & { edits: SubscriptionEdits } });
+      if (x.closing || sub === undefined) continue;
+      if (docs === null || docs.some((doc) => readsAs(sub, room, doc))) out.push({ s: x, sub });
     }
     return out;
   }
 
   /** Answers `busy` to an edit under the subscription's mode number, raising the number, so no later edit overtakes this one. */
-  #busy(s: PageSocket, sub: Subscription & { edits: SubscriptionEdits }, n: number, retry: number): void {
+  #busy(s: PageSocket, sub: Subscription, n: number, retry: number): void {
     if (s.closing || s.pages.get(sub.page) !== sub) return;
     sub.edits.m = ++s.modes;
     sub.edits.retry = retry;
@@ -348,12 +348,12 @@ export class LiveEdits {
   }
 
   /** Answers `busy` with the subscription's mode number and the wait of the `busy` that raised it, as to every edit under an older one. */
-  #waits(s: PageSocket, sub: Subscription & { edits: SubscriptionEdits }, n: number): void {
+  #waits(s: PageSocket, sub: Subscription, n: number): void {
     deliverPage(s, { t: "refused", page: sub.page, n, why: "busy", retry: sub.edits.retry, m: sub.edits.m }, this.#d.buffers, this.#d.log);
   }
 
   /** Answers a refusal: `busy` as `#busy()` does, any other one dropping the subscription's later edits until its tab opens the page again. */
-  #refused(s: PageSocket, sub: Subscription & { edits: SubscriptionEdits }, n: number, refusal: Refusal): void {
+  #refused(s: PageSocket, sub: Subscription, n: number, refusal: Refusal): void {
     if (refusal.why === "busy") {
       this.#busy(s, sub, n, refusal.retry);
       return;

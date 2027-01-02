@@ -98,8 +98,8 @@ export type Subscription = {
   sent: Map<string, Sent>;
   /** A digest of the facts last sent, so a document's change that changes them sends them, and one that does not sends nothing. */
   facts: string;
-  /** What the edit's wiring keeps of it, set at its open. */
-  edits?: SubscriptionEdits;
+  /** What the edit's wiring keeps of it, from its open. */
+  edits: SubscriptionEdits;
 };
 
 /**
@@ -190,7 +190,7 @@ export type LivePagesDeps = {
   close: (s: PageSocket, code: number, reason: string) => void;
   now: () => number;
   /** The edit door's guard, which knows each subscription in edit mode from its open or its turn to edit mode until it ends (`EditDoor.meet()`). */
-  door?: { meet(campaign: string, page: string, sub: number, last: number): void; leave(campaign: string, page: string, sub: number): void };
+  door: { meet(campaign: string, page: string, sub: number, last: number): void; leave(campaign: string, page: string, sub: number): void };
 };
 
 export class LivePages {
@@ -336,7 +336,7 @@ export class LivePages {
       if (sub === undefined) continue;
       // A load starts the room's guard with no records: each subscription in edit mode meets it with every relay it
       // was sent, which the new room's records never hold.
-      if (sub.mode === "edit" && sub.edits !== undefined) this.#d.door?.meet(room.campaign, room.page, sub.edits.key, sub.edits.no);
+      if (sub.mode === "edit") this.#d.door.meet(room.campaign, room.page, sub.edits.key, sub.edits.no);
       for (const [doc, at] of sub.sent) {
         const held = docOf(room, doc);
         if (held === undefined || sub.docs.get(doc) !== held.history || (at.of !== null && at.of.changes !== at.changes)) continue;
@@ -597,7 +597,7 @@ export class LivePages {
     const opened: OpenedMessage = { t: "opened", page, o, mode: sub.mode, m, body, secrets, facts };
     if (access.rev !== null) opened.rev = access.rev;
     this.#send(s, opened);
-    if (sub.mode === "edit" && room !== null) this.#d.door?.meet(s.campaign, page, sub.edits!.key, 0);
+    if (sub.mode === "edit" && room !== null) this.#d.door.meet(s.campaign, page, sub.edits.key, 0);
     if (sub.mode === "edit") {
       this.#d.rooms.editors(s.campaign, page, 1);
       this.#unstoredFor(s, sub);
@@ -792,16 +792,14 @@ export class LivePages {
         sub.why = access.why;
         sub.facts = factsDigest(facts);
         const m = ++s.modes;
-        if (sub.edits !== undefined) sub.edits.m = sub.edits.modeM = m;
+        sub.edits.m = sub.edits.modeM = m;
         const msg: ModeMessage = { t: "mode", page: sub.page, mode: sub.mode, m, facts };
         if (access.why !== null) msg.why = access.why;
         if (access.rev !== null) msg.rev = access.rev;
         this.#send(s, msg);
         // A subscription that turns to edit mode meets the guard with every relay it was sent.
-        if (sub.edits !== undefined) {
-          if (sub.mode === "edit") this.#d.door?.meet(campaign, sub.page, sub.edits.key, sub.edits.no);
-          else this.#d.door?.leave(campaign, sub.page, sub.edits.key);
-        }
+        if (sub.mode === "edit") this.#d.door.meet(campaign, sub.page, sub.edits.key, sub.edits.no);
+        else this.#d.door.leave(campaign, sub.page, sub.edits.key);
         if (sub.mode === "edit") toldUnstored.push({ s, sub, only: null });
       }
       const list = givenOf(sub.page, access);
@@ -918,7 +916,7 @@ export class LivePages {
 
   /** The guard forgets a subscription that ends. */
   #left(s: PageSocket, sub: Subscription): void {
-    if (sub.edits !== undefined) this.#d.door?.leave(s.campaign, sub.page, sub.edits.key);
+    this.#d.door.leave(s.campaign, sub.page, sub.edits.key);
   }
 
   #closed(s: PageSocket, page: string, o: number, why: ClosedWhy, retry?: number): void {
