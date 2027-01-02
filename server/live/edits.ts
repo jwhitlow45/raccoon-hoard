@@ -220,6 +220,12 @@ export class LiveEdits {
   async #run(s: PageSocket, sub: Subscription, msg: EditMessage): Promise<void> {
     if (s.closing || s.pages.get(msg.page) !== sub) return;
     if (this.#admitted(s, msg.page, msg.n, msg.m) === null) return;
+    // A stamp names a relay the tab applied, so one past the last relay its subscription was sent names none, read here
+    // at the edit's turn, where no relay moves the number.
+    if (msg.seen !== undefined && msg.seen > sub.edits.no) {
+      this.#d.close(s, CLOSE.violation, "edit past the relays it was sent");
+      return;
+    }
     if (this.#d.allowances.left(s.account) < 0) {
       this.#busy(s, sub, msg.n, this.#d.allowances.retry(s.account));
       return;

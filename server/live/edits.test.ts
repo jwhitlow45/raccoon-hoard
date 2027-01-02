@@ -232,4 +232,14 @@ describe("the edit's task", () => {
     assert.equal(of(a.s, "accepted").length, 0);
     await w.rooms.stop();
   });
+
+  test("an edit whose stamp is past the last relay its subscription was sent closes its socket 4003", async () => {
+    const w = await wired();
+    const a = await w.opened("dm");
+    w.edits.receive(a.s, { ...letter(a), seen: 1 }, 100);
+    await until(() => a.s.closes.length > 0 || of(a.s, "accepted").length > 0);
+    assert.deepEqual(a.s.closes.map((c) => c.code), [CLOSE.violation]);
+    assert.doesNotMatch(w.rooms.get(CAMPAIGN, PAGE)!.body.ydoc.getXmlFragment(BODY_FRAGMENT).toJSON(), /AHarbor/);
+    await w.rooms.stop();
+  });
 });
