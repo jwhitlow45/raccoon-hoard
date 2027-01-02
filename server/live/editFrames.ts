@@ -1,14 +1,8 @@
-import { SECRETS_MAX } from "#shared/editor/check.ts";
-import { DOCS_A_PAGE, EDIT_BOUNDS, EDIT_JOINED_MAX, EditMessage, STREAMS_MAX, type EditPieceMessage } from "#shared/live/messages.ts";
+import { EDIT_JOINED_MAX, EditMessage, type EditPieceMessage } from "#shared/live/messages.ts";
 
 /**
- * An edit as the socket reads it (docs/design/m5-coediting.md, sections 5.5 and 5.6, Appendix A): its lists counted
- * before the message is parsed, and an edit past one frame joined from its pieces.
- *
- * zod reads every entry of a record or an array before it looks at the count, so a frame of thousands of one-letter
- * keys would cost the thread a check and an issue for each before its bound refused it. Each list a client names is
- * counted here first, in a plain loop, and a message past one closes the socket `4003` without zod ever running over
- * it.
+ * An edit past one frame, joined from its pieces (docs/design/m5-coediting.md, section 5.6, Appendix A). Each list its
+ * joined JSON names is counted by the schema before any entry is read (`counted()` in shared/live/messages.ts).
  *
  * A join holds the slices of one edit until its last piece: one join a socket, at most 8 MiB joined, 8 MiB joining an
  * account and 32 MiB across the server, past which the piece answers `busy`. An edit within one frame never joins, so
@@ -18,50 +12,6 @@ import { DOCS_A_PAGE, EDIT_BOUNDS, EDIT_JOINED_MAX, EditMessage, STREAMS_MAX, ty
 
 /** The bytes one account may hold in joins, and the server. */
 export const JOINING = { account: EDIT_JOINED_MAX, server: 32 * 1024 * 1024 } as const;
-
-/** The most entries a list of the client's may hold: the bound of the schema that reads it after the count. */
-const LISTS = {
-  links: EDIT_BOUNDS.links,
-  docs: DOCS_A_PAGE,
-  add: EDIT_BOUNDS.add,
-  delete: EDIT_BOUNDS.delete,
-  move: EDIT_BOUNDS.move,
-  order: SECRETS_MAX,
-} as const;
-
-/** Whether `value` is an object with more own keys than `max`. */
-function keysPast(value: unknown, max: number): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  let n = 0;
-  for (const key in value) {
-    if (Object.hasOwn(value, key) && ++n > max) return true;
-  }
-  return false;
-}
-
-function arrayPast(value: unknown, max: number): boolean {
-  return Array.isArray(value) && value.length > max;
-}
-
-/**
- * Whether a parsed frame holds a list past its bound: an edit's `links`, `base`, `own`, `parts` and `streams`, its secrets' `add`,
- * `delete` and `move` and each one's `order`, a piece's `histories`, and an open's `have`. A value of the wrong kind
- * passes here, and the schema refuses it after.
- */
-export function listsPast(json: unknown): boolean {
-  if (typeof json !== "object" || json === null) return false;
-  const msg = json as Record<string, unknown>;
-  if (msg.t === "open") return keysPast(msg.have, LISTS.docs);
-  if (msg.t !== "edit") return false;
-  if (keysPast(msg.histories, LISTS.docs) || keysPast(msg.links, LISTS.links) || keysPast(msg.base, LISTS.docs) || keysPast(msg.own, LISTS.docs)) return true;
-  if (arrayPast(msg.parts, LISTS.docs) || arrayPast(msg.streams, STREAMS_MAX)) return true;
-  const secrets = msg.secrets;
-  if (typeof secrets !== "object" || secrets === null) return false;
-  const { add, delete: deleted, move } = secrets as Record<string, unknown>;
-  if (arrayPast(add, LISTS.add) || arrayPast(deleted, LISTS.delete) || arrayPast(move, LISTS.move)) return true;
-  const ordersPast = (list: unknown) => Array.isArray(list) && list.some((entry: unknown) => typeof entry === "object" && entry !== null && arrayPast((entry as Record<string, unknown>).order, LISTS.order));
-  return ordersPast(add) || ordersPast(move);
-}
 
 /** The bytes every socket's joins hold, by account and across the server. */
 export class JoinBytes {
@@ -204,7 +154,6 @@ export class EditJoin {
     } catch {
       return refused("joined edit not json");
     }
-    if (listsPast(json)) return refused("joined edit past a list's bound");
     const parsed = EditMessage.safeParse(json);
     if (!parsed.success) return refused("joined edit not an edit");
     const edit = parsed.data;

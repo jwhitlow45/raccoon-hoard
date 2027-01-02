@@ -41,6 +41,23 @@ export const LiveDoc = z.union([z.literal("body"), LiveId]);
 /** The most documents a page holds: its body and its secrets. */
 export const DOCS_A_PAGE = SECRETS_MAX + 1;
 
+/**
+ * A list of at most `max` entries, an array or a record, counted before zod reads any entry: zod reads every entry of a
+ * list before it looks at its count, so a frame of thousands of one-letter keys would cost the thread a check and an
+ * issue for each before the bound refused it. A value of another kind passes the count for `list` to refuse.
+ */
+export function counted<T extends z.ZodType>(max: number, list: T) {
+  return z.custom<unknown>((value) => !pastCount(value, max)).pipe(list);
+}
+
+function pastCount(value: unknown, max: number): boolean {
+  if (Array.isArray(value)) return value.length > max;
+  if (typeof value !== "object" || value === null) return false;
+  let n = 0;
+  for (const key in value) if (Object.hasOwn(value, key) && ++n > max) return true;
+  return false;
+}
+
 /** The most bytes of one state vector, base64: 4 KiB, far past the few clients a document's history holds. */
 export const STATE_VECTOR_MAX = 4096;
 
@@ -63,10 +80,7 @@ export const OpenMessage = z.strictObject({
   o: OpenNumber,
   preview: LivePreview.optional(),
   stream: LiveId.optional(),
-  have: z
-    .record(LiveDoc, z.strictObject({ history: LiveId, sv: z.string().max(STATE_VECTOR_MAX).base64() }))
-    .refine((have) => Object.keys(have).length <= DOCS_A_PAGE)
-    .optional(),
+  have: counted(DOCS_A_PAGE, z.record(LiveDoc, z.strictObject({ history: LiveId, sv: z.string().max(STATE_VECTOR_MAX).base64() }))).optional(),
 });
 
 export type OpenMessage = z.infer<typeof OpenMessage>;
@@ -148,8 +162,12 @@ const Anchor = z
  */
 export const EditPart = z.strictObject({ doc: LiveDoc, history: LiveId, update: YBytes });
 
-/** The IDs of the secrets the sender holds, in its order, as the edit leaves them. */
-const SecretOrder = z.array(LiveId).max(SECRETS_MAX);
+/**
+ * The IDs of the secrets the sender holds, in its order, as the edit leaves them. Past the page's own bound by an
+ * edit's adds: two writers who each add the hundredth secret at once leave a tab showing 101, whose next edit then
+ * meets the page's bound, `too_many_secrets`, and not the frame's.
+ */
+const SecretOrder = counted(SECRETS_MAX + EDIT_BOUNDS.add, z.array(LiveId));
 
 /**
  * The row changes an edit makes with its updates (section 5.5): each new
@@ -161,9 +179,9 @@ const SecretOrder = z.array(LiveId).max(SECRETS_MAX);
  */
 export const EditSecrets = z
   .strictObject({
-    add: z.array(z.strictObject({ id: LiveId, anchor: Anchor, state: YBytes })).max(EDIT_BOUNDS.add).optional(),
-    delete: z.array(LiveId).max(EDIT_BOUNDS.delete).optional(),
-    move: z.array(z.strictObject({ id: LiveId, anchor: Anchor })).max(EDIT_BOUNDS.move).optional(),
+    add: counted(EDIT_BOUNDS.add, z.array(z.strictObject({ id: LiveId, anchor: Anchor, state: YBytes }))).optional(),
+    delete: counted(EDIT_BOUNDS.delete, z.array(LiveId)).optional(),
+    move: counted(EDIT_BOUNDS.move, z.array(z.strictObject({ id: LiveId, anchor: Anchor }))).optional(),
     order: SecretOrder.optional(),
   })
   .refine((s) => s.order !== undefined || ((s.add ?? []).length === 0 && (s.move ?? []).length === 0), "an order with an add or a move");
@@ -202,19 +220,17 @@ export const EditMessage = z
     m: Count,
     seen: Count.optional(),
     rev: Count.optional(),
-    base: z.record(LiveDoc, YBytes).optional(),
-    own: z.record(LiveDoc, YBytes).optional(),
-    streams: z.array(LiveId).max(STREAMS_MAX).optional(),
+    base: counted(DOCS_A_PAGE, z.record(LiveDoc, YBytes)).optional(),
+    own: counted(DOCS_A_PAGE, z.record(LiveDoc, YBytes)).optional(),
+    streams: counted(STREAMS_MAX, z.array(LiveId)).optional(),
     typed: z.literal(true).optional(),
-    parts: z.array(EditPart).max(DOCS_A_PAGE),
-    links: z.record(LiveId, LiveId).optional(),
+    parts: counted(DOCS_A_PAGE, z.array(EditPart)),
+    links: counted(EDIT_BOUNDS.links, z.record(LiveId, LiveId)).optional(),
     secrets: EditSecrets.optional(),
   })
   .refine((e) => (e.seen === undefined ? e.rev !== undefined && e.base !== undefined && e.own !== undefined : e.rev === undefined && e.base === undefined && e.streams === undefined), "seen, or rev with base and own")
   .refine((e) => e.streams === undefined || new Set(e.streams).size === e.streams.length, "each stream once")
-  .refine((e) => new Set(e.parts.map((p) => p.doc)).size === e.parts.length, "one part a document")
-  .refine((e) => e.links === undefined || Object.keys(e.links).length <= EDIT_BOUNDS.links, "at most 500 links")
-  .refine((e) => Object.keys(e.base ?? {}).length <= DOCS_A_PAGE && Object.keys(e.own ?? {}).length <= DOCS_A_PAGE, "one base and own a document");
+  .refine((e) => new Set(e.parts.map((p) => p.doc)).size === e.parts.length, "one part a document");
 
 export type EditMessage = z.infer<typeof EditMessage>;
 
@@ -231,10 +247,7 @@ export const EditPieceMessage = z
     n: Count,
     m: Count,
     piece: z.strictObject({ i: z.number().int().min(0), of: z.number().int().min(2).max(Math.ceil(EDIT_JOINED_MAX / EDIT_SLICE_MAX)) }),
-    histories: z
-      .record(LiveDoc, LiveId)
-      .refine((h) => Object.keys(h).length <= DOCS_A_PAGE)
-      .optional(),
+    histories: counted(DOCS_A_PAGE, z.record(LiveDoc, LiveId)).optional(),
     slice: z.string().max(EDIT_SLICE_MAX),
   })
   .refine((e) => e.piece.i < e.piece.of, "a piece within its count")

@@ -20,7 +20,7 @@ import { planCorrections } from "./corrections.ts";
 import type { HttpConnections } from "./connections.ts";
 import { cut, deliver, LatestAnswer, ping, pong, SendBuffers, shut, type SendLimits } from "./deliver.ts";
 import { EditDoor } from "./door.ts";
-import { JoinBytes, listsPast } from "./editFrames.ts";
+import { JoinBytes } from "./editFrames.ts";
 import { LiveEdits } from "./edits.ts";
 import { Executors, WaitingInput, type ExecutorLimits } from "./executor.ts";
 import { HoldCapacity, Holds, type HoldLimits } from "./holds.ts";
@@ -636,8 +636,6 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         } catch {
           return violation("not json");
         }
-        // Each list a frame names is counted before the schema reads it.
-        if (listsPast(json)) return violation("past a list's bound");
         const parsed = ClientMessage.safeParse(json);
         if (!parsed.success) return violation("not a message");
         const msg = parsed.data;

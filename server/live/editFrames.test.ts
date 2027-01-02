@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, test } from "node:test";
-import { DOCS_A_PAGE, EDIT_BOUNDS, EDIT_JOINED_MAX, EDIT_SLICE_MAX, EditPieceMessage, type EditMessage } from "#shared/live/messages.ts";
+import { EDIT_JOINED_MAX, EDIT_SLICE_MAX, EditPieceMessage, type EditMessage } from "#shared/live/messages.ts";
 import { MAX_FRAME_BYTES } from "#shared/live/limits.ts";
-import { EditJoin, JoinBytes, listsPast } from "./editFrames.ts";
+import { EditJoin, JoinBytes } from "./editFrames.ts";
 
 /**
- * An edit as the socket reads it (docs/design/m5-coediting.md, sections 5.5 and 5.6): each list counted before zod
- * reads it, and an edit past one frame joined from its pieces within the joins' bounds.
+ * An edit past one frame joined from its pieces within the joins' bounds (docs/design/m5-coediting.md, section 5.6).
  */
 
 const PAGE = randomUUID();
@@ -39,34 +38,6 @@ function send(join: EditJoin, pieces: readonly EditPieceMessage[]): ReturnType<E
   }
   throw new Error("no pieces");
 }
-
-describe("the lists, counted before parsing", () => {
-  test("each list at its bound passes and one past it is refused, with no zod run over it", () => {
-    const keys = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${i}`, "v"]));
-    const array = (n: number) => Array.from({ length: n }, () => "x");
-    const cases: Array<[string, (n: number) => unknown, number]> = [
-      ["links", (n) => ({ t: "edit", links: keys(n) }), EDIT_BOUNDS.links],
-      ["base", (n) => ({ t: "edit", base: keys(n) }), DOCS_A_PAGE],
-      ["own", (n) => ({ t: "edit", own: keys(n) }), DOCS_A_PAGE],
-      ["histories", (n) => ({ t: "edit", histories: keys(n) }), DOCS_A_PAGE],
-      ["parts", (n) => ({ t: "edit", parts: array(n) }), DOCS_A_PAGE],
-      ["add", (n) => ({ t: "edit", secrets: { add: array(n) } }), EDIT_BOUNDS.add],
-      ["delete", (n) => ({ t: "edit", secrets: { delete: array(n) } }), EDIT_BOUNDS.delete],
-      ["move", (n) => ({ t: "edit", secrets: { move: array(n) } }), EDIT_BOUNDS.move],
-      ["an add's order", (n) => ({ t: "edit", secrets: { add: [{ order: array(n) }] } }), 100],
-      ["a move's order", (n) => ({ t: "edit", secrets: { move: [{}, { order: array(n) }] } }), 100],
-      ["have", (n) => ({ t: "open", have: keys(n) }), DOCS_A_PAGE],
-    ];
-    for (const [name, make, bound] of cases) {
-      assert.equal(listsPast(make(bound)), false, `${name} at ${bound}`);
-      assert.equal(listsPast(make(bound + 1)), true, `${name} past ${bound}`);
-    }
-  });
-
-  test("a frame of the wrong shape passes the count for the schema to refuse, and another type is never counted", () => {
-    for (const json of [null, 7, "edit", [], { t: "edit", links: [1, 2] }, { t: "edit", secrets: "x" }, { t: "edit", parts: {} }, { t: "ping", links: { a: 1 } }]) assert.equal(listsPast(json), false, JSON.stringify(json));
-  });
-});
 
 describe("the joins", () => {
   test("an edit past one slice arrives whole, parsed, with its bytes held until its task takes them", () => {

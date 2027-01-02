@@ -4,7 +4,8 @@ import { describe, test } from "node:test";
 import * as Y from "yjs";
 import { SECRETS_MAX } from "../editor/check.ts";
 import { MAX_FRAME_BYTES } from "./limits.ts";
-import { ClientMessage, EDIT_BOUNDS, EDIT_JOINED_MAX, EDIT_SLICE_MAX, EditMessage, EditPieceMessage, openMessage, STATE_VECTOR_MAX, type HeldDoc, type RefusedMessage } from "./messages.ts";
+import type { z } from "zod";
+import { ClientMessage, DOCS_A_PAGE, EDIT_BOUNDS, EDIT_JOINED_MAX, EDIT_SLICE_MAX, EditMessage, EditPieceMessage, openMessage, STATE_VECTOR_MAX, STREAMS_MAX, type HeldDoc, type RefusedMessage } from "./messages.ts";
 
 /**
  * The `open` a tab sends fits one frame whatever the page holds (docs/design/m5-coediting.md, section 5.3,
@@ -175,5 +176,106 @@ describe("a refusal", () => {
       { t: "refused", page, n: 11, why: "busy" } satisfies RefusedMessage,
     ];
     assert.equal(passes.length + fails.length, 11);
+  });
+});
+
+describe("every list a client names, counted before any entry is read", () => {
+  const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+  const update = b64(Y.encodeStateAsUpdate(new Y.Doc()));
+  const snapshot = b64(Y.encodeSnapshot(Y.emptySnapshot));
+  const history = randomUUID();
+  const live = { t: "edit", page: randomUUID(), n: 3, m: 1, seen: 12, parts: [{ doc: "body", history, update }] };
+  const copy = { t: "edit", page: live.page, n: 3, m: 1, rev: 4, base: { body: snapshot }, own: { body: snapshot }, parts: live.parts };
+  const piece = { t: "edit", page: live.page, n: 4, m: 1, piece: { i: 0, of: 2 }, histories: { body: history }, slice: "{" };
+  const ids = (n: number) => Array.from({ length: n }, () => randomUUID());
+  const keyed = (keys: string[], value: unknown) => Object.fromEntries(keys.map((k) => [k, value]));
+  const anchor = b64(new Uint8Array(8));
+  /** Each list, the message that names `n` entries of it, and its bound. */
+  const lists: Array<[string, (n: number) => unknown, number]> = [
+    ["an open's have", (n) => ({ t: "open", page: live.page, o: 1, have: keyed(["body", ...ids(n - 1)], { history, sv: "AA==" }) }), DOCS_A_PAGE],
+    ["an edit's parts", (n) => ({ ...live, parts: ["body", ...ids(n - 1)].map((doc) => ({ doc, history, update })) }), DOCS_A_PAGE],
+    ["its links", (n) => ({ ...live, links: keyed(ids(n), randomUUID()) }), EDIT_BOUNDS.links],
+    ["a copy's base", (n) => ({ ...copy, base: keyed(["body", ...ids(n - 1)], snapshot) }), DOCS_A_PAGE],
+    ["a copy's own", (n) => ({ ...copy, own: keyed(["body", ...ids(n - 1)], snapshot) }), DOCS_A_PAGE],
+    ["a copy's streams", (n) => ({ ...copy, streams: ids(n) }), STREAMS_MAX],
+    ["its adds", (n) => ({ ...live, secrets: { add: ids(n).map((id) => ({ id, anchor, state: update })), order: [] } }), EDIT_BOUNDS.add],
+    ["its deletes", (n) => ({ ...live, secrets: { delete: ids(n) } }), EDIT_BOUNDS.delete],
+    ["its moves", (n) => ({ ...live, secrets: { move: ids(n).map((id) => ({ id, anchor })), order: [] } }), EDIT_BOUNDS.move],
+    ["its secrets' order", (n) => ({ ...live, secrets: { order: ids(n) } }), SECRETS_MAX + EDIT_BOUNDS.add],
+    ["a piece's histories", (n) => ({ ...piece, histories: keyed(["body", ...ids(n - 1)], history) }), DOCS_A_PAGE],
+  ];
+
+  test("an order past the page's bound of secrets passes, so a tab that shows 101 after two adds at once meets the page's own bound", () => {
+    const add = [{ id: randomUUID(), anchor, state: update }];
+    assert.ok(ClientMessage.safeParse({ ...live, secrets: { add, order: [...ids(SECRETS_MAX), add[0]!.id] } }).success);
+  });
+
+  test("each list at its bound passes, and one past it is refused", () => {
+    for (const [name, make, bound] of lists) {
+      assert.ok(ClientMessage.safeParse(make(bound)).success, `${name} at ${bound}`);
+      assert.ok(!ClientMessage.safeParse(make(bound + 1)).success, `${name} past ${bound}`);
+    }
+  });
+
+  test("a list past its bound is refused with none of its entries read", () => {
+    const untouchable = (n: number) =>
+      new Proxy(Array.from({ length: n }, () => null), {
+        get(target, key, receiver) {
+          if (typeof key === "string" && /^\d+$/.test(key)) throw new Error(`entry ${key} read`);
+          return Reflect.get(target, key, receiver);
+        },
+      });
+    const untouchableRecord = (n: number) => {
+      const record = {};
+      for (const id of ids(n))
+        Object.defineProperty(record, id, {
+          enumerable: true,
+          get() {
+            throw new Error(`entry ${id} read`);
+          },
+        });
+      return record;
+    };
+    assert.ok(!ClientMessage.safeParse({ ...live, parts: untouchable(DOCS_A_PAGE + 1) }).success);
+    assert.ok(!ClientMessage.safeParse({ ...live, secrets: { delete: untouchable(EDIT_BOUNDS.delete + 1) } }).success);
+    assert.ok(!ClientMessage.safeParse({ ...live, links: untouchableRecord(EDIT_BOUNDS.links + 1) }).success);
+    assert.ok(!ClientMessage.safeParse({ ...copy, base: untouchableRecord(DOCS_A_PAGE + 1) }).success);
+    assert.ok(!ClientMessage.safeParse({ ...piece, histories: untouchableRecord(DOCS_A_PAGE + 1) }).success);
+  });
+
+  test("every array and record of the client's messages stands behind a count, so a list added without one fails here", () => {
+    type Def = { type: string; shape?: Record<string, z.ZodType>; element?: z.ZodType; valueType?: z.ZodType; innerType?: z.ZodType; options?: z.ZodType[]; in?: z.ZodType; out?: z.ZodType };
+    const uncounted: string[] = [];
+    const visit = (schema: z.ZodType, path: string, counted: boolean) => {
+      const def = (schema as unknown as { _zod: { def: Def } })._zod.def;
+      switch (def.type) {
+        case "pipe":
+          visit(def.in!, path, false);
+          visit(def.out!, path, (def.in as unknown as { _zod: { def: Def } })._zod.def.type === "custom");
+          return;
+        case "optional":
+        case "nullable":
+          visit(def.innerType!, path, counted);
+          return;
+        case "object":
+          for (const [key, value] of Object.entries(def.shape!)) visit(value, `${path}.${key}`, false);
+          return;
+        case "union":
+          for (const [i, option] of def.options!.entries()) visit(option, `${path}|${i}`, false);
+          return;
+        case "array":
+          if (!counted) uncounted.push(path);
+          visit(def.element!, `${path}[]`, false);
+          return;
+        case "record":
+          if (!counted) uncounted.push(path);
+          visit(def.valueType!, `${path}{}`, false);
+          return;
+        default:
+          return;
+      }
+    };
+    visit(ClientMessage, "ClientMessage", false);
+    assert.deepEqual(uncounted, []);
   });
 });
