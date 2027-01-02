@@ -6,7 +6,7 @@ import type { WebSocket } from "ws";
 import * as Y from "yjs";
 import type { BodyJson } from "#shared/editor/check.ts";
 import { BUSY_RETRY_S, CLOSE, EDIT_BYTES_RATE } from "#shared/live/limits.ts";
-import type { EditMessage } from "#shared/live/messages.ts";
+import { EDIT_SLICE_MAX, type EditMessage } from "#shared/live/messages.ts";
 import type { LiveAccess } from "../pages/project.ts";
 import { PoolBusy } from "../db.ts";
 import { anchorsIn, BODY_FRAGMENT, buildDocument } from "../pages/secrets.ts";
@@ -182,6 +182,17 @@ function letter(t: { tab: Y.Doc; m: number; history: string; n: number }, words 
 
 const of = (s: FakeSocket, t: string) => s.ws.sent.filter((m) => m.t === t);
 
+/** Words whose letter's edit is past one slice and within two. */
+const PASTE = "word ".repeat(9_000);
+
+/** An edit's JSON in slices as a tab cuts them, each but the last at the bound. */
+function slicesOf(edit: EditMessage): string[] {
+  const whole = JSON.stringify(edit);
+  const slices: string[] = [];
+  for (let at = 0; at < whole.length; at += EDIT_SLICE_MAX) slices.push(whole.slice(at, at + EDIT_SLICE_MAX));
+  return slices;
+}
+
 describe("the edit's task", () => {
   test("a planner with no free connection answers busy, as an open does there, and leaves no ticket in the door", async () => {
     const w = await wired(async () => {
@@ -202,10 +213,8 @@ describe("the edit's task", () => {
     let release: (() => void) | null = null;
     w.executors.queue(CAMPAIGN, SYSTEM, 0, (done) => (release = done));
     await until(() => release !== null);
-    const whole = JSON.stringify(letter(a, "word "));
-    const half = Math.ceil(whole.length / 2);
-    const slices = [whole.slice(0, half), whole.slice(half)];
-    for (const [i, slice] of slices.entries()) w.edits.receive(a.s, { t: "edit", page: PAGE, n: a.n, m: a.m, piece: { i, of: 2 }, ...(i === 0 ? { histories: { body: a.history } } : {}), slice }, 100);
+    const slices = slicesOf(letter(a, PASTE));
+    for (const [i, slice] of slices.entries()) w.edits.receive(a.s, { t: "edit", page: PAGE, n: a.n, m: a.m, piece: { i, of: slices.length }, ...(i === 0 ? { histories: { body: a.history } } : {}), slice }, 100);
     assert.ok(w.joins.total > 0, "joined, its task waiting");
     w.pages.detach(a.s);
     w.edits.detach(a.s);
@@ -270,13 +279,13 @@ describe("the edit's task", () => {
   test("an edit in pieces whose first piece names another history than its subscription holds answers stale at once, and keeps nothing of it", async () => {
     const w = await wired();
     const a = await w.opened("dm");
-    const whole = JSON.stringify(letter(a, "word "));
-    const half = Math.ceil(whole.length / 2);
+    const slices = slicesOf(letter(a, PASTE));
+    assert.equal(slices.length, 2);
     const other = "00000000-0000-4000-8000-0000000000e9";
-    w.edits.receive(a.s, { t: "edit", page: PAGE, n: a.n, m: a.m, piece: { i: 0, of: 2 }, histories: { body: other }, slice: whole.slice(0, half) }, 100);
+    w.edits.receive(a.s, { t: "edit", page: PAGE, n: a.n, m: a.m, piece: { i: 0, of: 2 }, histories: { body: other }, slice: slices[0]! }, 100);
     assert.deepEqual(of(a.s, "refused").map((m) => m.why), ["stale"]);
     assert.equal(w.joins.total, 0, "nothing kept");
-    w.edits.receive(a.s, { t: "edit", page: PAGE, n: a.n, m: a.m, piece: { i: 1, of: 2 }, slice: whole.slice(half) }, 100);
+    w.edits.receive(a.s, { t: "edit", page: PAGE, n: a.n, m: a.m, piece: { i: 1, of: 2 }, slice: slices[1]! }, 100);
     assert.equal(of(a.s, "refused").length, 1, "its later piece dropped, unanswered");
     assert.deepEqual(a.s.closes, []);
     await w.rooms.stop();
@@ -514,7 +523,7 @@ describe("an edit told to wait, and the edits around it (OPUS-3, FABLE-3, OPUS-1
     const a = await w.opened("dm");
     const release = await held(w);
     w.edits.receive(a.s, letter(a), 100);
-    w.edits.receive(a.s, { t: "edit", page: PAGE, n: 2, m: a.m, piece: { i: 0, of: 2 }, histories: { body: "00000000-0000-4000-8000-0000000000e9" }, slice: "{" }, 100);
+    w.edits.receive(a.s, { t: "edit", page: PAGE, n: 2, m: a.m, piece: { i: 0, of: 2 }, histories: { body: "00000000-0000-4000-8000-0000000000e9" }, slice: "{".padEnd(EDIT_SLICE_MAX, " ") }, 100);
     a.n = 2;
     w.edits.receive(a.s, letter(a), 100);
     release();
