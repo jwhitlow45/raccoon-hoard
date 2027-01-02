@@ -96,9 +96,6 @@ export type LiveOptions = {
   rooms?: { leftMs?: number; idleMs?: number; draw?: () => number };
   /** A socket's bound on received bytes, its floor of them and the cap above the floors across the server. */
   received?: { socket?: number; floor?: number; cap?: number };
-  /** Each account's allowance of thread time for its edits, and the edit's clock, in milliseconds. */
-  allowance?: { ms?: number; perSecondMs?: number };
-  editClockMs?: number;
 };
 
 /** `pages` is the page routes' own budget, limits and disk, which a room's store meets as a save does (section 5.8). */
@@ -181,8 +178,6 @@ export type Live = {
   readonly holds: Holds;
   readonly settler: Settler;
   readonly received: ReceivedAcross;
-  readonly door: EditDoor;
-  readonly edits: LiveEdits;
   readonly allowances: Allowances;
   readonly joins: JoinBytes;
 };
@@ -297,7 +292,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
       loaded: (room) => pages.loaded(room),
     },
   });
-  const door = new EditDoor({ rooms, log: app.log, ...(opts.editClockMs === undefined ? {} : { clockMs: opts.editClockMs }) });
+  const door = new EditDoor({ rooms, log: app.log });
   const pages = new LivePages({
     door,
     read: readAccess(pool),
@@ -332,7 +327,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     live: (campaign, page) => pages.live(campaign, page),
     storeRoom: (campaign, page, unless) => rooms.storeNow(campaign, page, unless),
   });
-  const allowances = new Allowances(now, opts.allowance);
+  const allowances = new Allowances(now);
   const joins = new JoinBytes();
   const edits = new LiveEdits({
     rooms,
@@ -356,10 +351,10 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
     buffers,
     log: app.log,
     close: (s, code, reason) => shut(s, code, reason, graceMs),
-    abuse: (s, rate) => abused(s, app.log, rate),
+    abuse: (s) => abused(s, app.log, "edits"),
     now,
   });
-  const live: Live = { registry, buffers, sockets, connections, executors, pages, rooms, rechecks: checks, holds, settler, received: across, door, edits, allowances, joins };
+  const live: Live = { registry, buffers, sockets, connections, executors, pages, rooms, rechecks: checks, holds, settler, received: across, allowances, joins };
   lives.set(app, live);
 
   // A session's end closes its sockets right after its commit (D-261222-14).

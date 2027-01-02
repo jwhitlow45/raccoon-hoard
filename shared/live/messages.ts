@@ -61,16 +61,15 @@ function pastCount(value: unknown, max: number): boolean {
 /** The most bytes of one state vector, base64: 4 KiB, far past the few clients a document's history holds. */
 export const STATE_VECTOR_MAX = 4096;
 
+/** The most streams a copy's edit names: past that its tab counts the oldest as another's. */
+export const STREAMS_MAX = 8;
+
 /**
  * Opens a page, as the socket's own viewer or, from a DM's socket only, as
  * a preview, with `have`, each document's history and state vector the
  * tab holds, so `opened` sends only what it lacks of a document of the
  * same history (docs/design/m5-coediting.md, section 5.3).
- */
-/** The most streams a copy's edit names: past that its tab counts the oldest as another's. */
-export const STREAMS_MAX = 8;
-
-/**
+ *
  * An `open` also names the tab's stream, an ID each of a tab's page objects draws for itself, and a copy's edit the
  * streams its steps came from, so the guard tells a secret action of the edit's own streams from another's.
  */

@@ -48,10 +48,10 @@ export type LiveEditsDeps = {
   allowances: Allowances;
   joins: JoinBytes;
   buffers: SendBuffers;
-  log: OverloadLog & { warn(fields: Record<string, unknown>, msg: string): void };
+  log: OverloadLog;
   close: (s: PageSocket, code: number, reason: string) => void;
   /** Ends a socket that goes on past three times a rate, logged `4008`. */
-  abuse: (s: PageSocket, rate: "edits") => void;
+  abuse: (s: PageSocket) => void;
   now: Clock;
 };
 
@@ -124,15 +124,15 @@ export class LiveEdits {
     if ("first" in read) {
       // The first piece meets its subscription at once, so nothing more of an edit it refuses is kept: its mode, then
       // the history of each document it names that the subscription holds (Appendix L step 1).
-      const sub = this.#admitted(s, read.first.page, read.first.n, read.first.m);
-      const stale = sub !== null && Object.entries(read.first.histories).some(([doc, history]) => sub.docs.has(doc) && sub.docs.get(doc) !== history);
+      const sub = this.#admitted(s, msg.page, msg.n, msg.m);
+      const stale = sub !== null && Object.entries(msg.histories ?? {}).some(([doc, history]) => sub.docs.has(doc) && sub.docs.get(doc) !== history);
       if (sub === null || stale) mine.join.refuse();
-      if (sub !== null && stale) this.#refused(s, sub, read.first.n, { why: "stale" });
+      if (sub !== null && stale) this.#refused(s, sub, msg.n, { why: "stale" });
       return;
     }
     if ("busy" in read) {
-      const sub = this.#admitted(s, read.busy.page, read.busy.n, msg.m);
-      if (sub !== null) this.#busy(s, sub, read.busy.n, BUSY_RETRY_S);
+      const sub = this.#admitted(s, msg.page, msg.n, msg.m);
+      if (sub !== null) this.#busy(s, sub, msg.n, BUSY_RETRY_S);
       return;
     }
     // A joined edit counts against the joins until its task runs, never against the waiting input.
@@ -195,7 +195,7 @@ export class LiveEdits {
     const bySocket = mine.gate.accept(now, bytes);
     const byAccount = account.accept(now, bytes);
     if (bySocket === "abuse" || byAccount === "abuse") {
-      this.#d.abuse(s, "edits");
+      this.#d.abuse(s);
       return false;
     }
     if (bySocket === "drop" || byAccount === "drop") {
@@ -376,12 +376,8 @@ export class LiveEdits {
     deliverPage(s, { t: "refused", page: sub.page, n, why: "busy", retry: sub.edits.retry, m: sub.edits.m }, this.#d.buffers, this.#d.log);
   }
 
-  /** Answers a refusal: `busy` as `#busy()` does, any other one dropping the subscription's later edits until its tab opens the page again. */
+  /** Answers a refusal, dropping the subscription's later edits until its tab opens the page again. */
   #refused(s: PageSocket, sub: Subscription, n: number, refusal: Refusal): void {
-    if (refusal.why === "busy") {
-      this.#busy(s, sub, n, refusal.retry);
-      return;
-    }
     if (s.closing || s.pages.get(sub.page) !== sub) return;
     sub.edits.dropping = true;
     deliverPage(s, { t: "refused", page: sub.page, n, ...refusal }, this.#d.buffers, this.#d.log);

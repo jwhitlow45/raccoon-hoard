@@ -55,13 +55,14 @@ export type Joined = { edit: EditMessage; bytes: number; release: () => void };
 /**
  * What a piece comes to: the first piece, whose subscription the caller checks before anything more is kept, a piece
  * kept, the edit whole once its last piece came, a piece past the join's bytes answering `busy`, a later piece of a
- * join refused, dropped without a word, or a violation, which closes the socket `4003`.
+ * join refused, dropped without a word, or a violation, which closes the socket `4003`. The first piece and `busy`
+ * name the page, number and histories of the piece the caller holds.
  */
 export type PieceRead =
-  | { first: { page: string; n: number; m: number; histories: Readonly<Record<string, string>> } }
+  | { first: true }
   | { kept: true }
   | { joined: Joined }
-  | { busy: { page: string; n: number } }
+  | { busy: true }
   | { dropped: true }
   | { violation: string };
 
@@ -99,7 +100,7 @@ export class EditJoin {
       if (!this.#bytes.take(this.#account, bytes)) return this.#busy(page, n, piece.of, 0);
       const histories = msg.histories ?? {};
       this.#join = { page, n, m, of: piece.of, next: 1, histories, slices: [slice], bytes };
-      return { first: { page, n, m, histories } };
+      return { first: true };
     }
     const join = this.#join;
     if (join === null || join.page !== page || join.n !== n || join.m !== m || join.of !== piece.of || join.next !== piece.i) return { violation: "edit piece out of order" };
@@ -134,7 +135,7 @@ export class EditJoin {
   /** `busy` for the piece at `at`, the edit's later pieces dropped. */
   #busy(page: string, n: number, of: number, at: number): PieceRead {
     if (at < of - 1) this.#dropping = { page, n, of };
-    return { busy: { page, n } };
+    return { busy: true };
   }
 
   #whole(join: Join): PieceRead {

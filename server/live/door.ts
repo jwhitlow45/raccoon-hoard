@@ -87,8 +87,11 @@ export type EditIn = {
   reads: ReadonlySet<string>;
 };
 
-/** A refusal the door answers, as `refused` carries it without its page and number. */
-export type Refusal = RefusedMessage extends infer M ? (M extends { t: "refused"; page: string; n: number } ? Omit<M, "t" | "page" | "n"> : never) : never;
+/**
+ * A refusal the door answers, as `refused` carries it without its page and number. Never `busy`, whose `m` is the
+ * subscription's and whose answer the wiring gives.
+ */
+export type Refusal = Exclude<RefusedMessage extends infer M ? (M extends { t: "refused"; page: string; n: number } ? Omit<M, "t" | "page" | "n"> : never) : never, { why: "busy" }>;
 
 /** What `check()` answers: a ticket with the parts' JSON for the corrections, or a refusal, or the room gone. */
 export type Checked =
