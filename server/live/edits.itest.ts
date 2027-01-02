@@ -106,6 +106,12 @@ function roomText(w: World): string {
 
 const of = (s: TestSocket, t: string) => s.messages.filter((m) => m.t === t);
 
+/** An account's allowance spent past its end, as its other edits would spend it, and given back whole. */
+const allowance = {
+  short: (account: string) => liveOf(app).allowances.charge(account, 20_000),
+  back: (account: string) => liveOf(app).allowances.charge(account, -30_000),
+};
+
 /** A ping answered, so the socket holds every message the server sent before it. */
 async function settled(s: TestSocket): Promise<void> {
   const pongs = of(s, "pong").length;
@@ -216,8 +222,7 @@ describe("no edit overtakes one told to wait", () => {
   test("an edit past its account's allowance answers busy with a new mode number, the edits behind it busy too under the old one, and all of them go in order under the new one", async () => {
     const w = await world();
     const a = await tabOn(w, w.dm, 121);
-    const allowances = liveOf(app).allowances;
-    allowances.charge(w.dm.account, 20_000);
+    allowance.short(w.dm.account);
     const sent = [editOf(w, a, typed(a, letters(0, "One "))), editOf(w, a, typed(a, letters(0, "Two "))), editOf(w, a, typed(a, letters(0, "Three ")))];
     for (const e of sent) a.s.send(e);
     await until("three answers", () => of(a.s, "refused").length === 3);
@@ -226,7 +231,7 @@ describe("no edit overtakes one told to wait", () => {
     assert.ok(refusals.every((r) => r.m === refusals[0]!.m && r.m > a.m), "one mode number past the old one for all three");
     assert.doesNotMatch(roomText(w), /One|Two|Three/, "nothing applied");
     // The allowance back, the tab sends what waits, oldest first, under the new number, with their own numbers.
-    allowances.charge(w.dm.account, -30_000);
+    allowance.back(w.dm.account);
     a.m = refusals[0]!.m;
     for (const e of sent) a.s.send({ ...e, m: a.m });
     await until("three accepted", () => of(a.s, "accepted").length === 3);
@@ -237,19 +242,19 @@ describe("no edit overtakes one told to wait", () => {
   test("an edit under a mode number from before a mode change answers read_only, one from between a busy and it busy, and none under a number never given passes", async () => {
     const w = await world();
     const a = await tabOn(w, w.dm, 131);
-    liveOf(app).allowances.charge(w.dm.account, 20_000);
+    allowance.short(w.dm.account);
     a.s.send(editOf(w, a, typed(a, letters(0, "Wait "))));
     await until("busy", () => of(a.s, "refused").length === 1);
     const busy = of(a.s, "refused")[0]! as { m: number };
-    liveOf(app).allowances.charge(w.dm.account, -30_000);
+    allowance.back(w.dm.account);
     // Told to wait again: a resend under the new number while the allowance is short once more.
-    liveOf(app).allowances.charge(w.dm.account, 20_000);
+    allowance.short(w.dm.account);
     a.s.send({ ...editOf(w, a, typed(a, letters(0, "Again "))), m: busy.m });
     await until("busy again", () => of(a.s, "refused").length === 2);
     const again = of(a.s, "refused")[1]! as { m: number; why: string };
     assert.equal(again.why, "busy");
     assert.ok(again.m > busy.m, "a resend told to wait raises the number once more");
-    liveOf(app).allowances.charge(w.dm.account, -30_000);
+    allowance.back(w.dm.account);
     a.s.send({ ...editOf(w, a, typed(a, letters(0, "Late "))), m: busy.m });
     await until("a third answer", () => of(a.s, "refused").length === 3);
     assert.deepEqual([(of(a.s, "refused")[2]! as { why: string; m: number }).why, (of(a.s, "refused")[2]! as { m: number }).m], ["busy", again.m], "under the number between, busy with the latest");
@@ -269,13 +274,13 @@ describe("no edit overtakes one told to wait, in each order", () => {
     for (const e of sent) a.s.send(e);
     await until("three queued", () => liveOf(app).executors.of(w.campaign).waiting(w.dm.account).tasks === 3);
     // The allowance runs short before the first one's turn, as another campaign's edit would spend it.
-    liveOf(app).allowances.charge(w.dm.account, 20_000);
+    allowance.short(w.dm.account);
     release();
     await until("three answers", () => of(a.s, "refused").length === 3);
     const refusals = of(a.s, "refused") as Array<{ n: number; why: string; m: number }>;
     assert.deepEqual(refusals.map((r) => [r.n, r.why, r.m]), [1, 2, 3].map((n) => [n, "busy", refusals[0]!.m]));
     assert.doesNotMatch(roomText(w), /One|Two|Three/);
-    liveOf(app).allowances.charge(w.dm.account, -30_000);
+    allowance.back(w.dm.account);
     a.m = refusals[0]!.m;
     for (const e of sent) a.s.send({ ...e, m: a.m });
     await until("three accepted", () => of(a.s, "accepted").length === 3);
@@ -285,11 +290,11 @@ describe("no edit overtakes one told to wait, in each order", () => {
   test("an edit that crossed a change of mode after a busy answers read_only and drops the rest, and one sent knowing its viewer may not write closes 4003", async () => {
     const w = await world();
     const b = await tabOn(w, w.dm2, 171);
-    liveOf(app).allowances.charge(w.dm2.account, 20_000);
+    allowance.short(w.dm2.account);
     b.s.send(editOf(w, b, typed(b, letters(0, "Wait "))));
     await until("busy", () => of(b.s, "refused").length === 1);
     const busy = of(b.s, "refused")[0]! as { m: number };
-    liveOf(app).allowances.charge(w.dm2.account, -30_000);
+    allowance.back(w.dm2.account);
     // The second DM becomes a Player, which reads the page: its subscription turns to read mode under a newer number.
     await owner.query("update campaign_members set role = 'player' where campaign_id = $1 and account_id = $2", [w.campaign, w.dm2.account]);
     await Promise.race([liveOf(app).rechecks.checkNow(w.campaign), new Promise((_, reject) => setTimeout(() => reject(new Error("the check took too long")), 5_000))]);
