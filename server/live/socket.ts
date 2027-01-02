@@ -77,7 +77,16 @@ const PING_BYTES = 8;
 /** A control frame from a client: 2 bytes of header and a 4-byte mask, its payload under 126 bytes. */
 const MASKED_CONTROL_HEADER_BYTES = 6;
 
+/**
+ * Whether the server takes live edits. Until the tab sends them, every `edit`, whole or a piece, closes its socket
+ * `4003` as it did before the wiring, so no client reaches the edit's wiring in production before its release. The
+ * commit that switches the tab on turns this on with it (FABLE-5, FABLE's question 1).
+ */
+export const LIVE_EDITS = false;
+
 export type LiveOptions = {
+  /** Whether the server takes live edits, `LIVE_EDITS` where absent. Tests of the wiring turn it on. */
+  edits?: boolean;
   caps?: Partial<Caps>;
   sendLimits?: Partial<SendLimits>;
   helloMs?: number;
@@ -251,6 +260,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
   const { config, pool, sessions, connections } = deps;
   const opts = deps.options ?? {};
   const now = opts.now ?? Date.now;
+  const takesEdits = opts.edits ?? LIVE_EDITS;
   const helloMs = opts.helloMs ?? HELLO_MS;
   const pingMs = opts.pingMs ?? SERVER_PING_MS;
   const graceMs = opts.closeGraceMs ?? CLOSE_GRACE_MS;
@@ -621,6 +631,7 @@ export async function registerLive(app: FastifyInstance, deps: LiveDeps): Promis
         if (!s.helloed) return violation("before hello");
         // An edit meets the edit rates, and every other message the rate of `open`, `close` and `ping`.
         if (msg.t === "edit") {
+          if (!takesEdits) return violation("edit while live editing is off");
           edits.receive(s, msg, Buffer.byteLength(text));
           return;
         }

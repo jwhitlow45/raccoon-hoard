@@ -131,6 +131,20 @@ describe("violations close 4003", () => {
       },
     ],
     ["an open before hello", (s) => s.send({ t: "open", page: randomUUID(), o: 1 })],
+    [
+      "an edit, whole or its first piece, while live editing is off, as it is by default",
+      async (s, dm) => {
+        await s.hello(dm);
+        s.send({ t: "edit", page: randomUUID(), n: 1, m: 1, seen: 0, parts: [{ doc: "body", history: randomUUID(), update: "AAA=" }] });
+      },
+    ],
+    [
+      "a piece of an edit while live editing is off",
+      async (s, dm) => {
+        await s.hello(dm);
+        s.send({ t: "edit", page: randomUUID(), n: 1, m: 1, piece: { i: 0, of: 2 }, histories: { body: randomUUID() }, slice: "{" });
+      },
+    ],
     ["a message before hello", (s) => s.send({ t: "ping" })],
     [
       "a frame whose repeated key hides its structure from the schema",

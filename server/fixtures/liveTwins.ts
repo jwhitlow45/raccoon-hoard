@@ -49,7 +49,7 @@ export async function openLiveTwin(clock: TwinClock): Promise<LiveTwin> {
     const caps = Object.fromEntries(Object.entries(TWIN_CAPS).map(([k, v]) => [k, String(v)]));
     const config = liveConfig(db.url, { IMAGE_DIR: imageDir, ...caps });
     const { draw, drawn } = recordedDraw();
-    const app = await buildApp({ config, pool, log, dist: null, live: { now: () => clock.ms, checkMs: NO_TIMED_CHECK_MS, rooms: { draw } } });
+    const app = await buildApp({ config, pool, log, dist: null, live: { edits: true, now: () => clock.ms, checkMs: NO_TIMED_CHECK_MS, rooms: { draw } } });
     try {
       await app.listen({ port: 0, host: "127.0.0.1" });
     } catch (err) {

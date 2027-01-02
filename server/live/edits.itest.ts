@@ -34,7 +34,7 @@ before(async () => {
   await prepareTestDatabase(db.url);
   pool = testPool({ connectionString: db.url });
   owner = ownerPool(db.url);
-  app = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { rooms: { leftMs: 300 }, checkMs: 3_600_000 } });
+  app = await buildApp({ config: liveConfig(db.url), pool, log, dist: null, live: { edits: true, rooms: { leftMs: 300 }, checkMs: 3_600_000 } });
   await app.listen({ port: 0, host: "127.0.0.1" });
   port = (app.server.address() as AddressInfo).port;
 });
