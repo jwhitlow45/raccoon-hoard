@@ -33,10 +33,10 @@ const doc = (...texts: string[]): BodyJson => ({ type: "doc", content: texts.map
 
 /**
  * A room of body "Ferry" and secret B holding "Vault", or the documents `docs` gives, with `deleted` among the page's
- * deleted secrets, its store refused for room where `refused`. `stand` gives other secrets beside B or in its place,
+ * deleted secrets, its store refused for room where `refused`, a DM page where no `owner` is given. `stand` gives other secrets beside B or in its place,
  * each ID with its gap, those at one gap in the order given.
  */
-async function opened(deleted: readonly string[] = [], refused = false, docs: { body?: BodyJson; b?: BodyJson; clockMs?: number; stand?: ReadonlyArray<readonly [id: string, at: number]> } = {}) {
+async function opened(deleted: readonly string[] = [], refused = false, docs: { body?: BodyJson; b?: BodyJson; clockMs?: number; owner?: string; stand?: ReadonlyArray<readonly [id: string, at: number]> } = {}) {
   const rooms = new Rooms({
     load: async (_c, _a, page): Promise<Loaded> => {
       const body = buildDocument(docs.body ?? doc("Ferry"), 2 ** 28 + 1);
@@ -45,7 +45,7 @@ async function opened(deleted: readonly string[] = [], refused = false, docs: { 
         const secret = buildDocument(docs.b ?? doc("Vault"), 2 ** 28 + 2);
         return [id, { ydoc: secret, history: "h-b", storedSv: Y.encodeStateVector(secret), anchor: anchorsIn(body, [{ id, at }]).get(id)!, place: stand.slice(0, i).filter(([, other]) => other === at).length }];
       };
-      const room: Room = { campaign: CAMPAIGN, page, loader: "a1", client: 2 ** 28 + 9, owner: null, body: { ydoc: body, history: "h-body", storedSv: Y.encodeStateVector(body) }, secrets: new Map(stand.map(secretOf)), handles: new Map(), deleted: new Set(deleted) };
+      const room: Room = { campaign: CAMPAIGN, page, loader: "a1", client: 2 ** 28 + 9, owner: docs.owner ?? null, body: { ydoc: body, history: "h-body", storedSv: Y.encodeStateVector(body) }, secrets: new Map(stand.map(secretOf)), handles: new Map(), deleted: new Set(deleted) };
       return { room, changed: new Set(), rev: 1 };
     },
     executors: new Executors(),
@@ -297,6 +297,16 @@ describe("the door's check of an edit's documents (Appendix L step 1)", () => {
     const unseen = await t.door.check(CAMPAIGN, PAGE, copy({ delete: [B], parts: [part] }));
     assert.ok(unseen.ok);
     assert.deepEqual(await t.door.finish(unseen.ticket, NONE), { ok: false, refused: { why: "stale" } });
+    await t.rooms.stop();
+  });
+
+  test("answers invalid for an add on a page with an owner, which holds no secret, and takes that owner's typing", async () => {
+    const t = await opened([], false, { owner: "a1", stand: [] });
+    const fresh = "00000000-0000-4000-8000-0000000000ff";
+    const typed = bodyPart(updateOf(t.room.body.ydoc, typing(0, "a")));
+    const add = { id: fresh, anchor: anchorsIn(t.room.body.ydoc, [{ id: fresh, at: 1 }]).get(fresh)!, order: [fresh], state: stateOf("New") };
+    assert.deepEqual(await t.door.check(CAMPAIGN, PAGE, edit({ parts: [typed], add: [add], reads: new Set() })), { ok: false, refused: { why: "invalid" } });
+    assert.ok((await taken(t, edit({ parts: [typed], reads: new Set() }), [[1, 1]])).taken.ok);
     await t.rooms.stop();
   });
 

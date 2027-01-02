@@ -240,7 +240,7 @@ export class EditDoor {
    * - The lists: two parts of one document, two adds or two moves of one secret, one secret in two of `add`,
    *   `delete` and `move`, or a copy's edit without `base` and `own` for each of its parts answer `invalid`. A secret
    *   `delete` names twice is deleted once. A copy's `delete` of a secret the page holds with no part of it is `invalid`
-   *   too, after every `gone`.
+   *   too, after every `gone`. An `add` on a page with an owner is `invalid`: such a page holds no secret (section 2).
    * - Each `add`, right after the mode check and the lists, before anything else: one naming a deleted secret answers `gone` with
    *   its ID, and one naming a secret the page holds answers `stale` of the waiting kind, or `gone` where the sender
    *   does not read that secret (EDIT-OPUS-56, EDIT-FABLE-79, EDIT-FABLE-81). Nothing of such an edit applies.
@@ -519,6 +519,7 @@ export class EditDoor {
     // The guard reads a copy's edit by what each part's document held before it and what its person deleted since.
     const copy = copyOf(edit);
     if (copy !== null && !edit.parts.every((p) => copy.base.has(p.doc) && copy.own.has(p.doc))) refuse({ why: "invalid" });
+    if (edit.add.length > 0 && room.owner !== null) refuse({ why: "invalid" });
     for (const a of edit.add) {
       if (room.deleted.has(a.id)) refuse({ why: "gone", doc: a.id });
       if (room.secrets.has(a.id)) refuse(edit.reads.has(a.id) ? { why: "stale", waiting: true } : { why: "gone", doc: a.id });
